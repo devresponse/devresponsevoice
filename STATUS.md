@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 4, 2026: nothing has started. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 4, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Human track
 
@@ -31,11 +31,11 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 c
 
 | ID | Package | Owner | Branch | State | Blockers and change requests |
 | --- | --- | --- | --- | --- | --- |
-| F1 | Repository and toolchain | | | Not started | |
-| F2 | Core and database | | | Not started | Waits for F1 |
-| F3 | Contracts | | | Not started | Waits for F1 |
-| F4 | API skeleton | | | Not started | Waits for F1 |
-| F5 | Jobs and adapter lookup | | | Not started | Waits for F2, F3 and F4 |
+| F1 | Repository and toolchain | Claude | `wp/f1-toolchain` | Merged (#1) | |
+| F2 | Core and database | | | Not started | |
+| F3 | Contracts | Claude | `wp/f3-contracts`, `wp/f3-vendor-fakes`, `wp/f3-domain-fakes` | Merged (#2, #3, #4) | Open items, several for Yuri, are listed at the end of `packages/contracts/QUESTIONS.md` |
+| F4 | API skeleton | | | Not started | |
+| F5 | Jobs and adapter lookup | | | Not started | Waits for F2 and F4 |
 | P0-1 | Phase 0 scripts | | | Not started | |
 
 ## Wave 1: Inbound (release 1)

@@ -1,0 +1,208 @@
+// An in-memory MessageService (W1-APPT; 10.3 takeMessage; IN-3) for the tests of the tool server, the
+// dialer and every package that reads messages. A callback request goes to the TaskService it is
+// given, as W1-APPT's does (20.5 W1-APPT; OUT-8; QUESTIONS.md Q18). Deterministic: IDs come from a
+// counter (`msg_1`, `msg_2`…) and times from the clock it is given, which stands still at
+// 2026-01-01T00:00:00Z when none is. Messages are kept per organization (`tx.orgId`), so another
+// organization's message doesn't exist for a transaction (12).
+
+import {
+  type CallContext,
+  type CallId,
+  type CallTaskId,
+  type E164,
+  E164Schema,
+  type MessageId,
+  type OrgId,
+  type OrgTransaction,
+} from '../common.ts';
+import type { MessageRecord, MessageService } from '../domains/messages.ts';
+import type { TaskService } from '../domains/tasks.ts';
+import type { MessageCallback, TakeMessageInput, TakeMessageOutput } from '../tools.ts';
+
+/** What FakeMessageService takes. */
+export interface FakeMessageServiceOptions {
+  /**
+   * Makes the callback tasks callers ask for (TaskService.createCallback; OUT-8, QUESTIONS.md Q18):
+   * any implementation, such as W2-TASK's FakeTaskService or a test's own stub. Its answer says
+   * whether the callback is `automatic` (auto-callback is on and mayCall's standing checks pass for the
+   * number) or `staff_will_call` (the task is held for staff), and the fake tells the agent exactly that.
+   */
+  tasks: TaskService;
+  /**
+   * Stamps each message (`createdAt`). Default: stopped at 2026-01-01T00:00:00Z, so that runs are
+   * deterministic (README "Fakes"); a test that tells messages apart by time gives a clock it can move.
+   */
+  now?: () => Date;
+}
+
+/** The default clock's time: it never moves. */
+const FAKE_MESSAGES_EPOCH_MS = Date.UTC(2026, 0, 1);
+
+/**
+ * A message the interface can't create, for `FakeMessageService.seedMessage`: a voicemail the safety
+ * net recorded and the import job turned into a message (IN-10; 9.1 "Safety net"), or a message
+ * another package's test needs as a task's subject (11.1). Absent fields take the defaults named.
+ */
+export interface FakeMessageSeed {
+  /** Default null: a safety-net voicemail has no Voice call (IN-10). */
+  callId?: CallId | null;
+  /** Default null (withheld). */
+  from?: E164 | null;
+  /** Default null. */
+  name?: string | null;
+  /** Default `from`. */
+  callbackNumber?: E164 | null;
+  body: string;
+  /** Default false. */
+  urgent?: boolean;
+  /** Default `not_requested`. */
+  callback?: MessageCallback;
+  /** Set exactly when `callback` is `automatic` or `staff_will_call` (QUESTIONS.md Q18). Default null. */
+  callbackTaskId?: CallTaskId | null;
+  /** Default: now, by the fake's clock. */
+  createdAt?: Date;
+}
+
+/**
+ * MessageService in memory (W1-APPT). takeMessage follows QUESTIONS.md Q18 exactly:
+ * - the number to call back is `callback_number`, else the caller's number (`ctx.phone`);
+ * - without `wants_callback` the callback is `not_requested`, and no task is made;
+ * - with it and no number to call back, `not_possible`, and no task;
+ * - with it and a number, `tasks.createCallback` makes the task for that number, and its answer is the
+ *   callback: `automatic`, or `staff_will_call` when auto-callback is off or a standing check stops calls
+ *   to the number (do-not-call, outbound off…). A number the checks stop still gets a task, held for
+ *   staff, so the callback is never `not_possible` for it (MessageCallbackSchema).
+ *
+ * The message is stored before the task is made, because the task's subject is the message (11.1)
+ * and TaskService refuses a message that doesn't exist. Both happen in one transaction (W1-APPT): when
+ * createCallback throws, the message is removed again, as the rollback would, and the error is
+ * rethrown. A call context naming another organization than the transaction is a caller's bug and
+ * throws a TypeError (QUESTIONS.md Q24).
+ *
+ * Test controls: `messagesOf`, `seedMessage`.
+ */
+export class FakeMessageService implements MessageService {
+  readonly #tasks: TaskService;
+  readonly #now: () => Date;
+  #nextId = 1;
+  readonly #byOrg = new Map<OrgId, Map<MessageId, MessageRecord>>();
+
+  constructor(options: FakeMessageServiceOptions) {
+    this.#tasks = options.tasks;
+    this.#now = options.now ?? (() => new Date(FAKE_MESSAGES_EPOCH_MS));
+  }
+
+  async takeMessage(tx: OrgTransaction, ctx: CallContext, input: TakeMessageInput): Promise<TakeMessageOutput> {
+    assertContextInTransaction(tx, ctx);
+    const callbackNumber = input.callback_number ?? ctx.phone;
+    const message: MessageRecord = {
+      id: this.#newId(),
+      callId: ctx.callId,
+      from: ctx.phone,
+      name: input.name ?? null,
+      callbackNumber,
+      body: input.body,
+      urgent: input.urgent ?? false,
+      callback: 'not_requested',
+      callbackTaskId: null,
+      createdAt: new Date(this.#now().getTime()),
+    };
+    const messages = this.#messages(tx.orgId);
+    messages.set(message.id, message);
+    if (input.wants_callback === true) {
+      if (callbackNumber === null) {
+        message.callback = 'not_possible';
+      } else {
+        try {
+          const made = await this.#tasks.createCallback(tx, {
+            messageId: message.id,
+            phone: callbackNumber,
+            name: message.name,
+            goal: callbackGoal(message.body),
+          });
+          message.callback = made.callback;
+          message.callbackTaskId = made.task.id;
+        } catch (error) {
+          messages.delete(message.id);
+          throw error;
+        }
+      }
+    }
+    return { message_id: message.id, callback: message.callback, callback_task_id: message.callbackTaskId };
+  }
+
+  async get(tx: OrgTransaction, id: MessageId): Promise<MessageRecord | null> {
+    const message = this.#byOrg.get(tx.orgId)?.get(id);
+    return message === undefined ? null : structuredClone(message);
+  }
+
+  /** Test control: the organization's messages, oldest first. Copies. */
+  messagesOf(orgId: OrgId): MessageRecord[] {
+    return [...(this.#byOrg.get(orgId)?.values() ?? [])].map((message) => structuredClone(message));
+  }
+
+  /**
+   * Test control: stores a message the interface can't create (FakeMessageSeed), with the next ID, and
+   * answers it. Throws a TypeError for a number that isn't E.164, an empty body, or a callback task
+   * that doesn't match `callback` (QUESTIONS.md Q18).
+   */
+  seedMessage(orgId: OrgId, seed: FakeMessageSeed): MessageRecord {
+    const from = seed.from ?? null;
+    const callbackNumber = seed.callbackNumber === undefined ? from : seed.callbackNumber;
+    for (const number of [from, callbackNumber]) {
+      if (number !== null && !E164Schema.safeParse(number).success) {
+        throw new TypeError(`not an E.164 number: ${number}`);
+      }
+    }
+    if (seed.body.trim().length === 0) throw new TypeError('a message has a body (8 `messages`)');
+    const callback = seed.callback ?? 'not_requested';
+    const callbackTaskId = seed.callbackTaskId ?? null;
+    if ((callbackTaskId !== null) !== (callback === 'automatic' || callback === 'staff_will_call')) {
+      throw new TypeError('a callback task exists exactly when the callback is automatic or staff_will_call (Q18)');
+    }
+    const message: MessageRecord = {
+      id: this.#newId(),
+      callId: seed.callId ?? null,
+      from,
+      name: seed.name ?? null,
+      callbackNumber,
+      body: seed.body,
+      urgent: seed.urgent ?? false,
+      callback,
+      callbackTaskId,
+      createdAt: new Date((seed.createdAt ?? this.#now()).getTime()),
+    };
+    this.#messages(orgId).set(message.id, message);
+    return structuredClone(message);
+  }
+
+  #newId(): MessageId {
+    const id = `msg_${this.#nextId}`;
+    this.#nextId += 1;
+    return id;
+  }
+
+  #messages(orgId: OrgId): Map<MessageId, MessageRecord> {
+    let messages = this.#byOrg.get(orgId);
+    if (messages === undefined) {
+      messages = new Map();
+      this.#byOrg.set(orgId, messages);
+    }
+    return messages;
+  }
+}
+
+/**
+ * The callback task's goal, for the agent's instructions on the callback call (10.4 `goal`). The
+ * design gives no wording; the fake quotes the message, which the caller left for this purpose.
+ */
+function callbackGoal(body: string): string {
+  return `Call back the person who left this message: ${body}`;
+}
+
+/** The call context and the transaction name one organization (QUESTIONS.md Q24). */
+function assertContextInTransaction(tx: OrgTransaction, ctx: CallContext): void {
+  if (ctx.orgId !== tx.orgId) {
+    throw new TypeError(`the call context is for ${ctx.orgId} but the transaction runs as ${tx.orgId} (Q24)`);
+  }
+}
