@@ -53,3 +53,30 @@ describe('@devresponse/voice-testing', () => {
     }).toThrow(TypeError);
   });
 });
+
+describe('toMatchObject compares Dates on both runtimes', () => {
+  it('matches equal Dates, at the top level, nested and in arrays', () => {
+    expect(new Date(5)).toMatchObject(new Date(5));
+    expect({ at: new Date(5), id: 1 }).toMatchObject({ at: new Date(5) });
+    expect({ list: [{ at: new Date(5) }] }).toMatchObject({ list: [{ at: new Date(5) }] });
+  });
+
+  it('refuses a Date that differs, at the top level, nested and in arrays', () => {
+    expect(() => expect(new Date(0)).toMatchObject(new Date(1))).toThrow();
+    expect(() => expect({ at: new Date(0) }).toMatchObject({ at: new Date(1) })).toThrow();
+    expect(() => expect({ list: [{ at: new Date(0) }] }).toMatchObject({ list: [{ at: new Date(1) }] })).toThrow();
+    expect(() => expect({ at: '1970-01-01T00:00:00.000Z' }).toMatchObject({ at: new Date(0) })).toThrow();
+    // As Node's expect has it: an invalid Date matches nothing, not even another invalid Date.
+    expect(() => expect({ at: new Date(Number.NaN) }).toMatchObject({ at: new Date(Number.NaN) })).toThrow();
+  });
+
+  it('negates a match that only a Date breaks', () => {
+    expect({ at: new Date(0), id: 1 }).not.toMatchObject({ at: new Date(1), id: 1 });
+    expect(() => expect({ at: new Date(5) }).not.toMatchObject({ at: new Date(5) })).toThrow();
+  });
+
+  it('still matches the rest of the object as before', () => {
+    expect(() => expect({ at: new Date(5), id: 1 }).toMatchObject({ at: new Date(5), id: 2 })).toThrow();
+    expect({ at: new Date(5), id: 1 }).not.toMatchObject({ id: 2 });
+  });
+});
