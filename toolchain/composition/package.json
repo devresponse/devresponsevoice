@@ -1,0 +1,18 @@
+{
+  "name": "@devresponse/voice-composition",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Checks the workspace against workspace-layout.json and design 20.2: owners, import boundaries, vendor SDKs, database access.",
+  "bin": {
+    "voice-composition": "./src/cli.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "typescript": "5.9.3",
+    "zod": "4.6.7"
+  }
+}

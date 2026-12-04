@@ -1,0 +1,59 @@
+name: Merge bot
+
+# After each merge to main, regenerate bun.lock, the OpenAPI document and the API client, and
+# commit them (design 20.3.2, AGENTS.md rule 6). Pull requests never commit these files.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Each run regenerates from the newest main, so a newer merge makes an older run redundant.
+concurrency:
+  group: merge-bot
+  cancel-in-progress: true
+
+jobs:
+  regenerate:
+    name: Regenerate the lock file, OpenAPI document and API client
+    # A push made with the workflow's own token starts no workflow; this guard also covers a
+    # future push made with an app token.
+    if: github.actor != 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Regenerate
+        run: bun toolchain/ci/src/regenerate.ts --stage
+
+      - name: Typecheck the result
+        run: bun run typecheck
+
+      - name: Commit and push
+        run: |
+          if git diff --cached --quiet; then
+            echo "Nothing to regenerate."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Regenerate generated files" -m "After ${GITHUB_SHA}. Written by the merge bot (AGENTS.md rule 6)."
+          if ! git push origin HEAD:main; then
+            git fetch origin main
+            if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD~1)" ]; then
+              echo "::notice::main moved during this run; the run for the newer merge regenerates instead."
+              exit 0
+            fi
+            exit 1
+          fi

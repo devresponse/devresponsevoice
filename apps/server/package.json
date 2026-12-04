@@ -1,0 +1,17 @@
+{
+  "name": "@devresponse/voice-server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Voice service's entry point. The role flag picks edge, runner or parser (design 20.2). Seeded by F1; owned by F4.",
+  "exports": {
+    ".": "./src/server.ts"
+  },
+  "scripts": {
+    "start": "bun src/main.ts",
+    "start:node": "node src/main.ts"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
