@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+out/
+*.tsbuildinfo
+
+# Tests and coverage
+coverage/
+
+# Logs
+*.log
+logs/
+
+# Environment files and secrets: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+
+# Local data
+pgdata/
+*.sqlite
+*.db
+
+# Tools
+.cache/
+.turbo/
+.claude/settings.local.json
+
+# Editors and operating systems
+.idea/
+.vscode/*
+!.vscode/extensions.json
+.DS_Store
+Thumbs.db

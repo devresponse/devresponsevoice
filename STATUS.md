@@ -1,0 +1,137 @@
+# Status board
+
+Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
+
+Last updated Dec 4, 2026: nothing has started. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+
+## Human track
+
+| ID | What | Who | State |
+| --- | --- | --- | --- |
+| H1 | Accounts and credentials (checklist below) | Yuri | Not started |
+| H2 | Prices and the grace period (design 14.10), before Wave 4 | Yuri | Open |
+| P0-2 | Phase 0 calls with real accounts; the recordings are then folded into the fakes | Yuri runs them; an agent folds them in | Not started |
+
+H1 checklist (design 20.5):
+
+- [ ] An isolated OpenAI project for testing
+- [ ] A Twilio trunk and test numbers
+- [ ] Amazon SES and Postmark
+- [ ] Anthropic
+- [ ] Cloudflare R2 and Amazon S3
+- [ ] An AWS KMS key with imported key material
+- [ ] Railway projects
+- [ ] A paging tool and a status page
+- [ ] Before Wave 3: Ultravox, ElevenLabs, Telnyx and turbopuffer
+- [ ] During Wave 2: applications to Polar, Stripe and Paddle
+
+## Wave 0: Foundation
+
+F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 can run alongside.
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| F1 | Repository and toolchain | | | Not started | |
+| F2 | Core and database | | | Not started | Waits for F1 |
+| F3 | Contracts | | | Not started | Waits for F1 |
+| F4 | API skeleton | | | Not started | Waits for F1 |
+| F5 | Jobs and adapter lookup | | | Not started | Waits for F2, F3 and F4 |
+| P0-1 | Phase 0 scripts | | | Not started | |
+
+## Wave 1: Inbound (release 1)
+
+All start together once Wave 0 is merged.
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W1-OA | GPT-Live engine adapter | | | Not started | |
+| W1-TW | Twilio carrier adapter | | | Not started | |
+| W1-SUPA | Email and LLM adapters | | | Not started | |
+| W1-SUPB | Embeddings and storage adapters | | | Not started | |
+| W1-FAIL | Failover mechanism | | | Not started | |
+| W1-CRED | Organization credentials | | | Not started | |
+| W1-EVT | Events and webhooks | | | Not started | |
+| W1-UPL | Uploads | | | Not started | |
+| W1-KNOW | Facts and knowledge | | | Not started | |
+| W1-PARSE | Parser service | | | Not started | |
+| W1-APPT | Appointments, messages, verification | | | Not started | |
+| W1-SETUP | Call setup and call token | | | Not started | |
+| W1-RUN | Call runner | | | Not started | |
+| W1-TOOLS | Tool server | | | Not started | |
+| W1-API | Organization and operator API | | | Not started | |
+| W1-LIM | Managed plans and limits | | | Not started | |
+| W1-SAFE | Safety net | | | Not started | |
+| W1-OPS | Observability and probes | | | Not started | |
+| W1-INFRA | Infrastructure | | | Not started | |
+| W1-KIT | Kit changes, in `devresponse/devresponsekit` | | | Not started | |
+| W1-UI | Voice UI shell and first screens, in `devresponse/devresponseapps` | | | Not started | |
+
+## Wave 2: Outbound (release 2)
+
+W2-RULES can start any time after Wave 0.
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W2-RULES | Rules engine | | | Not started | |
+| W2-CONS | Consent and do-not-call | | | Not started | |
+| W2-TASK | Call tasks | | | Not started | |
+| W2-DIAL | Dialer and routes | | | Not started | |
+| W2-VM | Opening and voicemail | | | Not started | |
+| W2-CID | Caller ID and reputation | | | Not started | |
+| W2-UI | Outbound screens, in `devresponse/devresponseapps` | | | Not started | |
+
+## Wave 3: Fallbacks (release 3)
+
+The adapters W3-UV, W3-EL, W3-TX, W3-TPUF and W3-KOSHA can start any time after Wave 0. They are switched on only in release 3.
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W3-UV | Ultravox adapter and routes | | | Not started | |
+| W3-EL | ElevenLabs adapter (Coded) | | | Not started | |
+| W3-TPUF | turbopuffer search adapter | | | Not started | |
+| W3-KOSHA | Kosha search adapter (Coded) | | | Not started | |
+| W3-TX | Telnyx carrier | | | Not started | |
+| W3-AWS | AWS fallback host | | | Not started | |
+| W3-DRILL | Drills | | | Not started | |
+
+## Wave 4: Billing (release 4)
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W4-CAT | Catalog | | | Not started | Prices wait for H2 |
+| W4-RATE | Rating and ledger | | | Not started | |
+| W4-POLAR | Polar adapter | | | Not started | |
+| W4-STRIPE | Stripe adapter (Coded) | | | Not started | |
+| W4-PADDLE | Paddle adapter (Coded) | | | Not started | |
+| W4-BAPI | Billing API and states | | | Not started | |
+| W4-UI | Plan and billing screens, in `devresponse/devresponseapps` | | | Not started | |
+
+## Wave 5: API, screens and campaigns (release 5)
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W5-CAMP | Campaigns | | | Not started | |
+| W5-CLI | `drv` CLI | | | Not started | |
+| W5-UI | Remaining screens, in `devresponse/devresponseapps` | | | Not started | |
+| W5-API | Remaining endpoints | | | Not started | |
+
+## Wave 6: Hardening
+
+| ID | Package | Owner | Branch | State | Blockers and change requests |
+| --- | --- | --- | --- | --- | --- |
+| W6-LOAD | Load | | | Not started | |
+| W6-FAIL | Failure drills | | | Not started | |
+| W6-SEC | Security review | | | Not started | |
+
+## Integration checks (design 20.7)
+
+The next wave starts only when the previous check passes.
+
+| Check | Covers | State |
+| --- | --- | --- |
+| Check 0 | Wave 0: both runtimes, the OpenAPI document, the generated client | Not run |
+| Check 1 | Inbound end to end, then the pilot | Not run |
+| Check 2 | Outbound | Not run |
+| Check 3 | Fallbacks | Not run |
+| Check 4 | Billing | Not run |
+| Check 5 | Campaigns, CLI, every endpoint | Not run |
