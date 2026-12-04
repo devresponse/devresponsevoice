@@ -1,0 +1,83 @@
+// Starts apps/server in every role on the runtime running this script and checks /healthz
+// (F1 done-when: "an empty service builds and starts in every role on both runtimes").
+//   bun toolchain/ci/src/smoke.ts     node toolchain/ci/src/smoke.ts
+
+import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
+import { resolve } from 'node:path';
+
+export const ROLES = ['edge', 'runner', 'parser'] as const;
+const repo = resolve(import.meta.dirname, '../../..');
+const entry = resolve(repo, 'apps/server/src/main.ts');
+
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const probe = createServer();
+    probe.once('error', fail);
+    probe.listen(0, '127.0.0.1', () => {
+      const address = probe.address();
+      probe.close(() => (typeof address === 'object' && address ? done(address.port) : fail(new Error('no port'))));
+    });
+  });
+}
+
+async function waitForHealth(port: number, child: ChildProcess, timeoutMs: number): Promise<unknown> {
+  const deadline = Date.now() + timeoutMs;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`the server exited with code ${child.exitCode}`);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/healthz`);
+      if (res.ok) return await res.json();
+      lastError = new Error(`HTTP ${res.status}`);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error(`no healthy answer within ${timeoutMs} ms: ${String(lastError)}`);
+}
+
+export async function smokeRole(role: string, runtime: string = process.execPath): Promise<unknown> {
+  const port = await freePort();
+  const child = spawn(runtime, [entry], {
+    cwd: repo,
+    env: { PATH: process.env.PATH ?? '', ROLE: role, PORT: String(port) },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout?.on('data', (chunk) => {
+    output += String(chunk);
+  });
+  child.stderr?.on('data', (chunk) => {
+    output += String(chunk);
+  });
+  try {
+    return await waitForHealth(port, child, 15_000);
+  } catch (error) {
+    throw new Error(`${role}: ${(error as Error).message}\n${output}`);
+  } finally {
+    if (child.exitCode === null) {
+      child.kill('SIGTERM');
+      await once(child, 'exit');
+    }
+  }
+}
+
+async function main(): Promise<number> {
+  const runtime = typeof process.versions.bun === 'string' ? `Bun ${process.versions.bun}` : `Node ${process.version}`;
+  let failed = 0;
+  for (const role of ROLES) {
+    try {
+      const health = await smokeRole(role);
+      console.log(`ok   ${role} on ${runtime}: ${JSON.stringify(health)}`);
+    } catch (error) {
+      failed += 1;
+      console.error(`FAIL ${role} on ${runtime}: ${(error as Error).message}`);
+    }
+  }
+  return failed === 0 ? 0 : 1;
+}
+
+if (import.meta.main) process.exitCode = await main();

@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# Every job only reads the checkout. Raise permissions per job if a step ever needs more, never here.
+permissions:
+  contents: read
+
+# A newer push to the same branch makes the older run pointless.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Typecheck, lint, composition
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The generated-files check compares the pull request's merge commit with its base side.
+          fetch-depth: 2
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # Agents don't commit lock-file changes (design 20.3.2), so a pull request that adds a
+      # dependency has a stale bun.lock. CI installs from the package.json files, and the merge
+      # bot regenerates the lock on main after the merge.
+      - name: Install dependencies
+        run: bun install
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Lint (Biome, with no Bun.* and no bun:* imports)
+        run: bun run lint
+
+      - name: Composition (layout, owners, import boundaries, package docs, TODO links)
+        run: bun run composition
+
+      - name: No generated files in the pull request (AGENTS.md rule 6)
+        if: github.event_name == 'pull_request'
+        run: bun toolchain/ci/src/generated.ts HEAD^1
+
+      - name: OpenAPI breaking-change check (design 10.8)
+        if: github.event_name == 'pull_request'
+        run: bun toolchain/ci/src/each.ts openapi:check
+
+  test:
+    name: Tests and roles on ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bun, node]
+
+    services:
+      # Postgres 18 with pgvector (design 5). Trust auth: only this job can reach the service.
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: matrix.runtime == 'node'
+        with:
+          node-version-file: .node-version
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Postgres 18 with pgvector answers
+        run: >-
+          docker exec ${{ job.services.postgres.id }}
+          psql -U postgres -v ON_ERROR_STOP=1
+          -c 'CREATE EXTENSION IF NOT EXISTS vector'
+          -c 'SELECT version()'
+
+      - name: Tests on Bun
+        if: matrix.runtime == 'bun'
+        run: bun test
+
+      - name: Tests on Node 24
+        if: matrix.runtime == 'node'
+        run: node toolchain/testing/src/run-node.ts
+
+      - name: Every role starts and answers /healthz
+        run: ${{ matrix.runtime }} toolchain/ci/src/smoke.ts
+
+  image:
+    name: Image on ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bun, node]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # INSTALL_FLAGS is empty for the same reason as above: the lock may be stale until the merge
+      # bot runs. Release images keep the default, --frozen-lockfile.
+      - name: Build
+        run: >-
+          docker build
+          --build-arg RUNTIME=${{ matrix.runtime }}
+          --build-arg INSTALL_FLAGS=
+          --tag voice:${{ matrix.runtime }} .
+
+      - name: Every role starts in the image, OCR data is in place, nothing runs as root
+        run: bun toolchain/ci/src/image.ts voice:${{ matrix.runtime }} ${{ matrix.runtime }}

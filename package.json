@@ -1,0 +1,37 @@
+{
+  "name": "devresponsevoice",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4",
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*",
+    "packages/adapters/*",
+    "packages/billing/*",
+    "packages/calls/*",
+    "packages/outbound/*",
+    "toolchain/*"
+  ],
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p toolchain/testing/tsconfig.bun.json",
+    "lint": "biome ci .",
+    "format": "biome check --write .",
+    "composition": "bun toolchain/composition/src/cli.ts",
+    "test": "bun test",
+    "test:node": "node toolchain/testing/src/run-node.ts",
+    "smoke": "bun toolchain/ci/src/smoke.ts && node toolchain/ci/src/smoke.ts",
+    "check": "bun run typecheck && bun run lint && bun run composition && bun test && node toolchain/testing/src/run-node.ts",
+    "start": "bun apps/server/src/main.ts",
+    "start:node": "node apps/server/src/main.ts",
+    "regenerate": "bun toolchain/ci/src/regenerate.ts"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@types/node": "24.19.4",
+    "typescript": "5.9.3"
+  }
+}

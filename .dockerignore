@@ -1,0 +1,12 @@
+# Only what the image needs (F1). Docs, tests, git history and local installs stay out.
+# toolchain/ stays in: bun install needs every workspace listed in bun.lock, and its packages
+# have dev dependencies only, so a production install adds nothing for them.
+.git
+.github
+**/node_modules
+docs
+coverage
+**/*.log
+.env
+.env.*
+**/test

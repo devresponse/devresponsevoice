@@ -56,6 +56,37 @@ Read only what your task needs:
 | `docs/briefs/` | Integrator | Filled-in briefs for work packages |
 | `docs/runbooks/` | W1-OPS (the index) | Each package adds its own `runbook.md` |
 | `<package>/QUESTIONS.md` | The package | Questions the design didn't answer, with the reading you chose |
+| `workspace-layout.json` | F1; the integrator adds to it | Every package: folder, name, owning work package and kind. `bun run composition` checks it against design 20.2 and the code |
+| `toolchain/` | F1 | The shared test API, the composition check and the CI scripts |
+| `.github/workflows/` | F1 | CI and the merge bot |
+
+## Toolchain
+
+Install Bun 1.4.4 and Node 24. Bun installs and runs everything; Node 24 runs the same TypeScript files directly, by type stripping.
+
+| To | Run |
+| --- | --- |
+| Install | `bun install` |
+| Typecheck | `bun run typecheck` |
+| Lint | `bun run lint`, and `bun run format` to fix formatting |
+| Check layout, owners, import boundaries, package docs and TODO links | `bun run composition` |
+| Test on Bun | `bun test`, or `bun test packages/<name>` for one package |
+| Test on Node 24 | `bun run test:node`, or `node toolchain/testing/src/run-node.ts packages/<name>` |
+| Run everything above | `bun run check` |
+| Run a role | `ROLE=edge bun run start`, or `ROLE=edge bun run start:node` on Node 24. Roles: `edge`, `runner`, `parser`; `PORT` defaults to 8080 |
+| Start every role on both runtimes | `bun run smoke` |
+| Build and check the image | `docker build --build-arg RUNTIME=bun -t voice:bun .`, then `bun toolchain/ci/src/image.ts voice:bun bun`. Use `RUNTIME=node` and `node` for Node 24 |
+
+CI (`.github/workflows/ci.yml`) runs all of this on every pull request, with tests on Bun and Node 24 against Postgres 18 with pgvector. After each merge, the merge bot (`.github/workflows/merge-bot.yml`) regenerates `bun.lock`, the OpenAPI document and the API client on `main`.
+
+Conventions:
+
+- **Tests** live in your package's `test/` folder as `*.test.ts`. They import `describe`, `it`, `expect` and the hooks from `@devresponse/voice-testing`, never from `bun:test` or `node:test`, so the same file runs on both runtimes.
+- **Imports.** A relative import names the `.ts` file (`./thing.ts`). Use `import type` for types. Use only syntax Node can strip: no `enum`, `namespace` or constructor parameter properties.
+- **A package** has a `package.json` named as in `workspace-layout.json`, with `"type": "module"`, internal dependencies as `"workspace:*"` and exact versions for everything else; a `tsconfig.json` that extends `../../tsconfig.base.json` (adjust the depth); a `README.md`; and a `runbook.md`.
+- **Dependencies.** Add one to your `package.json` with an exact version and run `bun install`, but don't commit the `bun.lock` change (rule 6). CI installs from the `package.json` files.
+- **Self-registering scripts.** A package that generates files defines a `generate` script, and one that checks the OpenAPI diff defines `openapi:check`. CI and the merge bot run them by name in every package that has them.
+- **TODOs** carry an issue link on the same line, such as `// TODO(#12): ...`.
 
 ## Other repositories
 

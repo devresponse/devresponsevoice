@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "apps/*/src",
+    "apps/*/test",
+    "packages/*/src",
+    "packages/*/test",
+    "packages/*/*/src",
+    "packages/*/*/test",
+    "toolchain/*/src",
+    "toolchain/*/test"
+  ],
+  "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts"]
+}

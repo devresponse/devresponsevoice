@@ -1,0 +1,10 @@
+{
+  "name": "@devresponse/voice-ci",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CI scripts: the role smoke test and the merge bot's regeneration step.",
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
