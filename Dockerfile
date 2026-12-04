@@ -6,7 +6,9 @@
 #   docker build .                          (Bun)
 #   docker build --build-arg RUNTIME=node . (Node 24, same code, no build step)
 # Pull requests build with INSTALL_FLAGS="" because agents don't commit lock-file changes
-# (AGENTS.md rule 6); main builds with the frozen lock file the merge bot keeps.
+# (AGENTS.md rule 6), so a branch's lock can be stale. The install uses --omit=dev, which builds
+# from a stale lock; Bun's --production would freeze the lock and refuse it. Release builds from
+# main keep the default, the frozen lock file the merge bot keeps.
 
 ARG BUN_VERSION=1.4.4
 ARG NODE_VERSION=24.23.0
@@ -32,7 +34,7 @@ FROM oven/bun:${BUN_VERSION}-slim AS install
 ARG INSTALL_FLAGS=--frozen-lockfile
 WORKDIR /app
 COPY . .
-RUN bun install --production ${INSTALL_FLAGS}
+RUN bun install --omit=dev ${INSTALL_FLAGS}
 
 # Both runtimes read the same time zone data, IANA tz 2026e (toolchain/ci/README.md "Time zone data"):
 # Bun's built-in data would put calls to British Columbia, Alberta, Manitoba and the Northwest

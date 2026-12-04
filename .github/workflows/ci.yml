@@ -131,7 +131,8 @@ jobs:
           bun-version-file: package.json
 
       # INSTALL_FLAGS is empty for the same reason as above: the lock may be stale until the merge
-      # bot runs. Release images keep the default, --frozen-lockfile.
+      # bot runs. The Dockerfile installs with --omit=dev, which accepts a stale lock (Bun's
+      # --production would freeze it). Release images keep the default, --frozen-lockfile.
       - name: Build
         run: >-
           docker build

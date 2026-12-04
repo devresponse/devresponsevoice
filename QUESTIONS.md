@@ -48,7 +48,7 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 
 **Design.** 20.3.2: "agents don't commit lock-file changes"; the merge bot regenerates the lock after each merge.
 
-**Reading.** F1 commits the first `bun.lock`, because `main` has none. After that, CI fails a pull request that changes `bun.lock`, any `openapi.json` or `packages/api-client/`. CI installs without `--frozen-lockfile`, because a branch's lock is stale by design. The Dockerfile keeps `--frozen-lockfile` by default for release images, which are built from `main` after the bot has run; CI passes `INSTALL_FLAGS=` to build from a branch. Every dependency is pinned to an exact version in its `package.json` (`bunfig.toml`: `exact = true`), so the lock adds only the transitive versions.
+**Reading.** F1 commits the first `bun.lock`, because `main` has none. After that, CI fails a pull request that changes `bun.lock`, any `openapi.json` or `packages/api-client/`. CI installs without `--frozen-lockfile`, because a branch's lock is stale by design. The Dockerfile keeps `--frozen-lockfile` by default for release images, which are built from `main` after the bot has run; CI passes `INSTALL_FLAGS=` to build from a branch, and the image installs with `--omit=dev`: on Bun 1.4, `--production` also freezes the lock, so a branch that adds a package or a dependency would fail to build. Every dependency is pinned to an exact version in its `package.json` (`bunfig.toml`: `exact = true`), so the lock adds only the transitive versions.
 
 ## Q9. How does the merge bot get past branch protection?
 
