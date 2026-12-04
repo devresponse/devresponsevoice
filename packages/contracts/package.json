@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Interfaces, types, catalogs, fakes and contract suites every Voice package builds against (F3, design 20.3).",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fakes": "./src/fakes/index.ts",
+    "./suites": "./src/suites/index.ts",
+    "./spec/kit-token.json": "./spec/kit-token.json"
+  },
+  "scripts": {
+    "spec:kit-token": "bun test/kit-token-json.ts && biome format --write spec/kit-token.json"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

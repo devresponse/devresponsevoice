@@ -1,0 +1,200 @@
+// The phone carrier: trunks, numbers, texts and Out-B dialing (10.6). Twilio is live, Telnyx the
+// fallback (7.1). Adapters: W1-TW, W3-TX. Existing numbers stay with their carrier. Texts follow the
+// `carrier` binding, which switches automatically; new numbers follow `carrier.numbers`, which only an
+// operator switches; outbound calls follow the route list (7.1, 4.2; QUESTIONS.md Q1).
+
+import type { CredentialId, E164 } from '../common.ts';
+import type { Credential, DefaultCredentialId, Secret, Vendor } from './credentials.ts';
+import type { RawRequest, VerifiedHook, WebhookResponse } from './http.ts';
+
+export type CarrierId = 'twilio' | 'telnyx';
+
+/**
+ * What `ensureTrunk` sets on a trunk, as a patch (QUESTIONS.md Q8, Q9): a field left out keeps the
+ * trunk's current value, and `null` removes it. So a failover sends only `origination`, and the monthly
+ * rotation only `termination`, and neither undoes the other or drops the safety net.
+ */
+export interface TrunkSpec {
+  name: string;
+  /**
+   * Engine SIP addresses (VoiceEngine.sipUri), tried in priority order, lowest first: the carrier
+   * moves on after a 5xx or no answer (7.1). Required when the trunk doesn't exist yet: without it,
+   * creating one fails with `invalid_request`.
+   */
+  origination?: Array<{ uri: string; priority: number }>;
+  /**
+   * For engines that dial out through the carrier (Out-A). `credentialRef` names the carrier's
+   * credential list; `ensureTrunk` creates it or rotates it to this username and password (7.3
+   * "termination credentials"; 12: rotated monthly), and engines present them (TerminationRef.auth).
+   */
+  termination?: { credentialRef: string; username: string; password: Secret; geo: Array<'CA' | 'US'> } | null;
+  /** Where the carrier sends a call when every origination address fails: the safety net (9.1, IN-10). */
+  disasterRecoveryUrl?: string | null;
+}
+
+/** A trunk at the carrier (8, `trunks`). */
+export interface TrunkRef {
+  carrier: CarrierId;
+  /** The carrier's own trunk ID. */
+  carrierTrunkId: string;
+  /** Set when the trunk has termination. */
+  terminationUri: string | null;
+  /**
+   * The Voice credential whose account holds the trunk (8, `trunks.credential_id`): an organization's
+   * own Twilio account, or the default (7.5 "Trunks"). Later work on the trunk binds to it.
+   */
+  credentialId: CredentialId | DefaultCredentialId;
+}
+
+export interface DialAndBridgeInput {
+  to: E164;
+  from: E164;
+  /** The engine's SIP address the carrier bridges to on "human" (9.2; VoiceEngine.sipUri). */
+  sipUri: string;
+  /** Sent with the bridge, including `X-DR-Task` (9.2). */
+  headers: Readonly<Record<string, string>>;
+  /** Answering-machine detection is always on for Out-B (9.2). */
+  amd: true;
+  /**
+   * Call-status webhooks: `/hooks/{carrier}/{routeToken}/call-status` (10.1), with the token of the
+   * credential the carrier is bound to. The dialer adds the call's ID as the `call` query parameter,
+   * so call setup can report a status that arrives before `place` answers (DialerProgress.report;
+   * QUESTIONS.md Q174). The adapter keeps the URL's query and may add its own.
+   */
+  statusUrl: string;
+  /**
+   * The AMD webhook: `/hooks/{carrier}/{routeToken}/amd` (10.1). The adapter carries what its reply
+   * needs (the SIP address, the headers, the voicemail audio) in its own callback, because adapters
+   * keep no state.
+   */
+  amdUrl: string;
+  /** Played on "machine"; the call never reaches the engine (9.2). */
+  voicemailAudioUrl: string;
+}
+
+/** A call's status as the carrier reports it (4.2 Out-B "outcome signals: carrier statuses"; OUT-4). */
+export type CarrierCallStatus =
+  | 'queued'
+  | 'ringing'
+  | 'answered'
+  | 'completed'
+  | 'busy'
+  | 'no_answer'
+  | 'failed'
+  | 'canceled';
+
+/** What a carrier webhook says, in vendor-neutral terms (10.1). */
+export type CarrierEvent =
+  | {
+      type: 'call.status';
+      carrierCallId: string;
+      status: CarrierCallStatus;
+      /** Billed duration once the call is over; null before. */
+      durationSeconds: number | null;
+      /** The SIP response code, where the carrier gives one. */
+      sipCode: number | null;
+    }
+  | {
+      /** The Out-B detection result: "human" bridges to the engine, "machine" plays the voicemail (9.2). */
+      type: 'amd';
+      carrierCallId: string;
+      result: 'human' | 'machine' | 'unknown';
+    }
+  | {
+      type: 'sms.received';
+      messageId: string;
+      /** As received: E.164 when the sender has one, otherwise the carrier's text. */
+      from: string;
+      to: E164;
+      body: string;
+    }
+  | {
+      type: 'sms.status';
+      messageId: string;
+      status: 'queued' | 'sent' | 'delivered' | 'failed' | 'undelivered';
+      /** Segments as the carrier settles them (14.4 "text segments"); null until known. */
+      segments: number | null;
+    };
+
+/** A carrier webhook, read: the event, and what the edge answers the carrier with. */
+export interface CarrierWebhook {
+  /** Null for a webhook that needs no handling. */
+  event: CarrierEvent | null;
+  /**
+   * The reply the carrier expects. On Out-B's AMD webhook it bridges a human to the engine or plays
+   * the voicemail (9.2). A carrier that takes commands instead of replies (Telnyx Call Control) has
+   * them sent by `handleWebhook` itself, and the reply is an empty 200.
+   */
+  response: WebhookResponse;
+}
+
+/** Starting caller-ID verification (11.3): some carriers give a code the owner enters during the carrier's verification call. */
+export type CallerIdVerification =
+  | { status: 'verified' }
+  | {
+      status: 'pending';
+      /** A code to show the owner, who enters it when the carrier calls (Twilio); null when the carrier sends one instead (Telnyx). */
+      code: string | null;
+    }
+  | { status: 'unsupported' };
+
+/**
+ * A carrier (10.6). Methods that take a credential use it. The others use the credential the instance
+ * was bound to by the adapter lookup (CredentialBinding): the organization's for new work, or the
+ * account that holds the trunk, number or call (7.5 "Trunks", "Per call").
+ */
+export interface Carrier {
+  readonly id: CarrierId;
+  /** The vendor whose credentials it uses (7.5). */
+  readonly vendor: Vendor;
+  /**
+   * Creates the trunk named `spec.name`, or patches it: fields the spec leaves out keep their value,
+   * and `null` removes one (TrunkSpec). Idempotent; reordering origination is how inbound fails over
+   * (7.3).
+   */
+  ensureTrunk(spec: TrunkSpec): Promise<TrunkRef>;
+  searchNumbers(query: { country: 'CA' | 'US'; areaCode?: string }): Promise<E164[]>;
+  buyNumber(e164: E164, trunk: TrunkRef, smsUrl: string): Promise<{ numberId: string }>;
+  releaseNumber(numberId: string): Promise<void>;
+  /** Starts verifying a number held elsewhere, so it can be shown as caller ID (11.3), or reports that it already is. */
+  verifyCallerId(e164: E164): Promise<CallerIdVerification>;
+  /** Completes a pending verification: submits the code the carrier sent the owner, or re-checks when the owner entered it on the carrier's call (code null). */
+  confirmCallerId(e164: E164, code: string | null): Promise<'verified' | 'pending' | 'failed'>;
+  /**
+   * Registers a number the account holds for outbound caller ID: SHAKEN/STIR attestation and the
+   * branded name (CNAM) shown to callees (11.3, 12 "Outbound spam labelling"; 10.2 Twilio "Trust Hub").
+   * W2-CID calls it for each number it uses as outbound caller ID. The account's business profile and
+   * the free carrier registries are one-time operator steps (runbook). A carrier with no equivalent
+   * yet answers `unsupported` (QUESTIONS.md Q12).
+   */
+  registerOutboundNumber?(e164: E164, callerName: string): Promise<'registered' | 'pending' | 'unsupported'>;
+  /** Texts a message. `segments` is the carrier's count when it knows it at once; `sms.status` events settle it (14.4). */
+  sendText(message: { from: E164; to: E164; body: string; statusUrl?: string }): Promise<{
+    id: string;
+    segments: number | null;
+  }>;
+  /** Out-B: the carrier dials, detects a machine, and bridges a human to the engine (9.2). */
+  dialAndBridge(input: DialAndBridgeInput): Promise<{ carrierCallId: string }>;
+  /**
+   * Ends or cancels a call the carrier dialled, before or after the bridge, so a phone is never rung
+   * twice when the dialer moves to the next route (9.2), and an operator can hang up during AMD (10.4).
+   * Idempotent.
+   */
+  hangUp(carrierCallId: string): Promise<void>;
+  /**
+   * Checks a webhook's signature with the secret of the credential its route token names (10.1, 7.5).
+   * Null when the token is unknown, the credential has no webhook secret yet (never a check with an
+   * empty key), the signature fails, or the time the vendor signed is more than
+   * INBOUND_WEBHOOKS.REPLAY_WINDOW_MS before or after now (12; `VerifiedHook.signedAt`).
+   */
+  verifyWebhook(req: RawRequest, routeToken: string): Promise<VerifiedHook | null>;
+  /**
+   * Reads a verified webhook: `sms`, `call-status`, `amd` (10.1). Keeps no state. Any request it makes
+   * (the commands of a carrier that takes commands, such as Telnyx Call Control) uses the webhook's
+   * credential, `hook.credential`, whatever the instance is bound to: the call lives in the account
+   * that dialled it (7.5 "Per call", 10.1).
+   */
+  handleWebhook(hook: VerifiedHook): Promise<CarrierWebhook>;
+  /** A read-only call that proves the credential works (7.5 "Validation": Twilio `GET /Accounts/{sid}`; 13.4 API checks). Throws a VendorError: `auth` when refused. */
+  check(credential: Credential): Promise<void>;
+}

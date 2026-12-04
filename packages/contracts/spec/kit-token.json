@@ -1,0 +1,393 @@
+{
+  "$comment": "The token contract between DevResponse Kit and DevResponse Voice (Voice design 20.1 row 9). Voice keeps it in packages/contracts: src/tokens.ts holds the same contract as Zod, and test/tokens.test.ts fails when the two disagree. Change it only through a contract change request (design 20.3.3).",
+  "title": "DevResponse Kit tokens for DevResponse Voice",
+  "description": "DevResponse Kit mints short-lived Ed25519 JWTs for the Voice API at its token endpoint: from the user's kit session for the Voice UI, from a kit API key for the CLI and integrations, or from OAuth client credentials. Voice verifies them against the kit's JWKS, and reads organizations from the kit with its own platform OAuth client (design 6.4, 10.4, 10.8, 10.9, 12).",
+  "version": 1,
+  "design": ["6.4", "10.4", "10.8", "10.9", "12", "20.1 row 9"],
+  "audience": "devresponse-voice",
+  "algorithm": "EdDSA",
+  "curve": "Ed25519",
+  "max_lifetime_seconds": 900,
+  "issuer": "The iss claim is the kit's public origin (API_JWT_ISSUER, else BETTER_AUTH_URL), and the endpoints below are paths on it. Voice is configured with the same value.",
+  "endpoints": {
+    "token": {
+      "method": "POST",
+      "path": "/api/v1/auth/token",
+      "content_types": ["application/x-www-form-urlencoded", "application/json"],
+      "request_schemas": ["session_grant_request", "api_key_grant_request", "client_credentials_grant_request"],
+      "response_schema": "token_response"
+    },
+    "jwks": {
+      "method": "GET",
+      "path": "/api/v1/jwks.json",
+      "response_schema": "jwks"
+    },
+    "organization": {
+      "method": "GET",
+      "path": "/api/v1/organizations/{id}",
+      "kit_scope": "admin.orgs.read",
+      "response_schema": "organization_response"
+    }
+  },
+  "resource_path": "/v1",
+  "scope": {
+    "claim": "scope",
+    "format": "space-separated",
+    "separator": " ",
+    "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$"
+  },
+  "token_source": {
+    "claim": "cid",
+    "format": "<source>:<id>",
+    "sources": ["session", "api_key", "oauth_client"],
+    "pattern": "^(?:session|api_key|oauth_client):\\S{1,128}$"
+  },
+  "organization_statuses": ["active", "suspended", "deleted"],
+  "permissions": [
+    {
+      "key": "voice.calls.read",
+      "description": "Read calls, transcripts, recordings, messages and appointments"
+    },
+    {
+      "key": "voice.agents.manage",
+      "description": "Configure agents, their facts, greetings and phone numbers, and the organization's Voice settings"
+    },
+    {
+      "key": "voice.knowledge.manage",
+      "description": "Upload, read, reprocess and delete knowledge documents, and search them"
+    },
+    {
+      "key": "voice.outbound.manage",
+      "description": "Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns"
+    },
+    {
+      "key": "voice.credentials.manage",
+      "description": "Manage the organization's own vendor keys and its webhooks, and read its audit log"
+    },
+    {
+      "key": "voice.billing.read",
+      "description": "See plans, the billing account, usage, invoices and billing history"
+    },
+    {
+      "key": "voice.billing.manage",
+      "description": "Buy, change or cancel a plan, set the overage cap and open the billing portal"
+    },
+    {
+      "key": "voice.ops.read",
+      "description": "Operator: read every organization and the platform's vendors, jobs and health; act as an organization read-only"
+    },
+    {
+      "key": "voice.ops.manage",
+      "description": "Operator: manage organizations, switch vendors, run drills and jobs, and act as an organization"
+    }
+  ],
+  "rules": [
+    "Mint a Voice token only for an active member of an active organization, as for every kit token (6.4).",
+    "aud is the single string in audience, never an array, so a Voice token is refused by the kit's own API and a kit API token is refused by Voice (10.9).",
+    "exp minus iat is at most max_lifetime_seconds, and for an API key never past the key's own expiry.",
+    "scope lists exact keys from permissions, separated by single spaces, once each: expand wildcards such as voice.*, and leave out every other kit scope. Voice ignores anything else.",
+    "Kit super admins hold voice.ops.read and voice.ops.manage (10.4).",
+    "cid is <source>:<id>: session and the kit session's ID for the session grant; api_key or oauth_client and the credential's ID for the other grants.",
+    "The session grant takes the session cookie's value in session_token, never from a Cookie header. It refuses with 400 invalid_grant an expired or unknown session, a user who is not an active member of organization_id, or an organization that is not active.",
+    "Every request names resource: Voice's public origin followed by resource_path, which maps to audience. An unknown resource is 400 invalid_target, as today.",
+    "organization.status maps the kit's statuses: active is active; pending, suspended and archived are suspended; an organization the kit deleted is deleted, answered with 200. 404 is only for an ID the kit never had, and Voice treats it as an error, never as a deletion (6.4).",
+    "sub and owners[].user_id carry the same kit user ID, the one /api/v1/users/{id} accepts (6.4)."
+  ],
+  "schemas": {
+    "token_header": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "alg": {
+          "type": "string",
+          "const": "EdDSA",
+          "description": "Ed25519 signatures only (12)."
+        },
+        "kid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Names the JWKS key that signed the token."
+        },
+        "typ": {
+          "type": "string",
+          "const": "JWT"
+        }
+      },
+      "required": ["alg", "kid", "typ"],
+      "additionalProperties": {}
+    },
+    "token_claims": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "iss": {
+          "type": "string",
+          "format": "uri",
+          "description": "The kit's issuer, its public origin. Voice compares it with the issuer it is configured with."
+        },
+        "sub": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The kit user. For an API key or OAuth client, the user the credential belongs to, as the kit sets it today."
+        },
+        "aud": {
+          "type": "string",
+          "const": "devresponse-voice",
+          "description": "Exactly devresponse-voice, as a string, never an array."
+        },
+        "iat": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Issued at, in seconds since the epoch."
+        },
+        "exp": {
+          "type": "integer",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Expires at, in seconds since the epoch: after iat, and at most 900 s after it."
+        },
+        "jti": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "A unique token ID, for audit."
+        },
+        "org": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The kit organization the token acts in. Required: a Voice token always names one."
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$",
+          "description": "Space-separated voice.* permission keys from the kit roles, exact keys only (no wildcards). Voice ignores any other value."
+        },
+        "cid": {
+          "type": "string",
+          "pattern": "^(?:session|api_key|oauth_client):\\S{1,128}$",
+          "description": "Where the token came from: session:<kit session id>, api_key:<key id> or oauth_client:<client id>."
+        }
+      },
+      "required": ["iss", "sub", "aud", "iat", "exp", "jti", "org", "scope", "cid"],
+      "additionalProperties": {}
+    },
+    "session_grant_request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "grant_type": {
+          "type": "string",
+          "const": "session"
+        },
+        "session_token": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "description": "The kit session cookie's value, unchanged, as the browser sent it to the Voice UI."
+        },
+        "organization_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The kit organization the token is for. The user must be an active member of it, and it must be active."
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^https?:\\/\\/[^\\s/?#]+(?:\\/[^\\s?#]*)?\\/v1$",
+          "description": "Voice's API: its public origin followed by /v1. The kit maps it to the devresponse-voice audience."
+        },
+        "scope": {
+          "description": "Narrows the token to these permissions; never widens it past the user's or credential's own.",
+          "type": "string",
+          "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$"
+        }
+      },
+      "required": ["grant_type", "session_token", "organization_id", "resource"],
+      "additionalProperties": {}
+    },
+    "api_key_grant_request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "grant_type": {
+          "type": "string",
+          "const": "api_key"
+        },
+        "api_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "A kit API key."
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^https?:\\/\\/[^\\s/?#]+(?:\\/[^\\s?#]*)?\\/v1$",
+          "description": "Voice's API: its public origin followed by /v1. The kit maps it to the devresponse-voice audience."
+        },
+        "scope": {
+          "description": "Narrows the token to these permissions; never widens it past the user's or credential's own.",
+          "type": "string",
+          "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$"
+        }
+      },
+      "required": ["grant_type", "api_key", "resource"],
+      "additionalProperties": {}
+    },
+    "client_credentials_grant_request": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "grant_type": {
+          "type": "string",
+          "const": "client_credentials"
+        },
+        "client_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "client_secret": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "resource": {
+          "type": "string",
+          "pattern": "^https?:\\/\\/[^\\s/?#]+(?:\\/[^\\s?#]*)?\\/v1$",
+          "description": "Voice's API: its public origin followed by /v1. The kit maps it to the devresponse-voice audience."
+        },
+        "scope": {
+          "description": "Narrows the token to these permissions; never widens it past the user's or credential's own.",
+          "type": "string",
+          "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$"
+        }
+      },
+      "required": ["grant_type", "client_id", "client_secret", "resource"],
+      "additionalProperties": {}
+    },
+    "token_response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "access_token": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+$",
+          "description": "The Voice token: a signed JWT in compact form."
+        },
+        "token_type": {
+          "type": "string",
+          "const": "Bearer"
+        },
+        "expires_in": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 900,
+          "description": "Seconds until exp. The Voice UI repeats the exchange before then (10.8)."
+        },
+        "scope": {
+          "type": "string",
+          "pattern": "^(?:[\\x21\\x23-\\x5B\\x5D-\\x7E]+(?: [\\x21\\x23-\\x5B\\x5D-\\x7E]+)*)?$",
+          "description": "Space-separated voice.* permission keys from the kit roles, exact keys only (no wildcards). Voice ignores any other value."
+        }
+      },
+      "required": ["access_token", "token_type", "expires_in", "scope"],
+      "additionalProperties": {}
+    },
+    "organization_response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organization": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "The kit's organization ID, which Voice uses unchanged as org_id."
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "The organization's name; for a deleted one, its last name."
+            },
+            "status": {
+              "type": "string",
+              "enum": ["active", "suspended", "deleted"]
+            },
+            "owners": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "user_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "A kit user ID, the same value a token carries in sub."
+                  }
+                },
+                "required": ["user_id"],
+                "additionalProperties": {}
+              },
+              "description": "The organization's owners, who are emailed about credentials (7.5). Emails come from /api/v1/users (6.4)."
+            }
+          },
+          "required": ["id", "name", "status", "owners"],
+          "additionalProperties": {}
+        }
+      },
+      "required": ["organization"],
+      "additionalProperties": {}
+    },
+    "jwks": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kty": {
+                "type": "string",
+                "const": "OKP"
+              },
+              "crv": {
+                "type": "string",
+                "const": "Ed25519"
+              },
+              "x": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{43}$",
+                "description": "The 32-byte public key, base64url without padding."
+              },
+              "kid": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "alg": {
+                "type": "string",
+                "const": "EdDSA"
+              },
+              "use": {
+                "type": "string",
+                "const": "sig"
+              }
+            },
+            "required": ["kty", "crv", "x", "kid", "alg", "use"],
+            "additionalProperties": {}
+          }
+        }
+      },
+      "required": ["keys"],
+      "additionalProperties": {}
+    }
+  }
+}

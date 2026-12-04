@@ -1,0 +1,511 @@
+// The `voice.*` permissions and the scope each route group needs (10.4 "Scopes", 10.8, 10.9
+// "Permissions", 12, 14.6, 14.9). Kit roles grant the permissions and the kit's token carries them in
+// its `scope` claim (tokens.ts). Every /v1 and /v1/ops route declares its group, and the API checks
+// the group's rule on each request (10.8: "Every route has auth middleware with a declared scope").
+//
+// 10.4 and 14.9 name some rules; the rest are derived from the nine keys' names, taking the most
+// restrictive sensible reading. Each derivation is listed in F3's answer for QUESTIONS.md.
+
+import { z } from 'zod';
+import type { UploadKind } from './documents.ts';
+import type { Dependency } from './vendors/dependency.ts';
+
+// The catalog -------------------------------------------------------------------------------------
+
+/** 10.9 "Permissions": the nine `voice.*` keys W1-KIT adds to the kit's permission catalog. */
+export const VOICE_PERMISSIONS = [
+  'voice.calls.read',
+  'voice.agents.manage',
+  'voice.knowledge.manage',
+  'voice.outbound.manage',
+  'voice.credentials.manage',
+  'voice.billing.read',
+  'voice.billing.manage',
+  'voice.ops.read',
+  'voice.ops.manage',
+] as const;
+export const VoicePermissionSchema = z.enum(VOICE_PERMISSIONS);
+export type VoicePermission = z.infer<typeof VoicePermissionSchema>;
+
+/**
+ * One line each, as the kit's permission catalog shows them (10.9; W1-KIT translates them). Each
+ * says what `ROUTE_SCOPES` lets the permission do.
+ */
+export const VOICE_PERMISSION_DESCRIPTIONS: Readonly<Record<VoicePermission, string>> = {
+  'voice.calls.read': 'Read calls, transcripts, recordings, messages and appointments',
+  'voice.agents.manage':
+    "Configure agents, their facts, greetings and phone numbers, and the organization's Voice settings",
+  'voice.knowledge.manage': 'Upload, read, reprocess and delete knowledge documents, and search them',
+  'voice.outbound.manage': 'Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns',
+  'voice.credentials.manage': "Manage the organization's own vendor keys and its webhooks, and read its audit log",
+  'voice.billing.read': 'See plans, the billing account, usage, invoices and billing history',
+  'voice.billing.manage': 'Buy, change or cancel a plan, set the overage cap and open the billing portal',
+  'voice.ops.read':
+    "Operator: read every organization and the platform's vendors, jobs and health; act as an organization read-only",
+  'voice.ops.manage': 'Operator: manage organizations, switch vendors, run drills and jobs, and act as an organization',
+};
+
+// Rules -------------------------------------------------------------------------------------------
+
+/**
+ * What a request needs from the kit token (10.4 "Scopes"):
+ * - `token`: a valid token and no permission (only `/v1/me` and the OpenAPI document)
+ * - `any`: at least one of the permissions
+ * - `all`: every one of the permissions
+ * A rule with no permissions is never met, so a mistake fails closed.
+ */
+export type ScopeRule =
+  | { readonly kind: 'token' }
+  | { readonly kind: 'any'; readonly permissions: readonly VoicePermission[] }
+  | { readonly kind: 'all'; readonly permissions: readonly VoicePermission[] };
+
+/**
+ * What the `DR-Act-As` header may do in a route group (10.4 "Act as an organization"):
+ * - `read_write`: `voice.ops.manage` acts, `voice.ops.read` reads only; a write whose own rule needs
+ *   `voice.billing.manage` needs it from the operator too (14.9)
+ * - `read_only`: reads as above; every write is refused
+ * - `refused`: the header is refused, whatever the token holds
+ */
+export type ActAsPolicy = 'read_write' | 'read_only' | 'refused';
+
+/** One route group: a resource row of 10.4 or 14.6 and the rules its endpoints need. */
+export interface RouteGroupScope {
+  /** `v1` serves one organization; `ops` serves the operator across organizations (10.4). */
+  readonly api: 'v1' | 'ops';
+  /**
+   * The path templates the group covers, matched segment by segment as prefixes; `{name}` stands for
+   * any one segment. The longest matching template decides (`routeGroupForPath`).
+   */
+  readonly paths: readonly string[];
+  /** What GET and HEAD need; null when the group has no read endpoint. */
+  readonly read: ScopeRule | null;
+  /** What POST, PUT, PATCH and DELETE need; null when the group has no write endpoint. */
+  readonly write: ScopeRule | null;
+  readonly actAs: ActAsPolicy;
+}
+
+const TOKEN: ScopeRule = { kind: 'token' };
+
+function anyOf(...permissions: VoicePermission[]): ScopeRule {
+  return { kind: 'any', permissions };
+}
+
+function allOf(...permissions: VoicePermission[]): ScopeRule {
+  return { kind: 'all', permissions };
+}
+
+const CALLS_READ = anyOf('voice.calls.read');
+/** Call outputs have no manage key: changing them needs the agent manager who can also read them. */
+const CALL_OUTPUTS_WRITE = allOf('voice.calls.read', 'voice.agents.manage');
+const AGENTS = anyOf('voice.agents.manage');
+const KNOWLEDGE = anyOf('voice.knowledge.manage');
+const OUTBOUND = anyOf('voice.outbound.manage');
+const CREDENTIALS = anyOf('voice.credentials.manage');
+/** BL-2: `voice.billing.read` sees billing; `voice.billing.manage` holders see what they change. */
+const BILLING_READ = anyOf('voice.billing.read', 'voice.billing.manage');
+/** BL-2, 14.9: "Only `voice.billing.manage` changes billing". */
+const BILLING_MANAGE = anyOf('voice.billing.manage');
+/** 10.4 "Scopes": "`/v1/ops` needs `voice.ops.read` or `voice.ops.manage`". */
+const OPS_READ = anyOf('voice.ops.read', 'voice.ops.manage');
+const OPS_MANAGE = anyOf('voice.ops.manage');
+/** 10.4 with 14.9: an operator's billing change needs `voice.billing.manage` too. */
+const OPS_BILLING_MANAGE = allOf('voice.ops.manage', 'voice.billing.manage');
+
+/** 10.4 "Act as an organization": `voice.ops.read` reads only, `voice.ops.manage` acts. */
+const ACT_AS_READ = OPS_READ;
+const ACT_AS_WRITE = OPS_MANAGE;
+/** 14.9 "Only `voice.billing.manage` changes billing", whoever acts. */
+const ACT_AS_BILLING_WRITE = OPS_BILLING_MANAGE;
+
+/** Every route group of 10.4 and 14.6, `/v1` first, then `/v1/ops`. */
+export const ROUTE_GROUPS = [
+  'me',
+  'openapi',
+  'org',
+  'agents',
+  'facts',
+  'uploads',
+  'knowledge',
+  'deletions',
+  'events',
+  'numbers',
+  'credentials',
+  'contacts',
+  'consents',
+  'do_not_call',
+  'calls',
+  'call_tasks',
+  'campaigns',
+  'appointments',
+  'messages',
+  'usage',
+  'billing.plans',
+  'billing.account',
+  'billing.checkout',
+  'billing.cap',
+  'billing.portal',
+  'billing.history',
+  'webhooks',
+  'audit',
+  'ops.orgs',
+  'ops.vendors',
+  'ops.search_index',
+  'ops.routes',
+  'ops.credentials',
+  'ops.usage',
+  'ops.jobs',
+  'ops.calls',
+  'ops.dncl',
+  'ops.audit',
+  'ops.health',
+  'ops.events',
+  'ops.billing.catalog',
+  'ops.billing.accounts',
+  'ops.billing.margins',
+  'ops.billing.provider',
+] as const;
+export type RouteGroup = (typeof ROUTE_GROUPS)[number];
+
+/** The scope of every route group (10.4, 14.6). */
+export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
+  // /v1 (10.4) ------------------------------------------------------------------------------------
+  /** `GET /v1/me`: any valid token (10.4 "Me"). */
+  me: { api: 'v1', paths: ['/v1/me'], read: TOKEN, write: null, actAs: 'read_only' },
+  /** `GET /v1/openapi.json` (10.4 "Schema"): a valid token, like `/v1/me`. */
+  openapi: { api: 'v1', paths: ['/v1/openapi.json'], read: TOKEN, write: null, actAs: 'read_only' },
+  /**
+   * `GET/PATCH /v1/org` (10.4 "Organization"): the agent's settings (backup number, safety-net mode,
+   * retention) and the outbound ones (window, caps, voicemail, route order, auto-callback), so a change
+   * needs both managers' keys.
+   */
+  org: {
+    api: 'v1',
+    paths: ['/v1/org'],
+    read: anyOf('voice.agents.manage', 'voice.outbound.manage'),
+    write: allOf('voice.agents.manage', 'voice.outbound.manage'),
+    actAs: 'read_write',
+  },
+  /** 10.4 "Agents". */
+  agents: { api: 'v1', paths: ['/v1/agents'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
+  /** 10.4 "Facts": what agents answer from (IN-2). */
+  facts: {
+    api: 'v1',
+    paths: ['/v1/hours', '/v1/closures', '/v1/services', '/v1/faqs'],
+    read: AGENTS,
+    write: AGENTS,
+    actAs: 'read_write',
+  },
+  /** 10.4 "Uploads", 10.9 "Signed uploads": either manager; the kind then needs its own key (`UPLOAD_KIND_PERMISSIONS`). */
+  uploads: {
+    api: 'v1',
+    paths: ['/v1/uploads'],
+    read: null,
+    write: anyOf('voice.agents.manage', 'voice.knowledge.manage'),
+    actAs: 'read_write',
+  },
+  /** 10.4 "Knowledge", including `POST /v1/knowledge/search`; 8 names `voice.knowledge.manage`. */
+  knowledge: { api: 'v1', paths: ['/v1/knowledge'], read: KNOWLEDGE, write: KNOWLEDGE, actAs: 'read_write' },
+  /** 10.4 "Deletions": the evidence of a knowledge document's deletion (7.7). */
+  deletions: { api: 'v1', paths: ['/v1/deletions'], read: KNOWLEDGE, write: null, actAs: 'read_write' },
+  /**
+   * `GET /v1/events/stream` (10.9): any key that reads something. Each event is then sent only when
+   * the token may read its object's group (12 "Events stream"; `streamEventRouteGroup`).
+   */
+  events: {
+    api: 'v1',
+    paths: ['/v1/events'],
+    read: anyOf(
+      'voice.calls.read',
+      'voice.agents.manage',
+      'voice.knowledge.manage',
+      'voice.outbound.manage',
+      'voice.credentials.manage',
+      'voice.billing.read',
+      'voice.billing.manage',
+    ),
+    write: null,
+    actAs: 'read_write',
+  },
+  /** 10.4 "Numbers": a number past the plan's allowance is billed (14.3), so buying needs billing too. */
+  numbers: {
+    api: 'v1',
+    paths: ['/v1/numbers'],
+    read: AGENTS,
+    write: allOf('voice.agents.manage', 'voice.billing.manage'),
+    actAs: 'read_write',
+  },
+  /** 10.4 "Credentials": "Only holders of `voice.credentials.manage`" (7.5 "Access"; 12), so never by act-as. */
+  credentials: { api: 'v1', paths: ['/v1/credentials'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'refused' },
+  /** 10.4 "Contacts": the people outbound calls go to (11.2 step 2), with their blocks. */
+  contacts: { api: 'v1', paths: ['/v1/contacts'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
+  /** 10.4 "Consents" (L-1). */
+  consents: {
+    api: 'v1',
+    paths: ['/v1/consents', '/v1/contacts/{id}/consents'],
+    read: OUTBOUND,
+    write: OUTBOUND,
+    actAs: 'read_write',
+  },
+  /** 10.4 "Do-not-call" (L-2). */
+  do_not_call: { api: 'v1', paths: ['/v1/do-not-call'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
+  /** 10.4 "Calls": reading is `voice.calls.read`; archive and delete are writes on call outputs. */
+  calls: { api: 'v1', paths: ['/v1/calls'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
+  /** 10.4 "Call tasks" (OUT-1). */
+  call_tasks: { api: 'v1', paths: ['/v1/call-tasks'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
+  /** 10.4 "Campaigns" (OUT-3). */
+  campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
+  /** 10.4 "Appointments": booked by agents on calls (IN-3). Setting `reminder_call` also needs `voice.outbound.manage`. */
+  appointments: {
+    api: 'v1',
+    paths: ['/v1/appointments'],
+    read: CALLS_READ,
+    write: CALL_OUTPUTS_WRITE,
+    actAs: 'read_write',
+  },
+  /** 10.4 "Messages": taken by agents on calls (IN-3). */
+  messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
+  /** 10.4 "Usage": "`voice.billing.read` can see plans, usage and invoices" (BL-2). */
+  usage: { api: 'v1', paths: ['/v1/usage'], read: BILLING_READ, write: null, actAs: 'read_write' },
+  // /v1/billing (14.6). Act-as reads billing but never changes it (BL-2, 14.9).
+  'billing.plans': { api: 'v1', paths: ['/v1/billing/plans'], read: BILLING_READ, write: null, actAs: 'read_only' },
+  'billing.account': {
+    api: 'v1',
+    paths: ['/v1/billing/account'],
+    read: BILLING_READ,
+    write: null,
+    actAs: 'read_only',
+  },
+  'billing.checkout': {
+    api: 'v1',
+    paths: ['/v1/billing/checkout', '/v1/billing/change-plan', '/v1/billing/cancel'],
+    read: null,
+    write: BILLING_MANAGE,
+    actAs: 'read_only',
+  },
+  'billing.cap': { api: 'v1', paths: ['/v1/billing/cap'], read: null, write: BILLING_MANAGE, actAs: 'read_only' },
+  /** The provider's portal changes cards and cancels plans (14.6). */
+  'billing.portal': { api: 'v1', paths: ['/v1/billing/portal'], read: null, write: BILLING_MANAGE, actAs: 'read_only' },
+  'billing.history': {
+    api: 'v1',
+    paths: ['/v1/billing/cycles', '/v1/billing/invoices', '/v1/billing/ledger'],
+    read: BILLING_READ,
+    write: null,
+    actAs: 'read_only',
+  },
+  /** 10.4 "Webhooks": each endpoint holds a signing secret and can receive every event (10.5). */
+  webhooks: { api: 'v1', paths: ['/v1/webhooks'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'read_write' },
+  /** 10.4 "Audit": the organization's own entries, operator access included (12 "Operator access"). */
+  audit: { api: 'v1', paths: ['/v1/audit'], read: CREDENTIALS, write: null, actAs: 'read_write' },
+
+  // /v1/ops (10.4, 14.6): voice.ops.* only, and never with DR-Act-As --------------------------------
+  /**
+   * 10.4 "Organizations". A `PATCH /v1/ops/orgs/{id}` that changes allowances is a billing change, so its
+   * handler also needs `voice.billing.manage` (14.9), as `PUT /v1/ops/billing/accounts/{org}/managed` does.
+   */
+  'ops.orgs': { api: 'ops', paths: ['/v1/ops/orgs'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
+  /** Switching `payments` also needs `voice.billing.manage` (`VENDOR_SWITCH_EXTRA_PERMISSIONS`). */
+  'ops.vendors': { api: 'ops', paths: ['/v1/ops/vendors'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
+  'ops.search_index': {
+    api: 'ops',
+    paths: ['/v1/ops/search-index'],
+    read: OPS_READ,
+    write: OPS_MANAGE,
+    actAs: 'refused',
+  },
+  /** 10.4 "Routes and drills". */
+  'ops.routes': {
+    api: 'ops',
+    paths: ['/v1/ops/routes', '/v1/ops/drills'],
+    read: OPS_READ,
+    write: OPS_MANAGE,
+    actAs: 'refused',
+  },
+  /** Status only, never secrets (10.4). */
+  'ops.credentials': {
+    api: 'ops',
+    paths: ['/v1/ops/credentials'],
+    read: OPS_READ,
+    write: OPS_MANAGE,
+    actAs: 'refused',
+  },
+  'ops.usage': { api: 'ops', paths: ['/v1/ops/usage'], read: OPS_READ, write: null, actAs: 'refused' },
+  'ops.jobs': { api: 'ops', paths: ['/v1/ops/jobs'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
+  'ops.calls': { api: 'ops', paths: ['/v1/ops/calls'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
+  'ops.dncl': { api: 'ops', paths: ['/v1/ops/dncl'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
+  'ops.audit': { api: 'ops', paths: ['/v1/ops/audit'], read: OPS_READ, write: null, actAs: 'refused' },
+  'ops.health': {
+    api: 'ops',
+    paths: ['/v1/ops/health', '/v1/ops/probes', '/v1/ops/slos'],
+    read: OPS_READ,
+    write: null,
+    actAs: 'refused',
+  },
+  'ops.events': { api: 'ops', paths: ['/v1/ops/events'], read: OPS_READ, write: null, actAs: 'refused' },
+  /** 14.6 "Catalog": `plan`, `apply` and `verify` are POSTs, so all three need the billing change rule. */
+  'ops.billing.catalog': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/catalog'],
+    read: OPS_READ,
+    write: OPS_BILLING_MANAGE,
+    actAs: 'refused',
+  },
+  /** 14.6 "Accounts": managed allowances and credits. */
+  'ops.billing.accounts': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/accounts'],
+    read: OPS_READ,
+    write: OPS_BILLING_MANAGE,
+    actAs: 'refused',
+  },
+  'ops.billing.margins': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/margins'],
+    read: OPS_READ,
+    write: null,
+    actAs: 'refused',
+  },
+  'ops.billing.provider': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/provider'],
+    read: OPS_READ,
+    write: null,
+    actAs: 'refused',
+  },
+};
+
+/**
+ * The key each upload kind needs on top of the `uploads` group's rule (10.9 "Signed uploads", step 2:
+ * "The API checks the role, the kind's allowed types and size limit"; 8 `uploads.kind`).
+ */
+export const UPLOAD_KIND_PERMISSIONS: Readonly<Record<UploadKind, VoicePermission>> = {
+  knowledge_document: 'voice.knowledge.manage',
+  greeting: 'voice.agents.manage',
+};
+
+/**
+ * What switching a dependency needs on top of `ops.vendors` (`POST /v1/ops/vendors/{dependency}/…`):
+ * switching payments providers "uses the failover endpoints with dependency `payments`" (14.6), and
+ * "Only `voice.billing.manage` changes billing" (14.9).
+ */
+export const VENDOR_SWITCH_EXTRA_PERMISSIONS: Readonly<Partial<Record<Dependency, VoicePermission>>> = {
+  payments: 'voice.billing.manage',
+};
+
+/** 10.4: the header an operator sends to act as one organization on any `/v1` call. */
+export const ACT_AS_HEADER = 'DR-Act-As';
+
+// Checks -----------------------------------------------------------------------------------------
+
+/** The HTTP methods /v1 routes use (10.4). */
+export type RouteMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
+/** GET and HEAD read; every other method writes, including POSTs that only compute, such as a search. */
+export function isReadMethod(method: RouteMethod): boolean {
+  return method === 'GET' || method === 'HEAD';
+}
+
+/** What else about a request changes the rule it must meet (10.4). */
+export interface ScopeOptions {
+  /** The request carries `DR-Act-As` (10.4). */
+  actAs?: boolean;
+}
+
+/**
+ * The rule a request on a route group must meet, or null when it is refused whatever the token holds:
+ * the group has no endpoint of that kind, or `DR-Act-As` may not do it there. With `actAs`, the
+ * operator's own `voice.ops.*` keys decide instead of the organization-level ones (10.4), and a write
+ * whose own rule needs `voice.billing.manage` needs it from the operator too (14.9).
+ */
+export function requiredScope(method: RouteMethod, group: RouteGroup, options: ScopeOptions = {}): ScopeRule | null {
+  const scope = ROUTE_SCOPES[group];
+  const read = isReadMethod(method);
+  const own = read ? scope.read : scope.write;
+  if (own === null) return null;
+  if (options.actAs !== true) return own;
+  if (scope.actAs === 'refused') return null;
+  if (!read && scope.actAs === 'read_only') return null;
+  if (read) return ACT_AS_READ;
+  return own.kind !== 'token' && own.permissions.includes('voice.billing.manage') ? ACT_AS_BILLING_WRITE : ACT_AS_WRITE;
+}
+
+/** Whether a token's permissions meet a rule. A null rule, or one with no permissions, is never met. */
+export function scopeSatisfies(granted: readonly VoicePermission[], rule: ScopeRule | null): boolean {
+  if (rule === null) return false;
+  switch (rule.kind) {
+    case 'token':
+      return true;
+    case 'any':
+      return rule.permissions.some((permission) => granted.includes(permission));
+    case 'all':
+      return rule.permissions.length > 0 && rule.permissions.every((permission) => granted.includes(permission));
+  }
+}
+
+/** `requiredScope` and `scopeSatisfies` together. */
+export function isRequestAllowed(
+  granted: readonly VoicePermission[],
+  method: RouteMethod,
+  group: RouteGroup,
+  options: ScopeOptions = {},
+): boolean {
+  return scopeSatisfies(granted, requiredScope(method, group, options));
+}
+
+interface ParsedTemplate {
+  group: RouteGroup;
+  segments: string[];
+}
+
+const TEMPLATES: readonly ParsedTemplate[] = ROUTE_GROUPS.flatMap((group) =>
+  ROUTE_SCOPES[group].paths.map((path) => ({ group, segments: path.split('/') })),
+);
+
+function isParameter(segment: string): boolean {
+  return segment.startsWith('{') && segment.endsWith('}');
+}
+
+/**
+ * The route group a request path belongs to, by the longest matching template, or null when no group
+ * covers it (a route without a group has no scope, so it is refused: 10.8). Takes a concrete path,
+ * such as `/v1/contacts/con_1/consents`, or a template, such as `/v1/contacts/{id}/consents`; a query
+ * string and trailing slashes are ignored.
+ */
+export function routeGroupForPath(path: string): RouteGroup | null {
+  const bare = (path.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
+  const segments = bare.split('/');
+  let best: ParsedTemplate | null = null;
+  for (const template of TEMPLATES) {
+    if (template.segments.length > segments.length) continue;
+    const matches = template.segments.every(
+      (segment, i) => segment === segments[i] || (isParameter(segment) && (segments[i] ?? '') !== ''),
+    );
+    if (matches && (best === null || template.segments.length > best.segments.length)) best = template;
+  }
+  return best?.group ?? null;
+}
+
+/** Event names by the object before their first dot (10.5, 10.9 "Events", 14.6). */
+const STREAM_EVENT_GROUPS: Readonly<Record<string, RouteGroup>> = {
+  call: 'calls',
+  call_task: 'call_tasks',
+  message: 'messages',
+  appointment: 'appointments',
+  campaign: 'campaigns',
+  knowledge_document: 'knowledge',
+  consent: 'consents',
+  credential: 'credentials',
+  billing: 'billing.account',
+};
+
+/**
+ * The route group whose read rule decides whether an organization's stream sends an event, because a
+ * stream shows "nothing sensitive beyond what the same token could read through `/v1`" (12 "Events
+ * stream"). The stream checks it as a GET, with the request's own `actAs`:
+ * `isRequestAllowed(permissions, 'GET', group, { actAs })`. Null for operator events (`vendor.*`,
+ * `job.dead`, index rebuilds) and any name it doesn't know, which the organization stream never sends;
+ * the operator stream needs only `ops.events`.
+ */
+export function streamEventRouteGroup(eventType: string): RouteGroup | null {
+  const object = eventType.split('.', 1)[0] ?? '';
+  return Object.hasOwn(STREAM_EVENT_GROUPS, object) ? (STREAM_EVENT_GROUPS[object] ?? null) : null;
+}
