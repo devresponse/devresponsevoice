@@ -34,10 +34,14 @@ WORKDIR /app
 COPY . .
 RUN bun install --production ${INSTALL_FLAGS}
 
+# Both runtimes read the same time zone data, IANA tz 2026e (toolchain/ci/README.md "Time zone data"):
+# Bun's built-in data would put calls to British Columbia, Alberta, Manitoba and the Northwest
+# Territories an hour off from November 2026.
 FROM oven/bun:${BUN_VERSION}-slim AS runtime-bun
 WORKDIR /app
-ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr
+ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr ICU_TIMEZONE_FILES_DIR=/opt/icu-tz
 COPY --from=ocr-data /ocr /opt/ocr
+COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app
 USER bun
 EXPOSE 8080
@@ -45,8 +49,9 @@ CMD ["bun", "apps/server/src/main.ts"]
 
 FROM node:${NODE_VERSION}-slim AS runtime-node
 WORKDIR /app
-ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr
+ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr ICU_TIMEZONE_FILES_DIR=/opt/icu-tz
 COPY --from=ocr-data /ocr /opt/ocr
+COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app
 USER node
 EXPOSE 8080

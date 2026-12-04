@@ -24,6 +24,8 @@ import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-
 
 Bun 1.4.4's `toMatchObject` treats any two `Date`s as equal, at the top level, nested or in arrays, where Jest's `expect` compares their times. `src/bun.ts` wraps `expect` so that `toMatchObject` (and `.not.toMatchObject`) first compares every `Date` in the expected object with the value in the same place, by time, as Node does; the other matchers come from `bun:test` unchanged. `test/testing.test.ts` holds the cases, so a Bun release that fixes it, or another difference, shows up there.
 
+Time zone data differs too, outside the test API: `toolchain/ci` pins one release for both runtimes (`toolchain/ci/README.md`, "Time zone data").
+
 ## Adding a matcher
 
 Add it to `Matchers` in `src/index.ts` only after checking that `bun:test` and Jest's `expect` behave the same, with `Date`s among the values, then add a case to `test/testing.test.ts` and run it on both runtimes.

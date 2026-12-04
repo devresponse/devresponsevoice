@@ -62,7 +62,7 @@ Read only what your task needs:
 
 ## Toolchain
 
-Install Bun 1.4.4 and Node 24. Bun installs and runs everything; Node 24 runs the same TypeScript files directly, by type stripping.
+Install Bun 1.4.4 and Node 24. Bun installs and runs everything; Node 24 runs the same TypeScript files directly, by type stripping. Set `ICU_TIMEZONE_FILES_DIR` to the full path of `toolchain/ci/tz`, so both runtimes read the same time zone data (`toolchain/ci/README.md`, "Time zone data"); CI and the image set it already.
 
 | To | Run |
 | --- | --- |

@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+# Both runtimes read the same time zone data (toolchain/ci/README.md "Time zone data").
+env:
+  ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/toolchain/ci/tz
+
 # A newer push to the same branch makes the older run pointless.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -135,5 +139,5 @@ jobs:
           --build-arg INSTALL_FLAGS=
           --tag voice:${{ matrix.runtime }} .
 
-      - name: Every role starts in the image, OCR data is in place, nothing runs as root
+      - name: Every role starts in the image, OCR and time zone data are in place, nothing runs as root
         run: bun toolchain/ci/src/image.ts voice:${{ matrix.runtime }} ${{ matrix.runtime }}
