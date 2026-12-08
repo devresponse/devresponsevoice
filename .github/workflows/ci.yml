@@ -72,6 +72,10 @@ jobs:
           PR_HEAD_REF: ${{ github.head_ref }}
         run: bun toolchain/ci/src/ownership.ts HEAD^1
 
+      - name: "Migration order: new migrations sort after main's, and none on main changes (AGENTS.md rule 5)"
+        if: github.event_name == 'pull_request'
+        run: bun toolchain/ci/src/migration-order.ts HEAD^1
+
       - name: OpenAPI breaking-change check (design 10.8)
         if: github.event_name == 'pull_request'
         run: bun toolchain/ci/src/each.ts openapi:check

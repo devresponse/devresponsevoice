@@ -48,6 +48,8 @@ Nothing is added for a question the review of 5 December 2026 left open (QUESTIO
 
 **Reading.** On Node 24, `node:test` starts a file's top-level `before` hooks without waiting for the one before, unlike Bun. `useTestDatabase()` therefore has `ready()`, which a file's own `beforeAll` awaits first, and `seedOrg` and `driver` wait for it themselves. Worth a note in `toolchain/testing` (F1); this pull request doesn't change that folder.
 
+**Resolved (8 December 2026, integrator).** `toolchain/testing` now chains a file's top-level `beforeAll` hooks on Node, so they run one after another in the order they were registered on both runtimes (`toolchain/testing/README.md`, "Where the runtimes differ"). `ready()` stays and does no harm; a file's own `beforeAll` no longer needs to await it first.
+
 ## Q7. Where does the termination password live?
 
 **Design.** Open in contracts Q9: an encrypted column on `trunks` (a change request to F2) or a W1-CRED table.
