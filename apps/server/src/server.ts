@@ -1,15 +1,20 @@
-// The empty service F1 needs (design 20.5, F1: it builds and starts in every role on both
-// runtimes). It answers /healthz and nothing else. F4 replaces it with the Hono app factory and
-// the discovery of routes, jobs and migrations.
+// Serves one role over node:http, which Bun and Node 24 both provide (design 5: no Bun.* APIs), with
+// Hono's Node adapter turning each request into a web-standard Request. The edge serves the API
+// (app.ts); runner and parser serve /healthz until their packages bring their own work.
 
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { currentRuntime, type Role } from './role.ts';
+import { EVENT_DELIVERY } from '@devresponse/voice-contracts';
+import { getRequestListener } from '@hono/node-server';
+import { buildHealthOnlyApp } from './app.ts';
+import type { Role } from './role.ts';
 
 export interface StartOptions {
   role: Role;
   port: number;
   host?: string;
+  /** What to serve; defaults to the role's /healthz-only app. The edge passes the API app. */
+  fetch?: (request: Request) => Response | Promise<Response>;
 }
 
 export interface RunningServer {
@@ -18,25 +23,17 @@ export interface RunningServer {
   close(): Promise<void>;
 }
 
-function send(res: ServerResponse, status: number, body: unknown, type = 'application/json'): void {
-  const text = JSON.stringify(body);
-  res.writeHead(status, { 'content-type': type, 'content-length': Buffer.byteLength(text) });
-  res.end(text);
-}
-
-function handler(role: Role) {
-  return (req: IncomingMessage, res: ServerResponse): void => {
-    const path = new URL(req.url ?? '/', 'http://localhost').pathname;
-    if (path === '/healthz' && (req.method === 'GET' || req.method === 'HEAD')) {
-      send(res, 200, { status: 'ok', role, runtime: currentRuntime() });
-      return;
-    }
-    send(res, 404, { type: 'about:blank', title: 'Not Found', status: 404 }, 'application/problem+json');
-  };
-}
+/**
+ * Idle connections stay open this long, above the events stream's 15 s heartbeat (10.9 "Liveness":
+ * "The server's idle timeout is set above that, because Bun's default is 10 s").
+ */
+export const IDLE_TIMEOUT_MS = EVENT_DELIVERY.STREAM_HEARTBEAT_MS * 2;
 
 export function startServer(options: StartOptions): Promise<RunningServer> {
-  const server = createServer(handler(options.role));
+  const fetch = options.fetch ?? buildHealthOnlyApp(options.role).fetch;
+  const server = createServer(getRequestListener(fetch));
+  server.keepAliveTimeout = IDLE_TIMEOUT_MS;
+  server.timeout = 0;
   return new Promise((resolvePromise, reject) => {
     server.once('error', reject);
     server.listen(options.port, options.host ?? '0.0.0.0', () => {

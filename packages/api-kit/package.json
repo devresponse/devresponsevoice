@@ -1,0 +1,20 @@
+{
+  "name": "@devresponse/voice-api-kit",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The Voice API's building blocks (F4, design 10.4, 10.8): the route catalog of /v1 and /v1/ops, the app factory, kit token checks, scopes, DR-Act-As, rate limits, idempotency, ETags and cursor paging.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@hono/zod-openapi": "1.6.4",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
