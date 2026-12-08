@@ -34,6 +34,20 @@ export const AvailableNumberSchema = z
   .object({ phone: E164, locality: z.string().nullable(), region: z.string().nullable() })
   .meta({ id: 'AvailableNumber' });
 
+export const listNumbers = defineRoute(
+  { group: 'numbers' },
+  {
+    method: 'get',
+    path: '/v1/numbers',
+    operationId: 'listNumbers',
+    tags: ['Numbers'],
+    summary: "The organization's numbers",
+    description: 'Each number with the agent that answers it.',
+    request: { query: PageQuerySchema },
+    responses: { 200: jsonResponse(pageSchema(PhoneNumberSchema, 'PhoneNumber'), 'A page of numbers.') },
+  },
+);
+
 export const listAvailableNumbers = defineRoute(
   { group: 'numbers' },
   {
@@ -732,6 +746,7 @@ export const listAudit = defineRoute(
 );
 
 export const CALL_ROUTES = [
+  listNumbers,
   listAvailableNumbers,
   buyNumber,
   releaseNumber,

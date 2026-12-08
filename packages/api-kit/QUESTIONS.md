@@ -66,6 +66,8 @@ Questions the design didn't answer while building the API's middleware and route
 
 **Reading.** Not declared. The UI needs the list; adding it is a design change for Yuri (and additive, so safe to add later).
 
+**Resolved (8 December 2026, Yuri).** Added. Design 10.4 now lists `GET /v1/numbers`, the organization's own numbers, each with the agent that answers it. The catalog declares it as `listNumbers`: a cursor-paged list of `PhoneNumber`, in the `numbers` group, so reading it takes the same permissions as `GET /v1/numbers/available`.
+
 ### Q11. How does DELETE /v1/do-not-call name the entry?
 
 **Design.** `GET/POST/DELETE /v1/do-not-call`, with no ID.
