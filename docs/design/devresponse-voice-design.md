@@ -917,7 +917,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Knowledge | `POST /v1/knowledge/documents` (from an `upload_id`; queues processing); `GET /v1/knowledge/documents` (filter by status, with counts per status); `GET /v1/knowledge/documents/{id}` (status, stage, progress, error, warnings, counts); `GET …/{id}/text` (the extracted text the agent reads, as plain text); `GET …/{id}/file` (redirects to a signed URL valid 5 minutes, as an attachment); `POST …/{id}/reprocess` (after a retryable failure); `DELETE …/{id}` (202 with a `deletion_id`; 7.7); `POST /v1/knowledge/search` |
 | Deletions | `GET /v1/deletions/{id}` (the deletion's evidence: each store's counts and verification times) |
 | Live events | `GET /v1/events/stream` (server-sent events for the caller's organization; see [10.9](#109-ui-layer)) |
-| Numbers | `GET /v1/numbers/available`, `POST /v1/numbers`, `DELETE /v1/numbers/{id}` |
+| Numbers | `GET /v1/numbers` (the organization's own numbers, each with the agent that answers it); `GET /v1/numbers/available`; `POST /v1/numbers`; `DELETE /v1/numbers/{id}` |
 | Credentials | `GET /v1/credentials`; `PUT /v1/credentials/openai`; `PUT /v1/credentials/twilio`; `POST /v1/credentials/{vendor}/verify`; `DELETE /v1/credentials/{vendor}` (back to the default) |
 | Contacts | CRUD; `POST …/block`, `…/unblock` |
 | Consents | `GET /v1/contacts/{id}/consents`; `POST /v1/consents` |
