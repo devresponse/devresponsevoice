@@ -186,6 +186,18 @@ describe('the configuration', () => {
     }
   });
 
+  it('takes the kit over https, or over http only on this computer (QUESTIONS.md Q4)', async () => {
+    const declared = await discoverEnv(REPO_ROOT);
+    const edge = (kitUrl: string) => () =>
+      checkEnv(declared, 'edge', { KIT_URL: kitUrl, DATABASE_URL: 'postgres://localhost:5432/voice_check' });
+    expect(edge('https://kit.example.test')).not.toThrow();
+    expect(edge('http://localhost:3000')).not.toThrow();
+    expect(edge('http://127.0.0.1:3000')).not.toThrow();
+    expect(edge('http://[::1]:3000')).not.toThrow();
+    expect(edge('http://kit.example.test')).toThrow(ConfigError);
+    expect(edge('http://localhost.example.test')).toThrow(ConfigError);
+  });
+
   it('never asks the parser for the edge-only variables', async () => {
     const values = checkEnv(await discoverEnv(REPO_ROOT), 'parser', {}) as Record<string, unknown>;
     expect('KIT_URL' in values).toBe(false);

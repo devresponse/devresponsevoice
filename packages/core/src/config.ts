@@ -178,10 +178,17 @@ export function boolVar(options: { default?: boolean } = {}) {
   return options.default === undefined ? base : base.optional().transform((v) => v ?? (options.default as boolean));
 }
 
-/** A URL with one of the protocols given, such as `postgres:` and `postgresql:`. */
+/**
+ * A URL with one of the protocols given, such as `postgres:` and `postgresql:`. Each check stops the
+ * ones after it when it fails, including checks a caller adds, so `new URL` only ever sees a value
+ * that parses: the TypeError it throws otherwise carries the value itself, password and all.
+ */
 export function urlVar(protocols: readonly string[]) {
   return z
     .string({ message: 'required' })
-    .refine((value) => URL.canParse(value), 'a URL')
-    .refine((value) => protocols.includes(new URL(value).protocol), `a URL starting with ${protocols.join(' or ')}//`);
+    .refine((value) => URL.canParse(value), { message: 'a URL', abort: true })
+    .refine((value) => protocols.includes(new URL(value).protocol), {
+      message: `a URL starting with ${protocols.join(' or ')}//`,
+      abort: true,
+    });
 }

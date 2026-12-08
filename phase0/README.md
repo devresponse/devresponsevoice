@@ -11,7 +11,7 @@ Nothing here runs in CI against a vendor, and no script holds a secret. The test
 | This repository with Bun 1.4.4 | `bun install` at the root. Node 24 runs the same files: use `node` in place of `bun` below |
 | An OpenAI project used only for these tests | An API key, the project ID (`proj_…`), a monthly budget |
 | A Twilio account that is not a trial | An API key (SID and secret), the auth token, one number with voice. Calls allowed to Canada and the US only, and a usage trigger that alerts you |
-| A tunnel | A public HTTPS address that forwards to port 8787 on your computer. Pick one whose address stays the same between runs, because OpenAI's webhook is set by hand |
+| A tunnel | A public HTTPS address that forwards to port 8787 on your computer. Pick one whose address stays the same between runs, because OpenAI's webhook is set by hand. ngrok's free plan gives each account one such address: install the agent, run `ngrok config add-authtoken "<token>"` once, then `ngrok http 8787` |
 | Two phones | The one that answers the test calls, and for two checks a second one |
 
 Keys stay on the computer that runs the scripts: in `phase0/.env.local`, which git ignores. Don't paste them into a chat, an issue or a commit.
