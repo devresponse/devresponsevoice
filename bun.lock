@@ -27,6 +27,17 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "phase0": {
+      "name": "@devresponse/voice-phase0",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "toolchain/ci": {
       "name": "@devresponse/voice-ci",
       "version": "0.0.0",
@@ -87,6 +98,8 @@
     "@devresponse/voice-composition": ["@devresponse/voice-composition@workspace:toolchain/composition"],
 
     "@devresponse/voice-contracts": ["@devresponse/voice-contracts@workspace:packages/contracts"],
+
+    "@devresponse/voice-phase0": ["@devresponse/voice-phase0@workspace:phase0"],
 
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
 
