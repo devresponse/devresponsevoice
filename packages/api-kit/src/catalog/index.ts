@@ -1,0 +1,34 @@
+// The route catalog: every /v1 and /v1/ops endpoint of design 10.4 and 14.6, declared with its
+// schemas and scope (20.5 F4). A domain package implements a route by passing the route object from
+// here to `.openapi()` on its router (`createRouter`); the app answers 501 for the rest (app.ts).
+
+import type { RouteConfig } from '@hono/zod-openapi';
+import { OPS_BILLING_ROUTES } from './ops/billing.ts';
+import { OPS_PLATFORM_ROUTES } from './ops/platform.ts';
+import { BILLING_ROUTES } from './v1/billing.ts';
+import { CALL_ROUTES } from './v1/calls.ts';
+import { FILE_ROUTES } from './v1/files.ts';
+import { ME_ROUTES } from './v1/me.ts';
+import { ORG_ROUTES } from './v1/org.ts';
+import { OUTBOUND_ROUTES } from './v1/outbound.ts';
+
+export * as opsBilling from './ops/billing.ts';
+export * as opsPlatform from './ops/platform.ts';
+export * as billing from './v1/billing.ts';
+export * as calls from './v1/calls.ts';
+export * as files from './v1/files.ts';
+export * as me from './v1/me.ts';
+export * as org from './v1/org.ts';
+export * as outbound from './v1/outbound.ts';
+
+/** Every route of API version 1, `/v1` first, then `/v1/ops`. */
+export const ROUTE_CATALOG: readonly RouteConfig[] = [
+  ...ME_ROUTES,
+  ...ORG_ROUTES,
+  ...FILE_ROUTES,
+  ...CALL_ROUTES,
+  ...OUTBOUND_ROUTES,
+  ...BILLING_ROUTES,
+  ...OPS_PLATFORM_ROUTES,
+  ...OPS_BILLING_ROUTES,
+];
