@@ -622,9 +622,19 @@ function isParameter(segment: string): boolean {
   return segment.startsWith('{') && segment.endsWith('}');
 }
 
+/**
+ * `value` without its trailing slashes. A loop rather than a regular expression: `/\/+$/` backtracks
+ * on a long run of slashes followed by another character, so a request path could make it slow.
+ */
+function withoutTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end -= 1;
+  return value.slice(0, end);
+}
+
 /** A path's segments, without the query, the fragment and trailing slashes. */
 function pathSegments(path: string): string[] {
-  return (path.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '').split('/');
+  return withoutTrailingSlashes(path.split(/[?#]/, 1)[0] ?? '').split('/');
 }
 
 /** Whether `template`'s segments match `segments` one for one; `{name}` matches any non-empty segment. */

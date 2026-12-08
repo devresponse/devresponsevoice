@@ -726,6 +726,13 @@ describe('routeGroupForPath', () => {
     expect(routeGroupForPath('/v1/ops/usage?period=2026-11&org=org_1')).toBe('ops.usage');
   });
 
+  it('reads a path with a long run of slashes in linear time', () => {
+    const run = '/'.repeat(50_000);
+    expect(routeGroupForPath(`/v1/calls${run}`)).toBe('calls');
+    expect(routeGroupForPath(`${run}x`)).toBeNull();
+    expect(routeGroupForPath(`/v1/calls${run}x`)).toBe('calls');
+  });
+
   it('takes the longest template, whole segments only', () => {
     expect(routeGroupForPath('/v1/ops/calls')).toBe('ops.calls');
     expect(routeGroupForPath('/v1/ops/calls/call_1/hangup')).toBe('ops.calls');
