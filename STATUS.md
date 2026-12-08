@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: F1 to F4 are merged, and F5 can start from its brief; Check 0 follows F5. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: Wave 0 is merged (F1 to F5) and Check 0 passed (below), so Wave 1 can start. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
@@ -46,8 +46,8 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 c
 | F1 | Repository and toolchain | Claude | `wp/f1-toolchain` | Merged (#1) | |
 | F2 | Core and database | Claude, in its own project thread | `wp/f2-core-db` | Merged (#17) | The integrator reviewed the schema spec (card, 20.5) and asked for four changes, made before the merge: a pooled connection outside `withOrg` and `withPlatform` is refused, deleting a call takes its legs, turns, state and commands and keeps its usage, and an organization may change only its own settings in `orgs` and never delete a deletion record |
 | F3 | Contracts | Claude | `wp/f3-contracts`, `wp/f3-vendor-fakes`, `wp/f3-domain-fakes` | Merged (#2, #3, #4) | Open items, several for Yuri, are listed at the end of `packages/contracts/QUESTIONS.md` |
-| F4 | API skeleton | Claude, in its own project thread | `wp/f4-api-skeleton` | Merged (#18) | Built on F2's modules before the merge, as its brief asked: `defineEnv` and `checkEnv` per role, the package list, the migration runner, the logger, and core's `errors.ts` as the API's one problem shape. `packages/api-kit/QUESTIONS.md` Q10, a list of the organization's numbers, waits for Yuri. After the merge the integrator owns `apps/server` (design 20.3.4) and wires the runner role to F5 |
-| F5 | Jobs and adapter lookup | | `wp/f5-jobs` | Not started | Ready: F2 and F4 are merged, and the brief's notes follow them |
+| F4 | API skeleton | Claude, in its own project thread | `wp/f4-api-skeleton` | Merged (#18) | Built on F2's modules before the merge, as its brief asked: `defineEnv` and `checkEnv` per role, the package list, the migration runner, the logger, and core's `errors.ts` as the API's one problem shape. Yuri added `GET /v1/numbers`, the list of the organization's numbers, on 8 December (#22; `packages/api-kit/QUESTIONS.md` Q10). After the merge the integrator owns `apps/server` (design 20.3.4) and wires the runner role to F5 (F5's row) |
+| F5 | Jobs and adapter lookup | Claude, in its own project thread | `wp/f5-jobs` | Merged (#23) | pg-boss runs as its own role, `voice_jobs`, which owns the `pgboss` schema and holds nothing on Voice's tables, and the service's roles hold nothing on `pgboss`; tests check both on Bun and Node. The integrator accepted its readings, `packages/jobs/QUESTIONS.md` Q1 to Q8, and asked for four changes before the merge: those two isolation tests, a scheduler pass short enough for a fast cron test, a platform-wide schedule in the README, and `job.send`, so a job's run can send other jobs. The roles don't start jobs yet. Working jobs needs W1-EVT's event sink (for `job.dead`), and both roles need the migrations applied before they start, which W1-INFRA's deploy does. The integrator wires `startJobs` and the adapter lookup into `apps/server` when both exist |
 | P0-1 | Phase 0 scripts | Integrator | `wp/p0-1-phase0-scripts` | In progress: the recorder and the OpenAI and Twilio checks are in; the rows that need other accounts follow | |
 
 Integrator guards (#19): CI refuses a pull request whose new migration sorts before or with the latest on `main`, or that changes or removes one on `main` (AGENTS.md rule 5), and a file's top-level `beforeAll` hooks run in order on Node as on Bun.
@@ -64,7 +64,7 @@ All start together once Wave 0 is merged. W2-CONS and the held-callback half of 
 | W1-SUPB | Embeddings and storage adapters | | | Not started | |
 | W1-FAIL | Failover mechanism | | | Not started | |
 | W1-CRED | Organization credentials | | | Not started | |
-| W1-EVT | Events and webhooks | | | Not started | |
+| W1-EVT | Events and webhooks | | | Not started | Its event sink is what the runner role hands F5's `startJobs` for `job.dead` (F5's row) |
 | W1-UPL | Uploads | | | Not started | |
 | W1-KNOW | Facts and knowledge | | | Not started | |
 | W1-PARSE | Parser service | | | Not started | |
@@ -76,7 +76,7 @@ All start together once Wave 0 is merged. W2-CONS and the held-callback half of 
 | W1-LIM | Managed plans and limits | | | Not started | |
 | W1-SAFE | Safety net | | | Not started | |
 | W1-OPS | Observability and probes | | | Not started | |
-| W1-INFRA | Infrastructure | | | Not started | |
+| W1-INFRA | Infrastructure | | | Not started | Each deploy applies the migrations (`packages/db`) before the roles start: the job runner and the adapter lookup need them (F5's row) |
 | W1-KIT | Kit changes, in `devresponse/devresponsekit` | | | Not started | |
 | W1-UI | Voice UI shell and first screens, in `devresponse/devresponseapps` | | | Not started | |
 
@@ -143,9 +143,17 @@ The next wave starts only when the previous check passes.
 
 | Check | Covers | State |
 | --- | --- | --- |
-| Check 0 | Wave 0: both runtimes, the OpenAPI document, the generated client | Not run |
+| Check 0 | Wave 0: both runtimes, the OpenAPI document, the generated client | Passed on Dec 8, 2026, on `main` at `618409a` (evidence below) |
 | Check 1 | Inbound end to end, then the pilot | Not run |
 | Check 2 | Outbound | Not run |
 | Check 3 | Fallbacks | Not run |
 | Check 4 | Billing | Not run |
 | Check 5 | Campaigns, CLI, every endpoint | Not run |
+
+### Check 0 evidence
+
+Design 20.7: "Both roles start on Bun and Node; `/v1/openapi.json` complete; the generated client builds in the UI repository". Run by the integrator on Dec 8, 2026.
+
+- **The roles start.** `bun run smoke` starts the edge, the runner and the parser on Bun 1.4.4 and on Node 24.23.0, and each answers `/healthz` (CI's "Tests and roles" jobs run it on every pull request and on `main`). None of them starts jobs yet (F5's row).
+- **The document is complete.** `apps/server/test/routes.test.ts` checks on every pull request that `/v1/openapi.json` declares every route of the catalog and every endpoint that design 10.4 and 14.6 name. On `main` the document has 141 operations. A separate count from the design's text agrees: the 103 endpoints the two sections write out are all there, and the other 38 are what their rows give in words (CRUD for contacts, appointments, webhooks and the facts, the list of messages, archive and delete for calls, the webhook delivery log and replay, and the document itself). The edge serves it to any valid kit token, like `GET /v1/me` (`packages/api-kit/src/catalog/v1/me.ts`).
+- **The client builds in the UI repository.** `@devresponse/voice-api-client` from `main` (`eb08bca`, which already had `GET /v1/numbers`), added as a workspace package to a scratch copy of `devresponse/devresponseapps` at `6580f47`, with a Next.js page that lists numbers in the browser and buys one on the server. It typechecks with `app-shared`'s `tsconfig.json` and TypeScript 5.9.3, and `next build` (Next.js 16.3.8, Turbopack, Node 24) builds it with no `transpilePackages`. A wrong field (`data.itemz`) or a wrong parameter type (`limit: "50"`) fails the typecheck. Nothing was committed to `devresponseapps`: W1-UI's brief decides how `app-voice` gets the package.
