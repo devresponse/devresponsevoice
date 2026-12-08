@@ -1,0 +1,14 @@
+{
+  "name": "@devresponse/voice-api-client",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Generated from /v1/openapi.json by apps/server (bun run generate). Do not edit.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "openapi-fetch": "0.17.0"
+  }
+}
