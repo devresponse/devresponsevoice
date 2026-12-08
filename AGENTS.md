@@ -45,6 +45,7 @@ Read only what your task needs:
 - **Two databases.** Voice never connects to DevResponse Kit's database. People, organizations, roles and API keys come from the kit's tokens and its `/api/v1`.
 - **Tenant isolation.** Every organization table has `org_id` and forced row-level security, and work runs as the organization. A test must prove that one organization can't read another's rows.
 - **Untrusted files.** Only the `parser` role opens uploaded files, each in a child process with time and memory limits (design 7.7).
+- **Deploys.** Every merge to `main` deploys to staging on its own. Production gets a build only when Yuri, or whoever is on call, promotes one that passed its checks on staging (design 9.3). Nothing an agent writes, a workflow included, deploys to production on a merge.
 - **Secrets and data.** Never commit secrets, `.env` files, real phone numbers or customer data. Use fakes and recorded fixtures. The secret scan fails a pull request that adds a secret, in any commit ([SECURITY.md](SECURITY.md)); a made-up test value it flags is changed, or, if the test needs it, fenced in `.gitleaks.toml`.
 
 ## Where things go

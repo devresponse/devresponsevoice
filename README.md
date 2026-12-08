@@ -39,8 +39,8 @@ Copyright (c) 2026 devresponse. All rights reserved: the code is public to read,
 | Release | Content | Weeks, one developer |
 | --- | --- | --- |
 | 0. Prove | Test calls and vendor checks (design section 19) | 1–2 |
-| 1. Inbound core | Inbound calls, tools, knowledge, safety net, organization credentials, backups, the Voice UI | 13–17 |
-| 2. Outbound | Callbacks, reminders, the rules engine, both outbound routes | 5–6 |
+| 1. Inbound core | Inbound calls, tools, knowledge, safety net, organization credentials, backups, consent and opt-outs, callback requests held for staff, the Voice UI | 13–17 |
+| 2. Outbound | Automatic callbacks, reminders, the rules engine, both outbound routes | 5–6 |
 | 3. Fallback vendors | Ultravox, Telnyx and turbopuffer Ready; every fallback Coded | 6–9 |
 | 4. Billing | Plans, our own ledger, Polar live with Stripe and Paddle coded | 5–7 |
 | 5. API, screens and campaigns | The full API, the remaining screens, campaigns | 3–4 |
