@@ -12,6 +12,7 @@
 | `src/generated.ts [base]` | Fails if the branch changes `bun.lock`, an `openapi.json` or `packages/api-client/` (AGENTS.md rule 6) | CI, on pull requests |
 | `src/ownership.ts [base]` | Fails if the pull request changes a file its branch's work package doesn't own (AGENTS.md rules 1, 2 and 8). The branch comes from `PR_HEAD_REF` (below) | CI, on pull requests |
 | `src/generated.ts --staged` | Fails unless something is staged and every staged path is a generated file | The merge bot, before it commits |
+| `src/app-token.ts` | Mints the merge bot's GitHub App token: signs a JSON Web Token with the app's private key, finds the app's installation on this repository, and asks for a token that can only write this repository's contents, for an hour. Masks it, and hands it on with the app's bot identity as step outputs (below, "Protecting main") | The merge bot, before it commits |
 | `src/each.ts <script>` | Runs a package script in every package that defines it, in layout order. Fails when the script is required and no package defines it (below) | CI, for `openapi:check` |
 | `src/regenerate.ts [--stage]` | `bun install`, every package's `generate` script, `bun install` again (a generator can write a `package.json`, as for the API client), then `bun install --frozen-lockfile` to prove the lock is one a release build accepts. With `--stage`, stops at once when the newest commit changed only generated files (the bot's own commit, whoever pushed it), and otherwise adds the changed generated files to the git index | The merge bot, after each merge to `main` |
 | `no-bun-global.grit` | A Biome plugin (`biome.json`, `plugins`): refuses the Bun global reached as a property, such as `globalThis.Bun`, which Biome's `noRestrictedGlobals` does not see | `bun run lint` |
@@ -56,20 +57,44 @@ What it does not do:
 - **It does not judge a contract change request.** A pull request that changes only `packages/contracts/` passes from any work package's branch; whether the change is right is the integrator's review.
 - **It does not see Yuri's approval.** A branch named `wp/design-<slug>` may change the design; that he approved the change is for the person who merges to know.
 
-So the check counts only with the branch rule on `main` (next section): a required check, a required review, and nobody pushing to `main` directly. Until the owner sets that, rules 1 and 2 still depend on everybody behaving (QUESTIONS.md, Q2).
+So the check counts only with the rule on `main` (below, "Protecting main"): a required check, and nobody pushing to `main` directly. No review is required (Yuri, 8 December 2026), so a branch named to get around the check is caught only by whoever merges it. Until the owner turns the rule on, rules 1 and 2 still depend on everybody behaving (QUESTIONS.md, Q2).
 
 ## Repository settings the workflows rely on
 
 Files can't set these. The owner sets them in GitHub, and until then the rule they back is only written down (QUESTIONS.md, Q2):
 
-- **Branch protection on `main`:** require a pull request, require the checks `Typecheck, lint, composition`, `Tests and roles on bun`, `Tests and roles on node`, `Image on bun`, `Image on node`, `Secret scan`, `Dependency audit`, `Image scan on bun`, `Image scan on node` and `Analyze (javascript-typescript)`, require the branch to be up to date before merging (or turn on a merge queue: `ci.yml` and `security.yml` already run on `merge_group`), no force pushes, no deletion, no bypass for administrators. Without "up to date", two pull requests that are each green can break `main` together. The ownership check is a step of `Typecheck, lint, composition`, so it is required with that check, and it means little until a review is required too, because it trusts the branch name (above).
-- **The merge bot's identity:** with protection on, the bot needs an identity the rule lets through, such as a GitHub App. `merge-bot.yml` then pushes with that App's token in its `push` job. The bot already recognizes its own commit whatever identity pushed it (`src/generated.ts`, `isRegeneration`).
+- **The rule on `main`, and the merge bot's GitHub App:** below, "Protecting main".
 - **Issues** must be enabled: the workflows open an issue when CI fails on `main`, when the merge bot fails, when a security check fails on `main` or in the weekly run, and when newer time zone data exists.
 - **Security** (Settings, in the Security section): secret scanning with push protection, which refuses a push that holds a known provider's key before it reaches GitHub; private vulnerability reporting, which `SECURITY.md` sends reports to; and Dependabot alerts, which the weekly `Dependabot alerts` job reads. Leave CodeQL's "default setup" off: GitHub refuses the results of `security.yml`'s CodeQL job while it is on.
 
+## Protecting main
+
+Review item 3 (Yuri, 8 December 2026): nobody pushes to `main`, the owner included. Every change arrives through a pull request whose checks pass on a branch that is up to date with `main`, and no approval is needed. The one exception is the merge bot, which commits the regenerated files: it pushes as its own GitHub App, and only that app may bypass the rule.
+
+**The rule** is `github/main-ruleset.json`, a ruleset to import into GitHub. It covers the default branch and:
+
+- refuses deleting it and force pushes to it;
+- takes changes only through a pull request, with no approval required;
+- requires the checks every pull request reports, from GitHub Actions: `Typecheck, lint, composition`, `Tests and roles on bun` and `on node`, `Image on bun` and `on node` (`ci.yml`), and `Secret scan`, `Dependency audit`, `Image scan on bun` and `on node` and `Analyze (javascript-typescript)` (`security.yml`);
+- requires the branch to be up to date with `main` before it merges, so two pull requests that are each green can't break `main` together. After a merge, an open pull request shows "This branch is out of date": update it (the "Update branch" button), let the checks run again, then merge.
+
+`test/repo.test.ts` keeps the file honest: the required checks are exactly the jobs that run on every pull request, so a new or renamed job fails the test until the file names it. The file changes nothing in GitHub by itself: when it changes, the owner edits the rule to match (Settings, Rules, Rulesets, "Protect main").
+
+**The merge bot's app.** `merge-bot.yml`'s `push` job runs `src/app-token.ts` with the repository variable `MERGE_BOT_APP_ID` and the secret `MERGE_BOT_PRIVATE_KEY`, commits as the app's bot user and pushes with the app's token. The key reaches that one step, and the token can only write this repository's contents, for an hour. While the variable is empty, the bot pushes with the workflow's own token as before, which works only while `main` has no rule. The bot recognizes its own commit by what it changed, whoever pushed it (`src/generated.ts`, `isRegeneration`), so a push by the app, which does start workflows, can't make it loop.
+
+**The owner's steps**, in this order, so the bot is never locked out:
+
+1. Signed in as `devresponse`, the account that owns the repository, open [this link to create the app](https://github.com/settings/apps/new?name=DevResponse%20Voice%20merge%20bot&description=Commits%20the%20regenerated%20lock%20file%2C%20OpenAPI%20document%20and%20API%20client%20to%20main%20in%20devresponse%2Fdevresponsevoice.&url=https%3A%2F%2Fgithub.com%2Fdevresponse%2Fdevresponsevoice&public=false&webhook_active=false&contents=write). It fills in the name, no webhook, "Only on this account", and one permission: Repository, Contents, Read and write. Change the name if GitHub says it is taken, then choose "Create GitHub App".
+2. On the app's page, note the App ID, then choose "Generate a private key": a `.pem` file downloads.
+3. Choose "Install App", then `devresponse`, "Only select repositories", `devresponsevoice`, and "Install".
+4. In the repository, Settings, Secrets and variables, Actions: add the variable `MERGE_BOT_APP_ID` with the App ID, and the secret `MERGE_BOT_PRIVATE_KEY` with the whole `.pem` file. Then delete the downloaded file: GitHub can always generate a new key.
+5. Settings, Rules, Rulesets, New ruleset, "Import a ruleset": choose `toolchain/ci/github/main-ruleset.json` from your clone. Under "Bypass list", "Add bypass", choose the app, keep "Always allow", and choose "Create".
+
+The next merge that changes a generated file shows it worked: the merge bot's run has the step "Get the merge bot's token", and the commit "Regenerate generated files" is by the app's bot. If the bot fails instead, it opens the issue "The merge bot failed on main" (runbook, "The merge bot fails").
+
 ## The merge bot's two jobs
 
-`regenerate` runs the install, the generators and the typecheck with a token that can only read, and uploads the changed generated files as one patch. `push` runs no dependency and no package script: it applies the patch, runs `src/generated.ts --staged` so nothing but generated files can be committed, pushes, and starts `ci.yml` on the new commit (`workflow_dispatch`), because a push made with the workflow's own token starts no workflow. That run installs and builds both images with the lock frozen, as a release build does.
+`regenerate` runs the install, the generators and the typecheck with a token that can only read, and uploads the changed generated files as one patch. `push` runs no dependency and no package script: it applies the patch, runs `src/generated.ts --staged` so nothing but generated files can be committed, mints the app's token (above), commits, pushes, and starts `ci.yml` on the new commit (`workflow_dispatch`). That run installs and builds both images with the lock frozen, as a release build does. A push with the workflow's own token starts no workflow, and one with the app's token starts CI with the lock unfrozen, as after any merge, so the dispatched run is the one that checks the committed lock.
 
 ## Security checks
 

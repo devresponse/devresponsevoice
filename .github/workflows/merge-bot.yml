@@ -9,7 +9,9 @@ name: Merge bot
 #               It hands the changed generated files to the next job as one patch.
 #   push        runs no dependency and no package script. It applies the patch, refuses it
 #               unless every changed path is a generated file, commits, pushes, and starts CI on
-#               the new commit. The token is given to the two steps that push and start CI.
+#               the new commit. It pushes as the merge bot's GitHub App, the one identity the rule
+#               on main lets through (toolchain/ci/README.md, "Protecting main"). The app's key
+#               reaches only the step that mints its token, and a token only the steps that need it.
 
 on:
   push:
@@ -86,7 +88,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      # contents: push the commit. actions: start CI on it.
+      # contents: push the commit with the workflow's own token while main has no rule. actions:
+      # start CI on it. The app's token carries its own rights.
       contents: write
       actions: write
     steps:
@@ -104,21 +107,45 @@ jobs:
           name: regenerated
           path: ${{ runner.temp }}/regenerated
 
-      # No `bun install` and no package script in this job: generated.ts imports only node: modules.
-      - name: Apply the patch, check it and commit
-        id: commit
+      # No `bun install` and no package script in this job: generated.ts and app-token.ts import only
+      # node: modules.
+      - name: Apply the patch and check it
+        id: stage
         env:
           BASE: ${{ needs.regenerate.outputs.base }}
         run: |
           if [ "$(git rev-parse HEAD)" != "$BASE" ]; then
             echo "::notice::main moved during this run; the run for the newer merge regenerates instead."
-            echo "committed=false" >> "$GITHUB_OUTPUT"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git apply --cached "$RUNNER_TEMP/regenerated/regenerated.patch"
           bun toolchain/ci/src/generated.ts --staged
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      # The rule on main lets only the merge bot's GitHub App push to it. The app's ID is the
+      # repository variable MERGE_BOT_APP_ID and its private key the secret MERGE_BOT_PRIVATE_KEY.
+      # The token minted here can only write this repository's contents, for an hour. Until the app
+      # is set up, the variable is empty and the bot pushes with the workflow's own token, which
+      # works only while main has no rule.
+      - name: Get the merge bot's token
+        id: app
+        if: steps.stage.outputs.ready == 'true' && vars.MERGE_BOT_APP_ID != ''
+        env:
+          APP_ID: ${{ vars.MERGE_BOT_APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.MERGE_BOT_PRIVATE_KEY }}
+        run: bun toolchain/ci/src/app-token.ts
+
+      # As the app's bot user when the app is set up, so the commit shows who pushed it.
+      - name: Commit
+        id: commit
+        if: steps.stage.outputs.ready == 'true'
+        env:
+          BOT_NAME: ${{ steps.app.outputs.name || 'github-actions[bot]' }}
+          BOT_EMAIL: ${{ steps.app.outputs.email || '41898282+github-actions[bot]@users.noreply.github.com' }}
+        run: |
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
           git commit -m "Regenerate generated files" -m "After ${GITHUB_SHA}. Written by the merge bot (AGENTS.md rule 6)."
           echo "committed=true" >> "$GITHUB_OUTPUT"
 
@@ -126,9 +153,9 @@ jobs:
         id: push
         if: steps.commit.outputs.committed == 'true'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          PUSH_TOKEN: ${{ steps.app.outputs.token || github.token }}
         run: |
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 --wrap=0)"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 --wrap=0)"
           with_token() { git -c "http.https://github.com/.extraheader=${auth}" "$@"; }
           if ! with_token push origin HEAD:main; then
             with_token fetch origin main
@@ -137,13 +164,15 @@ jobs:
               echo "pushed=false" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            echo "::error::main refused the push. Once main has its rule, the merge bot pushes only as its GitHub App: set the variable MERGE_BOT_APP_ID and the secret MERGE_BOT_PRIVATE_KEY, and let the app bypass the rule (toolchain/ci/README.md, \"Protecting main\")."
             exit 1
           fi
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
-      # A push made with the workflow's own token starts no workflow, so nothing would check the
-      # commit just pushed. Starting a workflow by hand is the exception GitHub allows that token:
-      # CI then runs on the new main with the committed lock frozen, as a release build does.
+      # The run that checks the lock as a release build does. A push made with the workflow's own
+      # token starts no workflow at all, and one made with the app's token starts CI with the lock
+      # unfrozen, as after any merge. Starting a workflow by hand is allowed to the workflow's own
+      # token, and here CI runs on the new main with the committed lock frozen.
       - name: Start CI on the regeneration commit
         if: steps.push.outputs.pushed == 'true'
         env:

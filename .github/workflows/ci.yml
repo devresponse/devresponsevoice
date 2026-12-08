@@ -5,9 +5,10 @@ name: CI
 # merge_group: a merge queue's candidate, which is the pull request on top of the main it will merge
 #   into. Nothing uses a queue until the owner turns one on (toolchain/ci/README.md, "Repository
 #   settings"); the trigger is here so the required checks can report there from the first day.
-# workflow_dispatch: the merge bot starts this run on its regeneration commit, because a push made
-#   with the workflow's own token starts no workflow. It is the release path: every install and
-#   both image builds use the committed lock file, frozen.
+# workflow_dispatch: the merge bot starts this run on its regeneration commit. It is the release
+#   path: every install and both image builds use the committed lock file, frozen. The bot's push
+#   starts no workflow when made with the workflow's own token, and with its GitHub App's token only
+#   the push run, whose lock is unfrozen as after any merge.
 on:
   pull_request:
   push:
