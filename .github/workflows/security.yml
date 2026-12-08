@@ -1,0 +1,276 @@
+name: Security
+
+# The security checks of review item 4 (Yuri, 8 December 2026), as DevResponse Kit runs them:
+#
+#   Secret scan            gitleaks over the tree, a pull request's own commits and, weekly, the
+#                          whole history, with .gitleaks.toml. Fails on a finding.
+#   Dependency audit       bun audit over the installed libraries. Fails on a high or critical advisory.
+#   Image scan on bun/node Trivy over each image. Fails on a fixable high or critical vulnerability.
+#   Analyze (javascript-typescript)
+#                          CodeQL's security-extended queries. Reports to the Security tab and the
+#                          pull request, and never fails on a finding, as in the kit.
+#   Dependabot alerts      Weekly and by hand only: GitHub's own advisory database, which knows
+#                          advisories bun audit doesn't. Needs Dependabot alerts on.
+#
+# The first four jobs are required checks on main (toolchain/ci/README.md, "Repository settings the
+# workflows rely on"), so keep their names. Dependabot alerts is never required: alerts describe main,
+# so the pull request that fixes one would stay red until it merged.
+#
+# pull_request and push: every change. schedule: new advisories and new rules against an unchanged
+# main. merge_group: as in ci.yml, so the required checks report in a merge queue from the first day.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  schedule:
+    # Mondays 05:37 UTC, apart from the time zone watch (06:17).
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+# Nothing by default. Each job below names what it needs.
+permissions: {}
+
+# The event is part of the group, so a push to main never cancels the weekly run.
+concurrency:
+  group: security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The gitleaks binary is MIT-licensed; its GitHub Action needs a paid licence for some accounts.
+  # Pinned by digest, as in the kit.
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+
+jobs:
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Upload the findings to the Security tab. The gate below doesn't depend on it.
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit and history scans walk git history, which a shallow checkout lacks.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # What the branch would merge. --redact everywhere: this repository's run logs are public.
+      - name: Scan the tree
+        id: tree
+        continue-on-error: true
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo" "$GITLEAKS_IMAGE" \
+            detect --source=/repo --no-git --config=/repo/.gitleaks.toml --redact \
+            --report-format=sarif --report-path=/repo/gitleaks-tree.sarif
+
+      # A secret added in one commit and deleted in the next is gone from the tree but stays in the
+      # history for good. On a pull request this scans the pull request's own commits. Weekly and by
+      # hand it scans gitleaks' default, every commit of every branch. gitleaks splits --log-opts on
+      # spaces, so it is passed only when there is a range. The container runs as root over a
+      # checkout the runner owns, so git is told the folder is safe.
+      - name: Scan the history
+        id: history
+        if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set --
+          if [ -n "$BASE_SHA" ]; then set -- "--log-opts=--no-merges ${BASE_SHA}..${HEAD_SHA}"; fi
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            "$GITLEAKS_IMAGE" \
+            git /repo "$@" --config=/repo/.gitleaks.toml --redact \
+            --report-format=sarif --report-path=/repo/gitleaks-history.sarif
+
+      - name: Upload the tree findings
+        if: always() && steps.tree.outcome != 'skipped'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          sarif_file: gitleaks-tree.sarif
+          category: gitleaks-tree
+
+      - name: Upload the history findings
+        if: always() && steps.history.outcome != 'skipped'
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          sarif_file: gitleaks-history.sarif
+          category: gitleaks-history
+
+      - name: Fail when a secret was found
+        if: steps.tree.outcome == 'failure' || steps.history.outcome == 'failure'
+        env:
+          TREE: ${{ steps.tree.outcome }}
+          HISTORY: ${{ steps.history.outcome }}
+        run: |
+          echo "::error::gitleaks found a possible secret, or could not run (tree: ${TREE}, history: ${HISTORY}). The scan's log above names the rule, file and line, with the value redacted. A real secret: rotate it first. A made-up test value: fence it in .gitleaks.toml. See toolchain/ci/runbook.md, \"Secret scan fails\"."
+          exit 1
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # This job installs the pull request's libraries, so it gets no right beyond reading.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # From the package.json files, as CI installs: a pull request's lock is stale by design (AGENTS.md
+      # rule 6), and the audit must see the versions the pull request brings. The install also applies
+      # the 24-hour hold (bunfig.toml, minimumReleaseAge), so a version younger than a day fails here.
+      - name: Install dependencies
+        run: bun install
+
+      # An accepted advisory is ignored by its GHSA ID with --ignore, and the reason goes in a comment
+      # above this line (toolchain/ci/runbook.md, "Dependency audit fails").
+      - name: Audit the libraries (high and critical)
+        run: bun audit --audit-level=high
+
+  alerts:
+    name: Dependabot alerts
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Read-only by definition, and given to this job alone, which runs no code from the repository.
+    permissions:
+      vulnerability-alerts: read
+    steps:
+      # A list that can't be read fails too: a check that can't see has not passed.
+      - name: List open high and critical alerts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          if ! alerts="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/dependabot/alerts?state=open&severity=high,critical&per_page=100" \
+            --jq '.[] | "#\(.number) \(.security_advisory.severity) \(.security_advisory.ghsa_id) \(.dependency.package.name) in \(.dependency.manifest_path)"')"; then
+            echo "::error::Could not list the Dependabot alerts. Dependabot alerts must be on (toolchain/ci/README.md, \"Repository settings the workflows rely on\")."
+            exit 1
+          fi
+          if [ -n "$alerts" ]; then
+            echo "::error::Open high or critical Dependabot alerts (toolchain/ci/runbook.md, \"Dependabot alerts fails\"):"
+            echo "$alerts"
+            exit 1
+          fi
+          echo "No open high or critical Dependabot alerts."
+
+  image:
+    name: Image scan on ${{ matrix.runtime }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [bun, node]
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Built as CI builds a pull request: INSTALL_FLAGS is empty because the lock may be stale until
+      # the merge bot runs, so the scan sees the libraries the pull request brings.
+      - name: Build
+        run: >-
+          docker build
+          --build-arg RUNTIME=${{ matrix.runtime }}
+          --build-arg INSTALL_FLAGS=
+          --tag voice-scan:${{ matrix.runtime }} .
+
+      # Every finding, for the Security tab. The gate is the next scan but one.
+      - name: Scan for the Security tab
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: voice-scan:${{ matrix.runtime }}
+          scanners: vuln
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore
+          format: sarif
+          output: trivy-${{ matrix.runtime }}.sarif
+
+      - name: Upload the findings
+        if: always()
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          sarif_file: trivy-${{ matrix.runtime }}.sarif
+          category: trivy-${{ matrix.runtime }}
+
+      # The gate: a fixable high or critical vulnerability in the base image or a library, unless
+      # .trivyignore accepts it with a reason.
+      - name: Fail on a fixable high or critical vulnerability
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: voice-scan:${{ matrix.runtime }}
+          scanners: vuln
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore
+          exit-code: "1"
+          format: table
+
+  codeql:
+    name: Analyze (javascript-typescript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # TypeScript needs no build: CodeQL reads the source. Don't also turn on CodeQL's "default
+      # setup" in the repository settings: GitHub then refuses this job's results.
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
+        with:
+          category: /language:javascript-typescript
+
+  report:
+    name: Open an issue when a security check fails on main
+    needs: [secrets, audit, alerts, image, codeql]
+    # Never on a pull request or a merge queue's candidate: their authors see the failed checks there.
+    if: failure() && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: A security check failed on main
+        run: |
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="A security check failed on main at ${GITHUB_SHA} (event: ${GITHUB_EVENT_NAME}): ${run_url}. The run names the check, and toolchain/ci/runbook.md says what to do for each. On the weekly run nothing changed in the repository: a new advisory or rule found something already on main."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"
+          fi

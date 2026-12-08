@@ -1,0 +1,7 @@
+# Vulnerabilities the image scan accepts (.github/workflows/security.yml, "Image scan on bun/node").
+#
+# Prefer the fix: a newer base image or library. Add an ID here only when the fix can't be taken
+# yet or the vulnerable code can't be reached in Voice: one ID per line, with a comment above it
+# that gives the package, the reason, who accepted it and when, and the date to look again
+# (toolchain/ci/runbook.md, "Image scan fails"). An entry without that comment is refused in review.
+# A vulnerability with no fix at all needs no entry: the scan ignores those (ignore-unfixed).

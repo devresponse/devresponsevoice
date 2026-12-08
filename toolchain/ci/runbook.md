@@ -45,6 +45,47 @@ CI failed on a push to `main` or in the run the merge bot starts on its own comm
 
 `packages/api-kit` exists and no package defines the `openapi:check` script, or it is misspelled. Add it to the package that owns the OpenAPI document (README, "Scripts that become required").
 
+## "Secret scan" fails
+
+The log of the scan step that failed names the rule, the file, the line and the commit, with the value redacted; the Security tab has the same findings. A failure only in "Scan the history" means the value is gone from the tree but still in a commit.
+
+1. **Decide whether it is real.** A key, token or password anybody could use is real, even if it was only for testing. Run the scan locally to see the value (README, "Security checks"; leave out `--redact` on your own machine only, never in CI, whose logs are public).
+2. **A real secret: rotate it first,** at the vendor or in the kit, before anything else. Removing it from the branch doesn't help: it is in the history, and on a public repository it must be taken as known. Then remove it. On your own branch, rewrite the branch so no commit holds it; on `main`, the history stays, and the weekly scan reports it until the integrator adds the allowance for that one commit that `.gitleaks.toml` describes, once the secret is revoked.
+3. **A made-up value in a test:** change the test so the value no longer looks like a secret, for example a shorter value or one built at run time. Only if the test needs that exact value, add an allowance to `.gitleaks.toml` fenced to the bundled rule, the file and the exact value, like the ones there. Never allowlist a folder or a pattern: `test/repo.test.ts` refuses it.
+4. **A value in the formats of the kit or a webhook secret** (`drk_live_`, `drk_test_`, `drkcsec_`, `drkc_`, `whsec_`): these rules are never allowlisted. A test builds such a value at run time from shorter parts, as `phase0/test/signatures.test.ts` does.
+
+## "Dependency audit" fails
+
+The step "Audit the libraries" lists each advisory with its GHSA ID, the library and the versions affected.
+
+- **Upgrade** the library to a fixed version in the `package.json` that pins it, or the library that pulls it in, and push. `bun audit fix --dry-run` shows what would change. Don't commit `bun.lock` (AGENTS.md rule 6).
+- **No fix yet, or the code can't be reached:** add `--ignore=<GHSA ID>` to the audit step in `.github/workflows/security.yml`, with a comment above it that gives the library, why it can't be reached, who accepted it and when, and the date to look again. Remove it once a fix is out.
+- **The install fails with "blocked by minimum-release-age":** see "A new library version is refused" below.
+
+## "Dependabot alerts" fails
+
+It runs on Mondays and by hand only. The log lists each open alert with its GHSA ID, the library and the manifest. Fix it as for "Dependency audit", then dismiss nothing by hand: the alert closes itself when `main` no longer has the version. "Could not list the Dependabot alerts" means the setting is off (README, "Repository settings the workflows rely on").
+
+## "Image scan" fails
+
+The gate step prints a table: the package, the vulnerability, the installed and the fixed version.
+
+- **A library under `/app/node_modules`:** upgrade it as for "Dependency audit".
+- **A base image package** (Debian, under `oven/bun` or `node`): a newer patch release of the same runtime usually brings the fix. Move `BUN_VERSION` or `NODE_VERSION` in the `Dockerfile`, with `packageManager` in `package.json` or `.node-version` (a test keeps them equal), and run everything on both runtimes.
+- **No fix can be taken yet, or the code can't be reached:** add the ID to `.trivyignore` with the comment its header asks for.
+
+## CodeQL finds something
+
+The check passes, and the finding shows on the pull request and in the Security tab under code scanning. Fix it in the pull request, or, if it is wrong, dismiss it in the Security tab with the reason; never turn the query off. If the job itself fails, read its log: a failed analysis is not a finding.
+
+## A new library version is refused
+
+`bun install` or `bun add` stops with "blocked by minimum-release-age": the version was published less than 24 hours ago (`bunfig.toml`, `minimumReleaseAge`). Wait until it is a day old, or pin the version before it. Never lower the setting to get a fix in sooner; for an urgent security fix, ask Yuri, and add the one library to `minimumReleaseAgeExcludes` in `bunfig.toml` until the next day.
+
+## The issue "A security check failed on main"
+
+A security check failed on a push to `main`, in a run started by hand or in the weekly run. The run linked in the issue names the check; fix it as above, with a pull request. A weekly failure with no change in the repository means a new advisory or a new rule found something already on `main`. Close the issue when a later run passes.
+
 ## Postgres doesn't come up in CI
 
 The service is `pgvector/pgvector:pg18` with trust auth, checked by `pg_isready`. If the image tag moved and broke something, pin a specific pgvector tag in `.github/workflows/ci.yml`.

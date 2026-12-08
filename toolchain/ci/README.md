@@ -1,6 +1,6 @@
 # toolchain/ci
 
-`@devresponse/voice-ci`: the scripts behind `.github/workflows/ci.yml` and `merge-bot.yml`. Owned by F1.
+`@devresponse/voice-ci`: the scripts behind `.github/workflows/ci.yml` and `merge-bot.yml`, and the tests that keep every workflow, including `security.yml`, in shape (`test/repo.test.ts`). Owned by F1.
 
 | Script | Does | Run by |
 | --- | --- | --- |
@@ -62,13 +62,45 @@ So the check counts only with the branch rule on `main` (next section): a requir
 
 Files can't set these. The owner sets them in GitHub, and until then the rule they back is only written down (QUESTIONS.md, Q2):
 
-- **Branch protection on `main`:** require a pull request, require the checks `Typecheck, lint, composition`, `Tests and roles on bun`, `Tests and roles on node`, `Image on bun` and `Image on node`, require the branch to be up to date before merging (or turn on a merge queue: `ci.yml` already runs on `merge_group`), no force pushes, no deletion, no bypass for administrators. Without "up to date", two pull requests that are each green can break `main` together. The ownership check is a step of `Typecheck, lint, composition`, so it is required with that check, and it means little until a review is required too, because it trusts the branch name (above).
+- **Branch protection on `main`:** require a pull request, require the checks `Typecheck, lint, composition`, `Tests and roles on bun`, `Tests and roles on node`, `Image on bun`, `Image on node`, `Secret scan`, `Dependency audit`, `Image scan on bun`, `Image scan on node` and `Analyze (javascript-typescript)`, require the branch to be up to date before merging (or turn on a merge queue: `ci.yml` and `security.yml` already run on `merge_group`), no force pushes, no deletion, no bypass for administrators. Without "up to date", two pull requests that are each green can break `main` together. The ownership check is a step of `Typecheck, lint, composition`, so it is required with that check, and it means little until a review is required too, because it trusts the branch name (above).
 - **The merge bot's identity:** with protection on, the bot needs an identity the rule lets through, such as a GitHub App. `merge-bot.yml` then pushes with that App's token in its `push` job. The bot already recognizes its own commit whatever identity pushed it (`src/generated.ts`, `isRegeneration`).
-- **Issues** must be enabled: the workflows open an issue when CI fails on `main`, when the merge bot fails, and when newer time zone data exists.
+- **Issues** must be enabled: the workflows open an issue when CI fails on `main`, when the merge bot fails, when a security check fails on `main` or in the weekly run, and when newer time zone data exists.
+- **Security** (Settings, in the Security section): secret scanning with push protection, which refuses a push that holds a known provider's key before it reaches GitHub; private vulnerability reporting, which `SECURITY.md` sends reports to; and Dependabot alerts, which the weekly `Dependabot alerts` job reads. Leave CodeQL's "default setup" off: GitHub refuses the results of `security.yml`'s CodeQL job while it is on.
 
 ## The merge bot's two jobs
 
 `regenerate` runs the install, the generators and the typecheck with a token that can only read, and uploads the changed generated files as one patch. `push` runs no dependency and no package script: it applies the patch, runs `src/generated.ts --staged` so nothing but generated files can be committed, pushes, and starts `ci.yml` on the new commit (`workflow_dispatch`), because a push made with the workflow's own token starts no workflow. That run installs and builds both images with the lock frozen, as a release build does.
+
+## Security checks
+
+`.github/workflows/security.yml` runs the checks of review item 4 (Yuri, 8 December 2026), as DevResponse Kit runs them, on every pull request, on every change to `main`, every Monday against an unchanged `main`, and by hand. `test/repo.test.ts` keeps its shape: the triggers, each job's rights, the names the rule on `main` requires, and what each check fails on.
+
+| Check | What it does | Fails on |
+| --- | --- | --- |
+| `Secret scan` | gitleaks 8.30.1, from its image pinned by digest, with `.gitleaks.toml`: the tree; on a pull request, its own commits; on Mondays and by hand, every commit of every branch. Every scan redacts, because the run logs are public | Any finding |
+| `Dependency audit` | `bun install` from the `package.json` files, as CI installs, then `bun audit --audit-level=high` | A high or critical advisory, or a library version younger than 24 hours (below) |
+| `Image scan on bun`, `Image scan on node` | Builds each image as CI builds a pull request and scans it with Trivy, which sees the base image and the libraries in it | A fixable high or critical vulnerability that `.trivyignore` doesn't accept |
+| `Analyze (javascript-typescript)` | CodeQL's `security-extended` queries over the TypeScript | Never: its findings show on the pull request and in the Security tab, as in the kit |
+| `Dependabot alerts` | Mondays and by hand only: lists GitHub's open high and critical alerts, which know advisories `bun audit` doesn't | An open high or critical alert, or a list it can't read (the setting is off) |
+
+The first four are required on `main` (above); `Dependabot alerts` never is, because alerts describe `main` and the pull request that fixes one would stay red until it merged. Each scan also uploads what it found to the Security tab; the upload can fail without failing the check. A failed check outside a pull request opens the issue "A security check failed on main", or adds to the open one.
+
+**The 24-hour hold.** `bunfig.toml` sets `minimumReleaseAge = 86400`: Bun never resolves a library version published less than a day ago, so a hijacked release is usually caught and pulled before it reaches us. Installs from the lock aren't held. It applies to every `bun install` and `bun add`, locally, in CI, in the merge bot and in the image build.
+
+**Exceptions** go in one place per check, each with its reason, and the check stays required:
+
+- `.gitleaks.toml`: a made-up test value, fenced to the bundled rule that flags it, its test file and its exact value. Change the test instead where you can; a real value never gets an exception. `test/repo.test.ts` refuses an allowance without those fences.
+- `security.yml`, the audit step: `--ignore=<GHSA ID>`, with a comment above it.
+- `.trivyignore`: one ID per line, with a comment above it.
+
+**Run them locally** from the repository root. The audit and the hold need only Bun. The scans need Docker:
+
+```
+bun audit --audit-level=high
+docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --source=/repo --no-git --config=/repo/.gitleaks.toml --redact
+docker run --rm -v "$PWD:/repo" -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --config=/repo/.gitleaks.toml --redact
+docker build --build-arg RUNTIME=bun --build-arg INSTALL_FLAGS= -t voice-scan:bun . && docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/repo" aquasec/trivy image --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --ignorefile /repo/.trivyignore voice-scan:bun
+```
 
 ## Time zone data
 

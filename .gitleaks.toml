@@ -1,0 +1,146 @@
+# gitleaks configuration for the secret scan (review item 4; .github/workflows/security.yml).
+#
+# It keeps gitleaks' bundled rules, adds rules for the credentials Voice handles that those rules
+# don't know, and allowlists the made-up values the tests use. Each allowance is fenced three ways:
+# one rule, one file and the exact value. So a real secret pasted into the same file still fails the
+# scan, and so does the same made-up value anywhere else. Never allowlist a folder such as test/,
+# and never a real value: rotate a real secret and remove it instead (toolchain/ci/runbook.md,
+# "Secret scan fails").
+#
+# The same file serves the scan of the tree, of a pull request's commits and of the whole history,
+# so an allowance holds in all three. toolchain/ci/test/repo.test.ts checks the fences.
+# Run it as CI does: toolchain/ci/README.md, "Security checks".
+
+title = "DevResponse Voice gitleaks config"
+
+[extend]
+useDefault = true
+
+# ---------------------------------------------------------------------------------------------------
+# Credentials the bundled rules don't know.
+#
+# DevResponse Kit owns people, organizations and API keys, and Voice accepts its tokens, which
+# integrations get for a kit API key (design NF-13), so the kit's own formats can reach this
+# repository. These are the kit's rules (devresponse/devresponsekit, .gitleaks.toml), unchanged:
+#   drk_live_ or drk_test_ and 32 base62 characters   an API key
+#   drkcsec_ and 40 base62 characters                 an OAuth client secret
+#   drkc_ and 24 base62 characters                    an OAuth client id (not secret alone, but a
+#                                                     real one names a real organization's client)
+# A full-length value is a leak by construction: the kit shows the plain value once and stores a hash.
+# ---------------------------------------------------------------------------------------------------
+
+[[rules]]
+id = "devresponse-api-key"
+description = "DevResponse Kit API key (drk_live_ or drk_test_ and 32 base62 characters)"
+regex = '''\bdrk_(?:live|test)_([A-Za-z0-9]{32})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["drk_live_", "drk_test_"]
+tags = ["devresponse", "api-key"]
+
+[[rules]]
+id = "devresponse-oauth-client-secret"
+description = "DevResponse Kit OAuth client secret (drkcsec_ and 40 base62 characters)"
+regex = '''\bdrkcsec_([A-Za-z0-9]{40})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["drkcsec_"]
+tags = ["devresponse", "oauth-client-secret"]
+
+[[rules]]
+id = "devresponse-oauth-client-id"
+description = "DevResponse Kit OAuth client id (drkc_ and 24 base62 characters)"
+regex = '''\bdrkc_([A-Za-z0-9]{24})\b'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["drkc_"]
+tags = ["devresponse", "oauth-client-id"]
+
+# A webhook signing secret: whsec_ and the base64 of at least 24 random bytes. Voice stores the one
+# an organization pastes from its OpenAI project (design 7.5) and signs its own webhooks with
+# Standard Webhooks secrets of the same form (design 10.5). Tests build such values from short
+# made-up text at run time (phase0/test/signatures.test.ts), so a literal one is a leak.
+[[rules]]
+id = "webhook-signing-secret"
+description = "Webhook signing secret (whsec_ and at least 32 base64 characters)"
+regex = '''\bwhsec_([A-Za-z0-9+/]{32,}={0,2})'''
+secretGroup = 1
+entropy = 3.5
+keywords = ["whsec_"]
+tags = ["webhook", "signing-secret"]
+
+# ---------------------------------------------------------------------------------------------------
+# What is never source: installed packages and the reports the scans themselves write. A fresh
+# checkout in CI has neither; a local run has node_modules.
+# ---------------------------------------------------------------------------------------------------
+
+[[allowlists]]
+description = "Installed packages and scan reports, which are not committed"
+paths = [
+  '''(^|/)node_modules/''',
+  '''(^|/)[\w-]+\.sarif$''',
+]
+
+# ---------------------------------------------------------------------------------------------------
+# A real secret that reached main stays in its history, and the weekly scan of the history reports it
+# for good. Once it is revoked, and only then, it gets an allowance fenced to that one commit, its
+# file and the rule that flags it, without the value (toolchain/ci/runbook.md, "Secret scan fails"):
+#
+#   [[allowlists]]
+#   description = "<what it was>, revoked <date>"
+#   targetRules = ["<rule>"]
+#   condition = "AND"
+#   commits = ["<the full commit hash>"]
+#   paths = ['''(^|/)<the file>$''']
+#
+# There is none.
+# ---------------------------------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------------------------------
+# Made-up values in tests, each fenced to the bundled rule that flags it, its file and its exact value.
+# Every file says at its top that its keys and numbers are made up. The values are in the history
+# too, so an entry stays until the history no longer holds the value, even after the test changes.
+# ---------------------------------------------------------------------------------------------------
+
+[[allowlists]]
+description = "phase0 environment test: a made-up trunk password"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)phase0/test/env\.test\.ts$''']
+regexes = ['''^Abcdefgh12345$''']
+
+[[allowlists]]
+description = "phase0 OpenAI checks test: a made-up trunk password and Twilio key secret"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)phase0/test/checks-openai\.test\.ts$''']
+regexes = ['''^Fictional-Trunk-Pass-0001$''', '''^fictional-twilio-key-secret-0001$''']
+
+[[allowlists]]
+description = "phase0 fixture test: a made-up trunk password"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)phase0/test/fixture\.test\.ts$''']
+regexes = ['''^Fixture-Trunk-Passw0rd$''']
+
+[[allowlists]]
+description = "phase0 redaction test: a made-up webhook key, random so that it looks like a real one"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)phase0/test/redact-regressions\.test\.ts$''']
+regexes = ['''^MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw$''']
+
+[[allowlists]]
+description = "phase0 live OpenAI test: a made-up trunk password"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)phase0/test/openai-live\.test\.ts$''']
+regexes = ['''^Live-Test-Trunk-Passw0rd$''']
+
+[[allowlists]]
+description = "Token contract test: an unsigned JWT whose payload is {\"sub\":\"usr_test_1\"} and signature fake-signature"
+# Both bundled rules flag it: jwt by its shape, generic-api-key by the access_token name before it.
+targetRules = ["jwt", "generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)packages/contracts/test/tokens\.test\.ts$''']
+regexes = ['''^eyJhbGciOiJFZERTQSJ9\.eyJzdWIiOiJ1c3JfdGVzdF8xIn0\.ZmFrZS1zaWduYXR1cmU$''']
