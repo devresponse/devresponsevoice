@@ -46,6 +46,7 @@ export type OrgCredentialSeed =
  * An alert raised when a vendor refused an organization credential (7.5 "On failure"), for its
  * owners and the operator: `auth` when the credential was refused and turned `invalid`, `quota` when
  * its account's quota or credit is exhausted and it stays `valid` (CredentialResolver.reportFailure).
+ * The owners are the kit's `owners` (KitOrganizationSchema.owners; QUESTIONS.md Q209).
  */
 export interface CredentialFailureAlert {
   credentialId: CredentialId;
@@ -221,6 +222,41 @@ export function credentialResolverContract(subject: string, options: CredentialR
       expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ id: 'env:openai', source: 'default' });
       await driver.setBreakerOpen(id, false);
       expect((await subject.credentialFor(ORG_A, 'openai')).id).toBe(id);
+    });
+
+    // 7.5 "Resolution" and NF-5 make no exception for the phone carrier, so the same fallback holds for
+    // an organization's own Twilio account. The operator's account holds none of that organization's
+    // numbers, so a carrier refuses the texts and carrier-dialled calls sent through it
+    // (Carrier.sendText, Carrier.dialAndBridge). Whether the carrier credential should stop falling
+    // back is the owner's to decide (review item 64; QUESTIONS.md Q202). Until then these tests hold
+    // the rule as written, so W1-CRED can't take either reading unnoticed.
+    test("falls back to the operator's default for an organization's own Twilio credential that is unverified or invalid, as for any vendor (7.5 Resolution, NF-5; Q202)", async ({
+      subject,
+      driver,
+    }) => {
+      const { id } = await driver.save(twilio(ORG_A, 1));
+      expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({ id, source: 'org', orgId: ORG_A });
+      for (const status of ['unverified', 'invalid'] as const) {
+        await driver.setStatus(id, status);
+        expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({
+          id: 'env:twilio',
+          source: 'default',
+          orgId: null,
+        });
+      }
+      await driver.setStatus(id, 'valid');
+      expect((await subject.credentialFor(ORG_A, 'twilio')).id).toBe(id);
+    });
+
+    test("falls back to the operator's default while the breaker on an organization's own Twilio account is open (7.3, 7.5; Q202)", async ({
+      subject,
+      driver,
+    }) => {
+      const { id } = await driver.save(twilio(ORG_A, 1));
+      await driver.setBreakerOpen(id, true);
+      expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({ id: 'env:twilio', source: 'default' });
+      await driver.setBreakerOpen(id, false);
+      expect((await subject.credentialFor(ORG_A, 'twilio')).id).toBe(id);
     });
 
     test('applies a saved key from the next piece of work, as a new version of the same credential (7.5 Cache)', async ({

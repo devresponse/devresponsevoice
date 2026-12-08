@@ -36,14 +36,16 @@ import type {
   StaffId,
   TimeZone,
 } from '../common.ts';
-import { FIND_OPENINGS_MAX_SLOTS } from '../constants.ts';
+import { CALLER_VERIFICATION, FIND_OPENINGS_MAX_SLOTS } from '../constants.ts';
 import type {
+  AppointmentChangeRequest,
   AppointmentRecord,
   AppointmentService,
   AppointmentStatus,
   CallerVerification,
   CallVerificationState,
 } from '../domains/appointments.ts';
+import type { AllowanceUseRefusal } from '../domains/billing-limits.ts';
 import { type DomainErrorCode, isDomainError } from '../domains/errors.ts';
 import {
   type BookAppointmentInput,
@@ -170,14 +172,6 @@ export interface AppointmentServiceDriver extends TransactionDriver {
    */
   contact(orgId: OrgId, id: ContactId): Awaitable<{ phone: E164; name: string | null } | null>;
   /**
-   * The changes recorded for the organization to make on the appointment (changeAppointment answered
-   * `requested`; 10.3), oldest first, wherever the subject records them.
-   */
-  changeRequests(
-    orgId: OrgId,
-    appointment: AppointmentId,
-  ): Awaitable<ReadonlyArray<{ action: ChangeAppointmentInput['action'] }>>;
-  /**
    * Optional hook: called once before the suite first uses a call, with the call's organization,
    * direction, number, task and, inbound, whether its engine reports key presses. A harness over a
    * database writes the `calls` row the subject reads.
@@ -198,8 +192,22 @@ export interface AppointmentServiceContractOptions {
  * AppointmentServiceDriver. Whether a call's engine reports key presses is the context's `keypad`.
  */
 export interface CallerVerificationDriver extends TransactionDriver {
+  /** Sets the subject's clock to `at`. Each test sets it first, then only moves it forward. */
+  setNow(at: Date): unknown;
   /** A contact with its number on file and its keypad PIN (8 `contacts`; IN-5). Resolves to its ID. */
   seedContact(orgId: OrgId, seed: AppointmentSuiteContact): Awaitable<ContactId>;
+  /**
+   * Sets the contact's PIN as the staff do through the API, which also unlocks a locked PIN and clears
+   * its count of wrong entries (CallerVerification "PIN lock"; QUESTIONS.md Q239).
+   */
+  setPin(orgId: OrgId, contact: ContactId, pin: string): unknown;
+  /** Makes ConsentService.optedOut, as the subject reads it, answer true for the number (11.2; Q239). */
+  optOut(orgId: OrgId, phone: E164): unknown;
+  /**
+   * Makes BillingLimits.checkUse, as the subject reads it, refuse a text segment for the organization
+   * with `refusal`, or allow it again with null (9.3; QUESTIONS.md Q237).
+   */
+  refuseTexts(orgId: OrgId, refusal: AllowanceUseRefusal | null): unknown;
   /** An upcoming `booked` appointment owned by `contact`, under `name`; its service and time are the driver's. Resolves to its ID. */
   seedAppointment(orgId: OrgId, seed: { contact: ContactId; name: string }): Awaitable<AppointmentId>;
   /**
@@ -222,7 +230,10 @@ export interface CallerVerificationDriver extends TransactionDriver {
 export interface CallerVerificationContractOptions {
   /** A fresh verification with no data, and its driver, for every test; `dispose` runs after the test. */
   create: CreateInstance<CallerVerification, CallerVerificationDriver>;
-  /** The `attemptsPerCall` the subject was created with (CallerVerificationOptions; IN-5): at least 2. */
+  /**
+   * The `attemptsPerCall` the subject was created with (CallerVerificationOptions; QUESTIONS.md Q131: this
+   * contract's limit, which the design doesn't set): at least 2.
+   */
   attemptsPerCall: number;
 }
 
@@ -464,6 +475,11 @@ class AppointmentCase extends SuiteCalls {
       jane: await d.seedContact(orgId, { phone: JANE_PHONE, name: 'Jane Doe' }),
       john: await d.seedContact(orgId, { phone: JOHN_PHONE, name: 'John Roe' }),
     };
+  }
+
+  /** The changes recorded for the organization to make on the appointment (AppointmentService.changeRequests). */
+  async requests(appointment: AppointmentId, orgId: OrgId = ORG_A): Promise<AppointmentChangeRequest[]> {
+    return this.driver.inTransaction(orgId, (tx) => this.subject.changeRequests(tx, appointment));
   }
 
   /** Opens slots of a service on a day: each `[start, end]`. */
@@ -811,6 +827,22 @@ export function appointmentServiceContract(subject: string, options: Appointment
         expect(record.startsAt.toISOString()).toBe('2026-12-08T15:00:00.000Z');
         expect(record.endsAt.toISOString()).toBe('2026-12-08T15:30:00.000Z');
         expect(await c.driver.contact(ORG_A, w.jane)).toMatchObject({ phone: JANE_PHONE, name: 'Jane Doe' });
+      });
+
+      test('a booking made by phone has reminder calls off, booked at once or as a request: the tool never turns them on (bookAppointment; QUESTIONS.md Q138, Q240)', async (c) => {
+        const w = await c.setup();
+        await c.open(w.haircut, w.alex, TUE, [['10:00', '10:30']]);
+        await c.open(w.consultation, w.alex, WED, [['10:00', '11:00']]);
+        const jane = await c.inbound('call_ba_reminder', JANE_PHONE);
+        const cases = [
+          [w.haircut, TUE, 'book'],
+          [w.consultation, WED, 'request'],
+        ] as const;
+        for (const [service, date, mode] of cases) {
+          const slot = nth(await c.slotsOn(jane, service, date), 0);
+          const booked = await c.book(jane, { service, slot: slot.id, name: 'Jane Doe', mode });
+          expect((await c.stored(booked.appointment_id)).reminderCall).toBe(false);
+        }
       });
 
       test("makes the contact, with the name given, for a number the organization doesn't know (10.3; 8 contacts)", async (c) => {
@@ -1287,8 +1319,51 @@ export function appointmentServiceContract(subject: string, options: Appointment
           reason: null,
         });
         expect(await c.stored(appointment)).toEqual(before);
-        const recorded = await c.driver.changeRequests(ORG_A, appointment);
+        const recorded = await c.requests(appointment);
         expect(recorded.map((request) => request.action)).toEqual(['cancel']);
+      });
+
+      test('a change answered requested can be read back through changeRequests, oldest first, with the call, the time and the slot asked for; another organization reads nothing (changeRequests; QUESTIONS.md Q241)', async (c) => {
+        const w = await c.setup();
+        await c.open(w.haircut, w.sam, WED, [['11:00', '11:30']]);
+        const appointment = await c.janes(w, TUE, '10:00', '10:30');
+        const untouched = await c.janes(w, THU, '10:00', '10:30');
+        expect(await c.requests(appointment)).toEqual([]);
+        const jane = await verifiedJane(c, w, 'call_ca_requests');
+        const slot = nth(await c.slotsOn(jane, w.haircut, WED), 0);
+        await c.change(jane, { appointment_id: appointment, action: 'reschedule', slot: slot.id, mode: 'request' });
+        const later = new Date(NOW.getTime() + MINUTE_MS);
+        await c.driver.setNow(later);
+        await c.change(jane, { appointment_id: appointment, action: 'cancel', mode: 'request' });
+        const recorded = await c.requests(appointment);
+        expect(recorded).toHaveLength(2);
+        expect(nth(recorded, 0)).toMatchObject({
+          appointmentId: appointment,
+          action: 'reschedule',
+          slotId: slot.id,
+          callId: jane.callId,
+          requestedAt: NOW,
+        });
+        expect(nth(recorded, 1)).toMatchObject({
+          appointmentId: appointment,
+          action: 'cancel',
+          slotId: null,
+          callId: jane.callId,
+          requestedAt: later,
+        });
+        expect(nth(recorded, 0).id).not.toBe(nth(recorded, 1).id);
+        expect(await c.requests(untouched)).toEqual([]);
+        expect(await c.requests(appointment, ORG_B)).toEqual([]);
+      });
+
+      test('a change the tool made itself records no request (changeRequests; QUESTIONS.md Q241)', async (c) => {
+        const w = await c.setup();
+        const appointment = await c.janes(w, TUE, '10:00', '10:30');
+        const jane = await verifiedJane(c, w, 'call_ca_no_request');
+        expect((await c.change(jane, { appointment_id: appointment, action: 'cancel', mode: 'book' })).result).toBe(
+          'cancelled',
+        );
+        expect(await c.requests(appointment)).toEqual([]);
       });
 
       test("takes every change as a request when the service's booking is request or none: requested (10.3)", async (c) => {
@@ -1306,9 +1381,7 @@ export function appointmentServiceContract(subject: string, options: Appointment
             reason: null,
           });
           expect(await c.stored(appointment)).toEqual(before);
-          expect((await c.driver.changeRequests(ORG_A, appointment)).map((request) => request.action)).toEqual([
-            action,
-          ]);
+          expect((await c.requests(appointment)).map((request) => request.action)).toEqual([action]);
         }
       });
 
@@ -1333,9 +1406,7 @@ export function appointmentServiceContract(subject: string, options: Appointment
         expect(await c.stored(appointment_id)).toEqual(before);
         const open = await c.findOpenings(jane, { service: w.haircut, date_from: TUE, date_to: WED });
         expect(open.slots.map(said)).toEqual([`${WED} 11:00-11:30 Sam Lee`]);
-        expect((await c.driver.changeRequests(ORG_A, appointment_id)).map((request) => request.action)).toEqual([
-          'reschedule',
-        ]);
+        expect((await c.requests(appointment_id)).map((request) => request.action)).toEqual(['reschedule']);
       });
 
       test('refuses to change a cancelled appointment, with a reason the agent can say: refused (10.3)', async (c) => {
@@ -1404,7 +1475,7 @@ export function appointmentServiceContract(subject: string, options: Appointment
         const request: ChangeAppointmentInput = { appointment_id: asked, action: 'cancel', mode: 'request' };
         expect((await c.change(jane, request)).result).toBe('requested');
         expect((await c.change(jane, request)).result).toBe('requested');
-        expect(await c.driver.changeRequests(ORG_A, asked)).toHaveLength(1);
+        expect(await c.requests(asked)).toHaveLength(1);
       });
 
       test('refuses with not_verified when nobody was verified on the call (IN-5)', async (c) => {
@@ -1622,6 +1693,7 @@ class VerificationCase extends SuiteCalls {
 
   async setup(orgId: OrgId = ORG_A, janePin: string = JANE_PIN): Promise<VerificationWorld> {
     const d = this.driver;
+    await d.setNow(NOW);
     const jane = await d.seedContact(orgId, { phone: JANE_PHONE, name: 'Jane Doe', pin: janePin });
     const john = await d.seedContact(orgId, { phone: JOHN_PHONE, name: 'John Roe', pin: JOHN_PIN });
     const pat = await d.seedContact(orgId, { phone: PAT_PHONE, name: 'Pat Smith', pin: null });
@@ -1651,6 +1723,13 @@ class VerificationCase extends SuiteCalls {
   /** Each contact verified on the call, in order, with the method. */
   async verifiedOn(orgId: OrgId, callId: CallId): Promise<Array<[ContactId, VerifyCallerMethod]>> {
     return (await this.state(orgId, callId)).verified.map((entry) => [entry.contactId, entry.method]);
+  }
+
+  /** One wrong entry of the contact's PIN, on a call of its own from the contact's number. */
+  async wrongPin(callId: CallId, phone: E164, digits: string): Promise<VerifyCallerOutput> {
+    const call = await this.inbound(callId, phone);
+    await this.verify(call, { method: 'pin' });
+    return this.keypad(call, digits);
   }
 
   async codes(orgId: OrgId = ORG_A): Promise<readonly CallerVerificationSuiteText[]> {
@@ -1883,8 +1962,8 @@ export function callerVerificationContract(subject: string, options: CallerVerif
       });
     });
 
-    describe('attempts (IN-5)', () => {
-      test('each pin or text_code start uses one attempt; with none left a start answers not_verified with 0 and texts nothing (IN-5)', async (c) => {
+    describe('attempts per call (QUESTIONS.md Q131)', () => {
+      test('each pin or text_code start uses one attempt; with none left a start answers not_verified with 0 and texts nothing (QUESTIONS.md Q131)', async (c) => {
         await c.setup();
         const jane = await c.inbound('call_va_spend', JANE_PHONE);
         for (let used = 1; used <= attempts; used += 1) {
@@ -1898,7 +1977,7 @@ export function callerVerificationContract(subject: string, options: CallerVerif
         expect((await c.state(ORG_A, jane.callId)).attemptsLeft).toBe(0);
       });
 
-      test('attempts are counted per call: a new call has them all (IN-5; Q21)', async (c) => {
+      test('attempts are counted per call: a new call has them all (QUESTIONS.md Q131; Q21)', async (c) => {
         await c.setup();
         const first = await c.inbound('call_va_first', JANE_PHONE);
         for (let used = 1; used <= attempts; used += 1) await c.verify(first, { method: 'pin' });
@@ -1936,6 +2015,172 @@ export function callerVerificationContract(subject: string, options: CallerVerif
       });
     });
 
+    describe('limits across calls (QUESTIONS.md Q239)', () => {
+      const LOCK_AFTER = CALLER_VERIFICATION.PIN_LOCK_AFTER_WRONG_ENTRIES;
+      const CODES = CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT;
+      const WINDOW_MS = CALLER_VERIFICATION.TEXT_CODES_WINDOW_MS;
+      /** Wrong entries of Jane's PIN, each on a call of its own. */
+      const wrongEntries = async (c: VerificationCase, prefix: string, count: number): Promise<void> => {
+        for (let entry = 1; entry <= count; entry += 1) {
+          expect((await c.wrongPin(`${prefix}_${entry}`, JANE_PHONE, JOHN_PIN)).status).toBe('not_verified');
+        }
+      };
+
+      test('a PIN locks after the wrong entries in a row the constant allows, counted over all calls: pin is then refused with not_allowed, using no attempt, and text_code still works (CALLER_VERIFICATION)', async (c) => {
+        const w = await c.setup();
+        await wrongEntries(c, 'call_vl_lock', LOCK_AFTER - 1);
+        const before = await c.inbound('call_vl_lock_before', JANE_PHONE);
+        expect((await c.verify(before, { method: 'pin' })).status).toBe('awaiting_keypad');
+        expect((await c.keypad(before, JOHN_PIN)).status).toBe('not_verified');
+        const locked = await c.inbound('call_vl_locked', JANE_PHONE);
+        expect(await refusal(c.verify(locked, { method: 'pin' }))).toBe('not_allowed');
+        expect(await refusal(c.verify(locked, { method: 'pin', appointment_id: w.janesAppointment }))).toBe(
+          'not_allowed',
+        );
+        expect(await c.state(ORG_A, locked.callId)).toEqual(fresh(locked.callId));
+        expect((await c.verify(locked, { method: 'text_code' })).status).toBe('code_sent');
+      });
+
+      test("the lock is the contact's: a caller on another number is refused the same check, and another contact's PIN still works (CALLER_VERIFICATION)", async (c) => {
+        const w = await c.setup();
+        for (let entry = 1; entry <= LOCK_AFTER; entry += 1) {
+          const caller = await c.inbound(`call_vl_other_${entry}`, NEW_PHONE);
+          await c.verify(caller, { method: 'pin', appointment_id: w.janesAppointment });
+          await c.keypad(caller, JOHN_PIN);
+        }
+        const jane = await c.inbound('call_vl_owner', JANE_PHONE);
+        expect(await refusal(c.verify(jane, { method: 'pin' }))).toBe('not_allowed');
+        const john = await c.inbound('call_vl_john', JOHN_PHONE);
+        await c.verify(john, { method: 'pin' });
+        expect((await c.keypad(john, JOHN_PIN)).status).toBe('verified');
+      });
+
+      test('the right PIN clears the count, and an empty entry is not counted (CALLER_VERIFICATION)', async (c) => {
+        await c.setup();
+        await wrongEntries(c, 'call_vl_reset_a', LOCK_AFTER - 1);
+        expect((await c.wrongPin('call_vl_reset_empty', JANE_PHONE, '')).status).toBe('not_verified');
+        expect((await c.wrongPin('call_vl_reset_right', JANE_PHONE, JANE_PIN)).status).toBe('verified');
+        await wrongEntries(c, 'call_vl_reset_b', LOCK_AFTER - 1);
+        expect((await c.wrongPin('call_vl_reset_again', JANE_PHONE, JANE_PIN)).status).toBe('verified');
+      });
+
+      test('a keypad check started before the PIN locked answers not_verified even for the right PIN (CALLER_VERIFICATION)', async (c) => {
+        await c.setup();
+        const waiting = await c.inbound('call_vl_waiting', JANE_PHONE);
+        await c.verify(waiting, { method: 'pin' });
+        await wrongEntries(c, 'call_vl_meanwhile', LOCK_AFTER);
+        expect((await c.keypad(waiting, JANE_PIN)).status).toBe('not_verified');
+        expect(await c.verifiedOn(ORG_A, waiting.callId)).toEqual([]);
+      });
+
+      test('a locked PIN stays locked as time passes, until the staff set a new one, which unlocks it (CALLER_VERIFICATION)', async (c) => {
+        const w = await c.setup();
+        await wrongEntries(c, 'call_vl_unlock', LOCK_AFTER);
+        await c.driver.setNow(new Date(NOW.getTime() + 2 * WINDOW_MS));
+        const still = await c.inbound('call_vl_still', JANE_PHONE);
+        expect(await refusal(c.verify(still, { method: 'pin' }))).toBe('not_allowed');
+        await c.driver.setPin(ORG_A, w.jane, JOHN_PIN);
+        const after = await c.inbound('call_vl_after', JANE_PHONE);
+        await c.verify(after, { method: 'pin' });
+        expect((await c.keypad(after, JOHN_PIN)).status).toBe('verified');
+      });
+
+      test('at most the codes per contact the constant allows are texted in the window, over all calls: the next start is refused with unavailable, uses no attempt and texts nothing (CALLER_VERIFICATION)', async (c) => {
+        const w = await c.setup();
+        for (let sent = 1; sent <= CODES; sent += 1) {
+          // Half the calls come from a number the organization doesn't know.
+          const call = await c.inbound(`call_vc_cap_${sent}`, sent % 2 === 0 ? NEW_PHONE : JANE_PHONE);
+          const answer = await c.verify(call, { method: 'text_code', appointment_id: w.janesAppointment });
+          expect(answer.status).toBe('code_sent');
+        }
+        const next = await c.inbound('call_vc_capped', JANE_PHONE);
+        expect(await refusal(c.verify(next, { method: 'text_code' }))).toBe('unavailable');
+        expect(await c.state(ORG_A, next.callId)).toEqual(fresh(next.callId));
+        expect(await c.codes()).toHaveLength(CODES);
+        // The cap is the contact's: John still gets a code, and Jane can still use her PIN.
+        const john = await c.inbound('call_vc_cap_john', JOHN_PHONE);
+        expect((await c.verify(john, { method: 'text_code' })).status).toBe('code_sent');
+        expect((await c.verify(next, { method: 'pin' })).status).toBe('awaiting_keypad');
+      });
+
+      test('a code texted before the window no longer counts (CALLER_VERIFICATION.TEXT_CODES_WINDOW_MS)', async (c) => {
+        await c.setup();
+        for (let sent = 1; sent <= CODES; sent += 1) {
+          const call = await c.inbound(`call_vc_window_${sent}`, JANE_PHONE);
+          await c.verify(call, { method: 'text_code' });
+        }
+        await c.driver.setNow(new Date(NOW.getTime() + WINDOW_MS - MINUTE_MS));
+        const early = await c.inbound('call_vc_window_early', JANE_PHONE);
+        expect(await refusal(c.verify(early, { method: 'text_code' }))).toBe('unavailable');
+        await c.driver.setNow(new Date(NOW.getTime() + WINDOW_MS));
+        const late = await c.inbound('call_vc_window_late', JANE_PHONE);
+        expect((await c.verify(late, { method: 'text_code' })).status).toBe('code_sent');
+      });
+
+      test('no code is texted to a contact who opted out: not_allowed, using no attempt; pin still works (ConsentService.optedOut; 11.2)', async (c) => {
+        const w = await c.setup();
+        await c.driver.optOut(ORG_A, JANE_PHONE);
+        const jane = await c.inbound('call_vc_opted_out', JANE_PHONE);
+        expect(await refusal(c.verify(jane, { method: 'text_code' }))).toBe('not_allowed');
+        const other = await c.inbound('call_vc_opted_out_other', NEW_PHONE);
+        expect(await refusal(c.verify(other, { method: 'text_code', appointment_id: w.janesAppointment }))).toBe(
+          'not_allowed',
+        );
+        expect(await c.state(ORG_A, jane.callId)).toEqual(fresh(jane.callId));
+        expect(await c.codes()).toHaveLength(0);
+        await c.verify(jane, { method: 'pin' });
+        expect((await c.keypad(jane, JANE_PIN)).status).toBe('verified');
+        const john = await c.inbound('call_vc_opted_out_john', JOHN_PHONE);
+        expect((await c.verify(john, { method: 'text_code' })).status).toBe('code_sent');
+      });
+
+      test('no code is texted to a number on file that the outbound number guard refuses, outside Canada and the US or premium-rate: not_allowed, using no attempt (11.2 step 2; NUMBER_GUARD)', async (c) => {
+        await c.setup();
+        const refused: E164[] = [
+          '+442079460018', // outside the North American plan
+          '+18765550101', // in the plan, outside Canada and the US
+          '+19005550101', // the 900 area code
+          '+15149765501', // the 976 premium exchange
+        ];
+        for (const [index, phone] of refused.entries()) {
+          const contact = await c.driver.seedContact(ORG_A, { phone, name: `Caller ${index}`, pin: null });
+          const appointment = await c.driver.seedAppointment(ORG_A, { contact, name: `Caller ${index}` });
+          const own = await c.inbound(`call_vc_guard_own_${index}`, phone);
+          expect(await refusal(c.verify(own, { method: 'text_code' }))).toBe('not_allowed');
+          expect(await c.state(ORG_A, own.callId)).toEqual(fresh(own.callId));
+          const other = await c.inbound(`call_vc_guard_other_${index}`, JANE_PHONE);
+          expect(await refusal(c.verify(other, { method: 'text_code', appointment_id: appointment }))).toBe(
+            'not_allowed',
+          );
+        }
+        expect(await c.codes()).toHaveLength(0);
+      });
+
+      test("no code is texted when the organization's limits refuse a text segment: unavailable, using no attempt, and allowed again once they allow it (BillingLimits.checkUse; QUESTIONS.md Q237)", async (c) => {
+        await c.setup();
+        const jane = await c.inbound('call_vc_limits', JANE_PHONE);
+        for (const reason of ['suspended', 'allowance_used', 'cap_reached'] as const) {
+          await c.driver.refuseTexts(ORG_A, reason);
+          expect(await refusal(c.verify(jane, { method: 'text_code' }))).toBe('unavailable');
+        }
+        expect(await c.state(ORG_A, jane.callId)).toEqual(fresh(jane.callId));
+        expect(await c.codes()).toHaveLength(0);
+        await c.driver.refuseTexts(ORG_A, null);
+        expect((await c.verify(jane, { method: 'text_code' })).status).toBe('code_sent');
+      });
+
+      test('checking a code already texted is never refused by these limits (CALLER_VERIFICATION)', async (c) => {
+        const w = await c.setup();
+        const jane = await c.inbound('call_vc_check', JANE_PHONE);
+        await c.verify(jane, { method: 'text_code' });
+        const { code } = await c.lastCode();
+        await c.driver.optOut(ORG_A, JANE_PHONE);
+        await c.driver.refuseTexts(ORG_A, 'suspended');
+        expect((await c.verify(jane, { method: 'text_code', value: code })).status).toBe('verified');
+        expect(await c.verifiedOn(ORG_A, jane.callId)).toEqual([[w.jane, 'text_code']]);
+      });
+    });
+
     describe('who is verified, and how (10.3; Q21)', () => {
       test('a method the direction does not accept is refused with not_allowed (10.3; Q21: VERIFY_CALLER_METHODS)', async (c) => {
         const w = await c.setup();
@@ -1968,7 +2213,7 @@ export function callerVerificationContract(subject: string, options: CallerVerif
         );
       });
 
-      test("confirm_subject on an outbound call verifies the task's contact, meets the identity rule and keeps the person's words as the proof, using no attempt (OUT-6; 11.3)", async (c) => {
+      test("confirm_subject on an outbound call verifies the task's contact, meets the identity rule and keeps the person's words as the proof, using no attempt (OUT-6; 11.3; QUESTIONS.md Q134)", async (c) => {
         const w = await c.setup();
         const task = await c.driver.seedOutboundTask(ORG_A, { contact: w.jane, subject: w.janesAppointment });
         const call = await c.outbound('call_vw_confirm', task, JANE_PHONE);

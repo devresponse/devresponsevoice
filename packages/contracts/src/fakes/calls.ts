@@ -7,6 +7,7 @@
 // command as the runner would.
 
 import type { AgentId, CallContext, CallId, OrgId, OrgTransaction } from '../common.ts';
+import type { BillingLimits } from '../domains/billing-limits.ts';
 import {
   type CallCommand,
   type CallCommandPayload,
@@ -26,6 +27,11 @@ export interface FakeCallCommandsOptions {
    * deterministic (README "Fakes"); a test that tells commands apart by time gives a clock it can move.
    */
   now?: () => Date;
+  /**
+   * Where transferCall asks whether the organization may use one more transfer (BillingLimits.checkUse;
+   * 14.3; BL-8), such as a FakeBillingLimits. Default: every transfer is allowed.
+   */
+  limits?: Pick<BillingLimits, 'checkUse'>;
 }
 
 /** The default clock's time: it never moves. */
@@ -39,8 +45,8 @@ export type FakeCallCommandSettlement = Exclude<CallCommandStatus, 'queued'>;
  * - transferCall finds the target among `ctx.agentId`'s targets by name, ignoring case and
  *   surrounding spaces (and Unicode composition), and writes a queued `transfer` with the target's own
  *   spelling, as stored (CallTransferTargetSchema trims it), and number. Refuses `not_found` (no such
- *   target; checked first) and `conflict` (a `transfer` or an `end` is `queued` or `running` on the
- *   call). Whether an outbound call may transfer is the tool server's check (QUESTIONS.md Q23), not
+ *   target; checked first), `conflict` (a `transfer` or an `end` is `queued` or `running` on the
+ *   call), then `unavailable` (the `limits` option's checkUse refuses one more transfer; 14.3, BL-8). Whether an outbound call may transfer is the tool server's check (QUESTIONS.md Q23), not
  *   this one's.
  * - endCall writes a queued `end` with the reason, and is never refused: while an `end` is `queued` or
  *   `running` on the call, it answers `queued` and writes nothing (L-2, 11.3).
@@ -53,12 +59,14 @@ export type FakeCallCommandSettlement = Exclude<CallCommandStatus, 'queued'>;
  */
 export class FakeCallCommands implements CallCommands {
   readonly #now: () => Date;
+  readonly #limits: Pick<BillingLimits, 'checkUse'> | null;
   #nextId = 1;
   readonly #targets = new Map<OrgId, Map<AgentId, CallTransferTarget[]>>();
   readonly #commands = new Map<OrgId, Map<CallId, CallCommand[]>>();
 
   constructor(options: FakeCallCommandsOptions = {}) {
     this.#now = options.now ?? (() => new Date(FAKE_CALLS_EPOCH_MS));
+    this.#limits = options.limits ?? null;
   }
 
   async transferCall(tx: OrgTransaction, ctx: CallContext, input: TransferCallInput): Promise<ToolQueuedOutput> {
@@ -72,6 +80,19 @@ export class FakeCallCommands implements CallCommands {
         'There is no transfer target by that name. Use a name from your instructions, or offer to take a message.',
       );
     }
+    if (this.#callCommands(tx.orgId, ctx.callId).some(isUnderWay)) {
+      throw new DomainError(
+        'conflict',
+        'A transfer or the end of the call is already under way. Wait for it; if a transfer fails, offer to take a message.',
+      );
+    }
+    if (this.#limits !== null && !(await this.#limits.checkUse(tx, { kind: 'transfer' })).allowed) {
+      throw new DomainError(
+        'unavailable',
+        "Calls can't be transferred right now. Say so, and offer to take a message instead.",
+      );
+    }
+    // Checked again after the wait above, so two transfers asked at once can't both be queued.
     if (this.#callCommands(tx.orgId, ctx.callId).some(isUnderWay)) {
       throw new DomainError(
         'conflict',

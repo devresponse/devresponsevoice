@@ -486,6 +486,55 @@ export function billingProviderContract(subject: string, options: BillingProvide
       for (const event of canceled) expect(event.endsAt).toEqual(held.periodEnd);
     });
 
+    for (const how of ['changePlan now', 'checkout'] as const) {
+      test(`withdraws a cancellation set for the cycle end when the customer picks a plan again with ${how}, and says so with subscription.updated after the subscription.canceled (14.2, 14.5, 14.6; Q203)`, async (instance) => {
+        const { subject, driver } = instance;
+        const { account, diff } = await subscribed(instance, ORG_A);
+        const pro = priceIdOf(diff, 'pro-month-cad', 1);
+        await subject.cancel(account, 'cycle_end');
+        expect(await subscriptionOf(driver, account)).toMatchObject({ status: 'active', cancelAtPeriodEnd: true });
+        await eventsOf(instance);
+        if (how === 'checkout') {
+          expect(await subject.checkout({ account, priceId: pro, returnUrl: RETURN_URL })).toEqual({ changed: true });
+        } else {
+          await subject.changePlan(account, pro, 'now');
+        }
+        expect(await subscriptionOf(driver, account)).toMatchObject({
+          status: 'active',
+          priceId: pro,
+          cancelAtPeriodEnd: false,
+        });
+        // The only event that tells Voice the account stays: W4-BAPI reads it as the cancellation withdrawn.
+        const events = await eventsOf(instance);
+        expect(
+          events.some(
+            (event) =>
+              event.type === 'subscription.updated' &&
+              event.providerSubscriptionId === account.providerSubscriptionId &&
+              event.priceId === pro,
+          ),
+        ).toBe(true);
+        expect(canceledEvents(events, account)).toEqual([]);
+      });
+    }
+
+    test(
+      'renews, and does not end, a subscription whose cancellation was withdrawn by a plan picked now (14.5; Q203)',
+      async (instance) => {
+        const { subject, driver } = instance;
+        const renew = driverMethod(driver, 'renew');
+        const { account, diff } = await subscribed(instance, ORG_A);
+        await subject.cancel(account, 'cycle_end');
+        const before = await subscriptionOf(driver, account);
+        await subject.changePlan(account, priceIdOf(diff, 'pro-month-cad', 1), 'now');
+        await renew(account.providerSubscriptionId ?? '');
+        const after = await subscriptionOf(driver, account);
+        expect(after).toMatchObject({ status: 'active', cancelAtPeriodEnd: false });
+        expect(after.periodEnd.getTime()).toBeGreaterThan(before.periodEnd.getTime());
+      },
+      'renewal',
+    );
+
     test(
       'ends a subscription canceled at the cycle end when its period ends (14.5)',
       async (instance) => {
@@ -517,6 +566,37 @@ export function billingProviderContract(subject: string, options: BillingProvide
         expect(event.endsAt).toEqual(periodEnd);
         expect(event.endsAt.getTime()).toBeGreaterThan(yearly.cycleEnd.getTime());
       }
+    });
+
+    test("takes the account as stored after the cancellation, canceled with paidUntil from the event's endsAt, and still withdraws the cancellation when a plan is picked now (14.5, 14.7; Q203, Q235)", async (instance) => {
+      const { subject, driver } = instance;
+      const { account, diff } = await subscribed(instance, ORG_A, 'starter-year-cad');
+      const { periodStart, periodEnd } = await activePeriod(instance);
+      const yearly = withCycleFrom(account, periodStart);
+      await subject.cancel(yearly, 'cycle_end');
+      const [event] = canceledEvents(await eventsOf(instance), yearly);
+      if (event === undefined) throw new Error('expected the subscription.canceled event');
+      // What billing.reconcile stores from the event: the end of the paid year, not of the monthly cycle.
+      const stored: BillingAccount = { ...yearly, state: 'canceled', paidUntil: event.endsAt };
+      expect(stored.paidUntil).toEqual(periodEnd);
+      expect(event.endsAt.getTime()).toBeGreaterThan(stored.cycleEnd.getTime());
+      // The provider reads its own period end, never the stored date: a repeated cancel changes nothing.
+      await subject.cancel(stored, 'cycle_end');
+      expect(await subscriptionOf(driver, stored)).toMatchObject({
+        status: 'active',
+        cancelAtPeriodEnd: true,
+        periodEnd,
+      });
+      const pro = priceIdOf(diff, 'pro-year-cad', 1);
+      await subject.changePlan(stored, pro, 'now');
+      expect(await subscriptionOf(driver, stored)).toMatchObject({
+        status: 'active',
+        priceId: pro,
+        cancelAtPeriodEnd: false,
+      });
+      const events = await eventsOf(instance);
+      expect(canceledEvents(events, stored)).toEqual([]);
+      expect(events.some((e) => e.type === 'subscription.updated' && e.priceId === pro)).toBe(true);
     });
 
     test('cancels now (14.5, 6.4)', async (instance) => {
@@ -880,6 +960,7 @@ function accountOf(
     currency: 'CAD',
     cycleStart: new Date(CYCLE.start),
     cycleEnd: new Date(CYCLE.end),
+    paidUntil: null,
     cap: null,
   };
 }

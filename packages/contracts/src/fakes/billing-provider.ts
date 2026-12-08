@@ -648,6 +648,11 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     subscription.scheduledAt = priceId === null ? null : new Date(subscription.periodEnd);
   }
 
+  /**
+   * Moves the subscription to the price now. The latest choice holds: a scheduled change is dropped
+   * and a cancellation set for the period's end is withdrawn, which `subscription.updated` alone tells
+   * (BillingProvider.changePlan; QUESTIONS.md Q76, Q203).
+   */
   #movePrice(subscription: SubscriptionRecord, priceId: string): void {
     subscription.priceId = priceId;
     this.#schedule(subscription, null);

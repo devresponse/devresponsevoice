@@ -6,6 +6,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
+import { type Env, readCheckEnv, serverEnv } from './env.ts';
 
 export const ROLES = ['edge', 'runner', 'parser'] as const;
 const repo = resolve(import.meta.dirname, '../../..');
@@ -39,11 +40,20 @@ async function waitForHealth(port: number, child: ChildProcess, timeoutMs: numbe
   throw new Error(`no healthy answer within ${timeoutMs} ms: ${String(lastError)}`);
 }
 
-export async function smokeRole(role: string, runtime: string = process.execPath): Promise<unknown> {
+/**
+ * Starts the server in a role and returns what /healthz answers. The server gets this process's
+ * environment and the values in apps/server/check-env.json (./env.ts); `own` replaces this
+ * process's environment in tests.
+ */
+export async function smokeRole(
+  role: string,
+  runtime: string = process.execPath,
+  own: Env = process.env,
+): Promise<unknown> {
   const port = await freePort();
   const child = spawn(runtime, [entry], {
     cwd: repo,
-    env: { PATH: process.env.PATH ?? '', ROLE: role, PORT: String(port) },
+    env: serverEnv(own, readCheckEnv(repo), role, port),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

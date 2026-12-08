@@ -225,6 +225,8 @@ describe('tool outputs hold together', () => {
     expect(TakeMessageOutputSchema.safeParse(output('staff_will_call', 'task_1')).success).toBe(true);
     expect(TakeMessageOutputSchema.safeParse(output('automatic', null)).success).toBe(false);
     expect(TakeMessageOutputSchema.safeParse(output('not_possible', null)).success).toBe(true);
+    expect(TakeMessageOutputSchema.safeParse(output('not_arranged', null)).success).toBe(true);
+    expect(TakeMessageOutputSchema.safeParse(output('not_arranged', 'task_1')).success).toBe(false);
     expect(TakeMessageOutputSchema.safeParse(output('not_requested', 'task_1')).success).toBe(false);
   });
 

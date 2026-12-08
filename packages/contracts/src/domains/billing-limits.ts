@@ -1,8 +1,10 @@
 // An organization's voice minutes and its account state's effect, at the moments 14.5 names: call
-// setup, the dialer, during a call, and when a call's usage is final, with counters kept by 14.4
+// setup, the dialer, during a call, before a text or a transfer, and when a call's usage is final, with counters kept by 14.4
 // "What counts" (W1-LIM). The implementation emits the allowance and cap events
 // (`billing.allowance_80`, `billing.allowance_exhausted`, `billing.cap_reached`) through W1-EVT and
-// emails billing managers (14.5); this contract doesn't model either.
+// emails billing managers (14.5); this contract doesn't model either. The billing managers are the
+// kit's `billing_managers` (KitOrganizationSchema.billing_managers in tokens.ts; QUESTIONS.md Q209),
+// with addresses from the people lookup; when the list is empty, the operator is alerted instead.
 
 import { z } from 'zod';
 import type { CallId, CallTaskId, Direction, OrgTransaction, PaidBy } from '../common.ts';
@@ -12,7 +14,7 @@ import { MayCallReasonSchema } from './rules.ts';
 
 /**
  * What outbound may do now, from the account's state and plan (14.5 table; 14.3 plan `outbound`):
- * - `off`: no outbound (Free; a managed account set off; Free limits after a canceled plan's cycle).
+ * - `off`: no outbound (Free; a managed account set off; Free limits after a canceled plan's paid period).
  * - `paused`: `past_due`, until the invoice is paid (14.5 "Paused at once").
  * - `callbacks_and_reminders`: only the purposes in BILLING_CALLBACKS_AND_REMINDERS_PURPOSES (Starter).
  * - `all`: every purpose (Pro "also campaigns", Enterprise).
@@ -40,8 +42,13 @@ export const BILLING_CALLBACKS_AND_REMINDERS_PURPOSES: readonly OutboundPurpose[
  * | `active` | `plan` | true when the plan has overage prices (14.3: Free refuses) | the plan's |
  * | `past_due`, first 7 days | `plan` | as `active` | `paused` |
  * | `past_due`, after 7 days | `free` | false | `paused` |
- * | `canceled`, until the cycle ends | `plan` | as `active` | the plan's |
- * | `canceled`, after | `free` | false | `off` |
+ * | `canceled`, until `paidUntil` | `plan` | as `active` | the plan's |
+ * | `canceled`, from `paidUntil` on | `free` | false | `off` |
+ *
+ * A canceled account keeps its paid plan until the period the customer paid the provider for ends
+ * (`paidUntil`), which on a yearly plan is up to a year away, and never only until the monthly
+ * allowance cycle ends: 14.5's "until the cycle ends" is read as the provider's period
+ * (BillingProvider `cycle_end`; QUESTIONS.md Q15, Q235). On a monthly plan the two are the same day.
  *
  * Suspension is the operator's, apart from the state: a suspended organization takes no calls in
  * or out, whatever the rest says.
@@ -61,6 +68,13 @@ export interface BillingAccountEffect {
   outbound: BillingOutboundAccess;
   /** `past_due`: when its 7 days of grace end and Free limits apply (14.5); null in every other state. */
   graceEndsAt: Date | null;
+  /**
+   * `canceled`: when the paid period ends and Free limits apply, the `endsAt` of the provider's
+   * `subscription.canceled` event, as stored in BillingAccount.paidUntil (BillingEvent; 14.7
+   * `billing_accounts`); null in every other state.
+   * It is not the allowance cycle's end, which on a yearly plan comes every month (QUESTIONS.md Q235).
+   */
+  paidUntil: Date | null;
   /** The allowance cycle: monthly from the subscription date, also on yearly plans (BL-6). */
   cycleStart: Date;
   cycleEnd: Date;
@@ -182,7 +196,7 @@ export type OutboundReservation =
        * When to try again: a time after now, or null. For the minutes reasons
        * (`outbound_minutes_cap`, `no_minutes_left`, `spending_cap_reached`): the cycle's end while it
        * is after now, else now plus a short delay, more than zero and at most 15 minutes, as mayCall
-       * answers `outbound_minutes_cap` until `billing.closeCycle` rolls the cycle over
+       * answers `outbound_minutes_cap` until `BillingLimits.rollCycle` rolls the cycle over
        * (MayCallCounters.cycleEnd; QUESTIONS.md Q126, Q157, Q159). Null for the others, which hold
        * until something changes. For `org_suspended` and `outbound_paused` the dialer then finishes
        * the attempt with the time it will check again (CallTaskAttemptResult.nextAttemptAt;
@@ -245,6 +259,29 @@ export interface CountedCallUsage {
   free: 'rejected' | 'unanswered' | 'under_10_seconds' | null;
 }
 
+/**
+ * One more unit of something the plan allows a number of per cycle (14.3: "Text segments", "Call
+ * transfers"), asked before it is used:
+ * - `text_segment`: a text Voice is about to send, such as a verification code. `paidBy` says whose
+ *   carrier account sends it (7.5): own-key segments never draw on the allowance (BL-7).
+ * - `transfer`: a transfer the agent is about to make. A connected transfer counts against the
+ *   allowance whoever pays the carrier (14.4; BillingLimits.countCall).
+ */
+export type AllowanceUseInput = { kind: 'text_segment'; paidBy: PaidBy } | { kind: 'transfer' };
+
+/**
+ * Why a text or a transfer may not happen now (14.3 Free "Refused"; BL-8):
+ * - `suspended`: the operator suspended the organization.
+ * - `allowance_used`: the cycle's allowance of it is used up and the account may not go past it.
+ * - `cap_reached`: past the allowance, and the cycle's overage leaves no room for one more within the
+ *   organization's spending cap.
+ */
+export const AllowanceUseRefusalSchema = z.enum(['suspended', 'allowance_used', 'cap_reached']);
+export type AllowanceUseRefusal = z.infer<typeof AllowanceUseRefusalSchema>;
+
+/** checkUse's answer: a refusal is an answer, not an error. */
+export type AllowanceUseCheck = { allowed: true } | { allowed: false; reason: AllowanceUseRefusal };
+
 /** A text's segments as the carrier settled them (14.4 "Text segments"; CarrierEvent text status). */
 export interface CountableTextSegments {
   /** The carrier's ID for the text. A later count for the same text replaces the earlier one. */
@@ -267,9 +304,11 @@ export interface CountableTextSegments {
  * minutes only, as 14.4 rates them: what the cap still allows is the whole minutes its remaining
  * amount pays for at the per-minute price, less the overage seconds already counted.
  *
- * Cycle roll-over is `billing.closeCycle`'s (14.8: "the next cycle's row"; BL-6), not BillingLimits':
- * these methods read and count into the cycle row they find, also past its end until closeCycle has
- * run (OutboundReservation.nextAttemptAt; QUESTIONS.md Q159).
+ * Cycle roll-over is `rollCycle`, which W1-LIM's own job runs for every organization from release 1,
+ * because managed plans have cycles from phase 1 (14.5) while `billing.closeCycle` (14.8), which
+ * rates an ended cycle, is only built in wave 4 (QUESTIONS.md Q159, Q236). The other methods never
+ * roll a cycle themselves: they read and count into the cycle row they find, also past its end until
+ * rollCycle has run (OutboundReservation.nextAttemptAt).
  */
 export interface BillingLimits {
   /**
@@ -341,6 +380,44 @@ export interface BillingLimits {
    * runner or the dialer finished it (9.1 step 8; 9.2).
    */
   countCall(tx: OrgTransaction, usage: CountableCallUsage): Promise<CountedCallUsage>;
+
+  /**
+   * Whether one more text segment or transfer may be used now (14.3; BL-8; QUESTIONS.md Q237), by the
+   * cycle's counted usage. Checked in this order:
+   * 1. A suspended organization is refused: `suspended`.
+   * 2. A text on the organization's own carrier account (`paidBy: org`) is allowed (BL-7).
+   * 3. Allowed while the cycle's count (`textSegments`, `transfers`) is below the allowance that
+   *    applies (`BillingAccountEffect.limits`: the plan's, the operator's, or the Free plan's).
+   * 4. Past the allowance, refused `allowance_used` where the account may not go past it
+   *    (`overageAllowed` false: Free, a managed account without the operator's switch, Free limits
+   *    after a grace period or a paid period).
+   * 5. With overage, allowed when there is no cap or the plan has no unit prices. Otherwise the
+   *    cycle's overage so far is priced as 14.4 rates it (overage seconds in whole minutes, rounded
+   *    up, and each text segment and transfer past its allowance, at the account's unit prices), and
+   *    one more unit must fit in what the cap leaves; if not, `cap_reached`.
+   *
+   * It reads and holds nothing: usage is counted by countCall and countTextSegments when it is
+   * settled, so a text not yet settled or a transfer on a call still in progress isn't seen. Refuses
+   * nothing: a refusal is an answer. Called by CallCommands.transferCall before it queues a transfer,
+   * and by CallerVerification before it texts a code; both refuse the tool call with `unavailable`,
+   * so the agent offers to take a message (IN-4) or another way to verify.
+   */
+  checkUse(tx: OrgTransaction, input: AllowanceUseInput): Promise<AllowanceUseCheck>;
+
+  /**
+   * Rolls the allowance cycle over (BL-6; QUESTIONS.md Q236) and answers the counters of the cycle
+   * that is then current. While the cycle found hasn't ended by the service's clock, it changes
+   * nothing. Once it has, the next cycle starts at the instant the last one ended and ends one
+   * calendar month later, counted in UTC, on the same day of the month as the organization's cycles
+   * or on the month's last day when it has no such day; this repeats until the cycle holds the
+   * clock's time, so a job that ran late skips the cycles nobody used. The new cycle's counters are
+   * all zero. The ended cycle's row and its counters are kept as they were, for `billing.closeCycle`
+   * to rate (14.8). Calls in progress keep their readings and reservations, and countCall counts
+   * each into the cycle that is current when it runs. Calling it again changes nothing. Refuses
+   * nothing. Called by W1-LIM's own job for every organization, on a schedule short enough that an
+   * ended cycle is rolled within minutes.
+   */
+  rollCycle(tx: OrgTransaction): Promise<BillingCycleCounters>;
 
   /**
    * Counts a text's settled segments (14.4): the first count adds them, and a later count for the

@@ -241,6 +241,7 @@ describe('FakeCarrier controls', () => {
   it('counts text segments as GSM-7 or UCS-2 (14.4), and keeps each text with its account and status URL', async () => {
     const carrier = new FakeCarrier({ carrier: 'telnyx' });
     const statusUrl = hookUrl('telnyx', 'rt_env_telnyx', 'sms');
+    await carrier.holdNumber(ORG_NUMBER);
     const segments = async (body: string) => (await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body })).segments;
     expect(await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.', statusUrl })).toEqual({
       id: 'telnyx-text-1',
@@ -273,9 +274,63 @@ describe('FakeCarrier controls', () => {
     expect((await send({ to: CALLER, body: 'Hi', statusUrl: 'not a url' })).kind).toBe('invalid_request');
   });
 
+  it('refuses a text from a number the sending account does not hold, in either direction between an organization and the operator (7.1, 11.3; Q199; review items 64 and 65)', async () => {
+    const carrier = new FakeCarrier({ credentials: new TestCredentials() });
+    const forOrg = carrier.bound({ orgId: ORG_ID });
+    const numberId = await forOrg.holdNumber(ORG_NUMBER);
+    expect(await forOrg.holdNumber(ORG_NUMBER)).toBe(numberId);
+    expect(carrier.requests()).toEqual([]);
+    expect(carrier.number(numberId)).toMatchObject({ e164: ORG_NUMBER, account: 'cred-twilio-org' });
+    // The operator's account, which `credentialFor` answers when the organization's own credential fails (7.5).
+    const viaDefault = await failureOf(() =>
+      carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' }),
+    );
+    expect(viaDefault.kind).toBe('invalid_request');
+    await carrier.holdNumber('+15145550101');
+    const viaOrg = await failureOf(() =>
+      forOrg.sendText({ from: '+15145550101', to: CALLER, body: 'Your code is 4321.' }),
+    );
+    expect(viaOrg.kind).toBe('invalid_request');
+    expect(carrier.outbox()).toEqual([]);
+    await forOrg.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' });
+    await carrier.sendText({ from: '+15145550101', to: CALLER, body: 'Your code is 4321.' });
+    expect(carrier.outbox().map((text) => [text.account, text.from])).toEqual([
+      ['cred-twilio-org', ORG_NUMBER],
+      ['env:twilio', '+15145550101'],
+    ]);
+    // A number given up can no longer send.
+    await forOrg.releaseNumber(numberId);
+    expect((await failureOf(() => forOrg.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Hi' }))).kind).toBe(
+      'invalid_request',
+    );
+  });
+
+  it('refuses a dial showing a caller ID the dialling account neither holds nor has verified (11.3; Q199)', async () => {
+    const carrier = new FakeCarrier({ credentials: new TestCredentials() });
+    const forOrg = carrier.bound({ orgId: ORG_ID });
+    await forOrg.holdNumber(ORG_NUMBER);
+    const input = dialInput('twilio', 'rt_env_twilio');
+    expect((await failureOf(() => carrier.dialAndBridge(input))).kind).toBe('invalid_request');
+    expect(carrier.dials()).toEqual([]);
+    await forOrg.dialAndBridge(dialInput('twilio', 'rt-twilio-org'));
+    // A number held elsewhere that the account verified as caller ID may be shown (11.3).
+    const elsewhere = '+15145550102';
+    const pending = await carrier.verifyCallerId(elsewhere);
+    expect(pending.status).toBe('pending');
+    expect((await failureOf(() => carrier.dialAndBridge({ ...input, from: elsewhere }))).kind).toBe('invalid_request');
+    if (pending.status === 'pending' && pending.code !== null) carrier.ownerEntersCode(elsewhere, pending.code);
+    expect(await carrier.confirmCallerId(elsewhere, null)).toBe('verified');
+    await carrier.dialAndBridge({ ...input, from: elsewhere });
+    expect(carrier.dials().map((dial) => [dial.account, dial.from])).toEqual([
+      ['cred-twilio-org', ORG_NUMBER],
+      ['env:twilio', elsewhere],
+    ]);
+  });
+
   it('records dials with their scripted outcome, the status URL as given, query included, and an AMD URL that carries the bridge in its query (9.2; Q174)', async () => {
     const carrier = new FakeCarrier();
     carrier.scriptDialOutcome({ answeredBy: 'machine' }, { status: 'busy' });
+    await carrier.holdNumber(ORG_NUMBER);
     const input = dialInput('twilio', 'rt_env_twilio');
     for (let i = 0; i < 3; i++) await carrier.dialAndBridge(input);
     expect(carrier.dials().map((dial) => [dial.carrierCallId, dial.outcome])).toEqual([
@@ -306,6 +361,7 @@ describe('FakeCarrier controls', () => {
     const carrier = new FakeCarrier({ credentials: new TestCredentials() });
     carrier.scriptDialOutcome({ status: 'no_answer' });
     const forOrg = carrier.bound({ orgId: ORG_ID });
+    await forOrg.holdNumber(ORG_NUMBER);
     const input = dialInput('twilio', 'rt-twilio-org');
     const { carrierCallId } = await forOrg.dialAndBridge(input);
     const status = await carrier.signedDialOutcome(carrierCallId);
@@ -340,6 +396,7 @@ describe('FakeCarrier controls', () => {
 
   it("answers the AMD webhook with a reply on twilio, and with a command on the webhook's credential on telnyx (9.2)", async () => {
     const twilio = new FakeCarrier();
+    await twilio.holdNumber(ORG_NUMBER);
     const input = dialInput('twilio', 'rt_env_twilio');
     const human = await twilio.dialAndBridge(input);
     const humanHook = await verified(
@@ -367,6 +424,7 @@ describe('FakeCarrier controls', () => {
     });
 
     const telnyx = new FakeCarrier({ carrier: 'telnyx', credentials: new TestCredentials() });
+    await telnyx.bound({ orgId: ORG_ID }).holdNumber(ORG_NUMBER);
     const machine = await telnyx.bound({ orgId: ORG_ID }).dialAndBridge(dialInput('telnyx', 'rt-telnyx-org'));
     const request = await telnyx.signedAmd({ carrierCallId: machine.carrierCallId, result: 'machine' });
     const body = FakeCarrierJsonHookBodySchema.parse(JSON.parse(decoder.decode(request.body)));
@@ -441,6 +499,7 @@ describe('FakeCarrier controls', () => {
     expect(await carrier.verifyWebhook(forged, 'rt-telnyx-no-secret')).toBeNull();
     // The webhooks of a call in that credential's account too.
     const noSecret = store.withoutWebhookSecret('telnyx');
+    await carrier.bound({ credential: noSecret }).holdNumber(ORG_NUMBER);
     const dialled = await carrier
       .bound({ credential: noSecret })
       .dialAndBridge(dialInput('telnyx', noSecret.routeToken));

@@ -4,8 +4,10 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallContext, OrgId } from '../src/common.ts';
+import type { AllowanceUseRefusal } from '../src/domains/billing-limits.ts';
 import type { CallTransferTarget } from '../src/domains/calls.ts';
 import { DomainError } from '../src/domains/errors.ts';
+import { FAKE_BILLING_LIMITS_FREE_PLAN, FakeBillingLimits } from '../src/fakes/billing-limits.ts';
 import { FakeCallCommands } from '../src/fakes/calls.ts';
 import { fakeOrgTransaction } from '../src/fakes/org-transaction.ts';
 import { type CallCommandsDriver, callCommandsContract } from '../src/suites/calls.ts';
@@ -22,8 +24,21 @@ class ManualClock {
 
 callCommandsContract('FakeCallCommands', {
   create: () => {
-    const commands = new FakeCallCommands({ now: new ManualClock().now });
+    const refusals = new Map<OrgId, AllowanceUseRefusal>();
+    const commands = new FakeCallCommands({
+      now: new ManualClock().now,
+      limits: {
+        checkUse: async (tx) => {
+          const reason = refusals.get(tx.orgId);
+          return reason === undefined ? { allowed: true } : { allowed: false, reason };
+        },
+      },
+    });
     const driver: CallCommandsDriver = {
+      refuseTransfers: async (orgId, refusal) => {
+        if (refusal === null) refusals.delete(orgId);
+        else refusals.set(orgId, refusal);
+      },
       inTransaction: (orgId, work) => work(fakeOrgTransaction(orgId)),
       setTransferTargets: async (orgId, agentId, targets) => commands.setTransferTargets(orgId, agentId, targets),
       commands: async (orgId, callId) => commands.commands(orgId, callId),
@@ -44,6 +59,20 @@ function call(orgId: OrgId = ORG, callId = 'call_1'): CallContext {
 }
 
 describe('FakeCallCommands', () => {
+  it('with a FakeBillingLimits, a Free organization that used its transfers is told to take a message, and an organization with transfers left transfers (14.3 Free; QUESTIONS.md Q237)', async () => {
+    const limits = new FakeBillingLimits();
+    const fake = new FakeCallCommands({ limits });
+    const free = 'org_free';
+    limits.seedAccount(free, { state: 'free', used: { transfers: FAKE_BILLING_LIMITS_FREE_PLAN.transfers } });
+    for (const orgId of [free, ORG])
+      fake.setTransferTargets(orgId, 'agt_1', [{ name: 'Front desk', number: '+15145550110' }]);
+    const ask = (orgId: OrgId) =>
+      fake.transferCall(fakeOrgTransaction(orgId), call(orgId, `call_${orgId}`), { target: 'Front desk' });
+    await expect(ask(free)).rejects.toMatchObject({ code: 'unavailable' });
+    expect(fake.commands(free, `call_${free}`)).toEqual([]);
+    expect(await ask(ORG)).toEqual({ status: 'queued' });
+  });
+
   it('gives command IDs from a counter and stamps each command with its clock', async () => {
     const clock = new ManualClock();
     const fake = new FakeCallCommands({ now: clock.now });

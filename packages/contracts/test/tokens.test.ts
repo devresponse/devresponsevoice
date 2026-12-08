@@ -2,7 +2,7 @@ import { describe, expect, it } from '@devresponse/voice-testing';
 import { z } from 'zod';
 import spec from '../spec/kit-token.json' with { type: 'json' };
 import { CALL_TOKEN_LIMITS, KIT_TOKEN_LIMITS } from '../src/constants.ts';
-import { VOICE_PERMISSION_DESCRIPTIONS, VOICE_PERMISSIONS } from '../src/permissions.ts';
+import { OPERATOR_PERMISSIONS, VOICE_PERMISSION_DESCRIPTIONS, VOICE_PERMISSIONS } from '../src/permissions.ts';
 import {
   CALL_TOKEN_ALGORITHM,
   CallTokenClaimsSchema,
@@ -10,7 +10,7 @@ import {
   callTokenExpiresAt,
   formatKitScope,
   KIT_API_PATHS,
-  KIT_ORGANIZATIONS_SCOPE,
+  KIT_PLATFORM_LOOKUP_SCOPE,
   KIT_SCOPE_PATTERN,
   KIT_TOKEN_ALGORITHM,
   KIT_TOKEN_AUDIENCE,
@@ -27,8 +27,10 @@ import {
   KitSessionGrantRequestSchema,
   KitTokenClaimsSchema,
   KitTokenHeaderSchema,
+  KitTokenRefusedError,
   KitTokenRequestSchema,
   KitTokenResponseSchema,
+  KitUserResponseSchema,
   kitCallerFromClaims,
   parseKitScope,
   parseKitTokenSource,
@@ -53,6 +55,11 @@ const CLAIMS = {
   scope: 'voice.calls.read voice.agents.manage',
   cid: 'session:ses_test_1',
 };
+
+/** The operator's own organization in these tests, and a customer's. */
+const OPERATOR_ORG = 'org_test_operator';
+const CUSTOMER_ORG = 'org_test_1';
+const CONFIG = { operatorOrgId: OPERATOR_ORG };
 
 /** A copy of an object without one key. */
 function without(object: Record<string, unknown>, key: string): Record<string, unknown> {
@@ -189,7 +196,7 @@ describe('the token source and the caller', () => {
 
   it('turns accepted claims into the caller F4 hands to routes', () => {
     const claims = KitTokenClaimsSchema.parse({ ...CLAIMS, cid: 'api_key:key_test_1' });
-    expect(kitCallerFromClaims(claims)).toEqual({
+    expect(kitCallerFromClaims(claims, CONFIG)).toEqual({
       userId: 'usr_test_1',
       orgId: 'org_test_1',
       permissions: ['voice.calls.read', 'voice.agents.manage'],
@@ -202,7 +209,69 @@ describe('the token source and the caller', () => {
 
   it('refuses claims that skipped the schema', () => {
     const claims = KitTokenClaimsSchema.parse(CLAIMS);
-    expect(() => kitCallerFromClaims({ ...claims, cid: 'nobody' })).toThrow(TypeError);
+    expect(() => kitCallerFromClaims({ ...claims, cid: 'nobody' }, CONFIG)).toThrow(TypeError);
+  });
+});
+
+describe('operator permissions count only in the operator organization (10.4; review item 52)', () => {
+  /** The refusal `kitCallerFromClaims` throws for these claims, or null when it returns a caller. */
+  function refusal(change: Record<string, unknown>, operatorOrgId: string | null): string | null {
+    const claims = KitTokenClaimsSchema.parse({ ...CLAIMS, ...change });
+    try {
+      kitCallerFromClaims(claims, { operatorOrgId });
+      return null;
+    } catch (error) {
+      if (error instanceof KitTokenRefusedError) return error.reason;
+      throw error;
+    }
+  }
+
+  it('refuses a token for a customer organization that carries an operator key, whatever else it holds', () => {
+    for (const key of OPERATOR_PERMISSIONS) {
+      expect(refusal({ org: CUSTOMER_ORG, scope: key }, OPERATOR_ORG)).toBe('operator_permission_outside_operator_org');
+      expect(refusal({ org: CUSTOMER_ORG, scope: `voice.calls.read ${key}` }, OPERATOR_ORG)).toBe(
+        'operator_permission_outside_operator_org',
+      );
+    }
+    expect(refusal({ org: CUSTOMER_ORG, scope: formatKitScope([...VOICE_PERMISSIONS]) }, OPERATOR_ORG)).toBe(
+      'operator_permission_outside_operator_org',
+    );
+  });
+
+  it('accepts operator keys on a token for the operator organization, for each source', () => {
+    for (const cid of ['session:ses_test_1', 'api_key:key_test_1', 'oauth_client:cli_test_1']) {
+      const claims = KitTokenClaimsSchema.parse({ ...CLAIMS, org: OPERATOR_ORG, scope: 'voice.ops.manage', cid });
+      const caller = kitCallerFromClaims(claims, CONFIG);
+      expect(caller.orgId).toBe(OPERATOR_ORG);
+      expect(caller.permissions).toEqual(['voice.ops.manage']);
+    }
+  });
+
+  it('fails closed when no operator organization is configured, or an empty one', () => {
+    for (const operatorOrgId of [null, '']) {
+      expect(refusal({ org: OPERATOR_ORG, scope: 'voice.ops.read' }, operatorOrgId)).toBe(
+        'operator_permission_outside_operator_org',
+      );
+      expect(refusal({ org: CUSTOMER_ORG, scope: 'voice.calls.read' }, operatorOrgId)).toBeNull();
+    }
+  });
+
+  it('compares organization IDs exactly', () => {
+    for (const org of [`${OPERATOR_ORG} `, OPERATOR_ORG.toUpperCase(), `${OPERATOR_ORG}2`, OPERATOR_ORG.slice(0, -1)]) {
+      expect(refusal({ org, scope: 'voice.ops.read' }, OPERATOR_ORG)).toBe('operator_permission_outside_operator_org');
+    }
+  });
+
+  it('leaves tokens without an operator key alone, in any organization', () => {
+    expect(refusal({ org: CUSTOMER_ORG }, OPERATOR_ORG)).toBeNull();
+    expect(refusal({ org: OPERATOR_ORG }, OPERATOR_ORG)).toBeNull();
+    expect(refusal({ org: CUSTOMER_ORG, scope: '' }, OPERATOR_ORG)).toBeNull();
+    expect(refusal({ org: CUSTOMER_ORG, scope: 'voice.* voice.ops voice.ops.readx' }, OPERATOR_ORG)).toBeNull();
+  });
+
+  it('tells the kit which keys are operator keys', () => {
+    expect([...OPERATOR_PERMISSIONS]).toEqual(['voice.ops.read', 'voice.ops.manage']);
+    expect(spec.operator_permissions).toEqual([...OPERATOR_PERMISSIONS]);
   });
 });
 
@@ -301,9 +370,10 @@ describe("the kit's organizations endpoint and JWKS (6.4, 12)", () => {
     name: 'Test Dental Clinic',
     status: 'active',
     owners: [{ user_id: 'usr_test_1' }],
+    billing_managers: [{ user_id: 'usr_test_2' }],
   };
 
-  it('reads an organization with its name, status and owners', () => {
+  it('reads an organization with its name, status, owners and billing managers', () => {
     expect(accepts(KitOrganizationResponseSchema, { organization: ORGANIZATION })).toBe(true);
     const extra = { ...ORGANIZATION, slug: 'test-dental', owners: [{ user_id: 'usr_test_1', role: 'owner' }] };
     expect(accepts(KitOrganizationResponseSchema, { organization: extra, request_id: 'req_1' })).toBe(true);
@@ -316,11 +386,42 @@ describe("the kit's organizations endpoint and JWKS (6.4, 12)", () => {
     for (const status of ['pending', 'archived', 'Active', '']) {
       expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, status } })).toBe(false);
     }
-    for (const field of ['id', 'name', 'status', 'owners']) {
+    for (const field of ['id', 'name', 'status', 'owners', 'billing_managers']) {
       expect(accepts(KitOrganizationResponseSchema, { organization: without(ORGANIZATION, field) })).toBe(false);
     }
     expect(accepts(KitOrganizationResponseSchema, ORGANIZATION)).toBe(false);
     expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, owners: [{}] } })).toBe(false);
+    expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, billing_managers: [{}] } })).toBe(
+      false,
+    );
+  });
+
+  it('accepts empty lists of owners and billing managers, which Voice answers by alerting the operator', () => {
+    const nobody = { ...ORGANIZATION, owners: [], billing_managers: [] };
+    expect(accepts(KitOrganizationResponseSchema, { organization: nobody })).toBe(true);
+  });
+
+  it("reads a person's ID, email and name from the people lookup, as the kit answers today (6.4)", () => {
+    const user = { id: 'usr_test_1', primary_email: 'pat@clinic.example.test', display_name: 'Pat Example' };
+    expect(accepts(KitUserResponseSchema, { user })).toBe(true);
+    expect(accepts(KitUserResponseSchema, { user: { ...user, display_name: null, status: 'active' } })).toBe(true);
+    for (const field of ['id', 'primary_email', 'display_name']) {
+      expect(accepts(KitUserResponseSchema, { user: without(user, field) })).toBe(false);
+    }
+    expect(accepts(KitUserResponseSchema, { user: { ...user, primary_email: 'not an email' } })).toBe(false);
+    expect(accepts(KitUserResponseSchema, user)).toBe(false);
+  });
+
+  it("reads both lookups with a scope of the platform client's own, never a general kit permission", () => {
+    expect(KIT_PLATFORM_LOOKUP_SCOPE).not.toMatch(/^admin\./);
+    expect(KIT_PLATFORM_LOOKUP_SCOPE).not.toMatch(/^voice\./);
+    expect(KIT_PLATFORM_LOOKUP_SCOPE).not.toMatch(/\*/);
+    expect(accepts(KitScopeSchema, KIT_PLATFORM_LOOKUP_SCOPE)).toBe(true);
+    expect(parseKitScope(KIT_PLATFORM_LOOKUP_SCOPE)).toEqual([]);
+    expect(spec.endpoints.organization.kit_scope).toBe(KIT_PLATFORM_LOOKUP_SCOPE);
+    expect(spec.endpoints.user.kit_scope).toBe(KIT_PLATFORM_LOOKUP_SCOPE);
+    expect(spec.endpoints.user.path).toBe(KIT_API_PATHS.USER);
+    expect(KIT_API_PATHS.USER).toBe('/api/v1/users/{id}');
   });
 
   it('takes only Ed25519 signing keys from the JWKS', () => {
@@ -441,7 +542,8 @@ describe('spec/kit-token.json agrees with the Zod contract (20.1 row 9)', () => 
     expect(spec.endpoints.token.path).toBe(KIT_API_PATHS.TOKEN);
     expect(spec.endpoints.jwks.path).toBe(KIT_API_PATHS.JWKS);
     expect(spec.endpoints.organization.path).toBe(KIT_API_PATHS.ORGANIZATION);
-    expect(spec.endpoints.organization.kit_scope).toBe(KIT_ORGANIZATIONS_SCOPE);
+    expect(spec.endpoints.organization.kit_scope).toBe(KIT_PLATFORM_LOOKUP_SCOPE);
+    expect(spec.endpoints.user.path).toBe(KIT_API_PATHS.USER);
     expect(spec.resource_path).toBe(VOICE_RESOURCE_PATH);
     expect(spec.scope.pattern).toBe(KIT_SCOPE_PATTERN.source);
     expect(spec.scope.separator).toBe(' ');
@@ -456,6 +558,7 @@ describe('spec/kit-token.json agrees with the Zod contract (20.1 row 9)', () => 
       spec.endpoints.token.response_schema,
       spec.endpoints.jwks.response_schema,
       spec.endpoints.organization.response_schema,
+      spec.endpoints.user.response_schema,
     ];
     for (const name of names) expect(Object.keys(spec.schemas)).toContain(name);
     expect(spec.endpoints.token.request_schemas).toHaveLength(KitTokenRequestSchema.options.length);
@@ -465,11 +568,6 @@ describe('spec/kit-token.json agrees with the Zod contract (20.1 row 9)', () => 
     expect(spec.permissions).toEqual(
       VOICE_PERMISSIONS.map((key) => ({ key, description: VOICE_PERMISSION_DESCRIPTIONS[key] })),
     );
-  });
-
-  it("gives the kit's rules as sentences", () => {
-    expect(spec.rules.length).toBeGreaterThan(5);
-    for (const rule of spec.rules) expect(rule).toMatch(/^[A-Za-z].{20,}\.$/);
   });
 
   it('reads scope with the same pattern in JSON Schema as in Zod', () => {

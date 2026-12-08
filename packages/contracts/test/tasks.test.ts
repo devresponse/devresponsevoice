@@ -113,13 +113,14 @@ taskServiceContract('FakeTaskService reading messages from a FakeMessageService'
     const seedMessage: TaskServiceDriver['seedMessage'] = (orgId, seed) => {
       const callback = seed.callback ?? 'not_requested';
       const asked = callback !== 'not_requested';
-      if (asked) requests += 1;
+      const hasTask = callback === 'automatic' || callback === 'staff_will_call';
+      if (hasTask) requests += 1;
       return messages.seedMessage(orgId, {
         from: seed.from,
         callbackNumber: seed.callbackNumber ?? seed.from,
         body: asked ? 'Please call me back about my order.' : 'My order arrived today, thank you.',
         callback,
-        callbackTaskId: asked ? `task_requested_${requests}` : null,
+        callbackTaskId: hasTask ? `task_requested_${requests}` : null,
       }).id;
     };
     return { subject: tasks, driver: fakeDriver(tasks, consent, clock, seedMessage) };
@@ -564,7 +565,7 @@ describe('FakeTaskService', () => {
     expect(await refusal(callback(tasks.seedMessage(ORG, { callbackNumber: JOHN, callback: 'automatic' })))).toBe(
       'invalid_input',
     );
-    for (const asked of ['automatic', 'staff_will_call'] as const) {
+    for (const asked of ['automatic', 'staff_will_call', 'not_arranged'] as const) {
       const result = await callback(tasks.seedMessage(ORG, { callbackNumber: JANE, callback: asked }));
       expect([asked, result.created]).toEqual([asked, true]);
     }

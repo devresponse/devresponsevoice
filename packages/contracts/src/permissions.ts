@@ -28,21 +28,39 @@ export const VoicePermissionSchema = z.enum(VOICE_PERMISSIONS);
 export type VoicePermission = z.infer<typeof VoicePermissionSchema>;
 
 /**
+ * 10.4 "Scopes": the two operator keys, which open `/v1/ops` and `DR-Act-As` for every organization.
+ * They count only on a token for the operator's own organization (`operatorPermissionsAllowed`).
+ */
+export const OPERATOR_PERMISSIONS = [
+  'voice.ops.read',
+  'voice.ops.manage',
+] as const satisfies readonly VoicePermission[];
+
+/** The most characters a permission description has, so the kit's catalog shows it whole. */
+export const VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH = 200;
+
+/**
  * One line each, as the kit's permission catalog shows them (10.9; W1-KIT translates them). Each
- * says what `ROUTE_SCOPES` lets the permission do.
+ * says what `ROUTE_SCOPES` lets the permission do. Where a write needs two keys together, each of the
+ * two descriptions names the other key, so nobody grants one and expects the whole action
+ * (test/permissions-descriptions.test.ts checks this against `ROUTE_SCOPES`).
  */
 export const VOICE_PERMISSION_DESCRIPTIONS: Readonly<Record<VoicePermission, string>> = {
-  'voice.calls.read': 'Read calls, transcripts, recordings, messages and appointments',
+  'voice.calls.read':
+    'Read calls, transcripts, recordings, messages and appointments. With voice.agents.manage, also archive or delete calls and change appointments and messages',
   'voice.agents.manage':
-    "Configure agents, their facts, greetings and phone numbers, and the organization's Voice settings",
+    'Configure agents, their facts and greetings. Also needs voice.billing.manage to buy or release numbers, voice.outbound.manage to change Voice settings, and voice.calls.read to change call records',
   'voice.knowledge.manage': 'Upload, read, reprocess and delete knowledge documents, and search them',
-  'voice.outbound.manage': 'Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns',
+  'voice.outbound.manage':
+    'Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns. Changing Voice settings also needs voice.agents.manage',
   'voice.credentials.manage': "Manage the organization's own vendor keys and its webhooks, and read its audit log",
   'voice.billing.read': 'See plans, the billing account, usage, invoices and billing history',
-  'voice.billing.manage': 'Buy, change or cancel a plan, set the overage cap and open the billing portal',
+  'voice.billing.manage':
+    'Buy, change or cancel a plan, set the overage cap and open the billing portal. Buying numbers also needs voice.agents.manage; operator billing changes also need voice.ops.manage',
   'voice.ops.read':
-    "Operator: read every organization and the platform's vendors, jobs and health; act as an organization read-only",
-  'voice.ops.manage': 'Operator: manage organizations, switch vendors, run drills and jobs, and act as an organization',
+    "Operator, in the DevResponse organization only: read every organization and the platform's vendors, jobs and health; act as an organization read-only",
+  'voice.ops.manage':
+    'Operator, in the DevResponse organization only: manage organizations, vendors, drills and jobs, and act as an organization. Billing changes also need voice.billing.manage',
 };
 
 // Rules -------------------------------------------------------------------------------------------
@@ -254,7 +272,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   call_tasks: { api: 'v1', paths: ['/v1/call-tasks'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
   /** 10.4 "Campaigns" (OUT-3). */
   campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
-  /** 10.4 "Appointments": booked by agents on calls (IN-3). Setting `reminder_call` also needs `voice.outbound.manage`. */
+  /** 10.4 "Appointments": booked by agents on calls (IN-3). Setting `reminder_call` also needs `voice.outbound.manage` (`APPOINTMENT_FIELD_EXTRA_PERMISSIONS`). */
   appointments: {
     api: 'v1',
     paths: ['/v1/appointments'],
@@ -300,7 +318,8 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   // /v1/ops (10.4, 14.6): voice.ops.* only, and never with DR-Act-As --------------------------------
   /**
    * 10.4 "Organizations". A `PATCH /v1/ops/orgs/{id}` that changes allowances is a billing change, so its
-   * handler also needs `voice.billing.manage` (14.9), as `PUT /v1/ops/billing/accounts/{org}/managed` does.
+   * handler also needs `voice.billing.manage` (14.9; `OPS_ORG_CHANGE_EXTRA_PERMISSIONS`), as
+   * `PUT /v1/ops/billing/accounts/{org}/managed` does.
    */
   'ops.orgs': { api: 'ops', paths: ['/v1/ops/orgs'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   /** Switching `payments` also needs `voice.billing.manage` (`VENDOR_SWITCH_EXTRA_PERMISSIONS`). */
@@ -391,6 +410,25 @@ export const VENDOR_SWITCH_EXTRA_PERMISSIONS: Readonly<Partial<Record<Dependency
   payments: 'voice.billing.manage',
 };
 
+/**
+ * What setting a field of an appointment needs on top of the `appointments` group's write rule, which
+ * the handler checks: `reminder_call: true` creates an outbound call, so it also needs
+ * `voice.outbound.manage` (10.4 "Appointments"; QUESTIONS.md Q48).
+ */
+export const APPOINTMENT_FIELD_EXTRA_PERMISSIONS = {
+  reminder_call: 'voice.outbound.manage',
+} as const satisfies Readonly<Record<string, VoicePermission>>;
+
+/**
+ * What a kind of change through `PATCH /v1/ops/orgs/{id}` needs on top of the `ops.orgs` group's write
+ * rule, which the handler checks: changing allowances is a billing change, so it also needs
+ * `voice.billing.manage`, as `PUT /v1/ops/billing/accounts/{org}/managed` does (10.4 "Organizations",
+ * 14.9; QUESTIONS.md Q50).
+ */
+export const OPS_ORG_CHANGE_EXTRA_PERMISSIONS = {
+  allowances: 'voice.billing.manage',
+} as const satisfies Readonly<Record<string, VoicePermission>>;
+
 /** 10.4: the header an operator sends to act as one organization on any `/v1` call. */
 export const ACT_AS_HEADER = 'DR-Act-As';
 
@@ -449,6 +487,22 @@ export function isRequestAllowed(
   options: ScopeOptions = {},
 ): boolean {
   return scopeSatisfies(granted, requiredScope(method, group, options));
+}
+
+/** Whether these permissions include an operator key (`OPERATOR_PERMISSIONS`). */
+export function holdsOperatorPermission(permissions: readonly VoicePermission[]): boolean {
+  return OPERATOR_PERMISSIONS.some((permission) => permissions.includes(permission));
+}
+
+/**
+ * Whether a token for organization `orgId` may carry operator keys: only when it is for the
+ * operator's own organization, DevResponse's, whose kit ID Voice is configured with (10.4; QUESTIONS.md,
+ * "Who may hold the operator permissions"). With no operator organization configured (null or empty)
+ * no token may, so a missing setting fails closed. `kitCallerFromClaims` refuses a token that breaks
+ * this rule, so the permissions a route checks never hold an operator key from another organization.
+ */
+export function operatorPermissionsAllowed(orgId: string, operatorOrgId: string | null): boolean {
+  return operatorOrgId !== null && operatorOrgId !== '' && orgId === operatorOrgId;
 }
 
 interface ParsedTemplate {

@@ -156,6 +156,7 @@ function stubTask(id: CallTaskId, purpose: OutboundPurpose, allowTransfer: boole
     allowTransfer,
     status: 'in_progress',
     attempts: 0,
+    routeFailures: 0,
     nextAttemptAt: null,
     lastAttemptAt: null,
     lastAttemptOutcome: null,
@@ -458,6 +459,7 @@ class StubServices {
         findMyAppointment: serve('findMyAppointment'),
         changeAppointment: serve('changeAppointment'),
         get: unused('appointments.get'),
+        changeRequests: unused('appointments.changeRequests'),
       },
       verification: {
         verify: serve('verifyCaller'),
@@ -473,6 +475,7 @@ class StubServices {
         record: unused('consent.record'),
         status: unused('consent.status'),
         taskConsent: unused('consent.taskConsent'),
+        taskConsentInWriting: unused('consent.taskConsentInWriting'),
         optedOut: unused('consent.optedOut'),
         history: unused('consent.history'),
         addDoNotCall: unused('consent.addDoNotCall'),

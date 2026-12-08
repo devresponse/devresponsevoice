@@ -191,8 +191,8 @@ const MessageCreatedData = z.strictObject({
   /**
    * The callback task takeMessage made (OUT-8; QUESTIONS.md Q18), as MessageRecord.callbackTaskId: set
    * exactly when the message's callback is `automatic` or `staff_will_call` (a `held` task when
-   * auto-callback is off or a standing check fails); null when no callback was asked for or there was
-   * no number to call back.
+   * auto-callback is off or a standing check fails); null when no callback was asked for, there was
+   * no number to call back, or the callback could not be made (`not_arranged`; QUESTIONS.md Q234).
    */
   callback_task_id: IdSchema.nullable(),
 });
@@ -642,6 +642,9 @@ export const EVENT_CATALOG = {
     description: "The account's plan changed (14.5).",
     payload: BillingPlanChangedData,
   }),
+  // The billing managers the next three events' emails go to are the kit's `billing_managers`
+  // (KitOrganizationSchema in tokens.ts; QUESTIONS.md Q209), with addresses from the people lookup.
+  // The list may be empty: W1-LIM then alerts the operator instead.
   'billing.allowance_80': defineEvent({
     audience: 'org',
     orgStream: true,

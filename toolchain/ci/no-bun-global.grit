@@ -1,0 +1,19 @@
+language js
+
+// The Bun global reached as a property, which noRestrictedGlobals does not see: globalThis.Bun,
+// globalThis["Bun"], the same through a cast or another name for the global object, and
+// `const { Bun } = globalThis`. Nothing in this repository has a property named Bun of its own.
+or {
+  `$object.Bun`,
+  `$object?.Bun`,
+  `$object["Bun"]`,
+  `$object['Bun']`,
+  `$object?.["Bun"]`,
+  `$object?.['Bun']`,
+  `const { $properties } = $object` where { $properties <: contains `Bun` },
+  `let { $properties } = $object` where { $properties <: contains `Bun` },
+  `var { $properties } = $object` where { $properties <: contains `Bun` },
+  JsObjectBindingPatternProperty(member=JsLiteralMemberName() as $name) where { $name <: `Bun` }
+} as $use where {
+  register_diagnostic(span=$use, message="Bun-only API: use web-standard or node: APIs so Node 24 runs the same code (design 5).", severity="error")
+}

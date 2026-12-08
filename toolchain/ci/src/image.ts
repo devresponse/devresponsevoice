@@ -5,8 +5,12 @@
 //   docker build --build-arg RUNTIME=bun -t voice:bun .  &&  bun toolchain/ci/src/image.ts voice:bun bun
 
 import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { containerEnv, dockerRunArgs, readCheckEnv } from './env.ts';
 import { ROLES } from './smoke.ts';
 import { CANARY_SCRIPT, TZ_CANARY, TZ_VERSION } from './tz.ts';
+
+const repo = resolve(import.meta.dirname, '../../..');
 
 export const OCR_FILES = ['eng.traineddata.gz', 'fra.traineddata.gz'] as const;
 
@@ -39,7 +43,8 @@ async function health(port: string, timeoutMs: number): Promise<{ role?: string;
 }
 
 async function checkRole(image: string, runtime: string, role: string): Promise<string | null> {
-  const started = docker(['run', '-d', '-e', `ROLE=${role}`, '-p', '127.0.0.1::8080', image]);
+  // The container gets the role and the checks' environment (./env.ts), such as DATABASE_URL.
+  const started = docker(dockerRunArgs(image, containerEnv(process.env, readCheckEnv(repo), role)));
   if (started.status !== 0) return `${role}: docker run failed: ${started.stderr}`;
   const id = started.stdout;
   try {

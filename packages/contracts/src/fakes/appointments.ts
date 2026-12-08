@@ -30,23 +30,29 @@ import {
   LocalTimeSchema,
   type OrgId,
   type OrgTransaction,
+  type PaidBy,
   type ServiceId,
   type StaffId,
   type TimeZone,
   TimeZoneSchema,
 } from '../common.ts';
-import { FIND_OPENINGS_MAX_SLOTS } from '../constants.ts';
-import type {
-  AppointmentRecord,
-  AppointmentService,
-  AppointmentStatus,
-  CallerVerification,
-  CallerVerificationOptions,
-  CallVerificationState,
-  PendingVerification,
-  VerifiedContact,
+import { CALLER_VERIFICATION, FIND_OPENINGS_MAX_SLOTS } from '../constants.ts';
+import {
+  type AppointmentChangeRequest,
+  type AppointmentRecord,
+  type AppointmentService,
+  type AppointmentStatus,
+  CallerPinSchema,
+  type CallerVerification,
+  type CallerVerificationOptions,
+  type CallVerificationState,
+  type PendingVerification,
+  type VerifiedContact,
 } from '../domains/appointments.ts';
+import type { BillingLimits } from '../domains/billing-limits.ts';
+import type { ConsentService } from '../domains/consent.ts';
 import { DomainError } from '../domains/errors.ts';
+import type { NumberGuard } from '../domains/rules.ts';
 import type { CallTaskSubject } from '../domains/tasks.ts';
 import {
   type BookAppointmentInput,
@@ -67,6 +73,7 @@ import {
   verifyMethodAllowed,
   weekdayOf,
 } from '../tools.ts';
+import { referenceNumberGuard } from './rules.ts';
 
 /** Where the book's default clock stands still: Monday 5 January 2026, 09:00 in Toronto. */
 const FAKE_APPOINTMENTS_EPOCH_MS = Date.UTC(2026, 0, 5, 14);
@@ -111,7 +118,7 @@ export interface FakeAppointmentContactSeed {
   /** Its number on file: verifyCaller's texted code goes there (Q21). */
   phone: E164;
   name: string;
-  /** Its keypad PIN, digits 0–9 (IN-5); null or absent when none is on file, so `pin` is refused. */
+  /** Its keypad PIN, 4 to 8 digits (IN-5; CallerPinSchema); null or absent when none is on file, so `pin` is refused. */
   pin?: string | null;
 }
 
@@ -122,6 +129,10 @@ export interface FakeAppointmentContact {
   name: string;
   /** Null when none is on file. */
   pin: string | null;
+  /** Wrong PIN entries in a row, over all calls; a right entry or a new PIN sets it back to 0 (CallerVerification). */
+  pinWrongEntries: number;
+  /** The PIN is locked after CALLER_VERIFICATION.PIN_LOCK_AFTER_WRONG_ENTRIES wrong entries, until `setPin`. */
+  pinLocked: boolean;
 }
 
 /**
@@ -158,16 +169,6 @@ export interface FakeAppointmentTaskSeed {
   contactId: ContactId;
   /** What the call is about: an appointment of that contact, the only one the call reaches; null or absent for none. */
   subject?: CallTaskSubject | null;
-}
-
-/** A change changeAppointment recorded for the organization to make, answering `requested` (10.3). */
-export interface FakeAppointmentChangeRequest {
-  appointmentId: AppointmentId;
-  action: ChangeAppointmentInput['action'];
-  /** The slot asked for, on a reschedule; null otherwise. */
-  slot: string | null;
-  callId: CallId;
-  at: Date;
 }
 
 interface ServiceRow {
@@ -217,7 +218,7 @@ interface OrgBook {
   contacts: Map<ContactId, FakeAppointmentContact>;
   appointments: Map<AppointmentId, AppointmentRow>;
   tasks: Map<CallTaskId, TaskRow>;
-  changeRequests: FakeAppointmentChangeRequest[];
+  changeRequests: AppointmentChangeRequest[];
 }
 
 class BookState {
@@ -387,11 +388,31 @@ export class FakeAppointmentBook {
     const phone = E164Schema.parse(seed.phone);
     if (contactByPhone(org, phone) !== null) throw new Error(`a contact of ${orgId} already has ${phone}`);
     const pin = seed.pin ?? null;
-    if (pin !== null && !/^[0-9]+$/.test(pin)) throw new Error('a PIN is digits 0-9');
+    if (pin !== null) requirePin(pin);
     const id = seed.id ?? this.#state.nextId('con', (candidate) => org.contacts.has(candidate));
     if (org.contacts.has(id)) throw new Error(`contact ${id} already exists in ${orgId}`);
-    org.contacts.set(id, { id, phone, name: requireText(seed.name, 'a contact name'), pin });
+    org.contacts.set(id, {
+      id,
+      phone,
+      name: requireText(seed.name, 'a contact name'),
+      pin,
+      pinWrongEntries: 0,
+      pinLocked: false,
+    });
     return id;
+  }
+
+  /**
+   * Test control: sets the contact's PIN as staff do, or removes it with null. A new PIN starts with
+   * no wrong entry counted and unlocks a locked one (CallerVerification "The PIN lock"). Throws for a
+   * PIN that isn't 4 to 8 digits (CallerPinSchema).
+   */
+  setPin(orgId: OrgId, id: ContactId, pin: string | null): void {
+    const contact = requireRow(this.#state.org(orgId).contacts, id, 'contact');
+    if (pin !== null) requirePin(pin);
+    contact.pin = pin;
+    contact.pinWrongEntries = 0;
+    contact.pinLocked = false;
   }
 
   /** Test control: the contact as stored, such as one bookAppointment made; null when unknown here. */
@@ -476,9 +497,12 @@ export class FakeAppointmentBook {
     return id;
   }
 
-  /** Test control: the changes recorded for the organization to make (changeAppointment `requested`), oldest first. */
-  changeRequests(orgId: OrgId): FakeAppointmentChangeRequest[] {
-    return this.#state.org(orgId).changeRequests.map((request) => ({ ...request, at: new Date(request.at.getTime()) }));
+  /**
+   * Test control: every change recorded for the organization to make (changeAppointment `requested`),
+   * for all its appointments, oldest first. AppointmentService.changeRequests lists one appointment's.
+   */
+  changeRequests(orgId: OrgId): AppointmentChangeRequest[] {
+    return this.#state.org(orgId).changeRequests.map(copyChangeRequest);
   }
 }
 
@@ -506,11 +530,12 @@ export interface FakeAppointmentServiceOptions {
  * appointment holds its slot; a cancel or a reschedule frees the old slot; a reschedule takes the new
  * slot's staff member, and makes a `confirmed` appointment `booked`; a change answered `requested`
  * holds no slot), and these:
- * - bookAppointment sets no reminder call: the tool captures no reminder consent (11.1).
+ * - bookAppointment sets no reminder call, as the interface says (QUESTIONS.md Q138, Q240).
  * - A slot passes, and an appointment has passed, once its start is before now.
  * - A slot ToolSlotSchema doesn't allow (a start or end the clocks skip or repeat that day, or a clock
  *   change inside it) is never offered, and the tools answer its ID `not_found`, as an unknown one.
- * - The book's `changeRequests` lists each change answered `requested`.
+ * - changeRequests lists an appointment's changes answered `requested`, and the book's `changeRequests`
+ *   every appointment's.
  * - Service names match as KnowledgeService.findService matches them: NFC, trimmed, ignoring case,
  *   inner spaces exact (QUESTIONS.md Q150); an ID matches with spaces around it. Staff names match
  *   ignoring case and runs of spaces (QUESTIONS.md Q141), and so does findMyAppointment's `name`,
@@ -716,11 +741,12 @@ export class FakeAppointmentService implements AppointmentService {
     let output: ChangeAppointmentOutput;
     if (input.mode === 'request' || service.booking !== 'book') {
       org.changeRequests.push({
+        id: this.#state.nextId('acr', (candidate) => org.changeRequests.some((request) => request.id === candidate)),
         appointmentId: row.record.id,
         action: input.action,
-        slot: slot?.id ?? null,
+        slotId: slot?.id ?? null,
         callId: ctx.callId,
-        at: now,
+        requestedAt: new Date(now.getTime()),
       });
       output = { result: 'requested', reason: null };
     } else {
@@ -736,10 +762,24 @@ export class FakeAppointmentService implements AppointmentService {
     return row === undefined ? null : copyRecord(row.record);
   }
 
+  async changeRequests(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
+    return this.#state
+      .org(tx.orgId)
+      .changeRequests.filter((request) => request.appointmentId === id)
+      .map(copyChangeRequest);
+  }
+
   /** A contact for a number the organization doesn't know, under the name the caller gave (8 `contacts`). */
   #newContact(org: OrgBook, phone: E164, name: string): FakeAppointmentContact {
     const id = this.#state.nextId('con', (candidate) => org.contacts.has(candidate));
-    const contact: FakeAppointmentContact = { id, phone, name: name.trim(), pin: null };
+    const contact: FakeAppointmentContact = {
+      id,
+      phone,
+      name: name.trim(),
+      pin: null,
+      pinWrongEntries: 0,
+      pinLocked: false,
+    };
     org.contacts.set(id, contact);
     return contact;
   }
@@ -762,12 +802,29 @@ export class FakeAppointmentService implements AppointmentService {
 
 // CallerVerification ---------------------------------------------------------------------------
 
-/** What FakeCallerVerification takes: every implementation's options (IN-5: attempts per call), and the book. */
+/** What FakeCallerVerification takes: every implementation's options (attempts per call; QUESTIONS.md Q131), and the book. */
 export interface FakeCallerVerificationOptions extends CallerVerificationOptions {
   /** The book whose contacts, appointments and tasks say whom to verify. */
   book: FakeAppointmentBook;
   /** Makes each texted code. Default: six digits from a counter, a different code every time. */
   codes?: () => string;
+  /**
+   * The number guard a code's destination must pass (NumberGuard; 12 "Toll fraud"). Default
+   * `referenceNumberGuard`, the reference mayCall's.
+   */
+  numberGuard?: NumberGuard;
+  /**
+   * Where the fake asks whether the person opted out before it texts a code (ConsentService.optedOut),
+   * such as a FakeConsentService. Default: nobody opted out.
+   */
+  consent?: Pick<ConsentService, 'optedOut'>;
+  /**
+   * Where the fake asks whether the organization may send one more text (BillingLimits.checkUse; 14.3;
+   * BL-8), such as a FakeBillingLimits. Default: every text is allowed.
+   */
+  limits?: Pick<BillingLimits, 'checkUse'>;
+  /** Whose carrier account sends the codes, as checkUse is told (7.5; BL-7). Default `deployment`. */
+  textsPaidBy?: PaidBy;
 }
 
 /** A code FakeCallerVerification texted, where W1-APPT calls Carrier.sendText (10.3 verifyCaller; Q21). */
@@ -794,7 +851,10 @@ interface VerificationCall {
 
 /**
  * CallerVerification over a FakeAppointmentBook (W1-APPT; 10.3 verifyCaller, IN-5, OUT-6; Q21).
- * Attempts and results are kept per organization and call. Texted codes aren't sent anywhere: they are
+ * Attempts and results are kept per organization and call; wrong PIN entries and the PIN's lock are
+ * kept on the contact, and the texts' times count toward the cap of codes per contact, both over all
+ * calls (CALLER_VERIFICATION). Before a code is texted the fake asks, in the interface's order, its
+ * `consent`, `numberGuard` and `limits` options. Texted codes aren't sent anywhere: they are
  * recorded for `textsSent`. A code read back matches ignoring spaces and dashes. A start refused, or
  * one with no attempt left, leaves the pending check as it was. Whether the call's engine reports key
  * presses is `ctx.keypad` (verifyMethodAllowed; 4.1). The words confirm_subject verified with are kept
@@ -806,6 +866,10 @@ export class FakeCallerVerification implements CallerVerification {
   readonly #state: BookState;
   readonly #attemptsPerCall: number;
   readonly #codes: () => string;
+  readonly #numberGuard: NumberGuard;
+  readonly #consent: Pick<ConsentService, 'optedOut'> | null;
+  readonly #limits: Pick<BillingLimits, 'checkUse'> | null;
+  readonly #textsPaidBy: PaidBy;
   readonly #calls = new Map<OrgId, Map<CallId, VerificationCall>>();
   readonly #texts: FakeVerificationText[] = [];
   #codeCount = 0;
@@ -817,6 +881,10 @@ export class FakeCallerVerification implements CallerVerification {
     this.#state = stateOf(options.book);
     this.#attemptsPerCall = options.attemptsPerCall;
     this.#codes = options.codes ?? (() => this.#nextCode());
+    this.#numberGuard = options.numberGuard ?? referenceNumberGuard;
+    this.#consent = options.consent ?? null;
+    this.#limits = options.limits ?? null;
+    this.#textsPaidBy = options.textsPaidBy ?? 'deployment';
   }
 
   async verify(tx: OrgTransaction, ctx: CallContext, input: VerifyCallerInput): Promise<VerifyCallerOutput> {
@@ -851,12 +919,19 @@ export class FakeCallerVerification implements CallerVerification {
       if (contact.pin === null) {
         throw new DomainError('not_allowed', 'There is no PIN on file for this person. Use text_code.');
       }
+      if (contact.pinLocked) {
+        throw new DomainError(
+          'not_allowed',
+          "This person's PIN is locked after too many wrong entries, until the staff set a new one. Use text_code, or offer to take a message.",
+        );
+      }
       if (call.attemptsLeft === 0) return answer('not_verified');
       call.attemptsLeft -= 1;
       call.pending = { method: 'pin', contactId: contact.id, since: now, code: null };
       return answer('awaiting_keypad');
     }
     if (input.value === undefined) {
+      await this.#refuseText(tx, contact, now);
       if (call.attemptsLeft === 0) return answer('not_verified');
       call.attemptsLeft -= 1;
       const code = this.#codes();
@@ -904,8 +979,15 @@ export class FakeCallerVerification implements CallerVerification {
       );
     }
     call.pending = null;
-    const pin = org.contacts.get(pending.contactId)?.pin ?? null;
-    const matches = pin !== null && digits.length > 0 && digits === pin;
+    const contact = org.contacts.get(pending.contactId);
+    const pin = contact?.pin ?? null;
+    // A PIN locked since the check started is refused even for the right digits.
+    const matches = contact !== undefined && !contact.pinLocked && pin !== null && digits === pin;
+    if (contact !== undefined && matches) contact.pinWrongEntries = 0;
+    if (contact !== undefined && !matches && digits.length > 0) {
+      contact.pinWrongEntries += 1;
+      if (contact.pinWrongEntries >= CALLER_VERIFICATION.PIN_LOCK_AFTER_WRONG_ENTRIES) contact.pinLocked = true;
+    }
     if (matches) call.verified.push({ contactId: pending.contactId, method: 'pin', at: this.#state.now() });
     return { status: matches ? 'verified' : 'not_verified', attempts_left: call.attemptsLeft };
   }
@@ -961,6 +1043,44 @@ export class FakeCallerVerification implements CallerVerification {
     return perOrg(this.#calls, orgId).get(callId)?.proof ?? null;
   }
 
+  /**
+   * Throws the refusal a new texted code gets, if any, in the interface's order: the opt-out, the
+   * number guard, the cap of codes per contact over all calls, then the organization's limits.
+   */
+  async #refuseText(tx: OrgTransaction, contact: FakeAppointmentContact, now: Date): Promise<void> {
+    if (this.#consent !== null && (await this.#consent.optedOut(tx, contact.phone))) {
+      throw new DomainError(
+        'not_allowed',
+        'This person asked not to be contacted, so no code can be texted. Use pin if the keypad works, or offer to take a message.',
+      );
+    }
+    if (this.#numberGuard(contact.phone) !== null) {
+      throw new DomainError(
+        'not_allowed',
+        "A code can't be texted to this person's number on file. Use pin if the keypad works, or offer to take a message.",
+      );
+    }
+    const since = now.getTime() - CALLER_VERIFICATION.TEXT_CODES_WINDOW_MS;
+    const recent = this.#texts.filter(
+      (text) => text.orgId === tx.orgId && text.contactId === contact.id && text.at.getTime() > since,
+    );
+    if (recent.length >= CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT) {
+      throw new DomainError(
+        'unavailable',
+        'Too many codes were texted to this person today. Use pin if the keypad works, or offer to take a message.',
+      );
+    }
+    if (this.#limits !== null) {
+      const check = await this.#limits.checkUse(tx, { kind: 'text_segment', paidBy: this.#textsPaidBy });
+      if (!check.allowed) {
+        throw new DomainError(
+          'unavailable',
+          "A code can't be texted right now. Use pin if the keypad works, or offer to take a message.",
+        );
+      }
+    }
+  }
+
   #call(orgId: OrgId, callId: CallId): VerificationCall {
     const calls = perOrg(this.#calls, orgId);
     let call = calls.get(callId);
@@ -1000,6 +1120,18 @@ function requireRow<K, V>(rows: Map<K, V>, id: K, what: string): V {
   const row = rows.get(id);
   if (row === undefined) throw new Error(`no ${what} ${String(id)} in this organization`);
   return row;
+}
+
+function requirePin(pin: string): void {
+  if (!CallerPinSchema.safeParse(pin).success) {
+    throw new Error(
+      `a PIN is ${CALLER_VERIFICATION.PIN_MIN_DIGITS} to ${CALLER_VERIFICATION.PIN_MAX_DIGITS} digits (CallerPinSchema)`,
+    );
+  }
+}
+
+function copyChangeRequest(request: AppointmentChangeRequest): AppointmentChangeRequest {
+  return { ...request, requestedAt: new Date(request.requestedAt.getTime()) };
 }
 
 function requireText(text: string, what: string): string {

@@ -1,26 +1,40 @@
-// The composition check (F1: "lint ... import boundaries"; AGENTS.md rules 1-3 and 7; design 10.8, 6.4).
+// The composition check (F1: "lint ... import boundaries"; AGENTS.md rule 3, the import side of
+// rules 1 and 2, and rule 7; design 10.8, 6.4). It reads the tree as it stands. Which files a pull
+// request may change (rules 1 and 2, and the approval a design change needs) is checked by
+// toolchain/ci/src/ownership.ts, which reads the pull request's changed files.
 // Each rule returns plain violations so the CLI, CI and tests all read the same result.
 
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, normalize, relative } from 'node:path';
+import { basename, dirname, join, normalize, relative } from 'node:path';
+import ts from 'typescript';
 import { filesIn, importSites, isBuiltin, isRelative, sourceFiles } from './imports.ts';
-import { type Layout, type LayoutPackage, loadLayout, rulesFor } from './layout.ts';
+import { LAYOUT_FILE, type Layout, type LayoutPackage, loadLayout, rulesFor } from './layout.ts';
 import { matchesAny, packageOf } from './patterns.ts';
-import { coveredByGlobs, declaredDependencies, discoverWorkspace, type WorkspacePackage } from './workspace.ts';
+import {
+  coveredByGlobs,
+  declaredDependencies,
+  discoverWorkspace,
+  readPackageJson,
+  type WorkspacePackage,
+} from './workspace.ts';
 
 export type Rule =
   | 'layout.unlisted-package'
   | 'layout.name-mismatch'
   | 'layout.not-a-workspace'
   | 'layout.unsupported-glob'
+  | 'layout.no-package'
+  | 'layout.not-typechecked'
   | 'imports.undeclared'
   | 'imports.internal-boundary'
   | 'imports.vendor-sdk'
   | 'imports.database'
   | 'imports.escapes-package'
   | 'imports.bun'
+  | 'imports.test-only'
   | 'deps.internal-boundary'
   | 'deps.workspace-protocol'
+  | 'deps.exact-version'
   | 'deps.cycle'
   | 'env.kit-database'
   | 'package.docs'
@@ -37,6 +51,7 @@ export interface Violation {
 }
 
 const INTERNAL = /^@devresponse\/voice-/;
+const ROOT = '(root)';
 
 interface Context {
   repo: string;
@@ -51,7 +66,7 @@ function checkLayout(ctx: Context, globs: string[], unsupported: string[]): Viol
   for (const glob of unsupported) {
     out.push({
       rule: 'layout.unsupported-glob',
-      package: '(root)',
+      package: ROOT,
       message: `workspace glob "${glob}" is not "dir" or "dir/*"`,
     });
   }
@@ -80,6 +95,70 @@ function checkLayout(ctx: Context, globs: string[], unsupported: string[]): Viol
       });
     }
   }
+  for (const listed of ctx.layout.packages) {
+    // A folder with its own package.json is either a workspace package or reported just above.
+    if (!existsSync(join(ctx.repo, listed.path)) || existsSync(join(ctx.repo, listed.path, 'package.json'))) continue;
+    if (ctx.workspace.some((pkg) => listed.path === pkg.path || listed.path.startsWith(`${pkg.path}/`))) continue;
+    // Code under a deeper listed folder is that folder's to report.
+    const deeper = ctx.layout.packages.filter((other) => other.path.startsWith(`${listed.path}/`));
+    const first = sourceFiles(ctx.repo, listed.path).find(
+      (file) => !deeper.some((other) => file.startsWith(`${other.path}/`)),
+    );
+    if (first !== undefined) {
+      out.push({
+        rule: 'layout.no-package',
+        package: listed.path,
+        file: first,
+        message: `${listed.path} holds code, but neither it nor a folder above it is a workspace package, so the code is not typechecked, tested or boundary-checked; give ${listed.path} a package.json named ${listed.name}`,
+      });
+    }
+  }
+  return out;
+}
+
+/**
+ * Turns one "include" entry into a pattern for folders: `*` is part of one path segment and `**`
+ * is any number of segments. A last segment that names files, such as `*.ts`, is dropped.
+ */
+function includePattern(entry: string): RegExp {
+  const segments = entry.replace(/^\.\//, '').replace(/\/+$/, '').split('/');
+  const last = segments.at(-1) ?? '';
+  if (segments.length > 1 && last.includes('*') && last !== '**') segments.pop();
+  const body = segments
+    .map((segment) => (segment === '**' ? '.*' : segment.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*')))
+    .join('/');
+  return new RegExp(`^${body}(?:/|$)`);
+}
+
+/** Whether a root tsconfig.json "include" entry covers a folder. */
+export function includedBy(includes: readonly string[], folder: string): boolean {
+  return includes.some((entry) => includePattern(entry).test(folder));
+}
+
+const TYPECHECKED_FOLDERS = ['src', 'test'] as const;
+
+/** Every package's src and test folders are in the root typecheck (AGENTS.md rule 7; `bun run typecheck`). */
+function checkTypecheckCoverage(ctx: Context): Violation[] {
+  const file = join(ctx.repo, 'tsconfig.json');
+  if (!existsSync(file)) return [];
+  const parsed = ts.parseConfigFileTextToJson(file, readFileSync(file, 'utf8'));
+  const config = parsed.config as { include?: unknown } | undefined;
+  const includes = Array.isArray(config?.include)
+    ? config.include.filter((entry): entry is string => typeof entry === 'string')
+    : [];
+  const out: Violation[] = [];
+  for (const pkg of ctx.workspace) {
+    for (const folder of TYPECHECKED_FOLDERS) {
+      const path = `${pkg.path}/${folder}`;
+      if (sourceFiles(ctx.repo, pkg.path).some((f) => f.startsWith(`${path}/`)) && !includedBy(includes, path)) {
+        out.push({
+          rule: 'layout.not-typechecked',
+          package: pkg.path,
+          message: `${path} holds code but no "include" entry of the root tsconfig.json covers it, so \`bun run typecheck\` skips it`,
+        });
+      }
+    }
+  }
   return out;
 }
 
@@ -87,6 +166,13 @@ function databaseLevelOf(layout: Layout, specifier: string): 'driver' | 'kysely'
   if (matchesAny(layout.databaseLibraries.driver, specifier)) return 'driver';
   if (matchesAny(layout.databaseLibraries.kysely, specifier)) return 'kysely';
   return null;
+}
+
+const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
+
+/** Tests live in the package's `test/` folder as `*.test.ts` (AGENTS.md, "Conventions"), with their helpers. */
+export function isTestFile(packagePath: string, file: string): boolean {
+  return file.startsWith(`${packagePath}/test/`) || TEST_FILE.test(basename(file));
 }
 
 function checkPackageImports(ctx: Context, pkg: WorkspacePackage, listed: LayoutPackage): Violation[] {
@@ -107,6 +193,12 @@ function checkPackageImports(ctx: Context, pkg: WorkspacePackage, listed: Layout
           rule: 'imports.escapes-package',
           message: `"${specifier}" reaches outside ${pkg.path}; import the other package by name`,
         });
+      } else if (!isTestFile(pkg.path, file) && isTestFile(pkg.path, `${pkg.path}/${rel.split('\\').join('/')}`)) {
+        out.push({
+          ...site,
+          rule: 'imports.test-only',
+          message: `"${specifier}" is test code; only tests may import it, because test code may load fakes and suites`,
+        });
       }
       continue;
     }
@@ -123,6 +215,16 @@ function checkPackageImports(ctx: Context, pkg: WorkspacePackage, listed: Layout
     }
     const name = packageOf(specifier);
     if (name === pkg.json.name) continue;
+    const testOnly = (ctx.layout.testOnlyImports ?? []).find(
+      (entry) => specifier === entry || specifier.startsWith(`${entry}/`),
+    );
+    if (testOnly !== undefined && !isTestFile(pkg.path, file)) {
+      out.push({
+        ...site,
+        rule: 'imports.test-only',
+        message: `"${testOnly}" is for tests only (AGENTS.md rule 3); product code asks the composition root for the real implementation. Import it only under ${pkg.path}/test or from a *.test.ts file`,
+      });
+    }
     if (!declared.has(name)) {
       out.push({
         ...site,
@@ -160,8 +262,25 @@ function checkPackageImports(ctx: Context, pkg: WorkspacePackage, listed: Layout
   return out;
 }
 
-function checkDeclaredDependencies(ctx: Context, pkg: WorkspacePackage, listed: LayoutPackage): Violation[] {
+/** One exact version, such as 4.6.7 or 1.0.0-beta.2: no range, tag, URL, alias or other protocol. */
+const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+/** AGENTS.md, "A package": "exact versions for everything else". The root package.json follows it too. */
+function checkExactVersions(path: string, json: WorkspacePackage['json']): Violation[] {
   const out: Violation[] = [];
+  for (const [name, range] of declaredDependencies(json)) {
+    if (INTERNAL.test(name) || EXACT_VERSION.test(range)) continue;
+    out.push({
+      rule: 'deps.exact-version',
+      package: path,
+      message: `${name} is declared as "${range}"; declare one exact version such as "1.2.3", so every install resolves the same code (AGENTS.md, "A package")`,
+    });
+  }
+  return out;
+}
+
+function checkDeclaredDependencies(ctx: Context, pkg: WorkspacePackage, listed: LayoutPackage): Violation[] {
+  const out: Violation[] = checkExactVersions(pkg.path, pkg.json);
   const rules = rulesFor(ctx.layout, listed);
   for (const [name, range] of declaredDependencies(pkg.json)) {
     if (!INTERNAL.test(name)) continue;
@@ -212,18 +331,35 @@ function checkCycles(ctx: Context): Violation[] {
   return out;
 }
 
-function checkEnvNames(ctx: Context, pkg: WorkspacePackage): Violation[] {
+/** Files outside every workspace package that can hold code or configuration: scripts, workflows, infrastructure. */
+const LOOSE_CODE = /\.(?:[cm]?[jt]sx?|json|ya?ml|toml|sh|tf|sql)$|^Dockerfile$/;
+const LOOSE_TEXT = /\.(?:[cm]?[jt]sx?|ya?ml|toml|sh|tf|sql|md)$|^Dockerfile$/;
+
+/**
+ * Files that belong to no workspace package: the root files, the workflows, the briefs and any
+ * folder (such as infra/) that is not a package yet. The approved design and its research are left
+ * out, because nobody edits them in a work package, and so is generated output.
+ */
+function looseFiles(ctx: Context, keep: RegExp): string[] {
+  const skipped = [...ctx.workspace.map((pkg) => `${pkg.path}/`), 'docs/design/'];
+  return filesIn(ctx.repo, '.', (name) => keep.test(name)).filter(
+    (file) => !skipped.some((prefix) => file.startsWith(prefix)) && file !== 'bun.lock' && file !== LAYOUT_FILE,
+  );
+}
+
+function checkEnvNames(ctx: Context, pkg: WorkspacePackage | null): Violation[] {
   const names = ctx.layout.forbiddenEverywhere.envNames;
   if (names.length === 0) return [];
   const pattern = new RegExp(`\\b(${names.map((n) => n.replace(/[^A-Z0-9_]/g, '')).join('|')})\\b`);
   const out: Violation[] = [];
-  for (const file of sourceFiles(ctx.repo, pkg.path)) {
+  const files = pkg === null ? looseFiles(ctx, LOOSE_CODE) : sourceFiles(ctx.repo, pkg.path);
+  for (const file of files) {
     if (file.startsWith('toolchain/composition/')) continue;
     const match = pattern.exec(readFileSync(join(ctx.repo, file), 'utf8'));
     if (match) {
       out.push({
         rule: 'env.kit-database',
-        package: pkg.path,
+        package: pkg?.path ?? ROOT,
         file,
         message: `${match[1]} names DevResponse Kit's database; Voice never connects to it (design 6.4)`,
       });
@@ -273,6 +409,29 @@ function checkTodos(ctx: Context, pkg: WorkspacePackage): Violation[] {
   return out;
 }
 
+/** A marker outside a package: the word in a comment, or written as `TODO:` or `TODO(`. Prose about the rule is not one. */
+const LOOSE_MARKER = /(?:\/\/|\/\*|<!--|^\s*--|(?:^|\s)#|^\s*\*)\s.*\b(?:TODO|FIXME)\b|\b(?:TODO|FIXME)\b\s*[:(]/;
+
+/** The same rule for the files no package holds, so a marker in a workflow, a root file or infra/ is seen too. */
+function checkLooseTodos(ctx: Context): Violation[] {
+  const out: Violation[] = [];
+  for (const file of looseFiles(ctx, LOOSE_TEXT)) {
+    readFileSync(join(ctx.repo, file), 'utf8')
+      .split('\n')
+      .forEach((line, index) => {
+        if (LOOSE_MARKER.test(line) && !ISSUE_LINK.test(line)) {
+          out.push({
+            rule: 'todo.issue-link',
+            package: ROOT,
+            file: `${file}:${index + 1}`,
+            message: 'a TODO needs an issue link on the same line (#123 or the issue URL; AGENTS.md rule 7)',
+          });
+        }
+      });
+  }
+  return out;
+}
+
 export function checkRepository(repo: string, layout: Layout = loadLayout(repo)): Violation[] {
   const { globs, packages, unsupportedGlobs } = discoverWorkspace(repo);
   const ctx: Context = {
@@ -283,6 +442,12 @@ export function checkRepository(repo: string, layout: Layout = loadLayout(repo))
     workspace: packages,
   };
   const out = checkLayout(ctx, globs, unsupportedGlobs);
+  out.push(
+    ...checkTypecheckCoverage(ctx),
+    ...checkExactVersions(ROOT, readPackageJson(repo)),
+    ...checkEnvNames(ctx, null),
+    ...checkLooseTodos(ctx),
+  );
   for (const pkg of packages) {
     const listed = ctx.byPath.get(pkg.path);
     if (!listed) continue;

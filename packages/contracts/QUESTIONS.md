@@ -15,11 +15,15 @@ Questions the design didn't answer while writing the contracts, with the reading
 - `document.extraction`, added to `DEPENDENCIES` and `AdapterMap` (`src/vendors/dependency.ts`). Until `azure_di` is coded its binding holds `local` alone.
 - `carrier.numbers`, a `Carrier`: where new numbers, and the trunk a new number needs, are bought. It is in `MANUAL_ONLY_DEPENDENCIES`, so `BindingSchema` refuses it in any mode but `manual`, and only an operator switches it. Texts follow `carrier`, which switches automatically; a number already bought stays with the carrier that holds it; outbound calls follow the route list. `drv ops failover carrier` moves both bindings.
 
+**See also.** Q197: `payments` is now manual-only beside `carrier.numbers`, and an automatic switch of `search.index` goes only to `postgres`. Q199: a text is sent only by the carrier and account that hold its number, so "texts follow `carrier`" holds only for numbers the active carrier's account holds.
+
 ### Q2. How does a voice engine's webhook become a `VerifiedHook`?
 
 **Design.** 10.6 gives `VoiceEngine.parseIncoming(hook: VerifiedHook)` but nothing that produces a `VerifiedHook`. The carrier has `verifyWebhook(req, routeToken)`. Each engine signs differently (OpenAI's `whsec_` secret per project, 7.5; Ultravox; ElevenLabs), and 10.1 says the route token names the credential whose secret checks the signature. 12 gives a 5-minute replay window without saying who applies it.
 
 **Reading.** `VoiceEngine.verifyWebhook(req: RawRequest, routeToken): Promise<VerifiedHook | null>`, mirroring the carrier. `RawRequest` and `VerifiedHook` are defined in `src/vendors/http.ts`; the hook carries the credential, the provider's event ID that handlers are idempotent on (10.1), the query string and `signedAt`. It returns null for an unknown token, a credential with no webhook secret yet (it never checks with an empty key), a bad signature, or a signed time more than `INBOUND_WEBHOOKS.REPLAY_WINDOW_MS` before or after now. The adapter applies the window, because only it knows where its vendor puts the signed time. `Carrier.verifyWebhook` does the same, and `BillingProvider.parseWebhook` throws in the same cases. `signedAt` is null where the vendor signs no time (Twilio): there event-ID de-duplication alone applies, and call setup keeps the IDs for at least the vendor's retry horizon. Every engine's vendor signs one, so `VoiceEngine.verifyWebhook` never answers a null `signedAt`, and the engine suite requires it on every webhook, with `clock` and without it. The window includes its edges: a time exactly `INBOUND_WEBHOOKS.REPLAY_WINDOW_MS` from now is taken, and one a second further is refused. The suites' `clock` tests check both edges, at whole seconds where the vendor signs whole seconds; without `clock` they keep a one-minute margin. An empty secret counts as none: the engine and carrier suites sign for a credential without a secret with an empty key, as a forger could, and with another credential's secret, and require null both times (the carrier suite where the carrier's credential type has an optional webhook secret: not Twilio's, whose auth token always signs). The billing suite has its driver sign a completed checkout's webhooks with an empty key (`takeWebhooks('')`) and requires `parseWebhook` to throw for each when given an empty secret.
+
+**See also.** Q200 corrects this entry: a signed time on every webhook is known for GPT-Live only. For Ultravox and ElevenLabs it is an assumption until the fallback smoke tests check it.
 
 ### Q3. How does a carrier webhook become an event and a reply?
 
@@ -187,7 +191,7 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 **Design.** 10.3: "`takeMessage` with a callback request creates a callback task, which runs on its own when auto-callback is on (OUT-8)", but the tool's input (`name?`, `callback_number?`, `body`, `urgent?`) has no field for the request, and the output is an id. OUT-8 reads "runs on its own (on by default; owners can turn it off)". Nothing says what happens when the organization can't call the number on its own.
 
-**Reading.** An optional `wants_callback` boolean. A callback task is created whenever a callback is asked for and there is a number to call, in takeMessage's transaction (`TaskService.createCallback`), which never refuses because of mayCall. The output's `callback` (`MessageCallbackSchema`) tells the agent what to promise:
+**Reading.** An optional `wants_callback` boolean. A callback task is created whenever a callback is asked for and there is a number to call, in takeMessage's transaction (`TaskService.createCallback`), which never refuses because of mayCall. When creating the task fails for another reason, the message is kept and the output says `not_arranged` (Q234). The output's `callback` (`MessageCallbackSchema`) tells the agent what to promise:
 
 - `automatic`: the task runs on its own. Auto-callback is on, and mayCall's standing checks pass for the number now (11.2 steps 1 to 4: outbound on, the number guard, blocks, consent).
 - `staff_will_call`: the task is `held` for the organization's staff and never dialled (Q112). Auto-callback is off, or a standing check fails: outbound is off, the number fails the number guard (an international number, for example), the contact is blocked, or the number is on the do-not-call list or opted out.
@@ -227,7 +231,7 @@ This replaces the earlier reading (the platform's account only, the binding igno
 - `pin` needs `CallContext.keypad`: the call's own engine reports key presses (`EngineCapabilities.keypadEvents` of `calls.engine`, never the binding's active adapter, since a call can run on another engine). On the fallback engines the digits would reach the model and the transcript, so `pin` is refused and the agent uses `text_code`. `pin` is also refused when the contact has no PIN on file.
 - A PIN is never passed as `value`: it is typed on the keypad and reaches the runner as key presses (10.2), which passes them to `submitKeypad`, and the outcome reaches the model as a session instruction, so the PIN stays out of the transcript. `pin` with a `value`, and `confirm_subject` without one, are `invalid_input` and use no attempt (Q131).
 - Inbound, `changeAppointment` is refused with `not_verified` until a verification succeeded, and the appointments service answers `not_verified` when the verified contact doesn't own the appointment.
-- Outbound, until `confirm_subject` succeeded only the organization's name and callback number are said (11.3). So the tools marked `outboundNeedsIdentity` are refused with `not_verified`: those for the call's subject (`findMyAppointment` and `changeAppointment`, and `findOpenings` to reschedule it) and those that give the organization's hours, services and knowledge (`getOrgHours`, `getServices`, `searchKnowledge`). Withdrawals (L-2), `verifyCaller`, `takeMessage`, `noteUnansweredQuestion`, `transferCall`, `endCall` and `setTaskOutcome` work before it. This reads 11.3 literally, the conservative reading. Elsewhere the design has more than the name and number said before identity: the opening says it's an AI and that the call is recorded and asks for the person by first name (L-4; 9.2 "Opening"), in Canada it also gives an email or mailing address (L-4), design 12 names the risk "Wrong-party disclosure", and the session instructions carry the hours, closures, services and FAQs from the start (4.3; `SessionPlan.instructions`). So 11.3 could instead mean that nothing about the person called or why the organization is calling is said, and the hours, services and knowledge could be answered first. The three flags would then go back to false, and `TOOL_GATE_MESSAGES.identityNotConfirmed` and the `outboundNeedsIdentity` JSDoc would stop saying "only the organization name and callback number". For Yuri to confirm (Open items).
+- Outbound, until `confirm_subject` succeeded only the organization's name and callback number are said (11.3). So the tools marked `outboundNeedsIdentity` are refused with `not_verified`: those for the call's subject (`findMyAppointment` and `changeAppointment`, and `findOpenings` to reschedule it) and those that give the organization's hours, services and knowledge (`getOrgHours`, `getServices`, `searchKnowledge`). Withdrawals (L-2), `verifyCaller`, `takeMessage`, `noteUnansweredQuestion`, `transferCall`, `endCall` and `setTaskOutcome` work before it. This reads 11.3 literally, the conservative reading. Elsewhere the design has more than the name and number said before identity: the opening says it's an AI and that the call is recorded and asks for the person by first name (L-4; 9.2 "Opening"), in Canada it also gives an email or mailing address (L-4), design 12 names the risk "Wrong-party disclosure", and the session instructions carry the hours, closures, services and FAQs from the start (4.3; `SessionPlan.instructions`). So 11.3 could instead mean that nothing about the person called or why the organization is calling is said, and the hours, services and knowledge could be answered first. The three flags would then go back to false, For Yuri to confirm (Open items). Since the review of 2026-12-05 (defect 54), `TOOL_GATE_MESSAGES.identityNotConfirmed` and the `outboundNeedsIdentity` JSDoc no longer say "only the organization name and callback number": the refusal withholds the reason for the call and everything about the person called, and says that the opening's notices (AI, recording, name, callback number, and the email or mailing address where the opening gave one) may still be said and repeated, so the text never forbids what L-4 requires.
 - Until its owner is verified on the call, however it was found, an appointment shows its name as initials, and its `service` and `time` are null; the date and status show.
 
 ### Q22. What do the tools tell the model about time, slots and booking?
@@ -468,6 +472,8 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 **Reading.** One English line each in `VOICE_PERMISSION_DESCRIPTIONS`, saying what `ROUTE_SCOPES` lets the key do, copied into the spec for W1-KIT to translate.
 
+**See also.** Q210 revises this entry: where a write needs two keys, each description names the other key, the two operator descriptions name the DevResponse organization (Q204), and a line may be up to 200 characters.
+
 ### Q55. What does `sub` name, and where does the token's source go?
 
 **Design.** 6.4 stores kit user IDs; 8 `audit_log` keeps "the token's source credential"; 10.4 limits rates "per token source (session or credential)". Today the kit sets `sub` to the user and puts `api_key:<id>` or `oauth_client:<id>` in an optional `cid` claim.
@@ -486,6 +492,8 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 **Reading.** Exact keys separated by single spaces (RFC 6749 3.3). The kit expands wildcards and leaves out its other scopes, and Voice ignores anything outside the catalog. An empty scope is allowed and opens only `/v1/me` and `/v1/openapi.json`.
 
+**See also.** Q206 adds to this entry: the kit works out `scope` from the person's current permissions each time it mints a token, for every grant. Q204: the operator keys are in `scope` only for the operator's own organization, and Voice refuses them on any other.
+
 ### Q58. Which claims and header fields are required?
 
 **Design.** 10.4 and 12 check the issuer, the `devresponse-voice` audience and expiry. Nothing is said about `org`, the form of `aud`, or `typ`.
@@ -502,11 +510,15 @@ This replaces the earlier reading (the platform's account only, the binding igno
 - Every grant sends `resource`: Voice's public origin plus `/v1`, with no query, fragment or trailing slash, which the kit maps to the `devresponse-voice` audience. An unknown resource is 400 `invalid_target`, as the kit answers today.
 - The response is `{ access_token, token_type: 'Bearer', expires_in, scope }`, with `expires_in` from 1 to 900, as the kit's token endpoint answers today, served with `Cache-Control: no-store`.
 
+**See also.** Q205 adds to this entry: the session grant refuses a session that a kit admin opened by impersonating the user. Q206: how the kit works out `scope` for every grant.
+
 ### Q60. What does the kit's organizations endpoint answer, and with which permission?
 
 **Design.** 10.9: `GET /api/v1/organizations/{id}` with "(name, status, owners)". 6.4 reads it "using a platform OAuth client", and suspends an organization only on an explicit status, never because a read failed.
 
 **Reading.** `{ organization: { id, name, status, owners: [{ user_id }] } }`, with `status` `active`, `suspended` or `deleted`; the kit maps its own statuses (pending, suspended and archived become `suspended`). A deleted organization answers 200 with `deleted`; 404 is only for an ID the kit never had, and Voice treats it as an error. Extra fields are allowed. The call needs `admin.orgs.read` (`KIT_ORGANIZATIONS_SCOPE`), with a kit token for the kit's own audience, not a Voice token.
+
+**See also.** Three later entries change this one. Q207 replaces the permission: the call needs the platform client's own scope, `platform.voice.lookup` (`KIT_PLATFORM_LOOKUP_SCOPE`), not `admin.orgs.read`, and `KIT_ORGANIZATIONS_SCOPE` no longer exists. Q209 defines `owners` by permission and adds the required `billing_managers` beside it. Q208 says what the kit keeps so that a deleted organization answers 200 with `deleted`.
 
 ### Q61. Where are the kit's signing keys, and what is the issuer?
 
@@ -539,6 +551,8 @@ This replaces the earlier reading (the platform's account only, the binding igno
 **Design.** No number is given for the per-page OCR timeout (7.7), a plan's call limit (IN-6), general API rate limits, the idempotency window and page size (10.4), the server's idle timeout (10.9, "set above" the heartbeat), or a deployment-wide outbound total beyond the 60% share.
 
 **Reading.** Left out of constants.ts: no number was invented for these. A plan's call limit is plan data. The extractor suite's 30,000 ms per OCR page (Q96) is a test default, not a constant. The per-page OCR timeout is open, for Yuri (Open items).
+
+**See also.** Q196 replaces the sentence "A plan's call limit is plan data": until the owner decides, every plan's limit is `PLAN_CALL_LIMIT_SECONDS` in `src/constants.ts`, 30 minutes.
 
 ### Q66. How are approximate and *(verify)* values kept?
 
@@ -582,6 +596,8 @@ This replaces the earlier reading (the platform's account only, the binding igno
 **Design.** 7.3: in auto mode, new work moves to the next Ready adapter if the calls at once fit the fallback's limit with 20% headroom; switching back is manual. 7.4 defines the levels. Nothing says whether the search wraps around, what to do when the fallback's own breaker is open, or what level the old adapter takes.
 
 **Reading.** To the first adapter after the active one in the binding's order that is Ready and has a closed platform breaker. There is no wrap-around to earlier adapters, and Coded adapters are never chosen. The old adapter becomes `ready` and the new one `live`; `switched_by` is `auto`, and the reason names the breaker. When none qualifies, nothing moves and the operator is paged. Nothing switches back automatically, and a manual-only dependency never switches automatically (Q1). A binding store may refuse a `carrier.numbers` binding in `auto` mode or take it, but then never switches it automatically: the failover suite accepts either, and `fakeBinding` and the suites default it to `manual`. The fake's capacity check is a predicate, because the fake doesn't know vendor limits.
+
+**See also.** Q197 narrows this entry: `payments` never switches automatically, and an automatic switch of `search.index` goes only to `postgres` (`autoSwitchAllowed`). Q195: failed probes alone still open no breaker.
 
 ### Q72. What do `adapters()` and `adapter()` cover, and when does a switch become visible?
 
@@ -755,6 +771,8 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Reading.** One provisional scheme for both fakes, documented in `src/fakes/voice-engine.ts`: `x-fake-signature` carries `v1=` and the lowercase hex HMAC-SHA256, keyed with the credential's webhook secret (Twilio's auth token), of `t=<seconds>` and a newline where the request carries a signed time (`x-fake-signed-at`), then the URL and a newline, then the body's exact bytes. The URL is covered so an adapter can trust what its own callback URLs carry, such as the stateless AMD callback. The engine fakes sign a time on every webhook and refuse one without, since all three engines sign one; the engine suite's `clock` test requires `signedAt` to equal the signing time. The carrier fake's Telnyx bodies carry theirs (`meta.sent_at`), and Twilio's sign none. Real adapters check their vendor's scheme behind their own drivers.
 
+**See also.** Q200 corrects this entry: that every engine signs a time is known for GPT-Live only, and is an assumption for Ultravox and ElevenLabs until the fallback smoke tests check it. Q199: the carrier fake now also checks which account holds the sender of a text or a dialled call.
+
 ### Q100. What can the fallback engines do in the fakes?
 
 **Design.** 4.1 marks Ultravox's and ElevenLabs' outbound SIP *verify*; their greeting is a first message, and keypad digits reach the model. The sideband and client delegation are GPT-Live's (10.2).
@@ -778,6 +796,8 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 **Design.** 11.3: a number held at another carrier is shown only once verified. 10.6 says nothing about `sendText`'s `from`.
 
 **Reading.** In the fake: `verifyCallerId` says verified for a number the account holds and pending for any other, until a test sets the status; Twilio's pending shows a code, and Telnyx's sends one. After a wrong code, `confirmCallerId` says failed and verification starts again. `sendText` accepts any E.164 `from`, so other packages' tests needn't buy a number; real carriers refuse that.
+
+**See also.** Q199 replaces the last sentence: `FakeCarrier.sendText` now refuses a `from` the bound account doesn't hold, and `dialAndBridge` a caller ID the account neither holds nor has verified, as real carriers do. A test that needs a sender quickly uses the fake's `holdNumber` control.
 
 ### Q104. What happens to a redelivered webhook?
 
@@ -851,7 +871,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Design.** 9.2 and OUT-7 fail over across routes; 11.2 allows 3 attempts per task.
 
-**Reading.** No. When every route fails before ringing, the attempt is `skipped` with `route_failed` and `attempts` doesn't change; the dialer chooses the next time.
+**Reading.** No. When every route fails before ringing, the attempt is `skipped` with `route_failed` and `attempts` doesn't change; the dialer chooses the next time. Such skips are counted on their own and end the task at a limit (Q232).
 
 ### Q116. What does Starter's "callbacks and reminders" allow?
 
@@ -947,13 +967,13 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 ### Q131. How many verification attempts does a call get, and what uses one?
 
-**Design.** IN-5 limits PIN and texted-code checks, and 10.3's verifyCaller returns `attempts_left`. No number is given, and 11.3 doesn't say what uses an attempt.
+**Design.** IN-5 asks for a keypad PIN or a texted code before a change and sets no limit on tries. 10.3's verifyCaller returns only `verified`, and 11.3 says nothing about attempts. The limit per call and the `attempts_left` output are this contract's additions, which Yuri has not approved yet (Open items).
 
-**Reading.** `CallerVerificationOptions.attemptsPerCall`, read as 3, for Yuri to confirm. Each `pin` or `text_code` start uses one (each code texted, each keypad entry listened for), and a wrong value spends that code. `confirm_subject` uses none, and neither does a refusal such as `invalid_input` or `not_allowed`. With none left, a start answers `not_verified` with `attempts_left: 0` and texts nothing. The number could move to constants.ts.
+**Reading.** A call gets a limited number of checks, `CallerVerificationOptions.attemptsPerCall`, read as 3, and verifyCaller's output says how many are left. Both are for Yuri to approve, with the number. Each `pin` or `text_code` start uses one (each code texted, each keypad entry listened for), and a wrong value spends that code. `confirm_subject` uses none, and neither does a refusal such as `invalid_input` or `not_allowed`. With none left, a start answers `not_verified` with `attempts_left: 0` and texts nothing. The number could move to constants.ts. The limits that count over all calls are in Q239.
 
 ### Q132. How do texted codes behave?
 
-**Design.** 11.3 texts a code and checks the value read back, without a length, an expiry, a normalization or what a resend does.
+**Design.** IN-5 and 10.3's `text_code` method have a code texted and checked, without a length, an expiry, a normalization or what a resend does. 11.3 is about outbound calls and texts no code.
 
 **Reading.** A new start replaces the pending code, and a start with no attempts left leaves the pending check as it was. A value with no code pending is `invalid_input`. In the fake: six digits, no expiry within the call, and a match that ignores spaces and dashes.
 
@@ -965,7 +985,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 ### Q134. Where is the `confirm_subject` proof kept?
 
-**Design.** 11.3 keeps the words confirming the subject as proof; `CallVerificationState` doesn't return them.
+**Design.** 11.3 only requires the identity check (`verifyCaller(confirm_subject)`) before anything else is said. It keeps no words, and the design asks for proof only of consent (L-1). Keeping the person's own words as the proof of the check is this contract's addition, which Yuri has not approved yet (Open items); `CallVerificationState` doesn't return them.
 
 **Reading.** In W1-APPT's record of the call's verification, by organization and call, with the `VerifiedContact` they prove; `state` doesn't return them. Only the words that verified the contact are kept: a repeat on the call answers `verified` without a new check and keeps the first words. The suite reads them through the driver's `subjectProof`. How long the words are kept is unset: the builder suggests the transcripts' retention (12: 1 year by default, set per organization). Open, for Yuri.
 
@@ -991,7 +1011,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Design.** `AppointmentRecord` has `reminderCall`; 10.3's bookAppointment captures no reminder consent.
 
-**Reading.** No: `reminderCall` is false, because the caller hasn't consented to a reminder call.
+**Reading.** No: `reminderCall` is false on every booking the tool makes, which the interface states and the appointments suite tests. The reason isn't a missing consent: the agent may ask for reminder consent at booking and record it with `recordPreference` (Q19). The reason is that the design has no organization setting that turns reminder calls on for phone bookings (Q240).
 
 ### Q139. When has a slot or an appointment passed?
 
@@ -1085,7 +1105,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Reading.** Open from `opens` (inclusive) to `closes` (exclusive) by the organization's wall clock: 17:00 closes at 17:00:00, and 24:00 at midnight. A closure closes its whole local days, including the 00:00 entry that continues the evening before; that earlier day's own hours up to 24:00 stay open. The day after `endDate` keeps all its hours, a 00:00 entry that continues the closure's last evening included. `OrgOpeningInterval` and `OrgClosure` state these rules, for getOrgHours' `open_now`, mayCall's window and call setup's hours check alike. The knowledge suite checks them: with Friday 09:00 to 17:00, open at 09:00 and at 16:59:59 and closed at 17:00:00; with Friday 18:00 to 24:00 and Saturday 00:00 to 02:00, a Saturday closure leaves Friday 23:30 open and closes Saturday 01:30, and a Friday closure closes Friday 23:30 and leaves Saturday 01:30 open; and a three-day closure is closed at 10:00 on each of its days and open the day before and the day after. The mayCall suite checks the two midnight rules with the same Friday night hours in St. John's and a callee in Honolulu, where those times fall in the calling window.
 
-The design doesn't say how an interval reads on a day the clocks skip or repeat a time, and the two reference implementations differ there. FakeKnowledgeService compares wall-clock times: a repeated time that falls in an interval is open in both passes, and an interval that starts or ends at a skipped time opens or closes when the clock jumps past it. `referenceMayCall` turns each interval's two ends into instants, a repeated time at its first pass and a skipped time moved later by the gap, and is open for the whole span between them. So a whole repeated hour, such as Toronto's 01:00 to 02:00 when the clocks go back, is open in both passes in both. Elsewhere they differ both ways. The reference calls less where an interval ends in a repeated hour, closing at that end's first pass, or starts at a skipped time, opening as much later than its start as the clocks jumped. It calls while getOrgHours answers `open_now: false` where an interval starts in a repeated hour and ends after it, staying open through the second pass before its start, or ends at a skipped time, staying open until as much later than its end as the clocks jumped. No suite tests a day the clocks change. Open for W1-KNOW and W2-RULES (Open items).
+The design doesn't say how an interval reads on a day the clocks skip or repeat a time. `OrgOpeningInterval` now states one rule for getOrgHours' `open_now`, mayCall's window and call setup alike: each end of an interval is an instant, a repeated time at its first pass and a skipped time moved later by the gap, and the organization is open for the whole span between them. Both reference implementations apply it through the same function (`referenceOpenAt`), and the knowledge and rules suites run the same cases on a day Sydney's clocks go forward and a day they go back (`CLOCK_CHANGE_OPENING_CASES`), so a getOrgHours answer and the outbound hours check can't differ there. Before the review of 2026-12-05 the knowledge fake compared wall-clock times and no suite tested such a day (review defect 59).
 
 ### Q154. In what order does getOrgHours list the weekly hours?
 
@@ -1123,7 +1143,7 @@ The design doesn't say how an interval reads on a day the clocks skip or repeat 
 
 **Design.** 14.8: `billing.closeCycle` writes "the next cycle's row" (BL-6). 14.5: a canceled plan keeps going until the cycle ends, "Then free".
 
-**Reading.** `billing.closeCycle`, not BillingLimits, whose methods read and count into the cycle row they find, also past its end until closeCycle runs (`BillingLimits`). The fake stands in for it, so its callers' tests can run past a cycle's end: it opens the next monthly cycle on the same day of the month, or the month's last day, and puts an organization never seeded on Free. A test can hold an organization's cycle past its end instead, as when closeCycle hasn't run yet (`FakeBillingLimits.holdCycle`). After its cycle a canceled account keeps the state `canceled`, which only the provider's webhooks change, with Free limits, no overage and outbound off (`BillingAccountEffect`). Nothing rolls a cycle over in the suite: the subject reads the cycle a test seeded, also past its end (`BillingLimitsDriver.seedAccount`), so the fake's suite runs hold each seeded cycle. The suite reads counters after a cycle ends only in the test of a reservation refused in that gap (Q126).
+**Reading.** Since the review of 2026-12-05, `BillingLimits.rollCycle`, run by a W1-LIM job (Q236), and a canceled account keeps its plan until `paidUntil` (Q235); the rest of this entry is the earlier reading, which still describes how the other methods behave. `billing.closeCycle`, not BillingLimits, whose methods read and count into the cycle row they find, also past its end until the cycle is rolled over (`BillingLimits`). The fake stands in for it, so its callers' tests can run past a cycle's end: it opens the next monthly cycle on the same day of the month, or the month's last day, and puts an organization never seeded on Free. A test can hold an organization's cycle past its end instead, as when closeCycle hasn't run yet (`FakeBillingLimits.holdCycle`). After its cycle a canceled account keeps the state `canceled`, which only the provider's webhooks change, with Free limits, no overage and outbound off (`BillingAccountEffect`). Nothing rolls a cycle over in the suite: the subject reads the cycle a test seeded, also past its end (`BillingLimitsDriver.seedAccount`), so the fake's suite runs hold each seeded cycle. The suite reads counters after a cycle ends only in the test of a reservation refused in that gap (Q126).
 
 ### Q160. What does `TaskService.create` check, and in which order?
 
@@ -1437,6 +1457,183 @@ Open, for the integrator: who owns the organization purge, and how it deletes ea
 
 **Reading.** The meaning decides, and Q6's forms are examples. An adapter reads the vendor's error body and reports `quota` whatever the status, so an exhausted account opens its breaker (an organization's at once, Q6) instead of failing every call as our mistake. `VendorFailureKind` and `failureKindForStatus` say so. The suites' drivers plan `quota` as their vendor really sends it, so an adapter that misses it fails. A payment provider's declined card is not `quota`; our account with the provider, unpaid or suspended, is, so the billing provider suite plans it too.
 
+## Vendor interfaces: readings from the review of 2026-12-05
+
+### Q195. Do failed probes alone open a breaker when there is no traffic?
+
+**Design.** 7.3: at least 50% vendor-side failures over at least 10 attempts within 60 s open the breaker, and "a failed synthetic probe call (13.4) counts as an attempt, so an outage is caught at night with no traffic". 13.4: one API check a minute for each vendor, and one test call every 5 minutes on the live path.
+
+**Reading.** The two sentences can't both hold: at that rhythm an adapter gets at most two probes in one 60-second window, so probes alone never reach 10 attempts, and neither do a few failing requests a minute. The constants keep the rule exactly as 7.3 gives it (`BREAKER_RULE`, `SYNTHETIC_PROBES`), which is the "If unanswered" line of review item 63. So a failed probe counts as an attempt beside the traffic of the same window, and with no traffic an outage opens no breaker: the operator is paged after two failed probes in a row (`SYNTHETIC_PROBES.FAILURES_IN_A_ROW_TO_PAGE`) and switches by hand. The failover suite no longer records ten probe results at one instant. It checks both halves on a clock that moves: nine failed requests and one failed probe within a window open the breaker, and an hour of failed checks and test calls at the 13.4 rhythm opens nothing. The review's recommendation, a second trigger that opens the breaker after three failed checks in a row, changes 7.3 and switches vendors on a brief fault, so it is not applied. This reading awaits the owner's answer to review item 63. If the trigger is approved, `BREAKER_RULE` gains its number, `FakeHealthRecorder` the rule, and the second suite test turns into its opposite.
+
+### Q196. What is a plan's call limit?
+
+**Design.** IN-6, 6.3 and 9.3 end a call "at the plan's call limit", but 14.3 gives plans no such column and no number. Every call start needs one (`SessionPlan.maxDurationSeconds`), and the call token's expiry is computed from it (`callTokenExpiresAt`).
+
+**Reading.** `PLAN_CALL_LIMIT_SECONDS` in `src/constants.ts`: 1,800 seconds, 30 minutes, for every plan and every managed account, as in the current product. Call setup, the dialer, the runner and the limits package read this one constant, so the engine's limit and the call token's expiry can't disagree. This is the recommendation of review item 47, applied before the owner's answer because it is the safer reading: it caps what one stuck call can cost, nobody has to invent a number, and it is one constant to change. The plan format stays strict and carries no call limit. This replaces the sentence in Q65 that a plan's call limit is plan data, and it awaits the owner's answer to review item 47. If plans get their own limits, the catalog gains a field and the constant becomes the default.
+
+### Q197. Which dependencies never switch automatically, and where may a search index switch go?
+
+**Design.** 7.1's "Automatic?" column says "Operator" for payments, and for the search index "Back to Postgres: yes. To an external index: operator". 14.2: Stripe needs our own tax registrations before it takes checkouts. Q1 made only `carrier.numbers` manual.
+
+**Reading.** `MANUAL_ONLY_DEPENDENCIES` now holds `payments` beside `carrier.numbers`, so `BindingSchema` refuses a payments binding in `auto` mode, and `fakeBinding` and the suites default it to `manual`. `search.index` may be bound `auto`, but `AUTO_SWITCH_TARGETS` lets an automatic switch move it only to `postgres`: a failing external index hands searches back to Postgres by itself, and a breaker that opens on Postgres moves nothing, because an external index needs a backfill first. `autoSwitchAllowed(dependency, to)` answers both rules, `FakeHealthRecorder` applies it, and the failover suite tests each: no automatic move of `payments`, none from Postgres to `turbopuffer`, and the move back to Postgres. DNS, monitoring, the host and the runtime are operator-only in 7.1 too, but they are not bindings.
+
+### Q198. How does a call's plan carry the rule that the vendor keeps no copy of the conversation?
+
+**Design.** 10.2: on GPT-Live "`store` is `false`", so OpenAI keeps no copy of the conversation. 12 and 18 make it a privacy default. 19 has phase 0 check that the recording download and the sideband still work with it, and 20.1 row 10 leaves the alternative behind a flag.
+
+**Reading.** `SessionPlan.vendorStoresConversation`, a required boolean, with `VENDOR_STORES_CONVERSATION_DEFAULT` set to false. Call setup and the dialer pass the default on every call. The flag of 20.1 row 10 is whatever makes them pass `true`: a deployment setting of W1-SETUP that only phase 0's finding turns on. Every engine passes the value to its vendor: the driver's `receivedPlan` reports it as `store`, and the engine suite checks false by default and that the plan's value is the one sent. The design states the default for GPT-Live only. Reading it for every engine is the stricter reading, because a call that fails over to Ultravox or ElevenLabs is the same conversation. What those vendors offer is not known yet: it joins the list in Q200.
+
+### Q199. Which account and carrier may send a text or show a caller ID from a number?
+
+**Design.** 7.1: "New numbers, outbound routes and SMS use the fallback. Existing numbers stay with their carrier". 13.1: "Outbound and SMS move to Telnyx; Twilio numbers wait for Twilio". 7.5: an organization whose own credential fails uses the operator's default. 11.3 and 12: caller ID only from numbers held at the dialing carrier. Verification codes are texted from the organization's own number (`CallerVerification`). Q103 let the carrier fake accept any sender.
+
+**Reading.** A carrier sends a text only from a number the sending account holds, and dials only with a caller ID the account holds or has verified. `Carrier.sendText` and `Carrier.dialAndBridge` say so and throw a `VendorError` `invalid_request` otherwise, `FakeCarrier` refuses such a sender (replacing Q103's shortcut), and the carrier suite tests both, with the default account trying an organization's number and the other way round. The suite's own texts and dials now come from a number each account bought. Tests that need a sender quickly use the fake's `holdNumber` control. Code that texts from an organization's number binds the carrier that holds the number, with the credential of the account that holds it (`adapter('carrier', id, { credential })`), not the active adapter of the `carrier` binding and not whatever `credentialFor` answers.
+
+So two sentences of the design can't be met for texts from existing numbers. After a carrier switch, Telnyx can't text from a number Twilio holds, and when an organization's own Twilio credential fails, the operator's account can't text or show caller ID from that organization's numbers. The contract takes neither decision. Until the owner answers review items 64 and 65 (and item 25, on a shared sender), such a text fails at the carrier with `invalid_request` instead of seeming to work, and the caller verifies with the keypad PIN. An engine-dialled call through the operator's trunk is not covered by this check: `OutboundRoute` takes its termination from the carrier credential's account, which W2-DIAL and W2-CID must match to the caller ID (Open items).
+
+### Q200. What does the engine contract require that has not been checked for Ultravox and ElevenLabs?
+
+**Design.** 3 (principle 3) and 17 have phase 0 smoke-test every fallback vendor before the interfaces are frozen. 20.5 opens those accounts "before Wave 3". 10.2 lists for ElevenLabs only agent and webhook setup, the outbound SIP call and conversation data. 19's row for the fallback engines covers none of the points below.
+
+**Reading.** The interfaces were frozen before any fallback engine was tried. The engine suite requires these of every engine, and only GPT-Live is known to do them: a signed time on every webhook (`VerifiedHook.signedAt`, stated as fact in Q2 and Q99), an instruction during a call (`LiveSession.instruct`), `hangUp`, `transfer`, `recording`, and passing on `vendorStoresConversation` (Q198) and the inbound notice before the greeting (Q201). Q2 and Q99 are corrected by this entry: for Ultravox and ElevenLabs these are assumptions. `VoiceEngine` and `verifyWebhook` now say so. The suite is not loosened, which is the conservative reading: an engine that can't do one of them needs a change request to the interface, the suite and the fake before W3-UV or W3-EL starts, with the packages it affects (W1-RUN, W1-SETUP). The smoke tests of review item 2 are where this is found out. Until they run, no fallback engine adapter should start early.
+
+### Q201. Who makes sure every inbound caller is told it is an AI and that the call is recorded, and what does a recorded greeting need?
+
+**Design.** IN-1: the agent "greets them, says it's an AI and that the call is recorded". 10.4 lets an organization set its greeting as "text, or a recording by `upload_id`". 9.1: a recorded greeting is played with a fixture on GPT-Live, and on Ultravox and ElevenLabs the first message is set in the plan. 9.2 fixes the outbound opening, which says both statements.
+
+**Reading.** The platform says it, before the organization's own greeting, which is the recommendation of review item 22 and the stricter reading of IN-1. `GreetingPlan.notice` carries the fixed sentence on every inbound call, built by `inboundNotice(organizationName, language)` from `INBOUND_NOTICE_TEMPLATES`: "Hello, this is the automated assistant for {organization}. This call is recorded." in English, and "Bonjour, ici l'assistant automatisé de {organization}. Cet appel est enregistré." for French. Another language gets the English sentence, and a language tag's letter case doesn't matter (`FR` is French). It is null only on outbound calls, whose opening already says both. `checkSessionPlan` refuses an inbound plan without it, and one whose notice is not a template's exact wording around a name (`isInboundNotice`), so call setup can't pass a sentence of its own; every engine calls it in `answer` and `placeCall` before any vendor request, and the engine suite checks that the notice reaches the engine before the greeting, with a text greeting and with a recorded one, and that a plan without it is refused with a TypeError. How GPT-Live delivers the sentence, spoken or as a rendered clip, is W1-OA's and W1-SETUP's, since GPT-Live does not always follow a spoken greeting command (Appendix B).
+
+`GreetingPlan.text` is never empty, with or without a clip, and `checkSessionPlan` refuses an empty one. An engine that plays no clips speaks the text, so an organization that uploads a recorded greeting gives its text as well. That reads 10.4's "text, or a recording" as "text, and optionally a recording", the conservative reading: W1-API refuses a recorded greeting without a text.
+
+The wording of the notice, the French above all, and the reading itself await the owner's answer to review item 22. If the owner leaves the notice to each organization, `notice` and its check are removed.
+
+### Q202. Does an organization's own carrier credential fall back to the operator's default?
+
+**Design.** NF-5 and 7.5 "Resolution": when an organization's own credential is missing or failing, its work uses the operator's default. 7.5 "Trunks": an organization's numbers live in its own Twilio account. 11.3: caller ID only from numbers held at the dialing carrier.
+
+**Reading.** Yes, as written, which is the "If unanswered" line of review item 64: `credentialFor(orgId, 'twilio')` answers the default while the organization's Twilio credential is unverified or invalid, or the breaker on its account is open. The resolver suite now tests both for Twilio, where it tested them for OpenAI only, so W1-CRED can't take either reading unnoticed. The fallback is of limited use for a carrier: the operator's account holds none of that organization's numbers, so texts and carrier-dialled calls from them are refused (Q199), and callers of code that sends from an organization's number check the credential's `source`. Stopping the fallback for the carrier, the review's recommendation, contradicts 7.5 as approved, so it is not applied. This reading awaits the owner's answer to review item 64. If the owner accepts the recommendation, the two tests turn into their opposite.
+
+### Q203. What happens to a cancellation set for the cycle's end when the customer picks a plan again?
+
+**Design.** 14.5: a canceled account keeps its paid plan until the cycle ends. 14.2: `checkout` on a live subscription answers `changed`. 14.6 names `subscription.canceled` and `subscription.updated`, and no event for a withdrawn cancellation. Q76 says only that a change made now drops a scheduled change.
+
+**Reading.** The latest choice holds, as in Q76. A plan picked now, by `changePlan` with `now` or by `checkout` on a live subscription, withdraws a cancellation set for `cycle_end`: the subscription is no longer set to end, and it renews. The provider sends `subscription.updated`, after the `subscription.canceled` it sent when the cancellation was made. No event names the withdrawal, so `billing.reconcile` (W4-BAPI) reads a `subscription.updated` that follows a `subscription.canceled` whose `endsAt` has not passed as the cancellation withdrawn, and keeps the account on its plan. A change only scheduled for `cycle_end` withdraws nothing, and the subscription still ends. `BillingProvider.changePlan`, `checkout` and `cancel` say so. The billing provider suite tests the withdrawal for both ways of picking a plan, the event, and the renewal, so every adapter does the same: an adapter whose provider keeps the cancellation flag through a price change clears it in the same call. The scheduled case is the fake's own behaviour and binds no adapter.
+
+### Q204. Who may hold the operator permissions, and where do they count?
+
+**Design.** 10.4 "Scopes": "`/v1/ops` needs `voice.ops.read` or `voice.ops.manage`", and `DR-Act-As` is for their holders. 10.9 adds all nine keys to the kit's permission catalog. Nothing says in which organization the two operator keys may be held, and the kit gives its Platform Administrator role every catalog key each time its seed runs.
+
+**Reading.** The restrictive one, which awaits the owner's answer to review item 52. The operator keys (`OPERATOR_PERMISSIONS`) count only on a token for the operator's own organization, DevResponse's. The kit puts them into `scope` only for that organization, for a super admin or a person who holds them through a role there; only a super admin grants them, and no role receives them automatically (`spec/kit-token.json`, `rules`, version 2). Voice is configured with that organization's kit ID and passes it to `kitCallerFromClaims(claims, { operatorOrgId })`, which refuses, with a `KitTokenRefusedError`, any token that carries an operator key for another organization, and every such token when no ID is configured. F4 adds the setting to its `env.ts`, passes it, and answers the refusal as a refused token; W1-KIT keeps the two keys out of the Platform Administrator role's automatic list and tells the operator which organization ID to configure. If the owner answers that the design text stands, the rule and the check are removed in one change request.
+
+### Q205. May a kit admin who impersonates a user get a Voice token for that user?
+
+**Design.** 10.9 lists impersonation among the kit's features and gives the Voice UI the kit's session. 12 "Operator access" promises that every operator access is audited and visible to the organization. Q59's list of what the session grant refuses does not mention impersonated sessions, and the token has no claim for an impersonator.
+
+**Reading.** No, which awaits the owner's answer to review item 53. The session grant refuses a session that a kit admin opened by impersonating the user, with 400 `invalid_grant`, as the kit's own cross-app sign-on does (`spec/kit-token.json`, `rules`, version 2). Staff who help a customer use `DR-Act-As`, which Voice audits and limits. Nothing changes in Voice's code, and no impersonator claim is added. This adds to Q59.
+
+### Q206. Does a token's scope follow the person's current permissions?
+
+**Design.** 6.4: a removed member or a suspended organization "stops reaching Voice within 15 minutes". Nothing is said about a person who stays a member but loses a permission. Today the kit mints an API key's or OAuth client's stored scopes, and checks them against the person's live permissions only when its own API is used, which Voice cannot do.
+
+**Reading.** Yes. For every grant the kit works out `scope` when it mints the token: the `voice.*` keys the user in `sub` holds in `org` at that moment, narrowed by the credential's stored scopes and by the request's `scope` parameter (`spec/kit-token.json`, `rules`, version 2). A permission taken away then leaves Voice within the token's 15 minutes, as a removed member does. This is new work for W1-KIT on the API key and client credentials grants. This adds to Q57.
+
+### Q207. Which kit credential does Voice read organizations and people with?
+
+**Design.** 6.4 reads every enabled organization, and people's names and emails, "using a platform OAuth client". The kit confines every machine credential to the organization it was made in and has no platform-wide machine reach. Q60 named the kit's general `admin.orgs.read`, and named nothing for the people lookup, which the kit serves with `admin.users.read`.
+
+**Reading.** This replaces the permission in Q60, as review item 100 proposes. The platform client holds one scope of its own, `platform.voice.lookup` (`KIT_PLATFORM_LOOKUP_SCOPE`), and no other. The scope opens exactly two lookups by ID for any organization, `GET /api/v1/organizations/{id}` and `GET /api/v1/users/{id}` (`KIT_API_PATHS`, `KitUserResponseSchema`), with no listing; the kit refuses it on every other route, never counts it as an `admin.*` permission, never includes it when it expands a wildcard, and records every use. Only a super admin can create the client. It is the one exception to the kit's rule on machine credentials, so W1-KIT builds it with a test for each limit and records it in the kit's own decision record; its estimate rises. The scope's name is W1-KIT's to change, by change request.
+
+### Q208. How does Voice learn that the kit deleted an organization?
+
+**Design.** 6.4: the organization job "suspends only on an explicit `suspended` or `deleted` answer, never on a timeout or an error", and a deleted organization's data is purged. Q60 has the kit answer 200 with `deleted`. The kit has no such status: it deletes the organization's row and keeps only an audit entry, so today a deleted organization could only answer 404.
+
+**Reading.** Q60's answer stands, and the spec now says what the kit must add to give it: a record of each deleted organization's ID and last name, written in the same transaction as the deletion, from which the lookup answers 200 with `deleted`; the kit never gives the ID to another organization (`spec/kit-token.json`, `rules`, version 2). Voice still treats 404 as an error and never as a deletion, because a 404 can also come from a wrong ID or a client that lost its reach, and a purge can't be undone. New work for W1-KIT.
+
+### Q209. Who are an organization's owners and billing managers?
+
+**Design.** 10.9: the organizations lookup gives "(name, status, owners)"; 7.5 and 12 email owners about vendor keys; 14.5 emails billing managers about allowances and the cap. The kit has no owner flag on a membership, and nothing named a source for billing managers.
+
+**Reading.** Both are defined by permission, as review item 98 proposes, and the kit works them out when it answers. `owners` keeps the design's name: the organization's active members who hold `voice.credentials.manage` in it, or who administer its users in the kit (hold `admin.users.manage` there), so that someone other than the person who changed a key sees the alert. `billing_managers` is new: its active members who hold `voice.billing.manage` (14.9). Each entry is `{ user_id }`, and emails come from the people lookup. Either list may be empty; W1-CRED and W1-LIM then alert the operator. Item 98 would replace `owners` with a new field; the name is kept here because 10.9 uses it. This adds to Q60 and answers part of Q56.
+
+### Q210. What do the permission descriptions say about actions that need two keys?
+
+**Design.** As Q54: 10.9 gives no wording. Q54 says each line states what `ROUTE_SCOPES` lets the key do, but the first lines offered phone numbers and Voice settings under `voice.agents.manage` alone and said nothing of the writes that `voice.calls.read` and `voice.agents.manage` open together.
+
+**Reading.** A description first says what the key does by itself. Where a write needs two keys together, each of the two descriptions names the other key, and `test/permissions-descriptions.test.ts` checks this against `ROUTE_SCOPES`. The two operator descriptions say the keys count in the DevResponse organization only. A line is at most 200 characters (`VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH`), up from 120, which W1-KIT should check against its catalog screen. The two rules a handler checks beside its group's rule are now constants, like the upload and vendor ones: `APPOINTMENT_FIELD_EXTRA_PERMISSIONS` (Q48) and `OPS_ORG_CHANGE_EXTRA_PERMISSIONS` (Q50). This revises Q54.
+
+## Domain services: readings from the review of 2026-12-05
+
+Each entry that names a review item awaits the owner's answer to that item
+(`phase-1-review-evidence.md`), and the reading stands until then.
+
+### Q231. What does a callback become when mayCall refuses and gives no next time?
+
+**Design.** OUT-8 runs a callback on its own. 11.2 lists mayCall's refusals; some carry a next time to try and some don't.
+
+**Reading.** `createCallback` makes the task `held` for the staff, and takeMessage answers `staff_will_call`, whenever mayCall refuses the call now and gives no next time, whatever the reason, and not only for the standing reasons of Q18. A task that nothing would ever run must not be promised as automatic. A refusal with a next time (outside the calling window, for example) stays `automatic`. The task suite tests both (review defect 4).
+
+### Q232. How many times may a task be skipped because every route failed?
+
+**Design.** 9.2 and OUT-7 fail over across routes, and 11.2 allows 3 attempts per task. Q115 doesn't count a failed route as an attempt, so nothing ends a task whose routes always fail.
+
+**Reading.** `CallTask.routeFailures` counts the attempts skipped with `route_failed`. When it reaches `OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK`, read as 3, finishAttempt ends the task `done` with the outcome `failed`, and `attempts` still doesn't change. The number isn't in the design: for Yuri to confirm (Open items; review item 38, defect 35).
+
+### Q233. Which consent allows a selling call to a US number?
+
+**Design.** L-6 and 11.1 ask for prior express written consent for selling calls to US numbers. Nothing says what counts as written, and a consent record had no mark for it.
+
+**Reading.** The recommendation of review item 40, the stricter reading. `ConsentRecord.inWriting` marks a grant given in writing: a text reply from the number, or a form the organization records or imports with its wording. A grant whose source is a call is never in writing, and `record` refuses one marked so. `ConsentService.taskConsentInWriting` answers whether the grant a task stands on is in writing, the dialer passes it as `MayCallContact.consentInWriting`, and mayCall refuses a selling call to a US number with `no_consent` without it. A spoken yes still counts for Canadian numbers. This awaits the owner's answer to review item 40 (defect 5).
+
+### Q234. What happens to a message when its callback task can't be created?
+
+**Design.** 10.3: takeMessage with a callback request creates a callback task. Nothing says what happens to the message when that fails.
+
+**Reading.** The message is kept and the output's `callback` is `not_arranged`: the agent tells the caller the message was taken and that it couldn't arrange the callback, and the staff see the message. A caller's message is never lost because the task service failed. The service catches whatever `createCallback` throws, a programmer's error included, so it must report what it caught, with the organization and the message, to the log and the error tracker: otherwise a broken task service would turn every callback into "no call promised" without a trace. `FakeMessageService` keeps the errors for its `callbackFailures` control, and the suite reads them through the driver's `reportedCallbackFailures`. `MessageCallbackSchema`, the task's message subject and the `message.created` event accept `not_arranged`. This awaits the owner's answer to review item 20, which decides whether the task service exists in phase 1 at all (defect 7).
+
+### Q235. Until when does a canceled yearly plan keep its limits?
+
+**Design.** 14.5 and 14.2 apply a cancellation "at cycle end", and BL-6 makes the allowance cycle monthly, also on yearly plans.
+
+**Reading.** Until the end of the paid period, as review item 78 recommends and its "If unanswered" line also says. `BillingAccountEffect.paidUntil` is that instant, the `endsAt` of the provider's `subscription.canceled` event, and null in every state but `canceled`. `BillingAccount.paidUntil` (`src/vendors/billing-provider.ts`) is where the stored account carries it, set by `billing.reconcile` from the event and cleared when a later `subscription.updated` withdraws the cancellation (Q203); F2's `billing_accounts` needs a `paid_until` column for it. A canceled account keeps its plan's limits until `paidUntil`, through each monthly allowance cycle on the way, and has Free limits, no overage and outbound off from then on. The billing-limits suite tests a yearly account canceled in its second month. This awaits the owner's answer to review item 78 (defect 36).
+
+### Q236. Who opens the next allowance cycle?
+
+**Design.** 14.8: `billing.closeCycle` writes "the next cycle's row" (BL-6). W5-BILL owns that job (20.5), and W1-LIM, which serves the limits from wave 1, has no job on its card.
+
+**Reading.** `BillingLimits.rollCycle(tx)`: it opens the next monthly cycle when the current one has ended, carries nothing over, and changes nothing otherwise, so it is safe to run as often as wanted. Until W5-BILL's closeCycle exists, a W1-LIM job calls it for every organization; afterwards closeCycle may call it. Without it a wave 1 organization would stay refused forever after its first month. Adding the job to W1-LIM's card is a design change (20.5), which needs Yuri's approval (Open items; defect 38). This replaces the part of Q159 that left every roll-over to closeCycle.
+
+### Q237. Are texts and transfers refused when nothing is left to pay for them?
+
+**Design.** 14.3's draft catalog says "Refused" past the Free allowance of minutes, text segments and transfers. 14.5 names no moment at which a text or a transfer is refused, and BillingLimits had a check for calls only.
+
+**Reading.** The recommendation of review item 94, the more restrictive reading. `BillingLimits.checkUse(tx, { kind: 'text_segment' | 'transfer', paidBy })` refuses with `suspended`, `allowance_used` (nothing left and the account may not go past its allowance: Free, or a managed account without overage) or `cap_reached` (the spending cap can't pay for one more). An account that pays overage is never refused below its cap. It reserves nothing: `countCall` and the text counter still count what was used. `CallCommands.transferCall` answers `unavailable` when it refuses, and so does a new texted code in CallerVerification (Q239). Every other sender of a text asks it first. This awaits the owner's answer to review item 94 (defect 37).
+
+### Q239. What limits identity checks across calls?
+
+**Design.** IN-5 asks for a keypad PIN or a texted code and sets no limit. 11.2's number guard and opt-outs are written for outbound calls. The current product locks a PIN after 5 wrong entries in a row and refuses to text an opted-out customer or a number it can't reach.
+
+**Reading.** The recommendations of review items 92 and 95, the more restrictive readings, with their numbers in `CALLER_VERIFICATION`:
+
+- A contact's PIN locks after 5 wrong keypad entries in a row, counted over all calls and all callers. The right PIN clears the count, and an empty entry (nothing typed) isn't counted. A locked PIN is refused with `not_allowed`, using no attempt, and a check that was waiting when it locked answers `not_verified`. Only the staff setting a new PIN unlocks it; time doesn't.
+- A PIN is 4 to 8 digits (`CallerPinSchema`), so that the lock bounds guessing.
+- At most 5 codes are texted for one contact in any 24 hours, over all calls. The next start is refused with `unavailable`.
+- No code is texted to a contact who opted out (`ConsentService.optedOut`), nor to a number on file that the outbound number guard refuses (outside Canada and the US, premium-rate, or not dialable): `not_allowed`.
+- No code is texted when `BillingLimits.checkUse` refuses a text segment: `unavailable` (Q237).
+
+Each refusal uses no attempt and texts nothing, and checking a code already texted is never refused by these limits. The order is: opt-out, number guard, the cap, the limits, then the call's attempts (Q131). The suite tests each. This awaits the owner's answers to review items 92 and 95 (defects 39 and 40).
+
+### Q240. When does a booking taken by the agent get reminder calls?
+
+**Design.** OUT-2 and 11.1 give bookings reminder calls once the organization has opted in. No setting in 8 or 10.4 turns reminder calls on for phone bookings, and `bookAppointment` has no field for it.
+
+**Reading.** The "If unanswered" line of review item 93: never by the tool. `bookAppointment` sets `reminderCall` false, booked at once or as a request, and the staff turn it on for an appointment through the API. The agent may still ask for reminder consent and record it (Q19); the consent then waits for the staff or for the setting. The recommendation, an organization switch that is off by default, needs a new setting in the design (8 and 10.4), so it waits for the owner's answer to review item 93 (defect 58).
+
+### Q241. How does a change answered `requested` reach the staff?
+
+**Design.** 10.3's changeAppointment answers `requested` when the organization makes the change itself. 10.4 has no field or resource for such a request and 10.5 no event.
+
+**Reading.** The "If unanswered" line of review item 21: the request is stored and nobody is told. What this contract adds is a defined record that can be read: `AppointmentChangeRequest` (the appointment, the action, the slot asked for, the call and the time) and `AppointmentService.changeRequests(tx, id)`, oldest first, which the suite reads in place of the test hook it used before. So W1-APPT can't store a request where nothing can show it. Telling the staff needs design changes that wait for the owner's answer to review item 21: a `change_requests` field on `GET /v1/appointments/{id}` (10.4), an `appointment.change_requested` event (10.5), and the email that item recommends (defect 41).
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
@@ -1462,11 +1659,18 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q67: whether `ORG_CREDENTIALS.TWILIO_TRUNKS_PER_ACCOUNT` moves into the Twilio adapter: the integrator.
 - Q68: the 7-day past-due grace, until 14.10 confirms it: Yuri.
 - Q21: whether an outbound call may give the organization's hours, services and knowledge (`getOrgHours`, `getServices`, `searchKnowledge`) before `confirm_subject` succeeds, which 11.3 read literally rules out and the catalog refuses with `not_verified`: Yuri.
-- Q131: verification attempts per call (`CallerVerificationOptions.attemptsPerCall`), read as 3, which IN-5 limits without a number: Yuri.
-- Q134: how long the `confirm_subject` proof is kept (suggested: the transcripts' retention): Yuri.
+- Q131: whether a call's verification checks are limited at all, which the design doesn't ask for (its IN-5 sets no limit and its verifyCaller returns only `verified`), then the number (`CallerVerificationOptions.attemptsPerCall`, read as 3) and the `attempts_left` output: Yuri.
+- Q134: whether the words that confirmed the subject are kept as proof at all, which the design doesn't ask for (11.3 only requires the check), then how long (suggested: the transcripts' retention): Yuri.
+- Q232: the limit of attempts skipped because every route failed (`OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK`, read as 3), which the design doesn't give (review item 38): Yuri.
+- Q233: what counts as written consent for selling to a US number (review item 40): Yuri.
+- Q236: a roll-over job on W1-LIM's card that calls `BillingLimits.rollCycle`, until W5-BILL's closeCycle exists: Yuri approves the change to design 20.5, then the integrator adds it to the brief.
+- Q237: whether texts and transfers are refused when nothing is left to pay for them (review item 94): Yuri.
+- Q239: the PIN lock (5 wrong entries in a row), the PIN length (4 to 8 digits), the cap of 5 texted codes per contact in 24 hours, and the country and opt-out checks on texted codes (review items 92 and 95): Yuri.
+- Q240: an organization setting that turns reminder calls on for phone bookings (review item 93): Yuri.
+- Q241: how a requested change reaches the staff: a field on the appointment in 10.4, an event in 10.5 and an email (review item 21): Yuri.
 - Q193: whether tasks wait through a past-due pause, a suspension or a new outbound terms version (the reading), or end `not_callable` as the other feature reasons do: Yuri.
 - Q155: test numbers in the 976 exchange, which can't be in the fictional range: the integrator.
-- Q153: how opening hours read on a day the clocks skip or repeat a time, where FakeKnowledgeService and `referenceMayCall` differ today: W1-KNOW and W2-RULES, with the integrator.
+- Q153: how opening hours read on a day the clocks skip or repeat a time. One rule is now stated and tested for both services (ends are instants); W1-KNOW and W2-RULES build to it, and the integrator confirms the rule.
 - Q158: which `free` reason countCall gives when several apply: W1-LIM.
 - Q163: a `TaskService` method to cancel a campaign's tasks: W5-CAMP, by change request.
 - Q174: the `call` parameter on Out-B status URLs, and the credential check before reporting an early status: W2-DIAL and W1-SETUP, with W3-TX.
@@ -1479,3 +1683,14 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q187: Voice's ID generator stays within the key helpers' alphabet: F2.
 - Q189: W1-UPL's suite driver seeds uploads at a past createdAt, and gives uploadRows and storedKeys or lists stored-rows and storage in skip: W1-UPL.
 - Q192: who runs the organization purge and how it deletes each package's rows, `uploads` included: the integrator, with W1-API.
+- Q195: whether failed probes in a row open a breaker when there is no traffic (review item 63): Yuri. Until then the rule of 7.3 stands and an outage at light traffic is switched by hand.
+- Q196: the call limit, 30 minutes on every plan (`PLAN_CALL_LIMIT_SECONDS`; review item 47): Yuri.
+- Q199, Q202: whether texts and outbound calls of an organization on its own carrier account wait for that account, and whether texts from an existing number wait for the carrier that holds it (review items 64, 65 and 25): Yuri. Sending each text through the carrier and account that hold its number: W1-TW and W1-APPT. Matching an engine-dialled call's trunk to its caller ID: W2-DIAL and W2-CID.
+- Q200: what Ultravox and ElevenLabs sign and offer (a signed time, mid-call instructions, hang-up, transfer, recordings, a no-storage setting), in the fallback smoke tests (review item 2): the integrator, with P0-1.
+- Q201: the inbound notice, its wording in English and French, and a text with every recorded greeting (review item 22): Yuri. How GPT-Live delivers the notice: W1-OA and W1-SETUP.
+- Q198: the deployment setting behind `vendorStoresConversation`: W1-SETUP, after phase 0.
+- Q201: an agent saved with a recorded greeting and no text makes `answer` and `placeCall` throw on every engine. W1-API refuses such a save, and existing agents are checked before `checkSessionPlan` goes live: W1-API and W1-SETUP, whose briefs must carry it (the integrator).
+- Q204: who may hold the operator permissions, and where they count (review item 52): Yuri.
+- Q205: whether an impersonated session may get a Voice token (review item 53): Yuri.
+- Q234: reporting the error behind a `not_arranged` callback to the log and the error tracker: W1-APPT.
+- Q235: the `paid_until` column of `billing_accounts` for `BillingAccount.paidUntil`: F2, by change request; W4-BAPI's `billing.reconcile` fills it.

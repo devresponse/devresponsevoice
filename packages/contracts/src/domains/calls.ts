@@ -74,8 +74,12 @@ export interface CallCommands {
    * 8 `agents`) by name, ignoring case and surrounding spaces, and queues a `transfer` command with
    * its name and number for the call. The runner sends it once the agent stops speaking (9.1).
    *
-   * Refuses with `not_found` when the agent has no target by that name, and `conflict` while a
-   * `transfer` or an `end` is already `queued` or `running` on the call. Whether an outbound call may
+   * Refuses with `not_found` when the agent has no target by that name, `conflict` while a
+   * `transfer` or an `end` is already `queued` or `running` on the call, and then `unavailable` when
+   * BillingLimits.checkUse refuses one more transfer for the organization: its transfers are used up
+   * and it may not go past them (14.3 Free "Refused"), its spending cap is reached (BL-8), or it is
+   * suspended. The refusal's text tells the agent to offer to take a message, as after a failed
+   * transfer (IN-4), and nothing is queued (QUESTIONS.md Q237). Whether an outbound call may
    * transfer at all is W1-TOOLS's check (`if_allowed`; QUESTIONS.md Q23). Called by W1-TOOLS.
    */
   transferCall(tx: OrgTransaction, ctx: CallContext, input: TransferCallInput): Promise<ToolQueuedOutput>;

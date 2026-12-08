@@ -102,14 +102,20 @@ export interface ToolGateFacts {
   task: Pick<CallTask, 'purpose' | 'allowTransfer'> | null;
 }
 
-/** The texts the gates answer with, the same from every dispatcher. Written for the model. */
+/**
+ * The texts the gates answer with, the same from every dispatcher. Written for the model.
+ * `identityNotConfirmed` never forbids the opening's required notices (L-4; 9.2 "Opening"): that the
+ * caller is an AI agent, that the call is recorded, the organization's name and callback number, and,
+ * where the opening gave one, its email or mailing address, which a call to a Canadian number repeats
+ * after 60 seconds. It withholds the reason for the call and everything about the person called.
+ */
 export const TOOL_GATE_MESSAGES = {
   notOffered: "This tool isn't available on this call.",
   rescheduleOnly: 'On this call, openings are offered only to reschedule the appointment the call is about.',
   transferNotAllowed: "Transfers aren't allowed on this call. Offer to take a message instead.",
   ownerNotVerified: "Verify the appointment's owner with verifyCaller (pin or text_code) first.",
   identityNotConfirmed:
-    'Confirm who you are speaking to with verifyCaller (confirm_subject) first. Until then, say only the organization name and callback number.',
+    "Confirm who you are speaking to with verifyCaller (confirm_subject) first. Until then, say nothing about why you are calling or about the person you are calling. You may still say, and repeat when asked, what the opening says: that you are an AI agent, that the call is recorded, the organization's name and callback number, and its email or mailing address if the opening gave one.",
   methodNotForDirection:
     "That verification method isn't used on this call. Inbound: pin or text_code. Outbound: confirm_subject.",
   pinWithoutKeypad: "The keypad can't be read on this call. Use text_code instead.",

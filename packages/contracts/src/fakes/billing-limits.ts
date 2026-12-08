@@ -4,17 +4,19 @@
 // the cycle has counted (seedAccount); the fake keeps the counters, the calls in progress and the
 // 14.5 state table against its clock. It passes billingLimitsContract (suites/billing-limits.ts).
 //
-// Cycles: roll-over is `billing.closeCycle`'s (14.8; BL-6), not BillingLimits'. The fake stands in for
-// it, so its callers' tests can run past a cycle's end: when the clock reaches the cycle's end, it
-// opens the next monthly cycle with its counters at zero. A test can hold an organization's cycle
-// instead (holdCycle), as when closeCycle hasn't run yet: the fake then reads and counts into the
-// ended cycle, as W1-LIM's service does, and a reservation refused for the minutes answers now plus
+// Cycles: roll-over is BillingLimits.rollCycle, which W1-LIM's own job runs (BL-6; QUESTIONS.md Q236).
+// The fake also stands in for that job, so its callers' tests can run past a cycle's end: when the
+// clock reaches the cycle's end, it opens the next monthly cycle with its counters at zero. A test can
+// hold an organization's cycle instead (holdCycle), as when the job hasn't run yet: the fake then
+// reads and counts into the ended cycle, as W1-LIM's service does, until rollCycle is called, and a reservation refused for the minutes answers now plus
 // a short delay, never the past cycle end (OutboundReservation.nextAttemptAt; QUESTIONS.md Q159). An
 // organization never seeded is on Free (14.5 `free`), its cycle starting when the fake first reads it.
 
 import type { CallId, Direction, Money, OrgId, OrgTransaction, PaidBy } from '../common.ts';
 import { BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
 import {
+  type AllowanceUseCheck,
+  type AllowanceUseInput,
   BILLING_CALLBACKS_AND_REMINDERS_PURPOSES,
   type BillingAccountEffect,
   type BillingCycleCounters,
@@ -75,7 +77,8 @@ export interface FakeBillingLimitsOptions {
 /**
  * What FakeBillingLimits.seedAccount takes: BillingLimitsAccountSeed, the suite driver's seed, where
  * everything but `state` may be left out. Defaults: no plan (only `free` may have none), a cycle from
- * now to a month later, no cap, `pastDueSince` now on `past_due`, no managed overage, not suspended,
+ * now to a month later, no cap, `pastDueSince` now on `past_due`, `paidUntil` the cycle's end on
+ * `canceled` (a monthly plan, whose paid period is its cycle), no managed overage, not suspended,
  * nothing counted.
  */
 export type FakeBillingLimitsSeed = Pick<BillingLimitsAccountSeed, 'state'> &
@@ -85,7 +88,10 @@ export type FakeBillingLimitsSeed = Pick<BillingLimitsAccountSeed, 'state'> &
 
 /** What FakeBillingLimits.updateAccount changes; the cycle, its counters and the calls in progress stay. */
 export type FakeBillingLimitsAccountChanges = Partial<
-  Pick<BillingLimitsAccountSeed, 'state' | 'plan' | 'cap' | 'pastDueSince' | 'overageAllowed' | 'suspended'>
+  Pick<
+    BillingLimitsAccountSeed,
+    'state' | 'plan' | 'cap' | 'pastDueSince' | 'paidUntil' | 'overageAllowed' | 'suspended'
+  >
 >;
 
 /** A call in progress as the fake holds it (14.5): its reservation and its latest reading. */
@@ -106,7 +112,7 @@ interface Account {
   plan: BillingLimitsPlanSeed | null;
   cap: Money | null;
   pastDueSince: number | null;
-  /** `canceled`: the end of the cycle it was canceled in, until which the paid plan applies (14.5). */
+  /** `canceled`: the end of the period paid for, until which the paid plan applies (14.5; QUESTIONS.md Q235). */
   paidUntil: number | null;
   overageAllowed: boolean;
   suspended: boolean;
@@ -139,7 +145,12 @@ interface Balance {
  * BillingLimits in memory (W1-LIM; 14.4, 14.5).
  *
  * - Effect: the 14.5 table (BillingAccountEffect), from the seeded state, `pastDueSince` (7 days of
- *   grace) and the end of the cycle a `canceled` account was canceled in.
+ *   grace) and a `canceled` account's `paidUntil`, the end of the period it paid for, which is the
+ *   end of the cycle it was canceled in unless the seed or the update says otherwise (a yearly plan).
+ * - checkUse: one more text segment or transfer, by BillingLimits.checkUse's five steps, on the
+ *   counted usage only.
+ * - rollCycle: opens the cycle the clock falls in, also for a held organization, and answers its
+ *   counters.
  * - Balance: the allowance left (the plan's, the operator's or the Free plan's minutes, by `limits`),
  *   plus, where overage is allowed (`overageAllowed`, for inbound and outbound alike), what the cap
  *   still allows: its amount less the cycle's text and transfer overage, in whole minutes at the
@@ -163,7 +174,7 @@ export class FakeBillingLimits implements BillingLimits {
   readonly #now: () => Date;
   readonly #free: FreeAllowances;
   readonly #accounts = new Map<OrgId, Account>();
-  /** Organizations whose cycle stays in place past its end, as before `billing.closeCycle` runs (holdCycle). */
+  /** Organizations whose cycle stays in place past its end, as before W1-LIM's job runs rollCycle (holdCycle). */
   readonly #held = new Set<OrgId>();
 
   constructor(options: FakeBillingLimitsOptions = {}) {
@@ -204,7 +215,7 @@ export class FakeBillingLimits implements BillingLimits {
     if (account.reserved.has(input.callId) || account.counted.has(input.callId)) {
       return { reserved: true, seconds: RESERVED_SECONDS };
     }
-    // The minutes come back when the cycle ends; a cycle held past its end, before closeCycle rolls it
+    // The minutes come back when the cycle ends; a cycle held past its end, before rollCycle rolls it
     // over, is tried again shortly, never at its past end (QUESTIONS.md Q126, Q157, Q159).
     const minutesBack = account.cycleEnd > now ? account.cycleEnd : now + HELD_CYCLE_RETRY_MS;
     const refuse = (reason: OutboundReservationRefusal, untilMinutesBack: boolean): OutboundReservation => ({
@@ -310,6 +321,36 @@ export class FakeBillingLimits implements BillingLimits {
     return { ...result };
   }
 
+  async checkUse(tx: OrgTransaction, input: AllowanceUseInput): Promise<AllowanceUseCheck> {
+    if (input.kind !== 'text_segment' && input.kind !== 'transfer') {
+      throw new TypeError('checkUse is asked about a text_segment or a transfer');
+    }
+    const { account, effect } = this.#read(tx);
+    if (effect.suspended) return { allowed: false, reason: 'suspended' };
+    if (input.kind === 'text_segment' && input.paidBy === 'org') return { allowed: true };
+    const allowances = this.#allowances(account, effect);
+    const text = input.kind === 'text_segment';
+    const used = text ? account.used.textSegments : account.used.transfers;
+    if (used < (text ? allowances.textSegments : allowances.transfers)) return { allowed: true };
+    if (!effect.overageAllowed) return { allowed: false, reason: 'allowance_used' };
+    const prices = effect.limits === 'free' ? null : (account.plan?.overage ?? null);
+    if (account.cap === null || prices === null) return { allowed: true };
+    // BL-8: the cap is on all of the cycle's overage, priced as 14.4 rates it.
+    const spent =
+      Math.ceil(account.used.overageSeconds / OVERAGE_UNIT_SECONDS) * prices.perMinute.amountMinor +
+      Math.max(0, account.used.textSegments - allowances.textSegments) * prices.perTextSegment.amountMinor +
+      Math.max(0, account.used.transfers - allowances.transfers) * prices.perTransfer.amountMinor;
+    const price = text ? prices.perTextSegment.amountMinor : prices.perTransfer.amountMinor;
+    if (spent + price > account.cap.amountMinor) return { allowed: false, reason: 'cap_reached' };
+    return { allowed: true };
+  }
+
+  async rollCycle(tx: OrgTransaction): Promise<BillingCycleCounters> {
+    const now = this.#now().getTime();
+    roll(this.#account(tx.orgId, now), now);
+    return this.counters(tx);
+  }
+
   async countTextSegments(tx: OrgTransaction, input: CountableTextSegments): Promise<void> {
     const { account } = this.#read(tx);
     wholeNumber('segments', input.segments);
@@ -369,7 +410,8 @@ export class FakeBillingLimits implements BillingLimits {
   /**
    * Test control: changes the account as a provider webhook or the operator would (a payment failing,
    * a cancellation, a new cap, a suspension), keeping its cycle, counters and calls in progress. A
-   * change to `canceled` keeps the paid plan until the current cycle ends; to `past_due` without
+   * change to `canceled` keeps the paid plan until `paidUntil`, or without one until the current cycle
+   * ends, as on a monthly plan; to `past_due` without
    * `pastDueSince`, from now. Throws a TypeError as seedAccount does.
    */
   updateAccount(orgId: OrgId, changes: FakeBillingLimitsAccountChanges): void {
@@ -379,9 +421,9 @@ export class FakeBillingLimits implements BillingLimits {
 
   /**
    * Test control: keeps the organization's cycle in place past its end, as it stays until
-   * `billing.closeCycle` rolls it over (14.8; QUESTIONS.md Q159); with `held` false, the fake opens
-   * the cycle the clock falls in at its next read, as closeCycle running late does. While held, every
-   * method reads and counts into the ended cycle, as W1-LIM's service does, and a reservation refused
+   * W1-LIM's job runs rollCycle (QUESTIONS.md Q159, Q236); with `held` false, the fake opens the
+   * cycle the clock falls in at its next read, as the job running late does. While held, every
+   * method but rollCycle reads and counts into the ended cycle, as W1-LIM's service does, and a reservation refused
    * for the minutes answers now plus REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE
    * (OutboundReservation.nextAttemptAt). Kept across seedAccount and updateAccount.
    */
@@ -406,7 +448,7 @@ export class FakeBillingLimits implements BillingLimits {
 
   /**
    * The account, made `free` if never seeded, in the cycle the time falls in (BL-6; standing in for
-   * 14.8 `billing.closeCycle`), or in its held cycle (holdCycle).
+   * W1-LIM's job, which runs rollCycle), or in its held cycle (holdCycle).
    */
   #account(orgId: OrgId, now: number): Account {
     let account = this.#accounts.get(orgId);
@@ -415,25 +457,17 @@ export class FakeBillingLimits implements BillingLimits {
       account = this.#accounts.get(orgId);
       if (account === undefined) throw new Error('unreachable: the account was just seeded');
     }
-    while (now >= account.cycleEnd && !this.#held.has(orgId)) {
-      account.cycleIndex += 1;
-      account.cycleStart = account.cycleEnd;
-      account.cycleEnd = addMonths(account.anchorEnd, account.cycleIndex);
-      account.used = {
-        allowanceSeconds: 0,
-        overageSeconds: 0,
-        ownKeySeconds: 0,
-        outboundSeconds: 0,
-        textSegments: 0,
-        ownKeyTextSegments: 0,
-        transfers: 0,
-      };
-    }
+    if (!this.#held.has(orgId)) roll(account, now);
     return account;
   }
 
+  /** The allowances that apply now: the Free plan's on Free limits, else the plan's or the operator's. */
+  #allowances(account: Account, effect: BillingAccountEffect): FreeAllowances {
+    return effect.limits === 'free' || account.plan === null ? this.#free : account.plan;
+  }
+
   #balance(account: Account, effect: BillingAccountEffect): Balance {
-    const allowances: FreeAllowances = effect.limits === 'free' || account.plan === null ? this.#free : account.plan;
+    const allowances = this.#allowances(account, effect);
     const includedSeconds = allowances.voiceMinutes * 60;
     const allowanceLeft = Math.max(0, includedSeconds - account.used.allowanceSeconds);
     const shareSeconds = Math.floor(includedSeconds * OUTBOUND_CAPS.ORG_SHARE_OF_INCLUDED_MINUTES_RATIO);
@@ -454,6 +488,28 @@ export class FakeBillingLimits implements BillingLimits {
       }
     }
     return { includedSeconds, allowanceLeft, capRoom, shareSeconds };
+  }
+}
+
+/**
+ * Opens the cycle the instant falls in, with its counters at zero, when the account's cycle has ended
+ * (BillingLimits.rollCycle; BL-6): whole months from the seeded cycle's end, on the same day of the
+ * month or the month's last.
+ */
+function roll(account: Account, now: number): void {
+  while (now >= account.cycleEnd) {
+    account.cycleIndex += 1;
+    account.cycleStart = account.cycleEnd;
+    account.cycleEnd = addMonths(account.anchorEnd, account.cycleIndex);
+    account.used = {
+      allowanceSeconds: 0,
+      overageSeconds: 0,
+      ownKeySeconds: 0,
+      outboundSeconds: 0,
+      textSegments: 0,
+      ownKeyTextSegments: 0,
+      transfers: 0,
+    };
   }
 }
 
@@ -503,6 +559,7 @@ function effectOf(account: Account, now: number): BillingAccountEffect {
     overageAllowed,
     outbound,
     graceEndsAt,
+    paidUntil: account.state === 'canceled' ? new Date(account.paidUntil ?? account.cycleEnd) : null,
     cycleStart: new Date(account.cycleStart),
     cycleEnd: new Date(account.cycleEnd),
   };
@@ -530,8 +587,15 @@ function applyChanges(account: Account, changes: FakeBillingLimitsAccountChanges
   if (pastDueSince !== null && Number.isNaN(pastDueSince)) throw new TypeError('pastDueSince must be a valid date');
   if (state === 'past_due' && pastDueSince === null) pastDueSince = now;
   if (state !== 'past_due') pastDueSince = null;
-  // 14.5: a canceled plan keeps going until the end of the cycle it was canceled in.
-  const paidUntil = state !== 'canceled' ? null : account.state === 'canceled' ? account.paidUntil : account.cycleEnd;
+  // 14.5: a canceled plan keeps going until the period paid for ends: the date given, else the one
+  // it already had, else the end of the cycle it was canceled in, as on a monthly plan (Q235).
+  const givenPaidUntil =
+    changes.paidUntil === undefined || changes.paidUntil === null ? null : changes.paidUntil.getTime();
+  if (givenPaidUntil !== null && Number.isNaN(givenPaidUntil)) throw new TypeError('paidUntil must be a valid date');
+  const paidUntil =
+    state !== 'canceled'
+      ? null
+      : (givenPaidUntil ?? (account.state === 'canceled' ? account.paidUntil : account.cycleEnd));
   account.state = state;
   account.plan = plan === null ? null : structuredClone(plan);
   account.cap = cap === null ? null : { ...cap };

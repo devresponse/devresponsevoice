@@ -25,11 +25,22 @@ import {
 } from '../src/suites/adapter-lookup.ts';
 import type { OrgCredentialSeed } from '../src/suites/credentials.ts';
 import type { SuiteInstance } from '../src/suites/instance.ts';
+import type { BillingProvider } from '../src/vendors/billing-provider.ts';
 import type { Carrier } from '../src/vendors/carrier.ts';
 import type { Vendor } from '../src/vendors/credentials.ts';
-import type { BreakerState, Dependency, HealthAccount, HealthSample } from '../src/vendors/dependency.ts';
+import {
+  AUTO_SWITCH_TARGETS,
+  autoSwitchAllowed,
+  BindingSchema,
+  type BreakerState,
+  type Dependency,
+  type HealthAccount,
+  type HealthSample,
+  MANUAL_ONLY_DEPENDENCIES,
+} from '../src/vendors/dependency.ts';
 import { VendorError, type VendorFailureKind } from '../src/vendors/errors.ts';
 import type { Mailer } from '../src/vendors/mailer.ts';
+import type { SearchIndex } from '../src/vendors/search-index.ts';
 import type { TextModel } from '../src/vendors/text-model.ts';
 import type { VoiceEngine } from '../src/vendors/voice-engine.ts';
 
@@ -92,6 +103,12 @@ function carrier(id: string, vendor: Vendor): Carrier {
   return stub as unknown as Carrier;
 }
 
+/** An adapter as the failover suite sees it where the vendor holds no organization credentials: only its `id`. */
+function idOnly<A>(id: string): A {
+  const stub: { id: string } = { id };
+  return stub as unknown as A;
+}
+
 function factoriesOf<A>(ids: readonly string[], make: (id: string) => A): Record<string, () => A> {
   return Object.fromEntries(ids.map((id) => [id, () => make(id)]));
 }
@@ -114,6 +131,8 @@ const FAILOVER_ADAPTERS: FakeAdapterFactories = {
   'voice.outbound': factoriesByVendor(FAILOVER_CONTRACT_ADAPTERS['voice.outbound'], engine),
   'llm.jobs': factoriesByVendor(FAILOVER_CONTRACT_ADAPTERS['llm.jobs'], textModel),
   'carrier.numbers': factoriesByVendor(FAILOVER_CONTRACT_ADAPTERS['carrier.numbers'], carrier),
+  payments: factoriesOf(FAILOVER_CONTRACT_ADAPTERS.payments, (id) => idOnly<BillingProvider>(id)),
+  'search.index': factoriesOf(FAILOVER_CONTRACT_ADAPTERS['search.index'], (id) => idOnly<SearchIndex>(id)),
 };
 
 /** What an organization's owner saves at the vendor (7.5), with obviously fake values. */
@@ -267,6 +286,46 @@ describe('FakeAdapterLookup test controls', () => {
     expect(lookup.adapterFor('carrier.numbers').id).toBe('twilio');
     expect(() => lookup.setBinding({ ...lookup.binding('carrier.numbers'), mode: 'auto' })).toThrow();
     expect(lookup.binding('carrier.numbers').mode).toBe('manual');
+  });
+
+  it('makes payments manual too: only an operator moves new checkouts (7.1 "Payments: Operator")', () => {
+    expect(MANUAL_ONLY_DEPENDENCIES).toEqual(['carrier.numbers', 'payments']);
+    expect(fakeBinding('payments', ['polar', 'paddle']).mode).toBe('manual');
+    expect(() => fakeBinding('payments', ['polar', 'paddle'], { mode: 'auto' })).toThrow();
+    const manual = fakeBinding('payments', ['polar', 'paddle']);
+    expect(BindingSchema.safeParse({ ...manual, mode: 'auto' }).success).toBe(false);
+    expect(autoSwitchAllowed('payments', 'paddle')).toBe(false);
+    expect(autoSwitchAllowed('carrier.numbers', 'telnyx')).toBe(false);
+  });
+
+  it('lets an automatic switch move search.index only back to Postgres (7.1 "To an external index: operator")', async () => {
+    expect(AUTO_SWITCH_TARGETS['search.index']).toEqual(['postgres']);
+    expect(autoSwitchAllowed('search.index', 'postgres')).toBe(true);
+    expect(autoSwitchAllowed('search.index', 'turbopuffer')).toBe(false);
+    expect(autoSwitchAllowed('email', 'beta')).toBe(true);
+    const clock = new ManualClock();
+    const lookup = new FakeAdapterLookup({
+      bindings: [fakeBinding('search.index', ['postgres', 'turbopuffer'])],
+      adapters: FAILOVER_ADAPTERS,
+      now: clock.now,
+    });
+    const recorder = new FakeHealthRecorder({ lookup, now: clock.now });
+    recorder.trip({ dependency: 'search.index', adapter: 'postgres', account: DEFAULT_ACCOUNT });
+    expect(lookup.binding('search.index').active).toBe('postgres');
+    expect(recorder.switchDecisions).toEqual([
+      { dependency: 'search.index', from: 'postgres', to: null, outcome: 'no_ready_adapter', at: clock.now() },
+    ]);
+    const external = new FakeAdapterLookup({
+      bindings: [fakeBinding('search.index', ['turbopuffer', 'postgres'])],
+      adapters: FAILOVER_ADAPTERS,
+      now: clock.now,
+    });
+    new FakeHealthRecorder({ lookup: external, now: clock.now }).trip({
+      dependency: 'search.index',
+      adapter: 'turbopuffer',
+      account: DEFAULT_ACCOUNT,
+    });
+    expect(external.binding('search.index')).toMatchObject({ active: 'postgres', switchedBy: 'auto' });
   });
 
   it('refuses a binding naming an adapter that is not coded, and two bindings for one dependency (7.2, 7.4)', () => {

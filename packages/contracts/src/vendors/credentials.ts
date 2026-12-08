@@ -126,6 +126,13 @@ export interface CredentialResolver {
    * The organization's credential when its status is `valid` and the breaker on its own account is
    * closed (BreakerState, 7.3), otherwise the operator's default (7.5 "Resolution"). Work on a call
    * that has started uses `byId` with the call's own credential instead (7.5 "Per call").
+   *
+   * The rule is the same for every vendor, Twilio included (7.5, NF-5). For a carrier the default is
+   * of limited use: the operator's account holds none of the numbers in the organization's own
+   * account, and a carrier texts and shows caller ID only from numbers its account holds
+   * (Carrier.sendText, Carrier.dialAndBridge). A caller that sends from an organization's number checks
+   * `source`: on a default credential, that number can't send. Whether the carrier credential should
+   * fall back at all awaits the owner's answer (review item 64; QUESTIONS.md Q202).
    */
   credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>>;
   /** The credential a webhook path names (10.1), or null when no credential has that token. */
@@ -145,6 +152,8 @@ export interface CredentialResolver {
    * - `quota`: owners and the operator are alerted, but it stays `valid`, because a re-check such as
    *   `GET /v1/models` still passes while the credit is exhausted. The account's breaker, which the
    *   same failure opened at once (VendorFailureKind `quota`), moves work to the default meanwhile.
+   * The owners are the kit's `owners` of the organization (KitOrganizationSchema.owners in tokens.ts;
+   * QUESTIONS.md Q209). The list may be empty, and the operator is alerted in every case.
    */
   reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void>;
 }

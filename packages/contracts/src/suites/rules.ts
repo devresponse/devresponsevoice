@@ -34,6 +34,7 @@ import {
 } from '../domains/rules.ts';
 import type { OutboundPurpose, Weekday } from '../tools.ts';
 import type { CreateInstance, SuiteInstance } from './instance.ts';
+import { CLOCK_CHANGE_OPENING_CASES } from './knowledge.ts';
 
 /**
  * mayCall is pure (11.2): everything it decides from is an argument, so the suite needs nothing
@@ -484,6 +485,43 @@ export function mayCallContract(subject: string, options: MayCallContractOptions
       });
     });
 
+    describe('4. Consent in writing for US selling (L-6)', () => {
+      test('selling to a US number needs the grant in writing: a spoken grant answers no_consent, and a written one allows (L-6 "prior express written consent (US)"; QUESTIONS.md Q233)', (instance) => {
+        const selling = sellingTask();
+        const us = { phone: MANHATTAN, task: selling.task };
+        const spoken = { ...selling.contact, timeZone: NEW_YORK, consentInWriting: false };
+        expectAnswer(instance, { ...us, contact: spoken }, refused('no_consent', null));
+        expectAnswer(instance, { ...us, contact: { ...spoken, consentInWriting: true } }, ALLOW);
+        // A toll-free or unknown area code is read as US, the stricter reading (QUESTIONS.md Q120).
+        expectAnswer(instance, { phone: TOLL_FREE, task: selling.task, contact: spoken }, refused('no_consent', null));
+      });
+
+      test('writing is asked for US selling only: a Canadian number is sold to on any grant, and a call that does not sell needs none in writing (L-6; 11.1)', (instance) => {
+        const selling = sellingTask();
+        expectAnswer(instance, { task: selling.task, contact: { ...selling.contact, consentInWriting: false } }, ALLOW);
+        expectAnswer(
+          instance,
+          { phone: MANHATTAN, contact: { timeZone: NEW_YORK, consent: 'granted', consentInWriting: false } },
+          ALLOW,
+        );
+      });
+
+      test('for US selling a missing writing is checked before the scrub, and a withdrawal before both (11.2 step 4)', (instance) => {
+        const selling = sellingTask();
+        const us = { phone: MANHATTAN, task: selling.task };
+        expectAnswer(
+          instance,
+          { ...us, contact: { timeZone: NEW_YORK, consent: 'granted', consentInWriting: false, dnclScrub: null } },
+          refused('no_consent', null),
+        );
+        expectAnswer(
+          instance,
+          { ...us, contact: { timeZone: NEW_YORK, consent: 'withdrawn', consentInWriting: false, dnclScrub: null } },
+          refused('consent_withdrawn', null),
+        );
+      });
+    });
+
     describe('5. Window (11.2 step 5)', () => {
       test("not_before until the task's own start, which is then the next time to try (10.4 `not_before`)", (instance) => {
         expectAnswer(
@@ -675,6 +713,13 @@ export function mayCallContract(subject: string, options: MayCallContractOptions
           refused('org_closed', '2026-01-14T18:00:00Z'),
         );
       });
+
+      for (const clockChange of CLOCK_CHANGE_OPENING_CASES) {
+        test(`opening hours on a day the ${clockChange.what}: mayCall agrees with getOrgHours (OrgOpeningInterval; QUESTIONS.md Q153)`, (instance) => {
+          const result = decide(instance, scenario({ org: { openingHours: clockChange.hours }, now: clockChange.at }));
+          expect(result.allow ? 'open' : result.reason).toBe(clockChange.open ? 'open' : 'org_closed');
+        });
+      }
 
       test('an organization with no opening hours is never open (11.2 step 5; KnowledgeService.openingHours)', (instance) => {
         expectAnswer(
@@ -1356,6 +1401,7 @@ function baseline(): Scenario {
       doNotCall: false,
       optedOut: false,
       consent: 'granted',
+      consentInWriting: false,
       dnclScrub: null,
     },
     org: {
@@ -1425,11 +1471,18 @@ function callbackTask(): Partial<MayCallTask> {
   return { purpose: 'callback', subject: { kind: 'message', id: 'msg_1' } };
 }
 
-/** A selling task with express consent and a scrub from 4 days ago that didn't list the number (L-6). */
+/**
+ * A selling task with express consent, given in writing, and a scrub from 4 days ago that didn't list
+ * the number (L-6).
+ */
 function sellingTask(): { task: Partial<MayCallTask>; contact: Partial<MayCallContact> } {
   return {
     task: { purpose: 'selling', subject: null, campaignId: 'cmp_1', selling: true },
-    contact: { consent: 'granted', dnclScrub: { checkedAt: new Date('2026-01-10T00:00:00Z'), listed: false } },
+    contact: {
+      consent: 'granted',
+      consentInWriting: true,
+      dnclScrub: { checkedAt: new Date('2026-01-10T00:00:00Z'), listed: false },
+    },
   };
 }
 

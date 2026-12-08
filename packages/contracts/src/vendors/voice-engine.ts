@@ -75,13 +75,70 @@ export interface IncomingCall {
   receivedAt: Date;
 }
 
+/**
+ * The platform's fixed sentence on every inbound call (IN-1: the agent "says it's an AI and that the
+ * call is recorded"), worded like the approved outbound opening (9.2 "Opening"; L-4). `{organization}`
+ * stands for the organization's name. Organizations write or record their own greeting (10.4), so
+ * nothing else guarantees the two statements. English and French first (IN-1); the wording, the
+ * French above all, awaits the owner's answer to review item 22 (QUESTIONS.md Q201).
+ */
+export const INBOUND_NOTICE_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
+  en: 'Hello, this is the automated assistant for {organization}. This call is recorded.',
+  fr: "Bonjour, ici l'assistant automatisé de {organization}. Cet appel est enregistré.",
+};
+
+/**
+ * The inbound notice for an organization, in the language the agent starts in (`SessionPlan.language`):
+ * French for `fr` and its regions, in any letter case (`FR`, `fr-CA`), and English for every other
+ * language (INBOUND_NOTICE_TEMPLATES).
+ */
+export function inboundNotice(organizationName: string, language: LanguageTag): string {
+  const name = organizationName.trim();
+  if (name === '') throw new TypeError('the inbound notice names the organization (IN-1)');
+  const template = /^fr(?:-|$)/i.test(language) ? INBOUND_NOTICE_TEMPLATES.fr : INBOUND_NOTICE_TEMPLATES.en;
+  return template.replace('{organization}', () => name);
+}
+
+/**
+ * Whether a text is the platform's inbound notice: one of INBOUND_NOTICE_TEMPLATES, word for word, around
+ * a name that isn't blank. `checkSessionPlan` uses it, so call setup can't pass a notice of its own
+ * wording, or an organization's, in place of the fixed sentence (IN-1).
+ */
+export function isInboundNotice(notice: string): boolean {
+  return Object.values(INBOUND_NOTICE_TEMPLATES).some((template) => {
+    const [before = '', after = ''] = template.split('{organization}');
+    if (notice.length <= before.length + after.length) return false;
+    if (!notice.startsWith(before) || !notice.endsWith(after)) return false;
+    return notice.slice(before.length, notice.length - after.length).trim() !== '';
+  });
+}
+
 /** What the agent says first (9.1 "Greeting"; 9.2 "Opening"). */
 export interface GreetingPlan {
-  /** Always set: engines without fixtures speak it, and GPT-Live is told to say it exactly (10.2). */
+  /**
+   * The platform's notice, which the engine says before `text` or the clip and which no organization
+   * can remove or reword (IN-1; `inboundNotice`). Set on every inbound call. Null only on an outbound
+   * call, whose fixed opening already says both statements (9.2 "Opening"; L-4). An engine refuses an
+   * inbound plan without it (`checkSessionPlan`), so a caller is never recorded without being told.
+   */
+  notice: string | null;
+  /**
+   * Never empty: engines without fixtures speak it, and GPT-Live is told to say it exactly (10.2). An
+   * organization that uploads a recorded greeting gives its text too, so a call that lands on an
+   * engine that plays no clips opens with the same words (10.4; QUESTIONS.md Q201).
+   */
   text: string;
-  /** A recorded clip to play instead, where the engine can (`can.fixtures`). */
+  /** A recorded clip to play instead of `text`, where the engine can (`can.fixtures`). */
   fixtureUrl: string | null;
 }
+
+/**
+ * Whether the engine's vendor may keep a copy of the conversation by default: never (10.2: "`store` is
+ * `false`"; 12 "Conversations at vendors"; 18 "Privacy defaults"). `SessionPlan.vendorStoresConversation`
+ * carries it to the engine. The alternative stays behind a flag until phase 0 has checked that the
+ * recording download and the sideband work without stored sessions (19; 20.1 row 10).
+ */
+export const VENDOR_STORES_CONVERSATION_DEFAULT = false;
 
 /** How the session reaches our tools (10.2, 10.3). */
 export interface ToolAccess {
@@ -116,8 +173,38 @@ export interface SessionPlan {
   tools: ToolAccess;
   /** Responses delegation by default; client delegation behind a flag until phase 0 decides (20.1 row 10). */
   delegation: 'responses' | 'client';
-  /** The plan's call limit (IN-6). */
+  /**
+   * Whether the engine's vendor may keep a copy of the conversation: `store` on GPT-Live (10.2), or the
+   * vendor's equivalent. VENDOR_STORES_CONVERSATION_DEFAULT, false, on every call: we keep our own
+   * transcript and recording (12, 18). True only behind the flag of 20.1 row 10, if phase 0 finds that
+   * recordings need stored sessions (19). Every engine passes it on (QUESTIONS.md Q198).
+   */
+  vendorStoresConversation: boolean;
+  /**
+   * The plan's call limit (IN-6), at which the engine ends the call: PLAN_CALL_LIMIT_SECONDS on every
+   * plan until the owner gives plans their own (QUESTIONS.md Q196). Call setup and the dialer pass
+   * the same value to `callTokenExpiresAt`, so the call token outlives the call (6.3).
+   */
   maxDurationSeconds: number;
+}
+
+/**
+ * Checks what no engine may start a call without, before any vendor request (`answer`, `placeCall`).
+ * Throws a TypeError, never a VendorError: a plan that fails is call setup's or the dialer's bug, says
+ * nothing about the vendor, and never counts toward a breaker.
+ * - An inbound plan carries the platform's notice, in the wording of INBOUND_NOTICE_TEMPLATES and no
+ *   other (IN-1; GreetingPlan.notice; `isInboundNotice`).
+ * - The greeting has a text, with or without a clip (GreetingPlan.text).
+ */
+export function checkSessionPlan(plan: SessionPlan): void {
+  if (plan.direction === 'inbound' && (plan.greeting.notice === null || !isInboundNotice(plan.greeting.notice))) {
+    throw new TypeError(
+      'an inbound plan carries the notice that it is an AI and that the call is recorded, as inboundNotice words it (IN-1)',
+    );
+  }
+  if (plan.greeting.text.trim() === '') {
+    throw new TypeError('a greeting has a text, with or without a recorded clip (10.4)');
+  }
 }
 
 /** The result of answering. Engines that take the plan in the webhook's own response get it in `webhookResponse`. */
@@ -273,7 +360,11 @@ export interface EngineRecording {
 }
 
 /**
- * A voice engine (10.6). Methods that take a credential use it. The others use the credential the
+ * A voice engine (10.6). Beyond what `can` names, every engine verifies a signed time on its webhooks,
+ * takes instructions during a call (`LiveSession.instruct`), hangs up, transfers and serves the
+ * recording. Only GPT-Live is known to do all of it: for Ultravox and ElevenLabs these are
+ * assumptions until their smoke tests, and a change request follows what the tests find (QUESTIONS.md
+ * Q200). Methods that take a credential use it. The others use the credential the
  * instance was bound to by the adapter lookup (CredentialBinding): new work for an organization, or a
  * call's own credential for everything after the call starts (7.5 "Per call").
  */
@@ -287,7 +378,9 @@ export interface VoiceEngine {
    * Returns null when the token is unknown, the credential has no webhook secret yet (never a check
    * with an empty key), the signature fails, or the time the vendor signed is more than
    * INBOUND_WEBHOOKS.REPLAY_WINDOW_MS before or after now (12; `VerifiedHook.signedAt`). The hook's
-   * `signedAt` is never null: every engine's vendor signs the time it sends a webhook (QUESTIONS.md Q2).
+   * `signedAt` is never null: the contract requires every engine's vendor to sign the time it sends a
+   * webhook (QUESTIONS.md Q2). That is known for GPT-Live only. For Ultravox and ElevenLabs it is an
+   * assumption their smoke tests have yet to check (QUESTIONS.md Q200).
    */
   verifyWebhook(req: RawRequest, routeToken: string): Promise<VerifiedHook | null>;
   /**
@@ -301,6 +394,10 @@ export interface VoiceEngine {
    * the runner feeds them to the call's event handler with what `follow` delivers (9.1, 4b).
    */
   parseEvents(hook: VerifiedHook): WebhookVoiceEvents | null;
+  /**
+   * Answers the call with the plan. Throws a TypeError, before any vendor request, for a plan
+   * `checkSessionPlan` refuses: an inbound plan without the notice, or a greeting without a text.
+   */
   answer(call: IncomingCall, plan: SessionPlan): Promise<AnswerResult>;
   /**
    * 404 for a number not served, 603 for a blocked caller, 503 to pass the call on (IN-7, 6.2). The
@@ -308,7 +405,10 @@ export interface VoiceEngine {
    * response, it is the rejection (9.1, 3b).
    */
   reject(call: IncomingCall, sipStatus: 404 | 503 | 603): Promise<{ webhookResponse: WebhookResponse }>;
-  /** Out-A: the engine dials through the carrier's termination. Only where `can.outboundSip`. */
+  /**
+   * Out-A: the engine dials through the carrier's termination. Only where `can.outboundSip`. Throws a
+   * TypeError, before any vendor request, for a plan `checkSessionPlan` refuses.
+   */
   placeCall?(input: PlaceCallInput): Promise<{ engineCallId: string }>;
   /**
    * Follows a call: delivers the events the engine streams (the sideband on GPT-Live, 10.2) and

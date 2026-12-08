@@ -2,7 +2,7 @@
 
 AI phone agents that answer and place calls for organizations, by DevResponse.
 
-**Status (Dec 4, 2026):** the design is approved (Version 1) and nothing is built yet. Development starts with Wave 0 of the build plan. F1, the repository and toolchain, goes first and alone.
+**Status (Dec 8, 2026):** the design is approved (Version 1) and Wave 0 of the build plan is under way. F1 (the repository and toolchain) and F3 (the contracts) are merged, and the first phase 0 scripts (P0-1) are in. No product feature is built yet. [STATUS.md](STATUS.md) has the state of every work package.
 
 ## Start here
 
@@ -54,4 +54,4 @@ The build plan (design section 20) runs each release as waves of work packages. 
 
 ## Decisions
 
-Yuri approves design changes, each wave's merge, and the accounts and credentials. Section 18 of the design lists every decision made so far.
+Yuri approves design changes, and the accounts and credentials. Pull requests merge without his approval once the checks pass (his instruction of 4 December 2026), and the integrator merges them in dependency order (AGENTS.md rule 8). Whether he is told or asked anything between waves is an open question to him; until he answers, the integrator starts each wave when the previous wave's integration check passes. Section 18 of the design lists every decision made so far.

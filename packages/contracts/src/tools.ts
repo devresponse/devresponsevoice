@@ -124,11 +124,21 @@ export type ServiceBooking = z.infer<typeof ServiceBookingSchema>;
  *   standing check fails: outbound is off, the number fails the number guard (an international number,
  *   for example), the contact is blocked, or the number is on the do-not-call list or opted out.
  * - `not_possible`: no number to call back (withheld, and none given). No task.
+ * - `not_arranged`: a callback was asked for and there is a number, but the callback task could not be
+ *   made (TaskService.createCallback failed). No task. The message is kept all the same, with the
+ *   number to call back, so staff read the request in it; the agent promises no call (QUESTIONS.md
+ *   Q234).
  * - `not_requested`: no callback was asked for. No task.
  * Only calling windows, caps and retries are decided when the task runs (11.2 steps 5 to 7), so the
  * agent never promises a time.
  */
-export const MessageCallbackSchema = z.enum(['automatic', 'staff_will_call', 'not_possible', 'not_requested']);
+export const MessageCallbackSchema = z.enum([
+  'automatic',
+  'staff_will_call',
+  'not_possible',
+  'not_arranged',
+  'not_requested',
+]);
 export type MessageCallback = z.infer<typeof MessageCallbackSchema>;
 
 /** How verifyCaller checks identity (10.3; IN-5, 11.3). */
@@ -394,7 +404,7 @@ export const TakeMessageOutputSchema = z
   .strictObject({
     message_id: IdSchema.describe('The message ID.'),
     callback: MessageCallbackSchema.describe(
-      'What happens to the callback: `automatic`, we will call back on our own; `staff_will_call`, the staff will call back; `not_possible`, there is no number to call back, so ask for one or say so; `not_requested`, none was asked for. Promise only what this says.',
+      'What happens to the callback: `automatic`, we will call back on our own; `staff_will_call`, the staff will call back; `not_possible`, there is no number to call back, so ask for one or say so; `not_arranged`, the message was saved with the request and the number, but no callback could be set up, so say the message is passed on to the staff and promise no call; `not_requested`, none was asked for. Promise only what this says.',
     ),
     callback_task_id: IdSchema.nullable().describe('The callback task, when one was created; null otherwise.'),
   })
@@ -662,8 +672,10 @@ export interface ToolDefinition<I extends z.ZodObject = z.ZodObject, O extends z
   outbound: OutboundAvailability;
   /**
    * Outbound: the ToolDispatcher refuses it with `not_verified` until verifyCaller(confirm_subject)
-   * succeeded on the call, because until then only the organization's name and callback number may be
-   * said (OUT-6, 11.3; QUESTIONS.md Q21). That covers the tools for the call's subject
+   * succeeded on the call, because until then nothing about the reason for the call or the person
+   * called may be said: only what the opening itself says, which is that an AI agent is calling, that
+   * the call is recorded, the organization's name and callback number, and in Canada its email or
+   * mailing address (L-4; 9.2 "Opening"; OUT-6, 11.3; QUESTIONS.md Q21). That covers the tools for the call's subject
    * (findMyAppointment and changeAppointment, and findOpenings to reschedule it) and those that give
    * the organization's hours, services and knowledge (getOrgHours, getServices, searchKnowledge). Tools
    * that disclose neither and must work before identity is confirmed don't need it: verifyCaller;

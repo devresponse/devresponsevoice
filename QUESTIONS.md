@@ -44,6 +44,8 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 
 **Reading.** P0-1 adds `"phase0"` to the root `workspaces` list in its first pull request: a one-line change to a root file, allowed for that purpose. Until then the composition check reports `layout.not-a-workspace` for a `phase0/package.json` that isn't listed, so the step can't be missed.
 
+**Now.** Done: `"phase0"` is in the root `workspaces` list, and no root file needs another change for phase 0 (`docs/briefs/P0-1.md`). The root typecheck covers the folder as well (`phase0/src`, `phase0/test` and `phase0/*.ts` in the root `tsconfig.json`), and a test keeps it so (`toolchain/ci/test/repo.test.ts`, "the typecheck").
+
 ## Q8. Who commits `bun.lock`?
 
 **Design.** 20.3.2: "agents don't commit lock-file changes"; the merge bot regenerates the lock after each merge.
@@ -55,6 +57,8 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 **Design.** Rule 8: "Nobody pushes to `main` directly." The merge bot must push the regenerated files to `main`.
 
 **Reading.** The bot pushes with the workflow's own token, as `github-actions[bot]`, and only the generated files. `main` has no protection rule yet. When one is added, it must let GitHub Actions bypass it, or the bot must move to a GitHub App token. Yuri decides; until then the bot works as written.
+
+**Now.** The bot runs as two jobs (`toolchain/ci/README.md`, "The merge bot's two jobs"). The first installs, runs the generators and typechecks with a token that can only read, and hands the changed generated files over as a patch. The second runs no dependency and no package script: it applies the patch to the index, refuses to commit anything that is not a generated file, pushes, and starts CI on its own commit, because a push made with the workflow's token starts no workflow. The bot knows its own commit by what the commit changed, not by who pushed it, so a later move to a GitHub App's token can't make it loop. The question itself is still open: it is item 3 of the review of 5 December 2026 (protect `main` now, with the bot under its own identity), and until Yuri answers, `main` stays unprotected (`toolchain/ci/QUESTIONS.md`, Q2).
 
 ## Q10. Which OCR data goes into the image?
 
@@ -78,10 +82,16 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 
 **Design.** Rule 7 requires that no route answers 501 and that the OpenAPI diff shows no breaking change. Both depend on F4's route registry and generator.
 
-**Reading.** CI runs every package's `openapi:check` script on pull requests, and the merge bot runs every `generate` script, found by name (`toolchain/ci/src/scripts.ts`). Today none exists and the steps pass with a note. F4 adds the scripts, the startup check that compares routes with the document, and the test that fails on any route without a scope or still answering 501.
+**Reading.** CI runs every package's `openapi:check` script on pull requests, and the merge bot runs every `generate` script, found by name (`toolchain/ci/src/scripts.ts`). The steps pass with a note only while `packages/api-kit` does not exist. From the moment `packages/api-kit/package.json` exists, a missing `generate` or `openapi:check` script fails the CI step and the merge bot, so the pull request that creates that package brings both (`toolchain/ci/QUESTIONS.md`, Q1). F4 adds the scripts, the startup check that compares routes with the document, and the test that fails on any route without a scope or still answering 501.
 
 ## Q14. How are GitHub Actions pinned?
 
 **Design.** Not covered.
 
-**Reading.** By full commit SHA with the version in a comment, as in `devresponse/devresponsekit` and `devresponse/devresponseapps`. Bun's version comes from `packageManager` in `package.json`, and Node's from `.node-version`.
+**Reading.** By full commit SHA with the version in a comment, as in `devresponse/devresponsekit` and `devresponse/devresponseapps`. Bun's version comes from `packageManager` in `package.json`, and Node's from `.node-version`. `.node-version` holds the full release the image ships (24.23.0, the Dockerfile's `NODE_VERSION`), not just the major version, and a test keeps the two equal, and Bun's version equal to the Dockerfile's `BUN_VERSION` (`toolchain/ci/test/repo.test.ts`, "pinned runtime versions").
+
+## Q15. Is Yuri told or asked anything between waves?
+
+**Design.** 20.7 says the next wave starts only when the previous integration check passes, and 20.8 gives the integrator the merges. Yuri's instruction of 4 December 2026 lets pull requests merge without his approval once the checks pass. Neither says whether he is told, or asked, before a new wave starts. The review of 5 December 2026 put the question to him as item 12.
+
+**Reading.** Until he answers, the item's "if unanswered" line applies: the integrator starts each wave when the previous wave's integration check passes, and asks nothing in between. Yuri still approves design changes, and the accounts and credentials (`STATUS.md`, H1 and H2). The root `README.md` says the same under "Decisions" and says the question is open.

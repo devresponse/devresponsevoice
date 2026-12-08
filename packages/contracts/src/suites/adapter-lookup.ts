@@ -9,7 +9,7 @@
 
 import { describe, expect } from '@devresponse/voice-testing';
 import type { OrgId } from '../common.ts';
-import { BINDING_LOOKUP, BREAKER_RULE } from '../constants.ts';
+import { BINDING_LOOKUP, BREAKER_RULE, SYNTHETIC_PROBES } from '../constants.ts';
 import { type Credential, Secret, type Vendor } from '../vendors/credentials.ts';
 import {
   type Adapter,
@@ -38,6 +38,12 @@ const ATTEMPTS = BREAKER_RULE.MIN_ATTEMPTS;
 /** The fewest vendor-side failures among ATTEMPTS attempts that open a breaker (7.3). */
 const FAILURES_TO_OPEN = Math.ceil(ATTEMPTS * BREAKER_RULE.MIN_FAILURE_RATIO);
 const SECOND_MS = 1_000;
+const API_CHECK_MS = SYNTHETIC_PROBES.API_CHECK_INTERVAL_MS;
+const LIVE_PATH_MS = SYNTHETIC_PROBES.LIVE_PATH_INTERVAL_MS;
+/** The most probes one adapter gets within one breaker window (13.4): its API checks and its test calls. */
+const PROBES_PER_WINDOW_AT_MOST = Math.ceil(WINDOW_MS / API_CHECK_MS) + Math.ceil(WINDOW_MS / LIVE_PATH_MS);
+/** How long the suite's outage with no traffic lasts: an hour, the longest rhythm in 13.4. */
+const PROBE_OUTAGE_MS = SYNTHETIC_PROBES.READY_FALLBACK_INTERVAL_MS;
 
 // adapterLookupContract (7.2, F5) -----------------------------------------------------------------------
 
@@ -261,17 +267,30 @@ export function adapterLookupContract(subject: string, options: AdapterLookupCon
  * - `llm.jobs`: text models whose `vendor` is the one given: `openai` runs an organization's jobs on its
  *   own key, and `anthropic`, whose vendor is null, on the platform's (7.5; Q17).
  * - `carrier.numbers`: carriers whose `vendor` is the one given. Only an operator moves new numbers (7.1).
+ * - `payments`: billing providers with that `id`. Only an operator moves new checkouts (7.1).
+ * - `search.index`: search indexes with that `id`. An automatic switch moves searches back to
+ *   Postgres, and never from Postgres to an external index (7.1; AUTO_SWITCH_TARGETS).
  */
 export const FAILOVER_CONTRACT_ADAPTERS: {
   readonly email: readonly string[];
   readonly 'voice.outbound': Readonly<Record<'gpt-live' | 'ultravox', Vendor>>;
   readonly 'llm.jobs': Readonly<Record<'openai' | 'anthropic', Vendor | null>>;
   readonly 'carrier.numbers': Readonly<Record<'twilio' | 'telnyx', Vendor>>;
+  readonly payments: readonly string[];
+  readonly 'search.index': readonly string[];
 } = {
   email: ['alpha', 'beta', 'gamma'],
   'voice.outbound': { 'gpt-live': 'openai', ultravox: 'ultravox' },
   'llm.jobs': { openai: 'openai', anthropic: null },
   'carrier.numbers': { twilio: 'twilio', telnyx: 'telnyx' },
+  payments: ['polar', 'paddle'],
+  'search.index': ['postgres', 'turbopuffer'],
+};
+
+/** The manual-only dependencies' adapters in the suite's bindings: the first is live, the second ready. */
+const MANUAL_ONLY_ADAPTERS: Readonly<Record<string, readonly [string, string]>> = {
+  'carrier.numbers': ['twilio', 'telnyx'],
+  payments: ['polar', 'paddle'],
 };
 
 /**
@@ -327,7 +346,7 @@ export interface FailoverContractOptions extends SkipOption<FailoverFeature> {
 }
 
 type FailoverInstance = SuiteInstance<FailoverContractSubject, FailoverDriver>;
-type FailoverDependency = 'email' | 'voice.outbound' | 'llm.jobs' | 'carrier.numbers';
+type FailoverDependency = keyof typeof FAILOVER_CONTRACT_ADAPTERS;
 
 const ORG_OWN = 'org_failover_contract_own';
 const ORG_OTHER = 'org_failover_contract_other';
@@ -355,7 +374,8 @@ export function failoverContract(subject: string, options: FailoverContractOptio
   /**
    * The suite's starting bindings, read once the cache has expired: `email` with alpha live, beta
    * ready and gamma coded; `voice.outbound` with gpt-live live and ultravox ready; `llm.jobs` with
-   * openai live and anthropic ready; `carrier.numbers`, manual only, with twilio live and telnyx ready.
+   * openai live and anthropic ready; `carrier.numbers` and `payments`, manual only, with twilio and
+   * polar live and telnyx and paddle ready. The `search.index` tests write their own binding.
    */
   const start = async (
     { driver }: FailoverInstance,
@@ -367,6 +387,7 @@ export function failoverContract(subject: string, options: FailoverContractOptio
     await driver.setBinding(bindingOf('voice.outbound', ['gpt-live', 'ultravox']));
     await driver.setBinding(bindingOf('llm.jobs', ['openai', 'anthropic']));
     await driver.setBinding(bindingOf('carrier.numbers', ['twilio', 'telnyx']));
+    await driver.setBinding(bindingOf('payments', ['polar', 'paddle']));
     await driver.advance(CACHE_MS);
   };
   /** Opens the platform breaker on email's alpha: ATTEMPTS vendor-side failures. */
@@ -565,13 +586,36 @@ export function failoverContract(subject: string, options: FailoverContractOptio
       expect((await attempt(subject, 'email', 'ok')).ranOn).toBe('alpha');
     });
 
-    test('counts failed probes as attempts, so an outage is caught with no traffic (7.3, 13.4)', async (instance) => {
+    test('counts a failed probe as an attempt, beside the traffic of the same 60 seconds (7.3, 13.4)', async (instance) => {
       const { subject, driver } = instance;
       await start(instance);
-      for (let i = 0; i < ATTEMPTS; i += 1) {
-        await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'unavailable'));
-      }
+      for (let i = 0; i < ATTEMPTS - 1; i += 1) await attempt(subject, 'email', 'unavailable');
+      expect(await activeOf(instance, 'email')).toBe('alpha');
+      await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'unavailable'));
       expect(await activeOf(instance, 'email')).toBe('beta');
+    });
+
+    // The checks and test calls arrive at the rhythm of SYNTHETIC_PROBES (13.4): far fewer than
+    // BREAKER_RULE.MIN_ATTEMPTS in one window. So with no traffic the rule as written never opens the
+    // breaker, and an outage waits for the operator, who is paged after
+    // SYNTHETIC_PROBES.FAILURES_IN_A_ROW_TO_PAGE failed probes. Whether failed probes in a row should
+    // also open it is the owner's to decide (review item 63; QUESTIONS.md Q195); until then this test
+    // holds the rule as written, at the real rhythm, on a clock that moves.
+    test('does not open on failed probes alone at the rhythm of 13.4: below 10 attempts in 60 seconds, an outage with no traffic waits for the operator (7.3, 13.4; Q195)', async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      expect(PROBES_PER_WINDOW_AT_MOST).toBeLessThan(ATTEMPTS);
+      for (let elapsed = 0; elapsed <= PROBE_OUTAGE_MS; elapsed += API_CHECK_MS) {
+        await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'unavailable'));
+        if (elapsed % LIVE_PATH_MS === 0) {
+          await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'timeout'));
+        }
+        await driver.advance(API_CHECK_MS);
+      }
+      expect(await activeOf(instance, 'email')).toBe('alpha');
+      expect(await driver.binding('email')).toMatchObject({ active: 'alpha', switchedBy: null });
+      // The breaker never opened: new work still reaches the adapter.
+      expect((await attempt(subject, 'email', 'ok')).ranOn).toBe('alpha');
     });
 
     // Switching --------------------------------------------------------------------------------------
@@ -582,20 +626,49 @@ export function failoverContract(subject: string, options: FailoverContractOptio
       expect(await instance.driver.binding('email')).toMatchObject({ active: 'alpha', switchedBy: null });
     });
 
-    test('never moves carrier.numbers automatically, even when its binding says auto: only an operator moves new numbers (7.1, 7.3)', async (instance) => {
+    for (const dependency of MANUAL_ONLY_DEPENDENCIES) {
+      test(`never moves ${dependency} automatically, even when its binding says auto: only an operator switches it (7.1, 7.3)`, async (instance) => {
+        const { subject, driver } = instance;
+        const adapters = MANUAL_ONLY_ADAPTERS[dependency];
+        // A dependency added to MANUAL_ONLY_DEPENDENCIES needs its adapters here and in FAILOVER_CONTRACT_ADAPTERS.
+        expect(adapters).toBeDefined();
+        if (adapters === undefined) return;
+        const [live] = adapters;
+        await start(instance);
+        // The store may refuse an automatic binding for it (BindingSchema); if it takes one, nothing switches either.
+        await caught((async () => driver.setBinding(bindingOf(dependency, adapters, { mode: 'auto' })))());
+        await driver.advance(CACHE_MS);
+        for (let i = 0; i < ATTEMPTS; i += 1) {
+          expect((await attempt(subject, dependency as FailoverDependency, 'unavailable')).ranOn).toBe(live);
+        }
+        expect(await driver.binding(dependency)).toMatchObject({ active: live, switchedBy: null });
+        await driver.advance(CACHE_MS);
+        expectRefused(await attempt(subject, dependency as FailoverDependency, 'ok'), live);
+      });
+    }
+
+    test('never moves search.index from Postgres to an external index automatically: that takes a backfill and an operator (7.1, 7.3; Q197)', async (instance) => {
       const { subject, driver } = instance;
       await start(instance);
-      // The store may refuse an automatic binding for it (BindingSchema); if it takes one, nothing switches either.
-      await caught(
-        (async () => driver.setBinding(bindingOf('carrier.numbers', ['twilio', 'telnyx'], { mode: 'auto' })))(),
-      );
+      await driver.setBinding(bindingOf('search.index', ['postgres', 'turbopuffer'], { mode: 'auto' }));
       await driver.advance(CACHE_MS);
       for (let i = 0; i < ATTEMPTS; i += 1) {
-        expect((await attempt(subject, 'carrier.numbers', 'unavailable')).ranOn).toBe('twilio');
+        expect((await attempt(subject, 'search.index', 'unavailable')).ranOn).toBe('postgres');
       }
-      expect(await driver.binding('carrier.numbers')).toMatchObject({ active: 'twilio', switchedBy: null });
+      expect(await driver.binding('search.index')).toMatchObject({ active: 'postgres', switchedBy: null });
       await driver.advance(CACHE_MS);
-      expectRefused(await attempt(subject, 'carrier.numbers', 'ok'), 'twilio');
+      expectRefused(await attempt(subject, 'search.index', 'ok'), 'postgres');
+    });
+
+    test('moves search.index back to Postgres automatically when the external index fails (7.1, 7.3; Q197)', async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      await driver.setBinding(bindingOf('search.index', ['turbopuffer', 'postgres'], { mode: 'auto' }));
+      await driver.advance(CACHE_MS);
+      for (let i = 0; i < ATTEMPTS; i += 1) await attempt(subject, 'search.index', 'unavailable');
+      expect(await driver.binding('search.index')).toMatchObject({ active: 'postgres', switchedBy: 'auto' });
+      await driver.advance(CACHE_MS);
+      expect((await attempt(subject, 'search.index', 'ok')).ranOn).toBe('postgres');
     });
 
     test("never switches to an adapter that is only Coded, and refuses the new work it can't move (7.3, 7.4)", async (instance) => {

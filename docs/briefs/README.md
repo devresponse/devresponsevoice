@@ -1,15 +1,17 @@
 # Briefs
 
-A brief is what an agent gets to build one work package. Each brief here is filled in from the package's card in design section 20.5. If a card and a brief ever differ, the card wins.
+A brief is what an agent gets to build one work package. Each brief here is filled in from the package's card in design section 20.5, in the form of the template in design 20.8. If a card and a brief ever differ, the card wins, except for the differences recorded in [QUESTIONS.md](QUESTIONS.md), which the integrator chose on purpose and Yuri can overrule.
 
-| Brief | Package | Can start |
+Each brief has two parts: the text block to paste, and notes on the repository as it is today. The state of every package is in [STATUS.md](../../STATUS.md); the table below only says which briefs can still be handed out.
+
+| Brief | Package | State on 8 December 2026 |
 | --- | --- | --- |
-| [F1.md](F1.md) | Repository and toolchain | Now, alone |
-| [F2.md](F2.md) | Core and database | After F1 merges |
-| [F3.md](F3.md) | Contracts | After F1 merges |
-| [F4.md](F4.md) | API skeleton | After F1 merges |
-| [F5.md](F5.md) | Jobs and adapter lookup | After F2, F3 and F4 merge |
-| [P0-1.md](P0-1.md) | Phase 0 scripts | Now, alongside Wave 0 |
+| [F1.md](F1.md) | Repository and toolchain | Merged. Kept as the record of what was asked |
+| [F2.md](F2.md) | Core and database | Can start |
+| [F3.md](F3.md) | Contracts | Merged. Kept as the record of what was asked |
+| [F4.md](F4.md) | API skeleton | Can start |
+| [F5.md](F5.md) | Jobs and adapter lookup | After F2 and F4 merge |
+| [P0-1.md](P0-1.md) | Phase 0 scripts | Building: the recorder and the OpenAI and Twilio checks are merged, and the brief lists the rows that remain |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 
@@ -18,7 +20,8 @@ Give the agent read access to this repository, then paste the text block from it
 ```text
 You are building work package <ID> "<title>" for DevResponse Voice.
 Repository: devresponse/devresponsevoice (or <other repo>). Branch: wp/<id>-<slug>, from main.
-Read first: AGENTS.md, packages/contracts (all), and design sections <list> in
+Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts only <the files
+and QUESTIONS.md entries for this package>; and design sections <list> in
 docs/design/devresponse-voice-design.md. Read nothing else of the design unless a question forces you to.
 You own: <folders>. Write nowhere else. Need a contract change? Open a contract change request.
 Build: <builds column>.
@@ -27,3 +30,12 @@ Use only the fakes in packages/contracts for vendors and other domains.
 Record anything the design doesn't answer in <your package>/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
+
+## Filling in the template
+
+- **The contracts to read.** Never write "all of packages/contracts": the package is about 59,000 lines, and its README says not to read it whole. Follow the README's "What to read". For a package that implements an interface, list the interface's file in `src/vendors/` or `src/domains/`, its suite in `src/suites/` with `src/suites/instance.ts`, the fakes of the interfaces it calls, and the `QUESTIONS.md` entries for its area. For a package that only calls an interface, list the interface's file and its fake. Add `src/tools.ts`, `src/events.ts`, `src/permissions.ts`, `src/tokens.ts` or `src/constants.ts` where the package uses them (QUESTIONS.md Q1).
+- **What the contracts ask of the package.** Search the "Open items" at the end of `packages/contracts/QUESTIONS.md` for the package's ID and put each match in the brief. Some are things the card does not list, such as the interface a package must implement and the suite it must pass (Q177 there names W1-UPL, W1-API and W2-DIAL).
+- **Design sections.** Use the card's "Read" column. Add a section only when the "Builds" column names something that section alone defines, and say so in the brief.
+- **Folders.** Take them from `workspace-layout.json`, which `bun run composition` checks against design 20.2. A package in another repository follows that repository's own rules (AGENTS.md, "Other repositories").
+- **Questions the owner has not answered.** A brief tells the agent to build what the design and the merged contracts say today. Where the review of 5 December 2026 asked Yuri a question that touches the package, the brief names the reading to build until he answers (QUESTIONS.md Q3 and Q4).
+- **Check every citation.** Before a brief is handed out, check that each path, command and section number in it exists in the repository as it is that day.
