@@ -4,11 +4,11 @@
 
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { findRepoRoot } from '@devresponse/voice-core';
 import { CLIENT_DIR, clientFiles } from './client.ts';
-import { REPO_ROOT } from './discovery.ts';
 import { buildDocument, documentText, OPENAPI_FILE } from './document.ts';
 
-export async function generate(root: string = REPO_ROOT): Promise<string[]> {
+export async function generate(root: string = findRepoRoot()): Promise<string[]> {
   const document = await buildDocument(root);
   writeFileSync(join(root, OPENAPI_FILE), documentText(document));
   const clientDir = join(root, CLIENT_DIR);

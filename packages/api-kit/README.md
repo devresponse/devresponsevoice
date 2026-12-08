@@ -16,7 +16,7 @@
 | `src/problem.ts` | RFC 9457 problem+json: `ApiProblem`, and the contracts' `DomainError` mapped to its HTTP status. |
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes. |
-| `src/env.ts` | The variables this package reads (`EnvSchema`, discovered by the server). |
+| `src/env.ts` | The variables this package reads, edge only (`env = defineEnv(...)` from core, discovered by the server). |
 
 ## Implementing a route
 

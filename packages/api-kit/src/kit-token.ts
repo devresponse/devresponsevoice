@@ -18,9 +18,9 @@ import {
   kitCallerFromClaims,
   type OrgId,
 } from '@devresponse/voice-contracts';
-import { type ApiLogger, consoleLogger } from './log.ts';
+import { createLogger, type Logger } from '@devresponse/voice-core';
 
-/** Why a token was refused. Only the log sees the reason; the client gets one `invalid_token`. */
+/** Why a token was refused. Only the log sees the reason; the client gets one 401 `unauthorized` with `error="invalid_token"`. */
 export type KitTokenFailure =
   | 'malformed'
   | 'bad_header'
@@ -61,7 +61,7 @@ export interface KitTokenVerifierOptions {
   clockSkewSeconds?: number;
   /** The least time between two JWKS fetches, so unknown `kid`s can't make Voice hammer the kit. */
   jwksRefetchIntervalMs?: number;
-  logger?: ApiLogger;
+  logger?: Logger;
 }
 
 /** QUESTIONS.md Q3. */
@@ -114,7 +114,7 @@ export function createKitTokenVerifier(options: KitTokenVerifierOptions): KitTok
   const now = options.now ?? (() => new Date());
   const skew = options.clockSkewSeconds ?? DEFAULT_CLOCK_SKEW_SECONDS;
   const refetchMs = options.jwksRefetchIntervalMs ?? DEFAULT_JWKS_REFETCH_INTERVAL_MS;
-  const logger = options.logger ?? consoleLogger;
+  const logger = options.logger ?? createLogger();
   const fetchJwks = options.fetchJwks ?? httpJwksFetcher(jwksUrl(options.issuer));
 
   /** The last keys fetched, by `kid`. Kept when a refetch fails (6.4). */

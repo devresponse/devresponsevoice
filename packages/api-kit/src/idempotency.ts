@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
-import { ApiProblem } from './problem.ts';
+import { ApiProblem, fieldError } from './problem.ts';
 
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key';
 /** Set on a replayed answer. */
@@ -93,8 +93,9 @@ export function idempotency(options: {
     if (c.req.method !== 'POST') return next();
     const key = c.req.header(IDEMPOTENCY_KEY_HEADER);
     if (key === undefined || !IDEMPOTENCY_KEY_PATTERN.test(key)) {
-      throw new ApiProblem(400, 'idempotency_key_required', 'Idempotency-Key required', {
+      throw new ApiProblem('invalid_input', {
         detail: 'Every POST needs an Idempotency-Key header of 1 to 255 printable characters, such as a UUID.',
+        errors: [fieldError('headers', ['idempotency-key'], key === undefined ? 'required' : 'not a valid key')],
       });
     }
     const caller = c.get('caller');
@@ -105,11 +106,12 @@ export function idempotency(options: {
     const begun = await options.store.begin(storeKey, fingerprint, now(), options.windowMs);
     switch (begun.state) {
       case 'mismatch':
-        throw new ApiProblem(422, 'idempotency_key_reused', 'Idempotency-Key reused', {
+        throw new ApiProblem('invalid_input', {
           detail: 'This Idempotency-Key was used with another request body. Use a new key for a new request.',
+          errors: [fieldError('headers', ['idempotency-key'], 'already used with another request body')],
         });
       case 'in_progress':
-        throw new ApiProblem(409, 'idempotency_in_progress', 'Request in progress', {
+        throw new ApiProblem('conflict', {
           detail: 'A request with this Idempotency-Key is still running. Retry after it ends.',
           headers: { 'retry-after': '1' },
         });

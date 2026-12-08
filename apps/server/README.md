@@ -6,8 +6,9 @@
 
 - Reads `ROLE` (`edge`, `runner` or `parser`) and `PORT` (default 8080) from the environment, and refuses to start without a valid role.
 - Refuses to start unless the runtime reads the pinned time zone data, IANA tz 2026e (`src/tz.ts`). Calling hours depend on local time, and Bun 1.4.4's own data is an hour off for British Columbia, Alberta, Manitoba and the Northwest Territories from November 2026. The image sets `ICU_TIMEZONE_FILES_DIR`; locally, set it to the full path of `toolchain/ci/tz`.
-- Discovers, in every package under `apps/` and `packages/` (`src/discovery.ts`): `src/routes.ts` (export `routes`, an `OpenAPIHono` from `createRouter()`), `src/jobs.ts` (export `jobs`), `migrations/*.sql` (named `<UTC timestamp>_<package>_<what>.sql`), `src/env.ts` (export `EnvSchema`, a Zod object) and `runbook.md`. Nothing is listed centrally.
-- As `edge`: checks the environment against every package's `EnvSchema` and refuses to start with every problem listed (`src/config.ts`); builds the API (`createApiApp`) with the discovered routers; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops` and `/healthz`.
+- Discovers, in every package under `apps/` and `packages/` (`src/discovery.ts`): `src/routes.ts` (export `routes`, an `OpenAPIHono` from `createRouter()`), `src/jobs.ts` (export `jobs`), `migrations/*.sql` (named `<UTC timestamp>_<package>_<what>.sql`), `src/env.ts` (export `env = defineEnv(...)`, found by core's `discoverEnv`; migrations are `@devresponse/voice-db`'s) and `runbook.md`. Nothing is listed centrally.
+- Every role checks the environment with core's `checkEnv(await discoverEnv(), role)` at start and refuses to start with every problem listed; a role is asked only for the variables declared for it, so the parser gets no secrets (7.7).
+- As `edge`: builds the API (`createApiApp`) with the discovered routers; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops` and `/healthz`.
 - As `runner` and `parser`: `/healthz` only, until F5 and the parser arrive.
 - Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
 - Stops cleanly on SIGTERM or SIGINT.

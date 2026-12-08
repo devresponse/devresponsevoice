@@ -146,8 +146,10 @@ export function defineRoute<const R extends RouteConfig>(options: VoiceRouteOpti
     429: problem('Too many requests from this token source; see Retry-After.'),
     default: problem('Any other error, as problem+json.'),
   };
-  if (method === 'POST') responses[400] ??= problem('No Idempotency-Key, or a malformed request.');
-  if (config.request !== undefined) responses[422] ??= problem('The request failed validation; see errors.');
+  if (method === 'POST' || config.request !== undefined || actAsRule !== null) {
+    responses[422] ??= problem('The request failed validation, or a header is missing or malformed; see errors.');
+  }
+  if (method === 'POST') responses[409] ??= problem('A request with this Idempotency-Key is still running.');
   if (options.ifMatch === true) responses[412] ??= problem('If-Match names a version that is no longer current.');
 
   const declared = createRoute({

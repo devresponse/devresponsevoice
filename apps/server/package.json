@@ -17,6 +17,7 @@
   "dependencies": {
     "@devresponse/voice-api-kit": "workspace:*",
     "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
     "@hono/node-server": "2.1.11",
     "@hono/zod-openapi": "1.6.4",
     "hono": "4.13.23",

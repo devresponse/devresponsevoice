@@ -1,6 +1,6 @@
 # Runbook: packages/api-kit
 
-## Every request answers 401 invalid_token
+## Every request answers 401 unauthorized with error="invalid_token"
 
 The edge can't verify kit tokens. Look for `kit token rejected` log lines and their `reason`:
 
@@ -17,9 +17,9 @@ The token carries a `voice.ops.*` permission for an organization other than the 
 
 One token source made more than `API_RATE_LIMIT_PER_MINUTE` requests in a minute on one edge copy. `RateLimit` shows what is left. Raise the variable only for a known good reason; each copy counts on its own (QUESTIONS.md Q1).
 
-## A POST answers 409 idempotency_in_progress or 422 idempotency_key_reused
+## A POST answers 409 conflict, or 422 invalid_input pointing at /headers/idempotency-key
 
-409: the first request with that key is still running on this copy; retry after it ends. 422: the client reused a key with another body; it must use a new key for a new request. Both are client mistakes, not outages.
+409: the first request with that key is still running on this copy; retry after it ends. 422: the key is missing, malformed, or was reused with another body; it must use a new key for a new request. Both are client mistakes, not outages.
 
 ## A route answers 501 not_implemented
 

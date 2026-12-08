@@ -3,7 +3,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROUTE_CATALOG, silentLogger, voiceRouteMeta } from '@devresponse/voice-api-kit';
+import { ROUTE_CATALOG, voiceRouteMeta } from '@devresponse/voice-api-kit';
 import {
   ACT_AS_WRITES,
   type KitCaller,
@@ -15,9 +15,9 @@ import {
   VOICE_PERMISSIONS,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
+import { createLogger, findRepoRoot } from '@devresponse/voice-core';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { buildEdgeApp } from '../src/app.ts';
-import { REPO_ROOT } from '../src/discovery.ts';
 import { buildDocument } from '../src/document.ts';
 
 const document = await buildDocument();
@@ -54,7 +54,7 @@ function normalise(path: string): string {
  * `…/x` continues the line's resource: `…/{id}/x` from its collection, `…/x` from one item of it.
  */
 function designEndpoints(from: string, to: string): string[] {
-  const text = readFileSync(join(REPO_ROOT, 'docs/design/devresponse-voice-design.md'), 'utf8');
+  const text = readFileSync(join(findRepoRoot(), 'docs/design/devresponse-voice-design.md'), 'utf8');
   const start = text.indexOf(`\n### ${from} `);
   const end = text.indexOf(`\n### ${to} `, start);
   const out = new Set<string>();
@@ -164,6 +164,8 @@ describe('scopes over all routes', () => {
     const { app } = buildEdgeApp({
       config: {
         KIT_URL: 'http://kit.invalid',
+        VOICE_OPERATOR_ORG_ID: undefined,
+        VOICE_UI_ORIGIN: undefined,
         API_RATE_LIMIT_PER_MINUTE: 1_000_000,
         API_IDEMPOTENCY_WINDOW_SECONDS: 60,
         API_BODY_LIMIT_BYTES: 1_000_000,
@@ -175,7 +177,7 @@ describe('scopes over all routes', () => {
           return found;
         },
       },
-      logger: silentLogger,
+      logger: createLogger({ write: () => {} }),
     });
     for (const { method, path } of operations) {
       const group = routeGroupForPath(path);

@@ -53,7 +53,7 @@ export function assertIfMatch(c: Context, current: string): void {
   const header = c.req.header('if-match');
   if (header === undefined) return;
   if (!ifMatchSatisfied(header, current)) {
-    throw new ApiProblem(412, 'precondition_failed', 'Precondition failed', {
+    throw new ApiProblem('precondition_failed', {
       detail: 'The resource changed since it was read. Read it again, then repeat the change with its new ETag.',
       headers: { etag: current },
     });

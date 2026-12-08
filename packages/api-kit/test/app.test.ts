@@ -5,6 +5,7 @@ import { org } from '../src/catalog/index.ts';
 import { assertIfMatch, etagOf } from '../src/etag.ts';
 import { MemoryIdempotencyStore } from '../src/idempotency.ts';
 import { decodeCursor, encodeCursor } from '../src/paging.ts';
+import type { ApiProblem } from '../src/problem.ts';
 import { jsonResponse } from '../src/route.ts';
 import { caller, NOW, OPERATOR_ORG, ORG, request, testApp } from './helpers.ts';
 
@@ -61,13 +62,15 @@ describe('authentication', () => {
     expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toContain('Bearer');
     expect(response.headers.get('content-type')).toContain('application/problem+json');
-    expect((await json(response)).code).toBe('unauthenticated');
+    const body = await json(response);
+    expect(body.code).toBe('unauthorized');
+    expect(body.type).toBe('urn:devresponse:voice:problem:unauthorized');
   });
 
-  it('answers 401 invalid_token for a token the verifier refuses', async () => {
+  it('answers 401 unauthorized, with error="invalid_token", for a token the verifier refuses', async () => {
     const response = await app().fetch(request('GET', '/v1/agents', { token: 'forged' }));
     expect(response.status).toBe(401);
-    expect((await json(response)).code).toBe('invalid_token');
+    expect((await json(response)).code).toBe('unauthorized');
     expect(response.headers.get('www-authenticate')).toContain('invalid_token');
   });
 });
@@ -82,7 +85,7 @@ describe('scopes', () => {
     const response = await app().fetch(request('GET', '/v1/agents', { token: 'calls' }));
     expect(response.status).toBe(403);
     const body = await json(response);
-    expect(body.code).toBe('forbidden');
+    expect(body.code).toBe('not_allowed');
     expect(String(body.detail)).toContain('voice.agents.manage');
   });
 
@@ -144,12 +147,14 @@ describe('DR-Act-As', () => {
     expect(response.status).toBe(501);
   });
 
-  it('answers 400 for an empty act-as value', async () => {
+  it('answers 422 for an empty act-as value', async () => {
     const response = await app().fetch(
       request('GET', '/v1/agents', { token: 'operator', headers: { 'DR-Act-As': '' } }),
     );
-    expect(response.status).toBe(400);
-    expect((await json(response)).code).toBe('invalid_act_as');
+    expect(response.status).toBe(422);
+    const body = await json(response);
+    expect(body.code).toBe('invalid_input');
+    expect(body.errors).toEqual([{ pointer: '/headers/dr-act-as', detail: 'not an organization ID' }]);
   });
 });
 
@@ -184,8 +189,10 @@ describe('Idempotency-Key', () => {
 
   it('is required on POST', async () => {
     const response = await app().fetch(create(null));
-    expect(response.status).toBe(400);
-    expect((await json(response)).code).toBe('idempotency_key_required');
+    expect(response.status).toBe(422);
+    const body = await json(response);
+    expect(body.code).toBe('invalid_input');
+    expect(body.errors).toEqual([{ pointer: '/headers/idempotency-key', detail: 'required' }]);
   });
 
   it('replays the first answer to a retry with the same key and body', async () => {
@@ -205,7 +212,9 @@ describe('Idempotency-Key', () => {
     await instance.fetch(create('key-1'));
     const response = await instance.fetch(create('key-1', { name: 'Other', languages: ['en'] }));
     expect(response.status).toBe(422);
-    expect((await json(response)).code).toBe('idempotency_key_reused');
+    const body = await json(response);
+    expect(body.code).toBe('invalid_input');
+    expect(JSON.stringify(body.errors)).toContain('/headers/idempotency-key');
   });
 
   it('refuses a retry while the first request is still running', async () => {
@@ -219,7 +228,7 @@ describe('Idempotency-Key', () => {
     };
     const response = await app({ idempotency: { store: running } }).fetch(create('key-1'));
     expect(response.status).toBe(409);
-    expect((await json(response)).code).toBe('idempotency_in_progress');
+    expect((await json(response)).code).toBe('conflict');
   });
 
   it('claims a key once per fingerprint in the store', () => {
@@ -314,13 +323,20 @@ describe('paging and validation', () => {
     expect(response.status).toBe(422);
     const body = await json(response);
     expect(body.code).toBe('invalid_input');
-    expect(JSON.stringify(body.errors)).toContain('limit');
+    expect((body.errors as { pointer: string }[]).map((error) => error.pointer)).toEqual(['/query/limit']);
   });
 
   it('round-trips a cursor and refuses a forged one', () => {
     const cursor = encodeCursor({ at: '2026-12-08T12:00:00Z', id: 'agt_1' });
     expect(decodeCursor(cursor)).toEqual({ at: '2026-12-08T12:00:00Z', id: 'agt_1' });
-    expect(() => decodeCursor('bm90LWpzb24')).toThrow();
+    try {
+      decodeCursor('bm90LWpzb24');
+      throw new Error('expected a refusal');
+    } catch (error) {
+      expect((error as ApiProblem).toProblem().errors).toEqual([
+        { pointer: '/query/cursor', detail: 'not a cursor this list wrote' },
+      ]);
+    }
   });
 
   it('answers 413 for a body over the limit', async () => {
@@ -332,6 +348,7 @@ describe('paging and validation', () => {
       }),
     );
     expect(response.status).toBe(413);
+    expect((await json(response)).code).toBe('payload_too_large');
   });
 });
 

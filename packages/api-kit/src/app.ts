@@ -11,6 +11,7 @@
 //   `authenticate`, `rateLimit`, `authorize` (scopes and DR-Act-As), `idempotency`, `etags`.
 
 import { ACT_AS_HEADER } from '@devresponse/voice-contracts';
+import { createLogger, type Logger } from '@devresponse/voice-core';
 import { OpenAPIHono, type RouteConfig, type z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
@@ -28,7 +29,6 @@ import {
   MemoryIdempotencyStore,
 } from './idempotency.ts';
 import type { KitTokenVerifier } from './kit-token.ts';
-import { type ApiLogger, consoleLogger } from './log.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
 import { KIT_TOKEN_SECURITY_SCHEME, voiceRouteMeta } from './route.ts';
@@ -58,7 +58,7 @@ export interface ApiAppOptions {
   rateLimit?: { policy?: RateLimitPolicy; store?: RateLimitStore };
   idempotency?: { windowMs?: number; store?: IdempotencyStore };
   audit?: ActAsAudit;
-  logger?: ApiLogger;
+  logger?: Logger;
   /** The Voice UI's origin, the only one CORS allows (10.8); null or absent allows none. */
   corsOrigin?: string | null;
   bodyLimitBytes?: number;
@@ -85,7 +85,7 @@ export function validationHook(
   if (result.success) return undefined;
   return problemResponse(
     c,
-    new ApiProblem(422, 'invalid_input', 'Invalid input', {
+    new ApiProblem('invalid_input', {
       detail: 'The request failed validation; each error names its field.',
       errors: fieldErrors(result.target, result.error),
     }),
@@ -98,7 +98,7 @@ export function createRouter(): OpenAPIHono<ApiEnv> {
 }
 
 function notImplemented(): never {
-  throw new ApiProblem(501, 'not_implemented', 'Not implemented', {
+  throw new ApiProblem('not_implemented', {
     detail: 'This endpoint is declared in API version 1; the package that owns it has not shipped its handler yet.',
   });
 }
@@ -120,7 +120,7 @@ function declaredRoutes(router: OpenAPIHono<ApiEnv>): RouteConfig[] {
 }
 
 export function createApiApp(options: ApiAppOptions): ApiApp {
-  const logger = options.logger ?? consoleLogger;
+  const logger = options.logger ?? createLogger();
   const now = options.now ?? (() => new Date());
   const app = new OpenAPIHono<ApiEnv>({ defaultHook: validationHook });
 
@@ -134,7 +134,7 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     });
     return internalErrorResponse(c);
   });
-  app.notFound((c) => problemResponse(c, new ApiProblem(404, 'not_found', 'Not found')));
+  app.notFound((c) => problemResponse(c, new ApiProblem('not_found')));
 
   if (options.corsOrigin) {
     app.use(
@@ -161,7 +161,7 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     bodyLimit({
       maxSize: options.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES,
       onError: () => {
-        throw new ApiProblem(413, 'body_too_large', 'Request body too large');
+        throw new ApiProblem('payload_too_large');
       },
     }),
   );

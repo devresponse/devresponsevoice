@@ -2,11 +2,11 @@
 
 Questions the design didn't answer while building the composition root, with the reading chosen (AGENTS.md rule 9). The API's own questions are in packages/api-kit/QUESTIONS.md.
 
-### Q1. What does `env.ts` export?
+### Q1. What do the conventional files export?
 
-**Design.** AGENTS.md rule 4: "`env.ts` exports a Zod schema". Not under which name.
+**Design.** AGENTS.md rule 4: "`routes.ts` exports an `OpenAPIHono`", "`jobs.ts` exports job definitions", "`env.ts` exports a Zod schema". Not under which names.
 
-**Reading.** `export const EnvSchema = z.object({...})` in `src/env.ts`. The server parses every package's schema against the environment at start and refuses to start with every problem listed; two packages declaring the same variable is an error. `routes.ts` exports `routes` (or a default export), `jobs.ts` exports `jobs`.
+**Reading.** `src/routes.ts` exports `routes` (or a default export), made with api-kit's `createRouter()`; `src/jobs.ts` exports `jobs`. `src/env.ts` follows core: `export const env = defineEnv({ roles, vars })` (core config.ts), and every role runs `checkEnv(await discoverEnv(), role)` at start, so a role is asked only for what is declared for it. Migrations are found and applied by `@devresponse/voice-db`, not by the server.
 
 ### Q2. Which operator organization?
 

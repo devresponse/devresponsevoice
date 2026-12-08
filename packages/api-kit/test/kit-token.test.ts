@@ -1,7 +1,7 @@
+import type { Logger } from '@devresponse/voice-core';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { createKitTokenVerifier, jwksUrl, KitTokenError } from '../src/kit-token.ts';
-import { MemoryLogger, silentLogger } from '../src/log.ts';
-import { NOW, OPERATOR_ORG } from './helpers.ts';
+import { memoryLogger, NOW, OPERATOR_ORG, silentLogger } from './helpers.ts';
 
 const ISSUER = 'https://kit.example.test';
 
@@ -60,7 +60,7 @@ async function sign(key: Key, body: Record<string, unknown>, header: Record<stri
 
 function verifierWith(
   jwks: () => unknown,
-  options: { operatorOrgId?: string | null; now?: () => Date; logger?: MemoryLogger } = {},
+  options: { operatorOrgId?: string | null; now?: () => Date; logger?: Logger } = {},
 ) {
   let fetches = 0;
   const verifier = createKitTokenVerifier({
@@ -134,11 +134,11 @@ describe('the kit token verifier', () => {
 
   it('refuses a token with an operator key outside the operator organization, and logs why', async () => {
     const key = await makeKey('k1');
-    const logger = new MemoryLogger();
+    const { logger, lines } = memoryLogger();
     const { verifier } = verifierWith(() => ({ keys: [key.jwk] }), { operatorOrgId: OPERATOR_ORG, logger });
     const outside = await sign(key, claims({ scope: 'voice.ops.read voice.calls.read' }));
     expect(await failure(verifier.verify(outside))).toBe('refused');
-    expect(logger.entries.find((entry) => entry.msg === 'kit token refused')?.fields.reason).toBe(
+    expect(lines.find((line) => line.msg === 'kit token refused')?.reason).toBe(
       'operator_permission_outside_operator_org',
     );
     const inside = await verifier.verify(await sign(key, claims({ org: OPERATOR_ORG, scope: 'voice.ops.read' })));
@@ -175,7 +175,7 @@ describe('the kit token verifier', () => {
     const stranger = await makeKey('k9');
     let fail = false;
     let now = NOW;
-    const logger = new MemoryLogger();
+    const { logger, lines } = memoryLogger();
     const { verifier } = verifierWith(
       () => {
         if (fail) throw new Error('kit down');
@@ -187,7 +187,7 @@ describe('the kit token verifier', () => {
     fail = true;
     now = new Date(NOW.getTime() + 60_000);
     expect(await failure(verifier.verify(await sign(stranger, claims())))).toBe('unknown_key');
-    expect(logger.entries.some((entry) => entry.level === 'warn')).toBe(true);
+    expect(lines.some((line) => line.level === 'warn')).toBe(true);
     const still = await verifier.verify(await sign(key, claims({ iat: nowSeconds, exp: nowSeconds + 600 })));
     expect(still.orgId).toBe('org_customer');
   });

@@ -6,7 +6,7 @@
 
 import type { Page } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
-import { ApiProblem } from './problem.ts';
+import { ApiProblem, fieldError } from './problem.ts';
 
 /** QUESTIONS.md Q5. */
 export const PAGE_LIMIT_DEFAULT = 50;
@@ -56,10 +56,11 @@ export function encodeCursor(position: Record<string, string | number>): string 
   return Buffer.from(JSON.stringify({ v: 1, p: position }), 'utf8').toString('base64url');
 }
 
-/** Reads a cursor `encodeCursor` wrote; 400 for anything else. */
+/** Reads a cursor `encodeCursor` wrote; a 422 pointing at `/query/cursor` for anything else. */
 export function decodeCursor(cursor: string): Record<string, string | number> {
-  const invalid = new ApiProblem(400, 'invalid_cursor', 'Invalid cursor', {
+  const invalid = new ApiProblem('invalid_input', {
     detail: 'Pass back the next_cursor of the page before, unchanged.',
+    errors: [fieldError('query', ['cursor'], 'not a cursor this list wrote')],
   });
   let parsed: unknown;
   try {

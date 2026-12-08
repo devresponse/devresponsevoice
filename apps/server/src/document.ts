@@ -3,20 +3,21 @@
 // generator (generate.ts) and the breaking-change check (openapi-check.ts) both use it, with no
 // configuration and no network: the verifier is never called.
 
-import { createApiApp, type OpenApiDocument, silentLogger } from '@devresponse/voice-api-kit';
-import { discoverRouters, productPackages, REPO_ROOT } from './discovery.ts';
+import { createApiApp, type OpenApiDocument } from '@devresponse/voice-api-kit';
+import { createLogger, findRepoRoot } from '@devresponse/voice-core';
+import { discoverRouters, servicePackages } from './discovery.ts';
 
 /** Where the generated document goes; never committed by a pull request (AGENTS.md rule 6). */
 export const OPENAPI_FILE = 'apps/server/openapi.json';
 
-export async function buildDocument(root: string = REPO_ROOT): Promise<OpenApiDocument> {
-  const routers = (await discoverRouters(productPackages(root))).map((found) => found.router);
+export async function buildDocument(root: string = findRepoRoot()): Promise<OpenApiDocument> {
+  const routers = (await discoverRouters(servicePackages(root))).map((found) => found.router);
   const api = createApiApp({
     verifier: {
       verify: () => Promise.reject(new Error('the document is built without verifying tokens')),
     },
     routers,
-    logger: silentLogger,
+    logger: createLogger({ write: () => {} }),
   });
   return api.document();
 }

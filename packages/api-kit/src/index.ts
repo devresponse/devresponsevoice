@@ -10,7 +10,6 @@ export * from './env.ts';
 export * from './etag.ts';
 export * from './idempotency.ts';
 export * from './kit-token.ts';
-export * from './log.ts';
 export * from './paging.ts';
 export * from './problem.ts';
 export * from './rate-limit.ts';

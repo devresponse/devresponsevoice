@@ -18,11 +18,11 @@ import {
   type ScopeRule,
   scopeSatisfies,
 } from '@devresponse/voice-contracts';
+import { createLogger, type Logger } from '@devresponse/voice-core';
 import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
 import { KitTokenError, type KitTokenVerifier } from './kit-token.ts';
-import { type ApiLogger, consoleLogger } from './log.ts';
-import { ApiProblem } from './problem.ts';
+import { ApiProblem, fieldError } from './problem.ts';
 
 /** Every use of `DR-Act-As` is audited (10.4 "Act as an organization", 12 "Operator access"). */
 export interface ActAsUse {
@@ -43,7 +43,7 @@ export interface ActAsAudit {
   record(use: ActAsUse): Promise<void> | void;
 }
 
-export function loggingActAsAudit(logger: ApiLogger = consoleLogger): ActAsAudit {
+export function loggingActAsAudit(logger: Logger = createLogger()): ActAsAudit {
   return {
     record: (use) =>
       logger.info('act-as', {
@@ -70,12 +70,12 @@ export function bearerToken(header: string | undefined): string | null {
 const WWW_AUTHENTICATE = 'Bearer realm="devresponse-voice"';
 
 /** Step 1: the bearer kit token becomes `c.var.caller`. 401 without a valid one. */
-export function authenticate(options: { verifier: KitTokenVerifier; logger?: ApiLogger }): MiddlewareHandler<ApiEnv> {
-  const logger = options.logger ?? consoleLogger;
+export function authenticate(options: { verifier: KitTokenVerifier; logger?: Logger }): MiddlewareHandler<ApiEnv> {
+  const logger = options.logger ?? createLogger();
   return async (c, next) => {
     const token = bearerToken(c.req.header('authorization'));
     if (token === null) {
-      throw new ApiProblem(401, 'unauthenticated', 'Authentication required', {
+      throw new ApiProblem('unauthorized', {
         detail: 'Send a DevResponse Kit token for Voice: Authorization: Bearer <token>.',
         headers: { 'www-authenticate': WWW_AUTHENTICATE },
       });
@@ -86,7 +86,7 @@ export function authenticate(options: { verifier: KitTokenVerifier; logger?: Api
     } catch (error) {
       if (!(error instanceof KitTokenError)) throw error;
       if (error.reason !== 'refused') logger.info('kit token rejected', { reason: error.reason });
-      throw new ApiProblem(401, 'invalid_token', 'Invalid token', {
+      throw new ApiProblem('unauthorized', {
         detail: 'The token is invalid or has expired. Get a new one from DevResponse Kit.',
         headers: { 'www-authenticate': `${WWW_AUTHENTICATE}, error="invalid_token"` },
       });
@@ -122,24 +122,25 @@ export function authorize(options: { audit: ActAsAudit; now?: () => Date }): Mid
     const caller = c.get('caller');
     const path = c.req.path;
     const group = routeGroupForPath(path);
-    if (group === null) throw new ApiProblem(404, 'not_found', 'Not found');
+    if (group === null) throw new ApiProblem('not_found');
     const method = c.req.method.toUpperCase();
     if (!ROUTE_METHODS.includes(method)) {
-      throw new ApiProblem(405, 'method_not_allowed', 'Method not allowed');
+      throw new ApiProblem('not_found');
     }
     const routeMethod = method as RouteMethod;
 
     const header = c.req.header(ACT_AS_HEADER);
     const actAs = header !== undefined;
     if (actAs && !IdSchema.safeParse(header).success) {
-      throw new ApiProblem(400, 'invalid_act_as', `Invalid ${ACT_AS_HEADER}`, {
+      throw new ApiProblem('invalid_input', {
         detail: `${ACT_AS_HEADER} must name one organization by its kit ID.`,
+        errors: [fieldError('headers', [ACT_AS_HEADER.toLowerCase()], 'not an organization ID')],
       });
     }
 
     const rule = requiredScope(routeMethod, group, { actAs, path });
     if (!scopeSatisfies(caller.permissions, rule)) {
-      throw new ApiProblem(403, 'forbidden', 'Forbidden', {
+      throw new ApiProblem('not_allowed', {
         detail: actAs ? `${describeRule(rule)} (with ${ACT_AS_HEADER})` : describeRule(rule),
       });
     }

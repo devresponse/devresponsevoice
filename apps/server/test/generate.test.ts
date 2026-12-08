@@ -4,29 +4,25 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createRouter, defineRoute, jsonResponse, silentLogger } from '@devresponse/voice-api-kit';
+import { createRouter, defineRoute, jsonResponse } from '@devresponse/voice-api-kit';
+import { ConfigError, checkEnv, createLogger, discoverEnv, findRepoRoot, listPackages } from '@devresponse/voice-core';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { z } from '@hono/zod-openapi';
 import ts from 'typescript';
 import { type AppConfig, buildEdgeApp } from '../src/app.ts';
 import { clientFiles } from '../src/client.ts';
-import { ConfigError, loadConfig } from '../src/config.ts';
-import {
-  discoverEnv,
-  discoverJobs,
-  discoverMigrations,
-  discoverRouters,
-  discoverRunbooks,
-  productPackages,
-  REPO_ROOT,
-} from '../src/discovery.ts';
+import { discoverJobs, discoverRouters, discoverRunbooks, servicePackages } from '../src/discovery.ts';
 import { buildDocument, documentText } from '../src/document.ts';
-import { EnvSchema as ServerEnvSchema } from '../src/env.ts';
 import { openapiCheck } from '../src/openapi-check.ts';
 import { breakingChanges, type OpenApiLike } from '../src/openapi-diff.ts';
 
+const silentLogger = createLogger({ write: () => {} });
+const REPO_ROOT = findRepoRoot();
+
 const CONFIG: AppConfig = {
   KIT_URL: 'http://kit.invalid',
+  VOICE_OPERATOR_ORG_ID: undefined,
+  VOICE_UI_ORIGIN: undefined,
   API_RATE_LIMIT_PER_MINUTE: 600,
   API_IDEMPOTENCY_WINDOW_SECONDS: 86_400,
   API_BODY_LIMIT_BYTES: 1_000_000,
@@ -122,57 +118,43 @@ describe('discovery', () => {
     return root;
   }
 
-  it('finds the product packages of the repository, this one included', () => {
-    const names = productPackages().map((pkg) => pkg.name);
-    expect(names).toContain('@devresponse/voice-server');
-    expect(names).toContain('@devresponse/voice-api-kit');
+  it('finds the service packages of the repository, this one included, and not the toolchain', () => {
+    const paths = servicePackages().map((pkg) => pkg.path);
+    expect(paths).toContain('apps/server');
+    expect(paths).toContain('packages/api-kit');
+    expect(paths.some((path) => path.startsWith('toolchain/'))).toBe(false);
   });
 
-  it("finds this repository's env schemas and runbooks", async () => {
-    const packages = productPackages();
-    const env = await discoverEnv(packages);
-    expect(env.map((found) => found.package)).toContain('@devresponse/voice-server');
+  it("finds this repository's runbooks and routers", async () => {
+    const packages = servicePackages();
     expect(discoverRunbooks(packages)).toContain('apps/server/runbook.md');
     expect(await discoverRouters(packages)).toBeDefined();
   });
 
-  it('finds routes, jobs, env and migrations in conventional files, and refuses bad ones', async () => {
+  it('finds routes and jobs in conventional files, and refuses bad ones', async () => {
     const root = fixture({
-      'package.json': JSON.stringify({ workspaces: ['packages/*'] }),
+      'package.json': JSON.stringify({ workspaces: ['packages/*', 'toolchain/*'] }),
       'packages/a/package.json': JSON.stringify({ name: '@devresponse/voice-a' }),
       'packages/a/src/jobs.ts': 'export const jobs = [{ name: "a.sweep" }];\n',
-      'packages/a/migrations/20261208120000_a_create_things.sql': 'select 1;\n',
       'packages/a/runbook.md': '# a\n',
-      'packages/b/package.json': JSON.stringify({ name: '@devresponse/voice-b' }),
-      'packages/b/migrations/20261201000000_b_first.sql': 'select 1;\n',
       'packages/c/package.json': JSON.stringify({ name: '@devresponse/voice-c' }),
       'packages/c/src/routes.ts': 'export const routes = 42;\n',
       'packages/d/package.json': JSON.stringify({ name: '@devresponse/voice-d' }),
-      'packages/d/src/env.ts': 'export const Env = {};\n',
-      'packages/e/package.json': JSON.stringify({ name: '@devresponse/voice-e' }),
-      'packages/e/migrations/2026_e_bad.sql': 'select 1;\n',
+      'packages/d/src/jobs.ts': 'export const other = 1;\n',
+      'toolchain/t/package.json': JSON.stringify({ name: '@devresponse/voice-t' }),
+      'toolchain/t/runbook.md': '# t\n',
     });
     try {
-      const packages = productPackages(root);
-      expect(packages.map((pkg) => pkg.path)).toEqual([
-        'packages/a',
-        'packages/b',
-        'packages/c',
-        'packages/d',
-        'packages/e',
-      ]);
+      const packages = servicePackages(root);
+      expect(packages.map((pkg) => pkg.path)).toEqual(['packages/a', 'packages/c', 'packages/d']);
       const pick = (...paths: string[]) => packages.filter((pkg) => paths.includes(pkg.path));
       expect(await discoverJobs(pick('packages/a'))).toEqual([
         { package: '@devresponse/voice-a', jobs: [{ name: 'a.sweep' }] },
       ]);
-      expect(discoverMigrations(pick('packages/a', 'packages/b'), root).map((m) => m.name)).toEqual([
-        '20261201000000_b_first.sql',
-        '20261208120000_a_create_things.sql',
-      ]);
       expect(discoverRunbooks(packages, root)).toEqual(['packages/a/runbook.md']);
       await expect(discoverRouters(pick('packages/c'))).rejects.toThrow(/must export `routes`/);
-      await expect(discoverEnv(pick('packages/d'))).rejects.toThrow(/must export `EnvSchema`/);
-      expect(() => discoverMigrations(pick('packages/e'), root)).toThrow(/rule 5/);
+      await expect(discoverJobs(pick('packages/d'))).rejects.toThrow(/must export `jobs`/);
+      expect(listPackages(root).length).toBe(4);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -180,21 +162,34 @@ describe('discovery', () => {
 });
 
 describe('the configuration', () => {
-  const env = [{ package: '@devresponse/voice-server', schema: ServerEnvSchema }];
+  it("asks the edge for the server's and the API's variables, with the API's defaults", async () => {
+    const declared = await discoverEnv(REPO_ROOT);
+    const values = checkEnv(declared, 'edge', {
+      KIT_URL: 'https://kit.example.test',
+      DATABASE_URL: 'postgres://localhost:5432/voice_check',
+    }) as Record<string, unknown>;
+    expect(values.KIT_URL).toBe('https://kit.example.test');
+    expect(values.API_RATE_LIMIT_PER_MINUTE).toBe(600);
+    expect(values.VOICE_OPERATOR_ORG_ID).toBeUndefined();
+  });
 
-  it('parses every schema and lists every problem at once', () => {
-    expect(loadConfig(env, { KIT_URL: 'https://kit.example.test' })).toEqual({ KIT_URL: 'https://kit.example.test' });
+  it('names every missing or invalid variable of the edge at once', async () => {
+    const declared = await discoverEnv(REPO_ROOT);
     try {
-      loadConfig(env, { KIT_URL: 'not a url' });
+      checkEnv(declared, 'edge', { KIT_URL: 'ftp://kit.example.test', API_RATE_LIMIT_PER_MINUTE: '0' });
       throw new Error('expected a ConfigError');
     } catch (error) {
       expect(error).toBeInstanceOf(ConfigError);
-      expect((error as ConfigError).problems.join('\n')).toContain('KIT_URL');
+      const named = (error as ConfigError).problems.map((problem) => problem.variable);
+      expect(named).toContain('KIT_URL');
+      expect(named).toContain('API_RATE_LIMIT_PER_MINUTE');
     }
   });
 
-  it('refuses two packages declaring the same variable', () => {
-    expect(() => loadConfig([...env, { package: 'other', schema: ServerEnvSchema }], {})).toThrow(/both/);
+  it('never asks the parser for the edge-only variables', async () => {
+    const values = checkEnv(await discoverEnv(REPO_ROOT), 'parser', {}) as Record<string, unknown>;
+    expect('KIT_URL' in values).toBe(false);
+    expect('API_RATE_LIMIT_PER_MINUTE' in values).toBe(false);
   });
 });
 

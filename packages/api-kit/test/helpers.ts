@@ -2,9 +2,18 @@
 // app with fixed clocks and in-memory stores.
 
 import type { KitCaller, VoicePermission } from '@devresponse/voice-contracts';
+import { createLogger, type Logger } from '@devresponse/voice-core';
 import { type ApiAppOptions, createApiApp } from '../src/app.ts';
 import { KitTokenError, type KitTokenVerifier } from '../src/kit-token.ts';
-import { silentLogger } from '../src/log.ts';
+
+/** A logger that writes nothing. */
+export const silentLogger: Logger = createLogger({ write: () => {} });
+
+/** A logger that keeps each line it writes, parsed. */
+export function memoryLogger(): { logger: Logger; lines: Record<string, unknown>[] } {
+  const lines: Record<string, unknown>[] = [];
+  return { logger: createLogger({ write: (line) => lines.push(JSON.parse(line)) }), lines };
+}
 
 export const ORG = 'org_customer';
 export const OPERATOR_ORG = 'org_devresponse';

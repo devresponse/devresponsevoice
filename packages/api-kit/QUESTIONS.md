@@ -14,7 +14,7 @@ Questions the design didn't answer while building the API's middleware and route
 
 **Design.** 10.4: "`Idempotency-Key` on every POST". No window, no store.
 
-**Reading.** 24 hours, in each edge copy's memory (`API_IDEMPOTENCY_WINDOW_SECONDS`). The key is scoped to the token source, the organization (the one acted as, with `DR-Act-As`), the method and the path, and bound to a SHA-256 of the body. A POST without a key is refused (400 `idempotency_key_required`), the strict reading of "on every POST". Answers below 500 are kept, a refused request's 4xx included; a 5xx releases the key so a retry runs again. Because the store is per copy, a retry that reaches another copy runs again: domain handlers that must not run twice (call tasks, campaigns, checkout) still need their own unique keys in the database. `IdempotencyStore` takes a Postgres store later without changing routes.
+**Reading.** 24 hours, in each edge copy's memory (`API_IDEMPOTENCY_WINDOW_SECONDS`). The key is scoped to the token source, the organization (the one acted as, with `DR-Act-As`), the method and the path, and bound to a SHA-256 of the body. A POST without a key is refused (422 `invalid_input` pointing at `/headers/idempotency-key`), the strict reading of "on every POST". Answers below 500 are kept, a refused request's 4xx included; a 5xx releases the key so a retry runs again. Because the store is per copy, a retry that reaches another copy runs again: domain handlers that must not run twice (call tasks, campaigns, checkout) still need their own unique keys in the database. `IdempotencyStore` takes a Postgres store later without changing routes.
 
 ### Q3. How much clock skew, and how often is the JWKS fetched?
 
@@ -32,7 +32,7 @@ Questions the design didn't answer while building the API's middleware and route
 
 **Design.** 10.4: "Cursor-based". No sizes.
 
-**Reading.** `limit` defaults to 50 and may be 1 to 200. Cursors are opaque base64url, at most 512 characters; a cursor the route can't read is a 400 `invalid_cursor`.
+**Reading.** `limit` defaults to 50 and may be 1 to 200. Cursors are opaque base64url, at most 512 characters; a cursor the route can't read is a 422 `invalid_input` pointing at `/query/cursor`.
 
 ### Q6. Where do act-as uses go before the audit log exists?
 
@@ -77,3 +77,11 @@ Questions the design didn't answer while building the API's middleware and route
 **Design.** AGENTS.md rule 7: "every route you own is implemented (no 501 left)". Brief F4: "every /v1 and /v1/ops route declared with full schemas and scopes, returning 501".
 
 **Reading.** F4 owns the declarations, not the routes' behaviour: each route belongs to the domain package that implements it (STATUS.md), and that package's definition of done covers its 501s. F4 itself implements `GET /v1/me` and `GET /v1/openapi.json`.
+
+## Errors
+
+### Q13. Which codes does the API answer with?
+
+**Design.** 10.4: RFC 9457 problem+json. Core owns the shape and the code list (core QUESTIONS.md Q2).
+
+**Reading.** Only core's codes, with core's statuses, titles and `urn:devresponse:voice:problem:<code>` types; api-kit defines none (integrator review of PR 18). No token or a bad one: 401 `unauthorized`, with `WWW-Authenticate: Bearer ..., error="invalid_token"` for a bad one. Missing permissions: 403 `not_allowed`. A path no route group covers, or a method the API doesn't use: 404 `not_found`. A malformed `DR-Act-As`, cursor or Idempotency-Key, or a key reused with another body: 422 `invalid_input`, with a field error whose pointer names the part (`/headers/dr-act-as`, `/query/cursor`, `/headers/idempotency-key`). A retry while the first request runs: 409 `conflict`. A body over the limit: 413 `payload_too_large`. Query strings never reach a log line: the API logs `path` only.

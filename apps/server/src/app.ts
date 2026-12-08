@@ -5,28 +5,26 @@
 import {
   type ApiApp,
   type ApiEnv,
-  type EnvSchema as ApiKitEnvSchema,
-  type ApiLogger,
-  consoleLogger,
+  type ApiEnvValues,
   createApiApp,
   createKitTokenVerifier,
   type JwksFetcher,
   type KitTokenVerifier,
   undeclaredRoutes,
 } from '@devresponse/voice-api-kit';
+import { createLogger, type Logger } from '@devresponse/voice-core';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import { Hono } from 'hono';
-import type { z } from 'zod';
-import type { EnvSchema as ServerEnvSchema } from './env.ts';
+import type { ServerEnvValues } from './env.ts';
 import { currentRuntime, type Role } from './role.ts';
 
 /** What the app reads from the configuration: this package's and the API kit's variables. */
-export type AppConfig = z.infer<typeof ServerEnvSchema> & z.infer<typeof ApiKitEnvSchema>;
+export type AppConfig = ServerEnvValues & ApiEnvValues;
 
 export interface EdgeAppOptions {
   config: AppConfig;
   routers?: readonly OpenAPIHono<ApiEnv>[];
-  logger?: ApiLogger;
+  logger?: Logger;
   /** Replaces the token verifier (tests). */
   verifier?: KitTokenVerifier;
   /** Replaces the JWKS fetch of the default verifier (tests). */
@@ -41,7 +39,7 @@ export function addHealthz(app: Hono, role: Role): void {
 
 /** The edge's app: the whole API and /healthz. Throws when a route Hono serves is undeclared (10.8). */
 export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
-  const logger = options.logger ?? consoleLogger;
+  const logger = options.logger ?? createLogger();
   const verifier =
     options.verifier ??
     createKitTokenVerifier({

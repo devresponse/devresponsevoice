@@ -88,7 +88,7 @@ export function rateLimit(options: {
       ratelimit: rateLimitHeader(options.policy.limit - hit.count, resetIn),
     };
     if (hit.count > options.policy.limit) {
-      throw new ApiProblem(429, 'rate_limited', 'Too many requests', {
+      throw new ApiProblem('rate_limited', {
         detail: `This token's source may make ${options.policy.limit} requests every ${Math.ceil(options.policy.windowMs / 1000)} seconds.`,
         headers: { ...headers, 'retry-after': String(resetIn) },
       });

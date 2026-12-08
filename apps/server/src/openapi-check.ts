@@ -6,11 +6,11 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { REPO_ROOT } from './discovery.ts';
+import { findRepoRoot } from '@devresponse/voice-core';
 import { buildDocument, OPENAPI_FILE } from './document.ts';
 import { breakingChanges, type OpenApiLike } from './openapi-diff.ts';
 
-export async function openapiCheck(root: string = REPO_ROOT): Promise<{ ok: boolean; lines: string[] }> {
+export async function openapiCheck(root: string = findRepoRoot()): Promise<{ ok: boolean; lines: string[] }> {
   const file = join(root, OPENAPI_FILE);
   if (!existsSync(file)) {
     return {
