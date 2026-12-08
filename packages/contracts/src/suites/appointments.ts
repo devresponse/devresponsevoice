@@ -999,14 +999,59 @@ export function appointmentServiceContract(subject: string, options: Appointment
         );
       });
 
-      test('refuses a withheld number with not_allowed: there is no one to book for (10.3)', async (c) => {
+      test("books a withheld caller under the number they give: a contact's who has it, or a new contact (bookAppointment `phone`; review item 26)", async (c) => {
+        const w = await c.setup();
+        await c.open(w.haircut, w.alex, TUE, [
+          ['10:00', '10:30'],
+          ['11:00', '11:30'],
+        ]);
+        const withheld = await c.inbound('call_ba_withheld', null);
+        const slots = await c.slotsOn(withheld, w.haircut, TUE);
+        const known = await c.book(withheld, {
+          service: w.haircut,
+          slot: nth(slots, 0).id,
+          name: 'Jane Doe',
+          mode: 'book',
+          phone: JANE_PHONE,
+        });
+        expect(known.status).toBe('booked');
+        expect(await c.stored(known.appointment_id)).toMatchObject({ contactId: w.jane, reminderCall: false });
+        const fresh = await c.book(withheld, {
+          service: w.haircut,
+          slot: nth(slots, 1).id,
+          name: 'Pat Smith',
+          mode: 'book',
+          phone: NEW_PHONE,
+        });
+        const record = await c.stored(fresh.appointment_id);
+        expect([w.jane, w.john]).not.toContain(record.contactId);
+        expect(record.reminderCall).toBe(false);
+        expect(await c.driver.contact(ORG_A, record.contactId)).toMatchObject({ phone: NEW_PHONE, name: 'Pat Smith' });
+      });
+
+      test('refuses a withheld caller without phone with invalid_input, and books nothing: the agent asks for the number (bookAppointment; review item 26)', async (c) => {
         const w = await c.setup();
         await c.open(w.haircut, w.alex, TUE, [['10:00', '10:30']]);
-        const withheld = await c.inbound('call_ba_withheld', null);
+        const withheld = await c.inbound('call_ba_withheld_no_phone', null);
         const slot = nth(await c.slotsOn(withheld, w.haircut, TUE), 0);
         expect(
           await refusal(c.book(withheld, { service: w.haircut, slot: slot.id, name: 'Jane Doe', mode: 'book' })),
-        ).toBe('not_allowed');
+        ).toBe('invalid_input');
+        expect((await c.slotsOn(withheld, w.haircut, TUE)).map((open) => open.id)).toEqual([slot.id]);
+      });
+
+      test("refuses phone with invalid_input when the caller's number is known, and books nothing: phone is only for a withheld number (bookAppointment; review item 26)", async (c) => {
+        const w = await c.setup();
+        await c.open(w.haircut, w.alex, TUE, [['10:00', '10:30']]);
+        const jane = await c.inbound('call_ba_known_phone', JANE_PHONE);
+        const slot = nth(await c.slotsOn(jane, w.haircut, TUE), 0);
+        expect(
+          await refusal(
+            c.book(jane, { service: w.haircut, slot: slot.id, name: 'Jane Doe', mode: 'book', phone: NEW_PHONE }),
+          ),
+        ).toBe('invalid_input');
+        expect((await c.findMine(jane, {})).appointments).toEqual([]);
+        expect((await c.slotsOn(jane, w.haircut, TUE)).map((open) => open.id)).toEqual([slot.id]);
       });
 
       test('refuses on an outbound call with not_allowed: the tool is inbound only (10.3)', async (c) => {
@@ -1366,23 +1411,47 @@ export function appointmentServiceContract(subject: string, options: Appointment
         expect(await c.requests(appointment)).toEqual([]);
       });
 
-      test("takes every change as a request when the service's booking is request or none: requested (10.3)", async (c) => {
+      test('on a service whose booking is request, cancels and confirms at once and takes only a new time as a request (changeAppointment; review item 27)', async (c) => {
         const w = await c.setup();
-        const consultation = await c.janes(w, TUE, '10:00', '11:00', { service: w.consultation });
-        const styling = await c.janes(w, WED, '10:00', '12:00', { service: w.styling });
+        await c.open(w.consultation, w.sam, WED, [['11:00', '12:00']]);
+        const cancelled = await c.janes(w, TUE, '10:00', '11:00', { service: w.consultation });
+        const confirmed = await c.janes(w, THU, '10:00', '11:00', { service: w.consultation });
+        const moved = await c.janes(w, FRI, '10:00', '11:00', { service: w.consultation });
         const jane = await verifiedJane(c, w, 'call_ca_service_request');
-        for (const [appointment, action] of [
-          [consultation, 'cancel'],
-          [styling, 'confirm'],
-        ] as const) {
-          const before = await c.stored(appointment);
-          expect(await c.change(jane, { appointment_id: appointment, action, mode: 'book' })).toEqual({
+        expect(await c.change(jane, { appointment_id: cancelled, action: 'cancel', mode: 'book' })).toEqual({
+          result: 'cancelled',
+          reason: null,
+        });
+        expect((await c.stored(cancelled)).status).toBe('cancelled');
+        expect(await c.change(jane, { appointment_id: confirmed, action: 'confirm', mode: 'book' })).toEqual({
+          result: 'confirmed',
+          reason: null,
+        });
+        expect((await c.stored(confirmed)).status).toBe('confirmed');
+        const before = await c.stored(moved);
+        const slot = nth(await c.slotsOn(jane, w.consultation, WED), 0);
+        expect(
+          await c.change(jane, { appointment_id: moved, action: 'reschedule', slot: slot.id, mode: 'book' }),
+        ).toEqual({ result: 'requested', reason: null });
+        expect(await c.stored(moved)).toEqual(before);
+        expect((await c.requests(moved)).map((request) => request.action)).toEqual(['reschedule']);
+        expect(await c.requests(cancelled)).toEqual([]);
+        expect(await c.requests(confirmed)).toEqual([]);
+      });
+
+      test("takes every change as a request when the service's booking is none: requested, and nothing changes (changeAppointment; review item 27)", async (c) => {
+        const w = await c.setup();
+        const styling = await c.janes(w, WED, '10:00', '12:00', { service: w.styling });
+        const jane = await verifiedJane(c, w, 'call_ca_service_none');
+        for (const action of ['cancel', 'confirm'] as const) {
+          const before = await c.stored(styling);
+          expect(await c.change(jane, { appointment_id: styling, action, mode: 'book' })).toEqual({
             result: 'requested',
             reason: null,
           });
-          expect(await c.stored(appointment)).toEqual(before);
-          expect((await c.requests(appointment)).map((request) => request.action)).toEqual([action]);
+          expect(await c.stored(styling)).toEqual(before);
         }
+        expect((await c.requests(styling)).map((request) => request.action)).toEqual(['cancel', 'confirm']);
       });
 
       test('a reschedule answered requested moves nothing: the appointment keeps its slot, and the slot asked for stays open (changeAppointment; QUESTIONS.md Q137)', async (c) => {
