@@ -1,0 +1,87 @@
+# Questions: F4 API kit
+
+Questions the design didn't answer while building the API's middleware and route catalog, with the reading chosen (AGENTS.md rule 9). Each reading is the most conservative one found; the integrator or Yuri can overrule any of them.
+
+## Numbers the design doesn't give (brief F4, request 6)
+
+### Q1. What is the rate limit?
+
+**Design.** 10.4: "Per token source (session or credential), with `RateLimit` headers". No number, no store.
+
+**Reading.** 600 requests a minute per token source (the token's `cid`: a session or an API key), in fixed one-minute windows, counted in each edge copy's memory. With N copies a source can make up to N × 600. Headers follow the IETF RateLimit draft: `RateLimit-Policy: "default";q=600;w=60` and `RateLimit: "default";r=<left>;t=<seconds>`; a 429 adds `Retry-After`. Set with `API_RATE_LIMIT_PER_MINUTE`. A shared store (Postgres) can replace the memory one behind `RateLimitStore` once F2's database is there, if a limit across copies is needed.
+
+### Q2. How long is an Idempotency-Key kept, and where?
+
+**Design.** 10.4: "`Idempotency-Key` on every POST". No window, no store.
+
+**Reading.** 24 hours, in each edge copy's memory (`API_IDEMPOTENCY_WINDOW_SECONDS`). The key is scoped to the token source, the organization (the one acted as, with `DR-Act-As`), the method and the path, and bound to a SHA-256 of the body. A POST without a key is refused (422 `invalid_input` pointing at `/headers/idempotency-key`), the strict reading of "on every POST". Answers below 500 are kept, a refused request's 4xx included; a 5xx releases the key so a retry runs again. Because the store is per copy, a retry that reaches another copy runs again: domain handlers that must not run twice (call tasks, campaigns, checkout) still need their own unique keys in the database. `IdempotencyStore` takes a Postgres store later without changing routes.
+
+### Q3. How much clock skew, and how often is the JWKS fetched?
+
+**Design.** 10.9 gives tokens of at most 15 minutes signed with Ed25519, verified against the kit's JWKS. No skew, no refresh interval.
+
+**Reading.** 30 seconds of skew on `exp`, `nbf` and `iat`. The JWKS is fetched with the first token, and again when a token names an unknown `kid`, at most once every 30 seconds. When the fetch fails the last-known keys stay in use and a warning is logged, so a kit outage doesn't stop calls already authorized.
+
+### Q4. Is If-Match required?
+
+**Design.** 10.4: "ETag and If-Match". Not whether a change without it is refused.
+
+**Reading.** Optional. Every 200 JSON GET carries an ETag and answers 304 to `If-None-Match`. A PATCH, PUT or DELETE on a resource with an ETag accepts `If-Match` and answers 412 when it names another version; without it the change goes through. Requiring it (428) would break simple scripts and the CLI's one-shot commands. Routes that take it are marked with `if-match` in the document.
+
+### Q5. What page size?
+
+**Design.** 10.4: "Cursor-based". No sizes.
+
+**Reading.** `limit` defaults to 50 and may be 1 to 200. Cursors are opaque base64url, at most 512 characters; a cursor the route can't read is a 422 `invalid_input` pointing at `/query/cursor`.
+
+### Q6. Where do act-as uses go before the audit log exists?
+
+**Design.** 10.4 and 12: every use of `DR-Act-As` is audited, in `audit_log` (8).
+
+**Reading.** `ActAsAudit` is an interface; until F2's `audit_log` and W1-API's writer exist the default writes an `act-as` log line with the user, both organizations, the token source, method, path and group. W1-API passes a database-backed one to `createApiApp`.
+
+### Q7. What is the largest request body?
+
+**Design.** Silent; files go through signed uploads (10.9).
+
+**Reading.** 1,000,000 bytes (`API_BODY_LIMIT_BYTES`), a 413 above it.
+
+## The route catalog
+
+### Q8. Fields the design names only in words
+
+**Design.** 10.4 lists resources and some fields ("voice per engine, languages, greeting…"), not full schemas. The brief asks for full schemas.
+
+**Reading.** Each resource has the fields 10.4, 8 and 14 name, in snake_case, with contract types where they exist (`CatalogPlanSchema`, `E164Schema`, `LanguageTagSchema` and so on). Where the design names a resource but not its fields (closures, services, FAQs, webhooks, usage rows, ops health) the schema holds the least a screen needs and is additive-only from here: the owning package can add fields, never remove them. Fields for open review questions are left out (brief F4).
+
+### Q9. Message status values
+
+**Design.** 10.4 "Messages: List; update status". No values.
+
+**Reading.** `new` and `handled`. More values can be added later without a breaking change to requests; clients must treat the list as open.
+
+### Q10. No list of the organization's numbers
+
+**Design.** 10.4 "Numbers": `GET /v1/numbers/available`, `POST /v1/numbers`, `DELETE /v1/numbers/{id}`. No `GET /v1/numbers`.
+
+**Reading.** Not declared. The UI needs the list; adding it is a design change for Yuri (and additive, so safe to add later).
+
+### Q11. How does DELETE /v1/do-not-call name the entry?
+
+**Design.** `GET/POST/DELETE /v1/do-not-call`, with no ID.
+
+**Reading.** By `phone` in the query (`DELETE /v1/do-not-call?phone=+1...`), and `GET` takes the same `phone` to look one number up. An entry is one number, and the list keeps only a keyed hash of it, so there is no other ID to use and no list of numbers to page through.
+
+### Q12. Every declared route answers 501 until its package implements it
+
+**Design.** AGENTS.md rule 7: "every route you own is implemented (no 501 left)". Brief F4: "every /v1 and /v1/ops route declared with full schemas and scopes, returning 501".
+
+**Reading.** F4 owns the declarations, not the routes' behaviour: each route belongs to the domain package that implements it (STATUS.md), and that package's definition of done covers its 501s. F4 itself implements `GET /v1/me` and `GET /v1/openapi.json`.
+
+## Errors
+
+### Q13. Which codes does the API answer with?
+
+**Design.** 10.4: RFC 9457 problem+json. Core owns the shape and the code list (core QUESTIONS.md Q2).
+
+**Reading.** Only core's codes, with core's statuses, titles and `urn:devresponse:voice:problem:<code>` types; api-kit defines none (integrator review of PR 18). No token or a bad one: 401 `unauthorized`, with `WWW-Authenticate: Bearer ..., error="invalid_token"` for a bad one. Missing permissions: 403 `not_allowed`. A path no route group covers, or a method the API doesn't use: 404 `not_found`. A malformed `DR-Act-As`, cursor or Idempotency-Key, or a key reused with another body: 422 `invalid_input`, with a field error whose pointer names the part (`/headers/dr-act-as`, `/query/cursor`, `/headers/idempotency-key`). A retry while the first request runs: 409 `conflict`. A body over the limit: 413 `payload_too_large`. Query strings never reach a log line: the API logs `path` only.

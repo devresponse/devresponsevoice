@@ -4,15 +4,29 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "The Voice service's entry point. The role flag picks edge, runner or parser (design 20.2). Seeded by F1; owned by F4.",
+  "description": "The Voice service's entry point and composition root (F4, design 20.2): the role flag picks edge, runner or parser; the edge serves /v1 and /v1/ops from the discovered routes.",
   "exports": {
     ".": "./src/server.ts"
   },
   "scripts": {
     "start": "bun src/main.ts",
-    "start:node": "node src/main.ts"
+    "start:node": "node src/main.ts",
+    "generate": "bun src/generate.ts",
+    "openapi:check": "bun src/openapi-check.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@hono/node-server": "2.1.11",
+    "@hono/zod-openapi": "1.6.4",
+    "hono": "4.13.23",
+    "zod": "4.6.7"
   },
   "devDependencies": {
-    "@devresponse/voice-testing": "workspace:*"
+    "@devresponse/voice-testing": "workspace:*",
+    "openapi-fetch": "0.17.0",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
   }
 }

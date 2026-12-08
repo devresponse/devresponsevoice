@@ -1,13 +1,30 @@
 # apps/server
 
-`@devresponse/voice-server`: the one service, started in a role. Owned by F4 (design 20.2). F1 seeded it with the empty service below so the image and CI could prove every role starts on both runtimes; F4 replaces it with the Hono app and the discovery of routes, jobs and migrations (AGENTS.md rule 4).
+`@devresponse/voice-server`: the one service, started in a role. Owned by F4 (design 20.2). F1 seeded it as an empty service; F4 made it the composition root: it discovers what each package registers (AGENTS.md rule 4) and serves the API from `@devresponse/voice-api-kit`.
 
-## What it does today
+## What it does
 
 - Reads `ROLE` (`edge`, `runner` or `parser`) and `PORT` (default 8080) from the environment, and refuses to start without a valid role.
 - Refuses to start unless the runtime reads the pinned time zone data, IANA tz 2026e (`src/tz.ts`). Calling hours depend on local time, and Bun 1.4.4's own data is an hour off for British Columbia, Alberta, Manitoba and the Northwest Territories from November 2026. The image sets `ICU_TIMEZONE_FILES_DIR`; locally, set it to the full path of `toolchain/ci/tz`.
-- Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`, and anything else with a 404 problem document.
+- Discovers, in every package under `apps/` and `packages/` (`src/discovery.ts`): `src/routes.ts` (export `routes`, an `OpenAPIHono` from `createRouter()`), `src/jobs.ts` (export `jobs`), `migrations/*.sql` (named `<UTC timestamp>_<package>_<what>.sql`), `src/env.ts` (export `env = defineEnv(...)`, found by core's `discoverEnv`; migrations are `@devresponse/voice-db`'s) and `runbook.md`. Nothing is listed centrally.
+- Every role checks the environment with core's `checkEnv(await discoverEnv(), role)` at start and refuses to start with every problem listed; a role is asked only for the variables declared for it, so the parser gets no secrets (7.7).
+- As `edge`: builds the API (`createApiApp`) with the discovered routers; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops` and `/healthz`.
+- As `runner` and `parser`: `/healthz` only, until F5 and the parser arrive.
+- Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
 - Stops cleanly on SIGTERM or SIGINT.
+
+## Configuration
+
+| Variable | Required | What |
+| --- | --- | --- |
+| `KIT_URL` | yes, for `edge` | DevResponse Kit's origin: the tokens' issuer and where the JWKS is fetched (`/api/v1/jwks.json`). |
+| `VOICE_OPERATOR_ORG_ID` | no | The kit ID of DevResponse's own organization, the only one whose tokens may carry `voice.ops.*`. Unset: no token may (QUESTIONS.md Q2). |
+
+The API's own variables are in `packages/api-kit/README.md`.
+
+## Generated files
+
+`bun run generate` (in this folder) writes `apps/server/openapi.json` and the client package `packages/api-client` (`@devresponse/voice-api-client`, typed with openapi-typescript over openapi-fetch). The merge bot runs it on `main` after each merge; a pull request never commits either (AGENTS.md rule 6). `bun run openapi:check` compares the document on `main` with the one the branch generates and fails on a breaking change (`src/openapi-diff.ts`; QUESTIONS.md Q3). The tests check that the generated client compiles.
 
 ## Run it
 
@@ -21,4 +38,4 @@ curl localhost:8080/healthz
 
 The smoke test and the image check (`toolchain/ci`) start this service on every pull request. When the service comes to need more environment variables to start, list them with values that are safe for a check in `apps/server/check-env.json`, one JSON object of names and string values, for example `{ "KIT_URL": "http://kit.invalid" }`. Both checks read the file, so no file in `toolchain/` changes. A variable set in CI wins over the file, and CI sets `DATABASE_URL` to its Postgres 18 for the tests, the smoke test and the image check. The file is for checks only: never put a secret in it.
 
-Tests: `bun test apps/server` and `node toolchain/testing/src/run-node.ts apps/server`.
+Tests: `bun test apps/server` (including the scope test over every route and the check that every endpoint of design 10.4 and 14.6 is declared) and `node toolchain/testing/src/run-node.ts apps/server`.
