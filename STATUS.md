@@ -36,7 +36,7 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 c
 | F3 | Contracts | Claude | `wp/f3-contracts`, `wp/f3-vendor-fakes`, `wp/f3-domain-fakes` | Merged (#2, #3, #4) | Open items, several for Yuri, are listed at the end of `packages/contracts/QUESTIONS.md` |
 | F4 | API skeleton | | | Not started | |
 | F5 | Jobs and adapter lookup | | | Not started | Waits for F2 and F4 |
-| P0-1 | Phase 0 scripts | | | Not started | |
+| P0-1 | Phase 0 scripts | Integrator | `wp/p0-1-phase0-scripts` | In progress: the recorder and the OpenAI and Twilio checks are in; the rows that need other accounts follow | |
 
 ## Wave 1: Inbound (release 1)
 
