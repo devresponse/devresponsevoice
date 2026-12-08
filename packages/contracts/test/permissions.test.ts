@@ -95,6 +95,7 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['POST', '/v1/knowledge/search', 'knowledge'],
   ['GET', '/v1/deletions/{id}', 'deletions'],
   ['GET', '/v1/events/stream', 'events'],
+  ['GET', '/v1/numbers', 'numbers'],
   ['GET', '/v1/numbers/available', 'numbers'],
   ['POST', '/v1/numbers', 'numbers'],
   ['DELETE', '/v1/numbers/{id}', 'numbers'],
