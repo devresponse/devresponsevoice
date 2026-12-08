@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed and merged, and review items 3, 4 and 6, which Yuri decided on 8 December, follow on their own branches (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed and merged, and review items 3, 4, 6, 16, 20, 26 and 27, which Yuri decided on 8 December, follow on their own branches (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
@@ -12,6 +12,8 @@ Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follo
 | `wp/integrator-ownership-notice` | Integrator | Merged (#7): item 6, all rights reserved, with third-party notices and `"license": "UNLICENSED"` in every package | |
 | `wp/integrator-security-checks` | Integrator | Merged (#8): item 4, the security checks (`.github/workflows/security.yml`), the 24-hour hold and `SECURITY.md`; both images now take Debian's updates, and the Node image has no npm | Yuri turns on secret scanning with push protection, private vulnerability reporting and Dependabot alerts (`toolchain/ci/README.md`, "Repository settings the workflows rely on") |
 | `wp/integrator-protect-main` | Integrator | Merged (#9): item 3, the rule on `main` (`toolchain/ci/github/main-ruleset.json`) and the merge bot's GitHub App | Yuri creates the app, adds its ID and key to the repository, then imports the rule with the app as its only bypass (`toolchain/ci/README.md`, "Protecting main"). That also settles defect 26 |
+| `wp/design-review-items-16-20-26` | Integrator | In review: items 16, 20 and 26 in the design. Production deploys only by a person's promotion from staging (9.3, W1-INFRA, `AGENTS.md`); W2-CONS and the held-callback half of W2-TASK start with Wave 1 (17, 20.5 to 20.7); `bookAppointment` takes `phone?` when the caller's number is withheld (10.3) | |
+| `wp/integrator-booking-decisions` | Integrator | In review: items 26 and 27 in the contracts. A withheld caller books under the number they give; on an approval-only service a cancellation or a confirmation takes effect at once (`packages/contracts/QUESTIONS.md` Q135, Q143) | |
 
 ## Human track
 
@@ -49,7 +51,7 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 c
 
 ## Wave 1: Inbound (release 1)
 
-All start together once Wave 0 is merged.
+All start together once Wave 0 is merged. W2-CONS and the held-callback half of W2-TASK (Wave 2 table) start with them, for the pilot (review item 20; design 20.5).
 
 | ID | Package | Owner | Branch | State | Blockers and change requests |
 | --- | --- | --- | --- | --- | --- |
@@ -82,8 +84,8 @@ W2-RULES can start any time after Wave 0.
 | ID | Package | Owner | Branch | State | Blockers and change requests |
 | --- | --- | --- | --- | --- | --- |
 | W2-RULES | Rules engine | | | Not started | |
-| W2-CONS | Consent and do-not-call | | | Not started | |
-| W2-TASK | Call tasks | | | Not started | |
+| W2-CONS | Consent and do-not-call | | | Not started | Starts with Wave 1 (review item 20) |
+| W2-TASK | Call tasks | | | Not started | Held callbacks start with Wave 1 (review item 20); the rest waits for Check 1 |
 | W2-DIAL | Dialer and routes | | | Not started | |
 | W2-VM | Opening and voicemail | | | Not started | |
 | W2-CID | Caller ID and reputation | | | Not started | |
