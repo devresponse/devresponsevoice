@@ -120,7 +120,7 @@ const CHANNELS: readonly ConsentChannel[] = ConsentChannelSchema.options;
  * - record refuses `invalid_input` for `any` with `granted`, a wording that is empty or only
  *   whitespace, or an `at` after now.
  * - Whichever method appends voice, `any`, withdrawn ("stop calling me") also puts the number on the
- *   do-not-call list with the record's source, for 3 years from now (not from the record's `at`), in
+ *   do-not-call list with the record's source, for 1 year from now (not from the record's `at`), in
  *   the same step (11.3; L-2).
  * - A record is in writing when its source is `message`, or `api` or `import` with `inWriting` true,
  *   and never when its source is `call`; taskConsentInWriting answers for the record that gives
@@ -130,9 +130,9 @@ const CHANNELS: readonly ConsentChannel[] = ConsentChannelSchema.options;
  *   voice; optedOut looks for a grant after the latest `any` withdrawal on each channel; history lists
  *   by `at`, in append order at the same instant.
  * - The do-not-call list and scrubs are found by the number's HMAC under every key version, newest
- *   first; adding a number again restarts its 3 years and stores it under the current key, the fake's
+ *   first; adding a number again restarts its year and stores it under the current key, the fake's
  *   choice where ConsentService leaves the key open. Years are calendar years in UTC
- *   (DoNotCallEntry.expiresAt), and 29 February plus 3 years is 1 March, the fake's choice where the
+ *   (DoNotCallEntry.expiresAt), and 29 February plus 1 year is 1 March, the fake's choice where the
  *   interface doesn't say (QUESTIONS.md Q161).
  *
  * In-process inputs that break their own types (a number that isn't E.164, an unknown channel, a
@@ -325,7 +325,7 @@ export class FakeConsentService implements ConsentService {
 
   /**
    * Test control: the nightly purge (12 "A nightly job purges what has expired"): removes every
-   * do-not-call entry whose 3 years have ended by the clock, and answers how many it removed.
+   * do-not-call entry whose year has ended by the clock, and answers how many it removed.
    */
   purgeExpired(): number {
     const now = this.#now().getTime();
@@ -382,7 +382,7 @@ export class FakeConsentService implements ConsentService {
     return structuredClone(record);
   }
 
-  /** Stores the number under the current key for 3 years from now, replacing its entry under any key (L-2). */
+  /** Stores the number under the current key for 1 year from now, replacing its entry under any key (L-2). */
   #putOnDoNotCall(org: OrgConsents, digests: readonly Digest[], source: ConsentSource): FakeDoNotCallRow {
     const [current] = digests;
     if (current === undefined) throw new Error('the fake always has a key');

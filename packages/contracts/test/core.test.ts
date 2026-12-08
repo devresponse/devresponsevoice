@@ -276,9 +276,18 @@ describe('billing shapes (14.3, 14.7, Q15)', () => {
         managed: false,
         allowances: { voice_minutes: 300, text_segments: 200, transfers: 50, phone_numbers: 1 },
         outbound: 'callbacks_and_reminders',
+        call_limit_seconds: 1_800,
         prices: [price],
       },
-      { key: 'enterprise', name: 'Enterprise', managed: true, allowances: null, outbound: 'all', prices: [] },
+      {
+        key: 'enterprise',
+        name: 'Enterprise',
+        managed: true,
+        allowances: null,
+        outbound: 'all',
+        call_limit_seconds: null,
+        prices: [],
+      },
     ],
     extras: [
       {
@@ -310,6 +319,25 @@ describe('billing shapes (14.3, 14.7, Q15)', () => {
     const repeated = structuredClone(catalog);
     repeated.plans[0]?.prices.push(structuredClone(price));
     expect(CatalogSchema.safeParse(repeated).success).toBe(false);
+  });
+
+  it('gives every plan but a managed one its call limit, in whole seconds (IN-6; review item 47; QUESTIONS.md Q196)', () => {
+    const managedWithLimit = structuredClone(catalog);
+    const enterprise = managedWithLimit.plans[1];
+    if (enterprise) enterprise.call_limit_seconds = 1_800;
+    expect(CatalogSchema.safeParse(managedWithLimit).success).toBe(false);
+
+    for (const limit of [null, 0, 1.5]) {
+      const starter = structuredClone(catalog);
+      const plan = starter.plans[0];
+      if (plan) plan.call_limit_seconds = limit;
+      expect(CatalogSchema.safeParse(starter).success).toBe(false);
+    }
+
+    const shorter = structuredClone(catalog);
+    const plan = shorter.plans[0];
+    if (plan) plan.call_limit_seconds = 900;
+    expect(CatalogSchema.safeParse(shorter).success).toBe(true);
   });
 
   it('refuses a price whose extras are missing, in another currency, or two of a kind (14.3 "Other prices")', () => {

@@ -331,6 +331,8 @@ interface BreakerRecord {
   openedAt: number | null;
   /** When each probe now in flight was let through; a probe with no outcome for OPEN_MS frees its place. */
   probes: number[];
+  /** Probe samples in a row that failed in a way that counts, on the platform account (review item 63). */
+  failedProbesInARow: number;
 }
 
 type BreakerGate = 'pass' | 'probe' | 'refuse';
@@ -351,9 +353,12 @@ const platformGates = new WeakMap<FakeHealthRecorder, PlatformGate>();
  * (`countsTowardBreaker`), so 429s, refused credentials and our own mistakes never open one (Q6).
  *
  * BREAKER_RULE: at least MIN_FAILURE_RATIO failures over at least MIN_ATTEMPTS attempts within
- * WINDOW_MS opens it for OPEN_MS. One exception: a `quota` failure on an organization account opens
- * that account's breaker at once, without the minimum volume, so its work uses the default meanwhile;
- * on the platform account `quota` follows the rule (VendorFailureKind `quota`; Q6). Samples recorded
+ * WINDOW_MS opens it for OPEN_MS. Two more triggers: FAILED_PROBES_IN_A_ROW probe samples in a row
+ * on the platform account that fail in a way that counts open its breaker, whatever the traffic (a
+ * passing probe starts the count again; review item 63; Q195); and a `quota` failure on an
+ * organization account opens that account's breaker at once, without the minimum volume, so its work
+ * uses the default meanwhile; on the platform account `quota` follows the rule (VendorFailureKind
+ * `quota`; Q6). Samples recorded
  * while it is open don't change it. After OPEN_MS it is half-open: PROBES_AFTER_OPEN calls are let
  * through (`orgAccountOpen` answers false to that many callers, and FakeFailover lets that many runs
  * through), and the first sample recorded on it after OPEN_MS decides, the probe's or another's: a
@@ -406,6 +411,14 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
     if (failed && copy.failure === 'quota' && copy.account.kind === 'org') {
       this.#open(breaker, copy.dependency, copy.adapter, copy.account, at);
       return;
+    }
+    if (copy.probe && copy.account.kind === 'default') {
+      if (copy.ok) breaker.failedProbesInARow = 0;
+      else if (failed) breaker.failedProbesInARow += 1;
+      if (breaker.failedProbesInARow >= BREAKER_RULE.FAILED_PROBES_IN_A_ROW) {
+        this.#open(breaker, copy.dependency, copy.adapter, copy.account, at);
+        return;
+      }
     }
     breaker.window = breaker.window.filter((attempt) => at - attempt.at < BREAKER_RULE.WINDOW_MS);
     breaker.window.push({ at, failed });
@@ -465,7 +478,7 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
   #breaker(key: string): BreakerRecord {
     let breaker = this.#breakers.get(key);
     if (breaker === undefined) {
-      breaker = { window: [], openedAt: null, probes: [] };
+      breaker = { window: [], openedAt: null, probes: [], failedProbesInARow: 0 };
       this.#breakers.set(key, breaker);
     }
     return breaker;
@@ -501,12 +514,14 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
     breaker.openedAt = null;
     breaker.window = [];
     breaker.probes = [];
+    breaker.failedProbesInARow = 0;
   }
 
   #open(breaker: BreakerRecord, dependency: Dependency, adapter: string, account: HealthAccount, at: number): void {
     breaker.openedAt = at;
     breaker.window = [];
     breaker.probes = [];
+    breaker.failedProbesInARow = 0;
     this.#openings.push({ dependency, adapter, account: { ...account }, at: new Date(at) });
     if (account.kind === 'default') this.#switchFrom(dependency, adapter, at);
   }
@@ -625,7 +640,9 @@ export interface FakeFailoverOptions {
  *   the run is refused with a VendorError `unavailable` naming the adapter, `retryAfterMs` set to how
  *   long the breaker stays open at most; `fn` isn't called and nothing is recorded. Once OPEN_MS has
  *   passed, PROBES_AFTER_OPEN runs go through as the probe (7.3). An organization account is gated by
- *   `credentialFor`, which gives the default while its breaker is open.
+ *   `credentialFor`, which gives the default while its breaker is open, or for a phone carrier throws
+ *   OwnCarrierUnavailableError: that passes through, `fn` isn't called and nothing is recorded (review
+ *   item 64; Q202).
  * - A thrown VendorError is recorded as a failure of its kind, and `failureOf` reads a failure out of
  *   a result. Results and errors pass through unchanged; an error that isn't a VendorError records
  *   nothing, because it says nothing about the vendor. Nothing is retried on another adapter.

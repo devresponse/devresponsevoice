@@ -956,7 +956,7 @@ describe('what every call starts with (IN-1, IN-6, 10.2, 12)', () => {
       "Bonjour, ici l'assistant automatisé de Clinique $& Tremblay. Cet appel est enregistré.",
     );
     expect(inboundNotice('Contract Dental', 'fr')).toContain('enregistré');
-    // Another language gets the English notice until the owner adds its wording.
+    // Another language gets the English notice until it has a wording of its own.
     expect(inboundNotice('Contract Dental', 'es-419')).toBe(inboundNotice('Contract Dental', 'en'));
     expect(inboundNotice('Contract Dental', 'fro')).toBe(inboundNotice('Contract Dental', 'en'));
     // A language tag's letter case carries no meaning.

@@ -551,12 +551,16 @@ export type VerifyCallerOutput = z.infer<typeof VerifyCallerOutputSchema>;
  * cancellation or a confirmation takes effect at once and only a new time waits for the organization;
  * on a `none` service every change waits (Yuri, 8 December 2026, review item 27).
  */
+/** What changeAppointment does to an appointment: cancel it, move it, or confirm the customer will come. */
+export const ChangeAppointmentActionSchema = z.enum(['cancel', 'reschedule', 'confirm']);
+export type ChangeAppointmentAction = z.infer<typeof ChangeAppointmentActionSchema>;
+
 export const ChangeAppointmentInputSchema = z
   .strictObject({
     appointment_id: IdSchema.describe('The appointment, from findMyAppointment.'),
-    action: z
-      .enum(['cancel', 'reschedule', 'confirm'])
-      .describe('`cancel`; `reschedule` to a new slot; or `confirm` that the customer will come.'),
+    action: ChangeAppointmentActionSchema.describe(
+      '`cancel`; `reschedule` to a new slot; or `confirm` that the customer will come.',
+    ),
     slot: IdSchema.optional().describe('Only to reschedule: a slot `id` from findOpenings, unchanged.'),
     mode: BookingModeSchema.describe(
       "`book` to make the change now, `request` to ask the organization to make it. To cancel or confirm, pass `book`. To reschedule, pass `book` only when the service's `booking` from getServices is `book`, else `request`.",

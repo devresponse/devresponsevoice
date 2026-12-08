@@ -201,10 +201,11 @@ export interface AppointmentService {
    * (changeAppointment answered `requested`), oldest first. Empty when there are none, or when the
    * appointment doesn't exist or is another organization's. Refuses nothing.
    *
-   * This is the one place such a request is read from. The design has no route, field or event for
-   * it yet (10.4, 10.5), and whether staff are also told by email is open (review item 21), so until
-   * then nothing tells staff by itself: whichever package shows appointments or notifies staff reads
-   * it here, and never from a table of W1-APPT's (QUESTIONS.md Q241).
+   * This is the one place such a request is read from: `GET /v1/appointments/{id}` shows them as
+   * `change_requests` (10.4), and W1-APPT's staff email reads them here, never from a table of its own
+   * (QUESTIONS.md Q241). Storing one raises `appointment.change_requested` (10.5), and the staff email
+   * tells the organization's call readers that it waits, with a link and none of the caller's details
+   * (KitOrganizationSchema.call_readers; 10.4 "Staff emails"; Yuri, 8 December 2026, review item 21).
    */
   changeRequests(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]>;
 }
@@ -321,7 +322,10 @@ export interface CallerVerification {
    *   take a message.
    * - `unavailable`: a new `text_code` when TEXT_CODES_PER_CONTACT codes were texted to the contact
    *   in the last TEXT_CODES_WINDOW_MS, or when BillingLimits.checkUse refuses the organization one
-   *   more text segment: use `pin`, or take a message.
+   *   more text segment, or when the code can't go out now: the organization's own carrier account
+   *   can't be used (OwnCarrierUnavailableError), or the carrier that holds the number is down. A text
+   *   never moves to another carrier or account (review items 64 and 65; QUESTIONS.md Q199, Q202). Use
+   *   `pin`, or take a message.
    * - `not_found`: no such appointment; outbound, an `appointment_id` other than the task's subject,
    *   or a call whose task doesn't exist (TaskService.get answers null), with or without
    *   `appointment_id` (QUESTIONS.md Q136); inbound without `appointment_id`, no contact has the

@@ -77,6 +77,7 @@ export const EVENT_PAYLOAD_SAMPLES: { readonly [T in EventType]: EventData<T> } 
   'appointment.created': { appointment_id: 'apt_9', status: 'booked' },
   'appointment.changed': { appointment_id: 'apt_9', status: 'confirmed' },
   'appointment.cancelled': { appointment_id: 'apt_9', status: 'cancelled' },
+  'appointment.change_requested': { appointment_id: 'apt_9', action: 'reschedule', call_id: 'call_7f3' },
   'campaign.progress': {
     campaign_id: 'cmp_4',
     status: 'running',

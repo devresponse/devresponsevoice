@@ -485,14 +485,14 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
         expect(await c.record({ ...grant, at: NOW })).toMatchObject({ status: 'granted', at: NOW });
       });
 
-      test("a voice withdrawal for any purpose appended by record also puts the number on the do-not-call list, with that record's source, for 3 years from now (11.3; L-2)", async (c) => {
-        const threeYears = (from: Date) => calendarYearsAfter(from, RETENTION_DEFAULTS.DO_NOT_CALL_YEARS);
+      test("a voice withdrawal for any purpose appended by record also puts the number on the do-not-call list, with that record's source, for 1 year from now (11.3; L-2)", async (c) => {
+        const aYear = (from: Date) => calendarYearsAfter(from, RETENTION_DEFAULTS.DO_NOT_CALL_YEARS);
         await c.record(fromApi(JANE, { channel: 'voice', purpose: 'any', status: 'withdrawn' }));
-        expect(await c.doNotCall(JANE)).toEqual({ source: API_SOURCE, addedAt: NOW, expiresAt: threeYears(NOW) });
+        expect(await c.doNotCall(JANE)).toEqual({ source: API_SOURCE, addedAt: NOW, expiresAt: aYear(NOW) });
         const reply: ConsentSource = { kind: 'message', ref: 'msg_consent_stop' };
         await c.record(fromApi(JOHN, { channel: 'voice', purpose: 'any', status: 'withdrawn' }, { source: reply }));
-        expect(await c.doNotCall(JOHN)).toEqual({ source: reply, addedAt: NOW, expiresAt: threeYears(NOW) });
-        // An import carries when it was said; the list keeps the number 3 years from when it is added.
+        expect(await c.doNotCall(JOHN)).toEqual({ source: reply, addedAt: NOW, expiresAt: aYear(NOW) });
+        // An import carries when it was said; the list keeps the number 1 year from when it is added.
         await c.advance(MINUTE_MS);
         await c.record(
           fromApi(
@@ -501,7 +501,7 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
             { source: IMPORT_SOURCE, at: later(-400 * DAY_MS) },
           ),
         );
-        expect(await c.doNotCall(PAT)).toEqual({ source: IMPORT_SOURCE, addedAt: c.now, expiresAt: threeYears(c.now) });
+        expect(await c.doNotCall(PAT)).toEqual({ source: IMPORT_SOURCE, addedAt: c.now, expiresAt: aYear(c.now) });
       });
 
       test('records are append-only: a later record never changes an earlier one (8 consents; L-1)', async (c) => {
@@ -856,7 +856,7 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
     });
 
     describe('do-not-call', () => {
-      test('addDoNotCall puts the number on the list for 3 years, and no entry shows the number (L-2; 12 "do-not-call entries 3 years regardless"; 8 do_not_call)', async (c) => {
+      test('addDoNotCall puts the number on the list for 1 year, and no entry shows the number (L-2; 12 "do-not-call entries 1 year regardless"; 8 do_not_call; review item 42)', async (c) => {
         const expected: DoNotCallEntry = {
           source: API_SOURCE,
           addedAt: NOW,
@@ -869,19 +869,20 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
         for (const shown of [added, found]) expect(JSON.stringify(shown)).not.toContain(nationalNumber(JANE));
       });
 
-      test('the 3 years are calendar years counted in UTC, so a clock change between the two dates moves nothing (L-2; QUESTIONS.md Q64; DoNotCallEntry.expiresAt)', async (c) => {
-        // Toronto is on standard time on 12 March 2027 and on daylight time on 12 March 2030: counted
-        // on its clock, the 3 years would end an hour early, and counted as 3 × 365 days, a day early.
+      test('the year is a calendar year counted in UTC, so a clock change between the two dates moves nothing (L-2; QUESTIONS.md Q64; DoNotCallEntry.expiresAt)', async (c) => {
+        // Toronto is on standard time on 12 March 2027 and on daylight time on 12 March 2028: counted
+        // on its clock, the year would end an hour early, and counted as 365 days, a day early, since
+        // 2028 has a 29 February.
         const addedAt = new Date('2027-03-12T12:00:00Z');
         await c.setNow(addedAt);
         expect(await c.addDoNotCall({ phone: JANE, source: API_SOURCE })).toEqual({
           source: API_SOURCE,
           addedAt,
-          expiresAt: new Date('2030-03-12T12:00:00Z'),
+          expiresAt: new Date('2028-03-12T12:00:00Z'),
         });
       });
 
-      test('a number stops counting when its 3 years end (L-2; 12)', async (c) => {
+      test('a number stops counting when its year ends (L-2; 12)', async (c) => {
         const entry = await c.addDoNotCall({ phone: JANE, source: API_SOURCE });
         await c.setNow(new Date(entry.expiresAt.getTime() - 1));
         expect(await c.doNotCall(JANE)).toEqual(entry);
@@ -889,9 +890,9 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
         expect(await c.doNotCall(JANE)).toBeNull();
       });
 
-      test('adding a number again restarts its 3 years and takes the new source (L-2)', async (c) => {
+      test('adding a number again restarts its year and takes the new source (L-2)', async (c) => {
         await c.addDoNotCall({ phone: JANE, source: API_SOURCE });
-        await c.advance(400 * DAY_MS);
+        await c.advance(200 * DAY_MS);
         const addedAt = c.now;
         const again = await c.addDoNotCall({ phone: JANE, source: IMPORT_SOURCE });
         expect(again).toEqual({

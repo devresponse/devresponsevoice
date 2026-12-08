@@ -119,7 +119,7 @@ describe('constants (20.1 row 8)', () => {
     expect(constants.SEARCH_KNOWLEDGE_MAX_TOKENS).toBe(380);
   });
 
-  it("every plan's call limit is 30 minutes until the owner gives plans their own (IN-6; QUESTIONS.md Q196)", () => {
+  it("a plan's call limit is 30 minutes unless the plan sets another (IN-6; review item 47; QUESTIONS.md Q196)", () => {
     expect(constants.PLAN_CALL_LIMIT_SECONDS).toBe(1_800);
   });
 
@@ -150,6 +150,12 @@ const SPOT_CHECKS: SpotCheck[] = [
       BREAKER_RULE.PROBES_AFTER_OPEN,
     ],
     expected: [0.5, 10, 60 * SECOND_MS, 5 * MINUTE_MS, 1],
+  },
+  {
+    section: '7.3 breaker rule, second trigger (review item 63)',
+    quote: "three failed probes in a row also open the breaker, on the platform's own account only",
+    actual: [BREAKER_RULE.FAILED_PROBES_IN_A_ROW],
+    expected: [3],
   },
   {
     section: '7.3 automatic switch and switch-back',
@@ -235,9 +241,9 @@ const SPOT_CHECKS: SpotCheck[] = [
   },
   {
     section: 'L-2 do-not-call',
-    quote: 'A do-not-call list that survives contact deletion and is kept 3 years.',
+    quote: 'A do-not-call list that survives contact deletion and is kept 1 year.',
     actual: [RETENTION_DEFAULTS.DO_NOT_CALL_YEARS],
-    expected: [3],
+    expected: [1],
   },
   {
     section: 'L-4 Canadian identification',
@@ -252,9 +258,15 @@ const SPOT_CHECKS: SpotCheck[] = [
     expected: [75 * SECOND_MS],
   },
   {
+    section: 'IN-6 call limit (review item 47)',
+    quote: 'The limit is 30 minutes unless the plan sets another (14.3)',
+    actual: [constants.PLAN_CALL_LIMIT_SECONDS],
+    expected: [30 * 60],
+  },
+  {
     section: '12 retention defaults',
     quote:
-      "recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years; do-not-call entries 3 years regardless",
+      "recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years; do-not-call entries 1 year regardless",
     actual: [
       RETENTION_DEFAULTS.RECORDINGS_DAYS,
       RETENTION_DEFAULTS.TRANSCRIPTS_YEARS,
@@ -262,7 +274,7 @@ const SPOT_CHECKS: SpotCheck[] = [
       RETENTION_DEFAULTS.CONSENTS_AFTER_LAST_USE_YEARS,
       RETENTION_DEFAULTS.DO_NOT_CALL_YEARS,
     ],
-    expected: [90, 1, 7, 3, 3],
+    expected: [90, 1, 7, 3, 1],
   },
   {
     section: '12 forged webhooks',

@@ -17,9 +17,11 @@ import {
   type CredentialResolver,
   type CredentialStatus,
   credentialRef,
+  OwnCarrierUnavailableError,
   type Secret,
   type Vendor,
 } from '../vendors/credentials.ts';
+import { VendorError } from '../vendors/errors.ts';
 import type { CreateInstance, SuiteInstance } from './instance.ts';
 
 type Awaitable<T> = T | Promise<T>;
@@ -224,13 +226,12 @@ export function credentialResolverContract(subject: string, options: CredentialR
       expect((await subject.credentialFor(ORG_A, 'openai')).id).toBe(id);
     });
 
-    // 7.5 "Resolution" and NF-5 make no exception for the phone carrier, so the same fallback holds for
-    // an organization's own Twilio account. The operator's account holds none of that organization's
-    // numbers, so a carrier refuses the texts and carrier-dialled calls sent through it
-    // (Carrier.sendText, Carrier.dialAndBridge). Whether the carrier credential should stop falling
-    // back is the owner's to decide (review item 64; QUESTIONS.md Q202). Until then these tests hold
-    // the rule as written, so W1-CRED can't take either reading unnoticed.
-    test("falls back to the operator's default for an organization's own Twilio credential that is unverified or invalid, as for any vendor (7.5 Resolution, NF-5; Q202)", async ({
+    // 7.5 "Resolution" and NF-5 make one exception, for the phone carriers (Yuri, 8 December 2026,
+    // review item 64; QUESTIONS.md Q202): the operator's account holds none of the numbers in an
+    // organization's own carrier account, so it can't stand in for it. While the organization's own
+    // carrier credential can't be used, credentialFor throws OwnCarrierUnavailableError, and the
+    // organization's texts and outbound calls wait. Every other vendor still falls back.
+    test("never falls back to the operator's default for an organization's own Twilio credential that is unverified or invalid: its texts and outbound calls wait (7.5 Resolution, NF-5; review item 64; Q202)", async ({
       subject,
       driver,
     }) => {
@@ -238,25 +239,43 @@ export function credentialResolverContract(subject: string, options: CredentialR
       expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({ id, source: 'org', orgId: ORG_A });
       for (const status of ['unverified', 'invalid'] as const) {
         await driver.setStatus(id, status);
-        expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({
-          id: 'env:twilio',
-          source: 'default',
-          orgId: null,
-        });
+        const error = await refusalOf(subject.credentialFor(ORG_A, 'twilio'));
+        expect(error).toBeInstanceOf(OwnCarrierUnavailableError);
+        expect(error).toMatchObject({ orgId: ORG_A, vendor: 'twilio', credentialId: id, reason: status });
+        // Not a VendorError, so it never counts toward a breaker (7.3).
+        expect(error).not.toBeInstanceOf(VendorError);
       }
       await driver.setStatus(id, 'valid');
       expect((await subject.credentialFor(ORG_A, 'twilio')).id).toBe(id);
     });
 
-    test("falls back to the operator's default while the breaker on an organization's own Twilio account is open (7.3, 7.5; Q202)", async ({
+    test("never falls back to the operator's default while the breaker on an organization's own Twilio account is open (7.3, 7.5; review item 64; Q202)", async ({
       subject,
       driver,
     }) => {
       const { id } = await driver.save(twilio(ORG_A, 1));
       await driver.setBreakerOpen(id, true);
-      expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({ id: 'env:twilio', source: 'default' });
+      const error = await refusalOf(subject.credentialFor(ORG_A, 'twilio'));
+      expect(error).toBeInstanceOf(OwnCarrierUnavailableError);
+      expect(error).toMatchObject({ orgId: ORG_A, vendor: 'twilio', credentialId: id, reason: 'account_open' });
       await driver.setBreakerOpen(id, false);
       expect((await subject.credentialFor(ORG_A, 'twilio')).id).toBe(id);
+    });
+
+    test("holds an organization's own Telnyx credential to the same rule, while other vendors and organizations without a carrier credential fall back as before (7.5; review item 64; Q202)", async ({
+      subject,
+      driver,
+    }) => {
+      const telnyx = await driver.save(apiKeySeed(ORG_A, 'telnyx', 'contract-telnyx-webhook-secret'));
+      const openai = await driver.save(openAi(ORG_A, 1));
+      await driver.setStatus(telnyx.id, 'invalid');
+      await driver.setStatus(openai.id, 'invalid');
+      const error = await refusalOf(subject.credentialFor(ORG_A, 'telnyx'));
+      expect(error).toBeInstanceOf(OwnCarrierUnavailableError);
+      expect(error).toMatchObject({ orgId: ORG_A, vendor: 'telnyx', credentialId: telnyx.id, reason: 'invalid' });
+      expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ id: 'env:openai', source: 'default' });
+      expect(await subject.credentialFor(ORG_A, 'twilio')).toMatchObject({ id: 'env:twilio', source: 'default' });
+      expect(await subject.credentialFor(ORG_B, 'telnyx')).toMatchObject({ id: 'env:telnyx', source: 'default' });
     });
 
     test('applies a saved key from the next piece of work, as a new version of the same credential (7.5 Cache)', async ({
@@ -490,6 +509,16 @@ function apiKeySeed<V extends ApiKeyVendor, S extends string | null>(
 }
 
 /** A secret's value, or null where there is none. */
+/** The error the promise rejects with, or undefined when it resolves. */
+async function refusalOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
 function revealed(secret: Secret | null): string | null {
   return secret === null ? null : secret.reveal();
 }

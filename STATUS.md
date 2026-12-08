@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed and merged, and review items 3, 4, 6, 16, 20, 26 and 27, which Yuri decided on 8 December, follow on their own branches (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each follows on its own branch (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
@@ -14,6 +14,7 @@ Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follo
 | `wp/integrator-protect-main` | Integrator | Merged (#9): item 3, the rule on `main` (`toolchain/ci/github/main-ruleset.json`) and the merge bot's GitHub App | Yuri creates the app, adds its ID and key to the repository, then imports the rule with the app as its only bypass (`toolchain/ci/README.md`, "Protecting main"). That also settles defect 26 |
 | `wp/design-review-items-16-20-26` | Integrator | Merged (#11): items 16, 20 and 26 in the design. Production deploys only by a person's promotion from staging (9.3, W1-INFRA, `AGENTS.md`); W2-CONS and the held-callback half of W2-TASK start with Wave 1 (17, 20.5 to 20.7); `bookAppointment` takes `phone?` when the caller's number is withheld (10.3) | |
 | `wp/integrator-booking-decisions` | Integrator | Merged (#12): items 26 and 27 in the contracts. A withheld caller books under the number they give; on an approval-only service a cancellation or a confirmation takes effect at once (`packages/contracts/QUESTIONS.md` Q135, Q143) | |
+| `wp/design-review-needed-now` | Integrator | In review: items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 in the design (both copies) and the contracts, and the agent rules of items 5 and 7 (`AGENTS.md`). Staff get a short email with a link; a fixed notice comes before every greeting; do-not-call entries are kept 1 year; staff acting for a customer only stop or restrict outbound calling and only read webhooks; a call lasts at most 30 minutes unless its plan sets another; operator keys go only to super admins and people they name; impersonated kit sessions get no Voice token; a tenth permission, `voice.calls.manage`; three failed probes in a row open the platform's breaker; an organization's own Twilio account never falls back, and a text always goes through the carrier that holds its number. The kit token spec is version 3 | Item 5: Yuri sets GitHub to require approval before checks run for outside contributors. Item 7: Yuri creates the protected GitHub environment before any real test key goes into GitHub. Item 104: Yuri approves the French notice with the other fixed texts |
 
 ## Human track
 

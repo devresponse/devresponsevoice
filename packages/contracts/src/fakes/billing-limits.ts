@@ -13,7 +13,13 @@
 // organization never seeded is on Free (14.5 `free`), its cycle starting when the fake first reads it.
 
 import type { CallId, Direction, Money, OrgId, OrgTransaction, PaidBy } from '../common.ts';
-import { BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
+import {
+  BILLING_LIMITS,
+  BILLING_METERING,
+  OUTBOUND_CAPS,
+  OUTBOUND_DIALING,
+  PLAN_CALL_LIMIT_SECONDS,
+} from '../constants.ts';
 import {
   type AllowanceUseCheck,
   type AllowanceUseInput,
@@ -52,15 +58,23 @@ const OVERAGE_UNIT_SECONDS = BILLING_METERING.OVERAGE_UNIT_SECONDS;
  */
 const HELD_CYCLE_RETRY_MS = REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE;
 
-/** A Free plan's allowances (14.3): what applies on `free` and wherever 14.5 says "Free limits". */
-type FreeAllowances = Pick<BillingLimitsPlanSeed, 'voiceMinutes' | 'textSegments' | 'transfers'>;
+/**
+ * A Free plan's allowances (14.3) and call limit (IN-6): what applies on `free` and wherever 14.5 says
+ * "Free limits". A call limit left out is PLAN_CALL_LIMIT_SECONDS.
+ */
+type FreeAllowances = Pick<BillingLimitsPlanSeed, 'voiceMinutes' | 'textSegments' | 'transfers' | 'callLimitSeconds'>;
 
 /**
  * The Free plan of 14.3's draft launch catalog: 30 voice minutes, 10 text segments and 2 transfers a
- * cycle. Catalog data (W4-CAT's `billing/catalog.json`), not a constant of the design: a test may
- * pass its own with FakeBillingLimitsOptions.freePlan.
+ * cycle, and calls of up to 30 minutes (review item 47). Catalog data (W4-CAT's `billing/catalog.json`),
+ * not a constant of the design: a test may pass its own with FakeBillingLimitsOptions.freePlan.
  */
-export const FAKE_BILLING_LIMITS_FREE_PLAN: FreeAllowances = { voiceMinutes: 30, textSegments: 10, transfers: 2 };
+export const FAKE_BILLING_LIMITS_FREE_PLAN: FreeAllowances = {
+  voiceMinutes: 30,
+  textSegments: 10,
+  transfers: 2,
+  callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
+};
 
 /** How a FakeBillingLimits is built. */
 export interface FakeBillingLimitsOptions {
@@ -180,7 +194,10 @@ export class FakeBillingLimits implements BillingLimits {
   constructor(options: FakeBillingLimitsOptions = {}) {
     this.#now = options.now ?? (() => new Date(FAKE_LIMITS_EPOCH_MS));
     const free = options.freePlan ?? FAKE_BILLING_LIMITS_FREE_PLAN;
-    for (const [name, value] of Object.entries(free)) wholeNumber(`freePlan.${name}`, value);
+    wholeNumber('freePlan.voiceMinutes', free.voiceMinutes);
+    wholeNumber('freePlan.textSegments', free.textSegments);
+    wholeNumber('freePlan.transfers', free.transfers);
+    if (free.callLimitSeconds !== undefined) positiveWholeNumber('freePlan.callLimitSeconds', free.callLimitSeconds);
     this.#free = { ...free };
   }
 
@@ -442,7 +459,7 @@ export class FakeBillingLimits implements BillingLimits {
   #read(tx: OrgTransaction): { account: Account; effect: BillingAccountEffect; balance: Balance; now: number } {
     const now = this.#now().getTime();
     const account = this.#account(tx.orgId, now);
-    const effect = effectOf(account, now);
+    const effect = effectOf(account, now, this.#free.callLimitSeconds ?? PLAN_CALL_LIMIT_SECONDS);
     return { account, effect, balance: this.#balance(account, effect), now };
   }
 
@@ -513,8 +530,11 @@ function roll(account: Account, now: number): void {
   }
 }
 
-/** The 14.5 table for the account at the instant (BillingAccountEffect). */
-function effectOf(account: Account, now: number): BillingAccountEffect {
+/**
+ * The 14.5 table for the account at the instant (BillingAccountEffect), with the call limit of the
+ * allowances that apply: the plan's or the operator's, else `freeCallLimit` on Free limits.
+ */
+function effectOf(account: Account, now: number, freeCallLimit: number): BillingAccountEffect {
   const priced = (account.plan?.overage ?? null) !== null;
   const planOutbound = account.plan?.outbound ?? 'off';
   let limits: BillingAccountEffect['limits'] = 'free';
@@ -552,10 +572,12 @@ function effectOf(account: Account, now: number): BillingAccountEffect {
       }
       break;
   }
+  const planCallLimit = account.plan?.callLimitSeconds ?? PLAN_CALL_LIMIT_SECONDS;
   return {
     state: account.state,
     suspended: account.suspended,
     limits,
+    callLimitSeconds: limits === 'free' ? freeCallLimit : planCallLimit,
     overageAllowed,
     outbound,
     graceEndsAt,
@@ -606,6 +628,7 @@ function applyChanges(account: Account, changes: FakeBillingLimitsAccountChanges
 }
 
 function checkPlan(plan: BillingLimitsPlanSeed): void {
+  if (plan.callLimitSeconds !== undefined) positiveWholeNumber('plan.callLimitSeconds', plan.callLimitSeconds);
   wholeNumber('plan.voiceMinutes', plan.voiceMinutes);
   wholeNumber('plan.textSegments', plan.textSegments);
   wholeNumber('plan.transfers', plan.transfers);
@@ -665,4 +688,8 @@ function time(name: string, date: Date): number {
 
 function wholeNumber(name: string, value: number): void {
   if (!Number.isInteger(value) || value < 0) throw new TypeError(`${name} must be a whole number, 0 or more`);
+}
+
+function positiveWholeNumber(name: string, value: number): void {
+  if (!Number.isInteger(value) || value < 1) throw new TypeError(`${name} must be a whole number, 1 or more`);
 }

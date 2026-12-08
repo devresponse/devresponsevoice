@@ -96,6 +96,7 @@ function catalog(options: { retired?: boolean } = {}): Catalog {
         managed: false,
         allowances: { voice_minutes: 150, text_segments: 50, transfers: 20, phone_numbers: 1 },
         outbound: 'callbacks_and_reminders',
+        call_limit_seconds: 1_800,
         prices: [
           {
             key: 'starter-month-cad',

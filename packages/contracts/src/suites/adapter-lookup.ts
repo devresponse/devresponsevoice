@@ -10,7 +10,7 @@
 import { describe, expect } from '@devresponse/voice-testing';
 import type { OrgId } from '../common.ts';
 import { BINDING_LOOKUP, BREAKER_RULE, SYNTHETIC_PROBES } from '../constants.ts';
-import { type Credential, Secret, type Vendor } from '../vendors/credentials.ts';
+import { type Credential, OwnCarrierUnavailableError, Secret, type Vendor } from '../vendors/credentials.ts';
 import {
   type Adapter,
   type AdapterLevel,
@@ -37,6 +37,8 @@ const WINDOW_MS = BREAKER_RULE.WINDOW_MS;
 const ATTEMPTS = BREAKER_RULE.MIN_ATTEMPTS;
 /** The fewest vendor-side failures among ATTEMPTS attempts that open a breaker (7.3). */
 const FAILURES_TO_OPEN = Math.ceil(ATTEMPTS * BREAKER_RULE.MIN_FAILURE_RATIO);
+/** Failed probes in a row on the platform's own account that open its breaker with no traffic (7.3; review item 63). */
+const FAILED_PROBES = BREAKER_RULE.FAILED_PROBES_IN_A_ROW;
 const SECOND_MS = 1_000;
 const API_CHECK_MS = SYNTHETIC_PROBES.API_CHECK_INTERVAL_MS;
 const LIVE_PATH_MS = SYNTHETIC_PROBES.LIVE_PATH_INTERVAL_MS;
@@ -596,26 +598,60 @@ export function failoverContract(subject: string, options: FailoverContractOptio
     });
 
     // The checks and test calls arrive at the rhythm of SYNTHETIC_PROBES (13.4): far fewer than
-    // BREAKER_RULE.MIN_ATTEMPTS in one window. So with no traffic the rule as written never opens the
-    // breaker, and an outage waits for the operator, who is paged after
-    // SYNTHETIC_PROBES.FAILURES_IN_A_ROW_TO_PAGE failed probes. Whether failed probes in a row should
-    // also open it is the owner's to decide (review item 63; QUESTIONS.md Q195); until then this test
-    // holds the rule as written, at the real rhythm, on a clock that moves.
-    test('does not open on failed probes alone at the rhythm of 13.4: below 10 attempts in 60 seconds, an outage with no traffic waits for the operator (7.3, 13.4; Q195)', async (instance) => {
+    // BREAKER_RULE.MIN_ATTEMPTS in one window, so the volume rule alone never catches an outage with no
+    // traffic. FAILED_PROBES_IN_A_ROW failed probes in a row on the platform's own account open the
+    // breaker too (Yuri, 8 December 2026, review item 63; QUESTIONS.md Q195). These tests run at the
+    // real rhythm, on a clock that moves.
+    test('opens on three failed probes in a row with no traffic, at the rhythm of 13.4: three API checks a minute apart (7.3, 13.4; review item 63)', async (instance) => {
       const { subject, driver } = instance;
       await start(instance);
       expect(PROBES_PER_WINDOW_AT_MOST).toBeLessThan(ATTEMPTS);
-      for (let elapsed = 0; elapsed <= PROBE_OUTAGE_MS; elapsed += API_CHECK_MS) {
+      expect(FAILED_PROBES).toBe(3);
+      for (let i = 1; i < FAILED_PROBES; i += 1) {
         await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'unavailable'));
-        if (elapsed % LIVE_PATH_MS === 0) {
-          await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'timeout'));
-        }
         await driver.advance(API_CHECK_MS);
+        expect(await activeOf(instance, 'email')).toBe('alpha');
+      }
+      await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, 'timeout'));
+      expect(await activeOf(instance, 'email')).toBe('beta');
+      expect(await driver.binding('email')).toMatchObject({ active: 'beta', switchedBy: 'auto' });
+    });
+
+    test('starts the count again after a passing probe; traffic and failures that never open a breaker neither add to it nor reset it (7.3; review item 63)', async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      const check = async (outcome: 'ok' | VendorFailureKind): Promise<void> => {
+        await subject.recorder.record(probe(driver, 'email', 'alpha', { kind: 'default' }, outcome));
+        await driver.advance(API_CHECK_MS);
+      };
+      for (let elapsed = 0; elapsed < PROBE_OUTAGE_MS; elapsed += 3 * API_CHECK_MS) {
+        await check('unavailable');
+        await check('unavailable');
+        await check('ok');
       }
       expect(await activeOf(instance, 'email')).toBe('alpha');
-      expect(await driver.binding('email')).toMatchObject({ active: 'alpha', switchedBy: null });
-      // The breaker never opened: new work still reaches the adapter.
-      expect((await attempt(subject, 'email', 'ok')).ranOn).toBe('alpha');
+      await check('unavailable');
+      await check('rate_limited');
+      await attempt(subject, 'email', 'ok');
+      await attempt(subject, 'email', 'unavailable');
+      await check('unavailable');
+      expect(await activeOf(instance, 'email')).toBe('alpha');
+      await check('unavailable');
+      expect(await activeOf(instance, 'email')).toBe('beta');
+    });
+
+    test("never opens an organization account's breaker on failed probes in a row: that trigger is for the platform's own account (7.3; review item 63)", async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      const credential = await driver.saveOrgCredential(ORG_OWN, 'openai');
+      for (let i = 0; i < FAILED_PROBES + 2; i += 1) {
+        await subject.recorder.record(
+          probe(driver, 'voice.outbound', 'gpt-live', accountOf(credential), 'unavailable'),
+        );
+        await driver.advance(API_CHECK_MS);
+      }
+      expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(false);
+      expect(await activeOf(instance, 'voice.outbound')).toBe('gpt-live');
     });
 
     // Switching --------------------------------------------------------------------------------------
@@ -934,6 +970,29 @@ export function failoverContract(subject: string, options: FailoverContractOptio
       expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(false);
       await attempt(subject, 'voice.outbound', 'ok', ORG_OWN);
       expect((await lastSample(instance))?.account).toEqual(accountOf(credential));
+    });
+
+    test("lets an organization's own carrier account that can't be used stop the work, with no fallback to the operator's account: fn never runs and nothing is recorded (7.5; review item 64; Q202)", async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      const credential = await driver.saveOrgCredential(ORG_OWN, 'twilio');
+      for (let i = 0; i < ATTEMPTS; i += 1) await attempt(subject, 'carrier.numbers', 'unavailable', ORG_OWN);
+      expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(true);
+      const recorded = (await driver.samples()).length;
+      let ran = false;
+      const error = await caught(
+        subject.failover.withFailover(
+          'carrier.numbers',
+          async () => {
+            ran = true;
+          },
+          { orgId: ORG_OWN },
+        ),
+      );
+      expect(error).toBeInstanceOf(OwnCarrierUnavailableError);
+      expect(error).toMatchObject({ orgId: ORG_OWN, credentialId: credential.id, reason: 'account_open' });
+      expect(ran).toBe(false);
+      expect((await driver.samples()).length).toBe(recorded);
     });
 
     test('answers closed for an account that never failed (7.3)', async (instance) => {

@@ -75,12 +75,7 @@ export const CatalogPlanSchema = z
     name: z.string().min(1),
     /** Allowances and prices set by the operator per organization (Enterprise; `managed` accounts, 14.5). */
     managed: z.boolean(),
-    /**
-     * Per cycle (BL-6); null on a managed plan, whose allowances live on each account (14.7). A plan
-     * carries no call limit (IN-6): every plan's is PLAN_CALL_LIMIT_SECONDS until the owner decides
-     * whether plans get their own (QUESTIONS.md Q196), and the schema is strict, so a catalog can't
-     * carry one that nothing reads.
-     */
+    /** Per cycle (BL-6); null on a managed plan, whose allowances live on each account (14.7). */
     allowances: z
       .strictObject({
         voice_minutes: z.number().int().nonnegative(),
@@ -90,6 +85,13 @@ export const CatalogPlanSchema = z
       })
       .nullable(),
     outbound: z.enum(['off', 'callbacks_and_reminders', 'all']),
+    /**
+     * The longest one call may last (IN-6), in seconds: PLAN_CALL_LIMIT_SECONDS, 30 minutes, on every
+     * plan unless the operator sets another (Yuri, 8 December 2026, review item 47; QUESTIONS.md Q196).
+     * Null on a managed plan, whose limit lives on each account with its allowances (14.7).
+     * BillingAccountEffect.callLimitSeconds gives the one that applies.
+     */
+    call_limit_seconds: z.number().int().positive().nullable(),
     prices: z.array(CatalogPriceSchema),
   })
   .superRefine((plan, ctx) => {
@@ -98,6 +100,13 @@ export const CatalogPlanSchema = z
         code: 'custom',
         path: ['allowances'],
         message: 'a managed plan has no allowances; any other plan has them',
+      });
+    }
+    if (plan.managed !== (plan.call_limit_seconds === null)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['call_limit_seconds'],
+        message: 'a managed plan has no call limit, which each account carries; any other plan has one',
       });
     }
   });

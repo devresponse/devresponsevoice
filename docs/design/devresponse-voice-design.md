@@ -20,7 +20,7 @@ Items marked *(verify)* are vendor behaviour taken from vendor documentation. Ph
 | Organization credentials | An organization's own OpenAI and Twilio keys, used instead of the operator's defaults | `credentials`; `/v1/credentials` |
 | Search index | Where knowledge chunks are indexed and searched by keyword and by vector: Postgres, turbopuffer or Kosha, behind one interface | `SearchIndex`; dependency `search.index` |
 | Parser | The service that opens uploaded files: a container with no secrets, one file at a time under time and memory limits (7.7) | `ROLE=parser`; `DocumentExtractor` |
-| Operator | The platform operator who runs DevResponse Voice and owns the default vendor keys: a kit super admin, or a kit user holding `voice.ops.*` permissions | `/v1/ops` |
+| Operator | The platform operator who runs DevResponse Voice and owns the default vendor keys: a kit super admin, or a person a super admin named in DevResponse's own organization, holding `voice.ops.*` permissions | `/v1/ops` |
 
 ---
 
@@ -122,12 +122,12 @@ Every fallback is Coded by the end of phase 3, except payments, which arrive wit
 
 | ID | Requirement |
 | --- | --- |
-| IN-1 | A caller dialling an organization number reaches that organization's AI agent. It greets them, says it's an AI and that the call is recorded, and answers in the caller's language (English and French first) |
+| IN-1 | A caller dialling an organization number reaches that organization's AI agent. Before the organization's own greeting, a fixed notice says it's an AI and that the call is recorded: "Hello, this is the automated assistant for {organization}. This call is recorded." No organization can remove or reword it. The agent answers in the caller's language (English and French first; the French wording of the notice awaits approval) |
 | IN-2 | It answers from the organization's facts (hours, closures, services, FAQs) and its knowledge base |
 | IN-3 | It takes messages, finds openings, books, reschedules and cancels appointments, and records text consent |
 | IN-4 | It transfers to a staff number, and offers to take a message when the transfer fails |
 | IN-5 | Appointment changes need a keypad PIN or a texted code |
-| IN-6 | It hangs up after the goodbye, after 75 s of silence, and at the plan's call limit |
+| IN-6 | It hangs up after the goodbye, after 75 s of silence, and at the plan's call limit, after a warning. The limit is 30 minutes unless the plan sets another (14.3) |
 | IN-7 | Blocked callers get SIP 603 and a number not served gets 404. An organization that is out of minutes or suspended is passed to its safety net (IN-10) |
 | IN-8 | Each call leaves a record: transcript, recording, summary, outcome and billed seconds |
 | IN-9 | Browser calls (WebRTC) reach the same agent (later phase) |
@@ -151,7 +151,7 @@ Every fallback is Coded by the end of phase 3, except payments, which arrive wit
 | ID | Rule |
 | --- | --- |
 | L-1 | Consent per organization, number and purpose, with proof: time, source, wording, call or message |
-| L-2 | A do-not-call list that survives contact deletion and is kept 3 years. "Stop calling me" is honoured during the call |
+| L-2 | A do-not-call list that survives contact deletion and is kept 1 year. "Stop calling me" is honoured during the call |
 | L-3 | Calls only in the callee's local window: weekdays 9:00–20:30, weekends 10:00–18:00. An organization may narrow it, never widen it |
 | L-4 | The opening names the organization, says it's an AI and that the call is recorded, then confirms identity. In Canada it gives a callback number and an email or mailing address, repeated after 60 s |
 | L-5 | Every call starts from an organization action or list, with consent attested; each organization accepts the outbound terms |
@@ -169,7 +169,7 @@ Every fallback is Coded by the end of phase 3, except payments, which arrive wit
 | NF-2 | The least code and the fewest moving parts for each feature |
 | NF-3 | No fixed ceiling: each layer grows by adding copies, engines or carriers |
 | NF-4 | The lowest all-in cost per answered minute |
-| NF-5 | Each organization's own OpenAI and Twilio keys are loaded on demand, falling back to the operator's default keys from environment variables when the organization has none or its key fails. Required in phase 1 |
+| NF-5 | Each organization's own OpenAI and Twilio keys are loaded on demand, falling back to the operator's default keys from environment variables when the organization has none or its key fails. The phone carrier is the exception: the operator's account holds none of the numbers in an organization's own Twilio account, so while that account can't be used, the organization's texts and outbound calls wait for it and its owners are told at once (7.5). Required in phase 1 |
 | NF-6 | Outbound can never starve inbound: minutes, concurrency and the engine account's limit |
 | NF-7 | Termination trunks can't be used for toll fraud |
 | NF-8 | Every organization row is protected by Postgres row-level security |
@@ -451,7 +451,7 @@ Enforcement: the Voice backend's environment holds no kit database URL. A CI che
 | Last resort, inbound | Safety net at the carrier | — | Twilio: the trunk's disaster recovery URL, called when every origination address fails, runs a Twilio Function. Telnyx: call forwarding on failure per number *(verify both)* | Always on | Per call |
 | Voice engine, outbound | GPT-Live | Ultravox, then ElevenLabs once Ready | Route list | Yes, once Ready | Per call |
 | Outbound method | Out-A | Out-B | Route list | Yes, from day one | Per call |
-| Carrier | Twilio | Telnyx | New numbers, outbound routes and SMS use the fallback. Existing numbers stay with their carrier | Outbound and SMS yes; new numbers by operator | Minutes |
+| Carrier | Twilio | Telnyx | New numbers and outbound routes use the fallback. Existing numbers stay with their carrier, and a text always goes out through the carrier that holds its number, waiting while that carrier is down | Outbound yes; new numbers by operator | Minutes |
 | Host | Railway | AWS ca-central-1 | Runbook: apply Terraform, deploy the same images, restore the database, repoint webhooks and DNS | Operator | 2–4 h; data loss ≤ 1 min (from phase 3, when the AWS runbook is coded) |
 | Database | Postgres on Railway | Restore into AWS | Part of the host runbook | Operator | As above |
 | Object storage | Cloudflare R2 | Amazon S3 | New writes go to the fallback; reads try both | Yes | Minutes |
@@ -465,7 +465,7 @@ Enforcement: the Voice backend's environment holds no kit database URL. A CI che
 | Payments | Polar | Stripe, then Paddle | New checkouts go to the fallback; existing subscribers move at renewal (14.2). Stripe needs our own tax registrations first, started only when a switch to Stripe becomes likely | Operator | Minutes for new checkouts (Paddle); Stripe after its registrations |
 | Runtime | Bun | Node 24, same code | Change the image's base and start command | Operator | One deploy |
 | People and sign-in | DevResponse Kit (ours) | — | — | — | — |
-| Caller OTP | Our own, over the carrier's SMS | — | — | — | — |
+| Caller OTP | Our own, over SMS from the carrier that holds the organization's number | — | — | — | — |
 | Secrets | Railway's secret store; organization keys wrapped by AWS KMS (ca-central-1) with our own imported key material, escrowed offline | AWS's secret store | Runbook | Operator | Part of the host runbook |
 
 ### 7.2 Bindings
@@ -486,8 +486,8 @@ Code calls `adapterFor(dependency)`, which reads the binding with a 5-second cac
 ### 7.3 Health, breakers and switching
 
 - Every adapter call records success or failure in `vendor_health`, keyed by **adapter and account**: the platform's default account, or one organization's own account.
-- **Breakers per account.** A failing organization account (its own OpenAI project or Twilio account) opens only its own breaker. Its calls fall back to the platform's default credential (7.5). It never moves the platform binding, so one organization's exhausted quota or suspended project can't switch every customer to a fallback.
-- **Breaker rule:** at least 50% vendor-side failures (5xx, timeouts, connection errors) over at least 10 attempts within 60 s opens the breaker for 5 minutes. After that, one probe is allowed through. A failed synthetic probe call (13.4) counts as an attempt, so an outage is caught at night with no traffic.
+- **Breakers per account.** A failing organization account (its own OpenAI project or Twilio account) opens only its own breaker. Its calls fall back to the platform's default credential (7.5), except on its own Twilio account, whose texts and outbound calls wait for it instead (7.5 "Resolution"). It never moves the platform binding, so one organization's exhausted quota or suspended project can't switch every customer to a fallback.
+- **Breaker rule:** at least 50% vendor-side failures (5xx, timeouts, connection errors) over at least 10 attempts within 60 s opens the breaker for 5 minutes. After that, one probe is allowed through. A failed synthetic probe call or API check (13.4) counts as an attempt. Probes alone never reach 10 attempts in a minute, so three failed probes in a row also open the breaker, on the platform's own account only, about three minutes into an outage. An outage is then caught at night and during the pilot, with little or no traffic.
 - **429s are capacity, not outages.** Rate and concurrency limits don't open the breaker. They shed outbound first (NF-6), and page the operator if inbound is affected.
 - **Automatic switch:** when the platform account's breaker opens and the next adapter is Ready with mode `auto`, new work moves to it, but only if the current number of calls at once fits within the fallback's known limit with 20% headroom. Otherwise the operator is paged and calls the fallback can't take go to the safety net (IN-10). Work in progress is untouched.
 - **Switch-back is manual.** The Voice UI's operator screens offer it once the primary's probes have passed for 15 minutes, by calling `POST /v1/ops/vendors/{dependency}/switch-back`.
@@ -499,7 +499,7 @@ What switching on a fallback does:
 | --- | --- | --- |
 | `voice.inbound` | `drv ops failover voice.inbound` | `ensureTrunk` reorders the trunk's origination addresses |
 | `voice.outbound`, `outbound.routes` | `drv ops failover …` | Reorders the routes |
-| `carrier` | `drv ops failover carrier` | New numbers, outbound and SMS use Telnyx |
+| `carrier` | `drv ops failover carrier` | New numbers and outbound use Telnyx; texts stay with the carrier that holds their number |
 | `email`, `llm.jobs`, `embeddings`, `storage` | `drv ops failover …` | Switches; for embeddings, queues the re-embed |
 | `search.index` | `drv ops prepare search.index --adapter turbopuffer`, then `drv ops failover search.index` | Backfills and verifies the external index, then moves searches to it. Falling back to Postgres is automatic |
 | Host | — | The restore runbook |
@@ -533,10 +533,10 @@ Each organization may store its own OpenAI and Twilio credentials. Every request
 | --- | --- |
 | Default credential | `env:openai` and `env:twilio`, read from environment variables at boot: `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET`, `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` |
 | Organization credentials | A `credentials` row per organization and vendor. Secrets are envelope-encrypted with AES-256-GCM, a data key per row, wrapped by a key in AWS KMS (ca-central-1) created from our own key material, which is escrowed offline. Unwrapped data keys are cached in process memory, so KMS is not on the call path, and the master key never sits in Railway's environment. The OpenAI project ID and the Twilio account SID are stored in the clear |
-| Resolution | `credentialFor(org, vendor)` returns the organization's credential when its status is `valid`, and otherwise the operator default. That covers both an organization with no key and a verified key that later fails to load or is refused |
+| Resolution | `credentialFor(org, vendor)` returns the organization's credential when its status is `valid` and its account's breaker is closed (7.3), and otherwise the operator default. That covers both an organization with no key and a verified key that later fails to load or is refused. The phone carrier is the exception. A carrier texts and shows caller ID only from numbers its own account holds, so an organization with its own Twilio account (or Telnyx, once coded) never gets the operator's. While its account can't be used, `credentialFor` refuses, and the organization's texts and outbound calls, reminders and callbacks included, wait until it works again; a caller who needs a texted code uses the keypad PIN or leaves a message. Calls to its numbers arrive through its own account, so they are answered as long as that account is active |
 | Cache | Each process caches for 30 s; `NOTIFY credentials_changed` clears every copy at once. A saved key applies from the next call |
 | Per call | The credential is fixed when the call starts (`calls.credential_id`), and the accept, sideband, hang-up, transfer and recording download all use it. If a call fails on the organization's key before it's accepted and is still ringing, the retry uses the default |
-| On failure | The credential is marked `invalid`, owners and the operator are alerted, and usage is recorded as `paid_by: deployment`. The organization returns to its own key automatically once a re-check passes |
+| On failure | The credential is marked `invalid`, owners and the operator are alerted, and usage is recorded as `paid_by: deployment`. The organization returns to its own key automatically once a re-check passes. On its own Twilio account nothing falls back: the owners are told at once that its texts and outbound calls wait, also when the account's breaker opens |
 | Webhooks | Each credential has a `route_token`. An organization on its own OpenAI project adds `https://<edge>/hooks/openai/{route_token}` as a webhook in that project and pastes its `whsec_` secret into the Voice UI. OpenAI's API can't create this webhook *(verify)* |
 | Trunks | An organization's own OpenAI project needs its own trunk, because the project ID is in the SIP address. On an organization's own Twilio account, its trunk, termination credentials and numbers are created there. Twilio allows 100 trunks per account, so past that we use subaccounts |
 | Twilio signatures | The auth token is stored, encrypted, to verify Twilio's webhook signatures |
@@ -747,7 +747,7 @@ sequenceDiagram
   R->>D: 8 turns, usage, outcome; jobs: summary, recording
 ```
 
-- **Greeting.** On GPT-Live, the greeting command goes in the accept's `input`. The runner sends it again after 4 s of silence, up to 3 times, because GPT-Live doesn't always follow it the first time. An organization with a recorded greeting has it played with `session.output_audio.fixture.play`. On Ultravox and ElevenLabs, the first message is set in the plan.
+- **Greeting.** Every inbound call starts with the platform's fixed notice (IN-1), in the language the agent starts in, before the organization's own text or recording. On GPT-Live, the greeting command goes in the accept's `input`. The runner sends it again after 4 s of silence, up to 3 times, because GPT-Live doesn't always follow it the first time. An organization with a recorded greeting has it played with `session.output_audio.fixture.play`. On Ultravox and ElevenLabs, the first message is set in the plan.
 - **Transfer.** A tool writes a command. Once the AI has finished speaking, the runner sends `…/refer` (or uses the engine's own transfer). If the transfer fails, the agent offers to take a message.
 - **Call-backs.** Call setup adds one line to the instructions about recent outbound calls and open tasks for the caller (OUT-5).
 - **Safety net (IN-10).** When every origination address fails, Twilio requests the trunk's disaster recovery URL *(verify)*: a Twilio Function hosted at Twilio. It looks the dialled number up in a small map that Voice keeps in Twilio (Sync or the Function's environment) and either forwards the call to the organization's backup number with the original caller ID, or plays a short message in the organization's language and records a voicemail. A job imports the recordings into Voice as `messages` once Voice is back. The map holds only numbers, modes and languages, and is pushed whenever an organization changes them. On Telnyx, the same behaviour uses per-number call forwarding on failure *(verify)*.
@@ -897,7 +897,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Convention | Rule |
 | --- | --- |
 | Auth | Bearer tokens only: Ed25519 JWTs issued by DevResponse Kit for the Voice audience (`devresponse-voice`), at most 15 minutes long, verified against the kit's JWKS. The Voice UI exchanges the user's kit session for one; integrations and the CLI exchange a kit API key or OAuth client. Both pass the same checks on the same endpoints |
-| Scopes | The token's `org` claim fixes the organization and its `scope` claim carries `voice.*` permissions from the kit's roles. `/v1/ops` needs `voice.ops.read` or `voice.ops.manage` (kit super admins hold both) |
+| Scopes | The token's `org` claim fixes the organization and its `scope` claim carries `voice.*` permissions from the kit's roles. `/v1/ops` needs `voice.ops.read` or `voice.ops.manage`. Only kit super admins hold them, and people a super admin names one by one inside DevResponse's own organization; no role gets them automatically, and Voice refuses a token that carries either for any other organization |
 | Rate limits | Per token source (session or credential), with `RateLimit` headers |
 | Versioning | This design is API version 1. Additive changes only within `/v1`; a breaking change means `/v2`. Voice's `/v1` is its own version, separate from the kit's `/api/v1` |
 | Format | JSON. Voice's own resources use prefixed IDs (`con_`, `msg_`, `task_`…); organizations and kit users use the kit's IDs unchanged |
@@ -925,7 +925,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Calls | `GET /v1/calls?direction=&outcome=&engine=&carrier=`; `GET /v1/calls/{id}` (with turns and legs); `GET /v1/calls/{id}/recording` (redirects to a signed URL valid 5 minutes); archive; delete |
 | Call tasks | `POST/GET /v1/call-tasks`; `GET /v1/call-tasks/{id}`; `POST …/cancel` |
 | Campaigns | `POST/GET /v1/campaigns`; `POST …/contacts` (with `consent_source`); `POST …/start\|pause\|cancel`; `GET …/results` |
-| Appointments | CRUD; `reminder_call: true` |
+| Appointments | CRUD; `reminder_call: true`; `GET /v1/appointments/{id}` also lists the changes callers asked for that wait for the staff (`change_requests`) |
 | Messages | List; update status |
 | Usage | `GET /v1/usage?period=` (per vendor and payer) |
 | Billing | `/v1/billing/*` and `/v1/ops/billing/*` ([14.6](#146-billing-api)) |
@@ -937,7 +937,7 @@ Operator endpoints (`/v1/ops`), used by the Voice UI's operator screens and `drv
 | Resource | Endpoints |
 | --- | --- |
 | Organizations | `GET /v1/ops/orgs`; `PUT /v1/ops/orgs/{kit org id}` (enable Voice for a kit organization); `GET/PATCH /v1/ops/orgs/{id}` (allowances, outbound on or off; plans through `/v1/ops/billing`); `POST …/suspend\|resume` |
-| Act as an organization | Header `DR-Act-As: <org id>` on any `/v1` call, for tokens with `voice.ops.manage` (read-only with `voice.ops.read`); every use audited |
+| Act as an organization | Header `DR-Act-As: <org id>` on any `/v1` call, for tokens with `voice.ops.manage` (read-only with `voice.ops.read`); every use audited. Staff acting for an organization see everything outbound but only stop or restrict calling: they may cancel a call task, pause or cancel a campaign, add a do-not-call entry, and add, correct or block a contact. They never start calls or campaigns, record consent, remove a do-not-call entry, unblock or delete a contact, turn on a reminder call or change the outbound settings, because every call starts from the organization's own action. Webhooks are view-only |
 | Vendors | `GET /v1/ops/vendors` (bindings, levels, health, breakers); `POST /v1/ops/vendors/{dependency}/failover\|switch-back\|prepare` |
 | Search index | `GET /v1/ops/search-index` (active adapter, each organization's generation and counts, outbox lag); `POST /v1/ops/search-index/orgs/{id}/resync` |
 | Routes and drills | `POST /v1/ops/routes/{route}/test`; `POST /v1/ops/drills/{scenario}`; `GET /v1/ops/drills/{id}` |
@@ -967,6 +967,8 @@ Idempotency-Key: 6f1c…
 → 422 { "type": ".../not-callable", "reason": "do_not_call" }
 ```
 
+**Staff emails.** After each call that leaves a message, books, moves or cancels an appointment, or asks for a change that waits for the staff, and for each voicemail the safety net records, the organization's members who may read calls and messages get a short email. The kit lists them (10.9). The email says something is waiting and links to it, marked urgent when the caller said so: a message opens on the messages screen, and a booking or a change opens its call. It carries none of the caller's details or words, which stay in Voice under its retention and deletion rules. When the list is empty, the operator is alerted instead.
+
 ### 10.5 Outgoing webhook events
 
 Signed with Standard Webhooks headers, retried with backoff for 72 hours. Each delivery keeps its own copy of the payload in `webhook_deliveries`, so retries don't depend on the 24-hour `events` table. A delivery's `webhook-id` is the event's `id`, the same ID the stream sends, so receivers remove duplicates the same way on both. A retried delivery can arrive after a later one, so receivers ignore an event older than the last one they applied to the same object, or re-read the object.
@@ -975,7 +977,7 @@ Signed with Standard Webhooks headers, retried with backoff for 72 hours. Each d
 | --- |
 | `call.started`, `call.ended`, `call.transfer_failed` |
 | `message.created` |
-| `appointment.created`, `appointment.changed`, `appointment.cancelled` |
+| `appointment.created`, `appointment.changed`, `appointment.cancelled`, `appointment.change_requested` |
 | `call_task.skipped`, `call_task.completed` |
 | `campaign.completed` |
 | `knowledge_document.ready`, `knowledge_document.failed`, `knowledge_document.deleted` |
@@ -1119,14 +1121,14 @@ The backend is Bun + Hono and exposes HTTP only. All present and future UIs, inc
 | Every route has auth middleware with a declared scope. A test lists all routes and fails on any without one | CI |
 | End-to-end UI tests run against the real API with network access limited to the API's origin | CI |
 
-**Sign-in for the Voice UI.** People sign in on DevResponse Kit. The Voice UI shares the kit's session cookie (option C), so a signed-in user lands in Voice with no extra step. To call the API, the Voice UI's server exchanges that session at the kit's token endpoint for a 15-minute Voice token and hands it to the page, which keeps it in memory and repeats the exchange before expiry. CORS on the Voice API allows only the Voice UI's origin.
+**Sign-in for the Voice UI.** People sign in on DevResponse Kit. The Voice UI shares the kit's session cookie (option C), so a signed-in user lands in Voice with no extra step. To call the API, the Voice UI's server exchanges that session at the kit's token endpoint for a 15-minute Voice token and hands it to the page, which keeps it in memory and repeats the exchange before expiry. The kit refuses the exchange for a session that a kit admin opened by impersonating the user, so nobody acts in Voice as a customer's employee unmarked; DevResponse staff who help a customer use `DR-Act-As`, which is audited and shown to the organization (10.4, 12). CORS on the Voice API allows only the Voice UI's origin.
 
 **One UI, two areas.**
 
 | Area | Users | Calls |
 | --- | --- | --- |
 | Organization screens | Kit users with `voice.*` permissions in their organization | `/v1` for their own organization |
-| Operator screens | Kit super admins and holders of `voice.ops.*` | `/v1/ops`, and `/v1` with `DR-Act-As` when helping one organization |
+| Operator screens | Kit super admins, and people a super admin named in DevResponse's own organization (`voice.ops.*`) | `/v1/ops`, and `/v1` with `DR-Act-As` when helping one organization |
 
 ### 10.9 UI layer
 
@@ -1179,7 +1181,7 @@ flowchart LR
 | App | One Next.js 16 satellite from `devresponseapps/app-shared`, synced to the kit's current head. Voice screens live under `app/[locale]/(secure)/app/voice/**`. Deployed as a Docker container on Railway (the kit's Dockerfile) under the kit's parent domain, in the same region as the kit's Neon database |
 | Shared session (option C) | The satellite uses the kit's `BETTER_AUTH_SECRET`, `COOKIE_DOMAIN` and `auth` schema, so the kit's session is valid there. It never runs migrations; its database role reads the `auth` schema and writes only `session` (needed for rolling refresh) |
 | Shell and components | The kit's application shell, sidebar, app switcher, theme, 8 languages (next-intl), shadcn/ui components and TanStack Table data grid |
-| Permissions | `voice.*` keys in the kit's permission catalog: `voice.calls.read`, `voice.agents.manage`, `voice.knowledge.manage`, `voice.outbound.manage`, `voice.credentials.manage`, `voice.billing.read`, `voice.billing.manage`, `voice.ops.read`, `voice.ops.manage`. The shell shows Voice menus from them; the Voice API enforces them from the token |
+| Permissions | `voice.*` keys in the kit's permission catalog: `voice.calls.read`, `voice.calls.manage`, `voice.agents.manage`, `voice.knowledge.manage`, `voice.outbound.manage`, `voice.credentials.manage`, `voice.billing.read`, `voice.billing.manage`, `voice.ops.read`, `voice.ops.manage`. Handling calls (marking messages, creating and changing appointments, archiving calls) has its own key, apart from configuring the agent; deleting a call or an appointment for good still needs reading calls and managing agents together. The two operator keys go only to super admins and to people a super admin names (10.4). The shell shows Voice menus from them; the Voice API enforces them from the token |
 | Contract | `@devresponse/voice-api-client`, generated from `/v1/openapi.json` with `openapi-typescript` + `openapi-fetch`. Mobile clients (Swift, Kotlin) are generated from the same document when needed. Hono's own RPC client is not used, because it ties UIs to the server's source |
 | Data | Server Components call the Voice API for the first render. Client components use TanStack Query over the same client for caching, retries and optimistic edits guarded by ETags. Events from the stream invalidate the affected queries |
 | Forms | The kit's form components; validated in the browser for speed, with the Voice API's problem+json field errors as the final word |
@@ -1190,9 +1192,9 @@ flowchart LR
 | Change | Why | Size |
 | --- | --- | --- |
 | A Voice resource on the token endpoint (`resource=<voice>/v1` → audience `devresponse-voice`) | The allow-list holds only `/api/v1` and `/api/mcp` today. A separate audience means Voice tokens can't be replayed against the kit's own API, and the other way round | ~100 lines |
-| A session grant on the token endpoint, for the kit's own first-party satellites | The endpoint has only the API-key and client-credentials grants. The Voice UI needs to turn the user's kit session into a 15-minute Voice token carrying `org` and `voice.*` scopes | ~200–300 lines |
-| The `voice.*` permissions in `ADMIN_PERMISSION_CATALOG`, with translations | Roles grant Voice access; tokens carry it | ~100 lines |
-| `GET /api/v1/organizations/{id}` (name, status, owners) for a platform OAuth client | The kit's machine API has users but no organizations; Voice's organization sync (6.4) needs one | ~150 lines |
+| A session grant on the token endpoint, for the kit's own first-party satellites. It refuses a session a kit admin opened by impersonating the user | The endpoint has only the API-key and client-credentials grants. The Voice UI needs to turn the user's kit session into a 15-minute Voice token carrying `org` and `voice.*` scopes. Staff who help a customer use the audited `DR-Act-As` instead (10.4) | ~200–300 lines |
+| The ten `voice.*` permissions in `ADMIN_PERMISSION_CATALOG`, with translations. Only a super admin gives a person the two `voice.ops.*` keys, one person at a time, through a role in DevResponse's own organization that only a super admin can assign; the Platform Administrator role doesn't get them | Roles grant Voice access; tokens carry it. The operator keys reach every customer, so one mis-built role must not hand them out | ~100 lines |
+| `GET /api/v1/organizations/{id}` (name, status, owners, billing managers and call readers) for a platform OAuth client | The kit's machine API has users but no organizations; Voice's organization sync (6.4) needs one, and Voice emails those people (7.5, 14.5, 10.4 "Staff emails") | ~150 lines |
 | Register the Voice UI as an enterprise app, and set `COOKIE_DOMAIN` on the kit | The app switcher lists it, and the session cookie reaches it | Configuration |
 
 **Accepted risk of option C.** One session cookie and one secret span the kit and every option C app, so an XSS or subdomain takeover in any of them can act as the user in all of them. Controls: only first-party apps under the cookie domain, the kit's per-request CSP nonces in the satellite, a lint ban on raw HTML in Voice screens, Voice tokens of 15 minutes at most, and every Voice permission checked by the API on each request.
@@ -1285,7 +1287,7 @@ Downloads work the same way in reverse: call recordings and documents are served
 | Backups | WAL-G encrypts with our own key before upload, to R2 from phase 1 and to a second provider from phase 3. Both keep 30 days; a backup is kept longer only under a documented legal hold |
 | Vendors that receive call data | Each live vendor has a DPA, and the privacy notice lists them. A fallback vendor is added before it becomes Ready |
 | Knowledge in an outside search index | One index space per organization, never a shared space with a filter; results read back from Postgres under row-level security, so a stray ID is dropped; deletes and purges sent through the outbox and checked daily; a Canadian region (turbopuffer) or our own infrastructure (Kosha) when a customer requires it (7.6) |
-| Retention | Set per organization, with defaults: recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years; do-not-call entries 3 years regardless; knowledge documents until the organization deletes them. A nightly job purges what has expired |
+| Retention | Set per organization, with defaults: recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years; do-not-call entries 1 year regardless; knowledge documents until the organization deletes them. A nightly job purges what has expired |
 | Conversations at vendors | GPT-Live sessions run with `store: false`, so OpenAI keeps no copy of the conversation beyond what it needs to run the call |
 | Where data is processed | Listed in the privacy notice so organizations can answer their own customers: Railway (US), Cloudflare R2, OpenAI, Twilio, and each fallback vendor once Ready |
 | Uploads and downloads | Signed URLs for one object, 10 minutes for uploads and 5 for downloads. The signature fixes the declared type but not the size, so completion checks the real size and the first bytes, then copies the file to a key no signed URL can write (10.9). Files are served only as attachments with their checked type. Every key includes the organization's ID; uploads unfinished or never attached are deleted after 24 hours |
@@ -1293,8 +1295,9 @@ Downloads work the same way in reverse: call recordings and documents are served
 | Instructions hidden in documents | Text normalized before chunking (zero-width and bidirectional characters removed, hidden Word text dropped); admins can read the extracted text the agent uses (7.7) |
 | Deleting a document | A verified workflow across the search index, Postgres, R2 and S3, with an evidence record, and a deletion log outside the database that is replayed after any restore. The privacy notice gives the windows: immediately for calls, 24 hours for active systems, 30 days for backups (7.7) |
 | Events stream | Filtered by the token's organization on the server; closed when the token expires; nothing sensitive beyond what the same token could read through `/v1` |
+| Staff emails | A link to what is waiting, never the caller's name, number or words, so callers' details don't sit in mailboxes or at the email provider outside Voice's deletion rules (10.4) |
 | A UI or tool bypassing the rules | UIs reach only the API (10.8); all rules run behind it |
-| Operator access | Kit super admins or holders of `voice.ops.*`; `voice.ops.read` is read-only; every `/v1/ops` call and act-as use is audited and visible to the organization in `/v1/audit` |
+| Operator access | Kit super admins, and people a super admin names one by one inside DevResponse's own organization (`voice.ops.*`); no role gets these keys automatically, and Voice refuses them for any other organization. `voice.ops.read` is read-only. Acting for an organization, staff only stop or restrict outbound calling and only read webhooks (10.4). A kit session opened by impersonating a user gets no Voice token. Every `/v1/ops` call and act-as use is audited and visible to the organization in `/v1/audit` |
 | Kit tokens | Ed25519 only, checked against the kit's JWKS (refetched on an unknown `kid`; the last-known keys are kept if the kit is unreachable); issuer, `devresponse-voice` audience and expiry checked; 15 minutes at most, because Voice can't see a revoked kit key until the token expires |
 | Shared session (option C) | Accepted risk, with the controls in 10.9: first-party apps only under the cookie domain, CSP nonces, 15-minute Voice tokens, API-side permission checks |
 
@@ -1308,7 +1311,8 @@ Downloads work the same way in reverse: call recordings and documents are served
 | --- | --- | --- |
 | OpenAI | Inbound calls go to the safety net; LLM jobs move to Anthropic (from day one) | Inbound moves per call to Ultravox (and ElevenLabs once Ready), within their capacity; the rest go to the safety net; outbound routes skip to them |
 | Our service: edge, database or a bad deploy | Inbound calls go to the safety net; outbound waits | Same |
-| Twilio | Calls to Twilio numbers and Twilio routes stop | Outbound and SMS move to Telnyx; Twilio numbers wait for Twilio |
+| Twilio | Calls to Twilio numbers and Twilio routes stop; texts from Twilio numbers wait | Outbound moves to Telnyx; calls to Twilio numbers and texts from them wait for Twilio |
+| An organization's own Twilio account | Calls to its numbers arrive as long as the account is active. Its texts and outbound calls, reminders and callbacks included, wait for it, and its owners are told at once. Nothing moves to the operator's account, which holds none of its numbers (7.5) | Same |
 | OpenAI outbound SIP or Twilio termination only | Out-B takes the calls | Same |
 | Railway | Wait for Railway; if the volume is lost, restore on Railway from the WAL-G backups in R2 (≤ 1 min data loss) | Restore into AWS from the WAL-G backups: 2–4 h, ≤ 1 min data loss |
 | Email or LLM provider | Automatic switch | Same |
@@ -1371,7 +1375,7 @@ A phone line that fails is the outage customers notice first, so Voice is run to
 
 | Signal | How |
 | --- | --- |
-| Synthetic probe calls | A real call from a test number to a test organization every 5 minutes on the live path, and hourly on each Ready fallback. It checks the greeting, one tool and the hang-up. API checks against each vendor run every minute, including a search on the active search index's test space. Results feed the breakers (7.3) and the switch-back screen |
+| Synthetic probe calls | A real call from a test number to a test organization every 5 minutes on the live path, and hourly on each Ready fallback. It checks the greeting, one tool and the hang-up. API checks against each vendor run every minute, including a search on the active search index's test space. Results feed the breakers, where three failed in a row open the platform account's breaker (7.3), and the switch-back screen |
 | Error budget | Alerts on the burn rate of each SLO (fast burn pages, slow burn goes to the digest) |
 | Dead man's switches | pg-boss's queue age, the lease sweeper, WAL-G's last archived segment, the safety-net map sync, the search index outbox's oldest row, the oldest queued document, the daily storage reconciler, and any backup older than 30 days |
 | Parser | Kills by a limit, restarts and `parse_limit_exceeded` failures, in the daily digest |
@@ -1452,6 +1456,8 @@ Plans live in one reviewed file, `billing/catalog.json`, in the Voice repository
 | Extra phone number | $3 a month |
 | Platform rate for minutes on the organization's own keys (BL-7) | $0.03 a minute, from the first minute |
 
+**Call limit.** Each plan stores how long one call may last: 30 minutes on every plan of the draft catalog. A managed account carries its own, which the operator sets with its allowances, and 30 minutes when none is set. An account on Free limits gets the Free plan's. At the limit the agent warns the caller, then hangs up (IN-6). The limit also caps what a stuck call can cost.
+
 **Margin check** at US$1 = CA$1.38 *(verify at launch)*. One minute costs us about CA$0.075 inbound, CA$0.084 on Out-A and CA$0.095 on Out-B. Starter's 150 included minutes cost about CA$13 of its CA$37, and Pro's 500 about CA$42 of CA$87. Overage at CA$0.18 keeps at least 47% on the most expensive route. The provider's fees come on top *(verify)*.
 
 **Discount codes** use the provider's own discounts at checkout. Voice keeps no code system of its own in this phase.
@@ -1530,9 +1536,9 @@ The Voice UI gets a **Plan and billing** area: plans, usage this cycle, cap, inv
 
 | Table | Key columns |
 | --- | --- |
-| `billing_plans`, `billing_prices` | Catalog. Prices carry plan, interval, currency, amount, version and the provider's product ID per provider. Retired, never deleted |
+| `billing_plans`, `billing_prices` | Catalog. Plans carry their call limit, except managed plans. Prices carry plan, interval, currency, amount, version and the provider's product ID per provider. Retired, never deleted |
 | `billing_runs` | Each catalog plan, apply and verify, with the file's hash and the result |
-| `billing_accounts` | org_id, state, provider, provider customer and subscription IDs, price_id (its version), currency, cycle_start, cycle_end, cap, managed allowances |
+| `billing_accounts` | org_id, state, provider, provider customer and subscription IDs, price_id (its version), currency, cycle_start, cycle_end, cap, managed allowances and call limit |
 | `billing_periods` | org_id, cycle, included and used seconds, outbound seconds, own-key seconds, segments, transfers, reserved seconds, overage amount, blocked flags |
 | `billing_ledger` | org_id, cycle, kind, quantity, unit price, amount, currency, source key (unique), call_id, reported_at, provider reference |
 | `billing_checkouts` | Each checkout or plan change requested, its state and who asked |
@@ -1608,10 +1614,10 @@ The Voice UI gets a **Plan and billing** area: plans, usage this cycle, cap, inv
 | Rules engine | Table-driven tests for every reason, time zone edge, DST and holiday, selling and not selling |
 | Tools | Against real Postgres with row-level security on; reading another organization's data must fail |
 | Adapters | One contract suite per interface, run in CI against every adapter, using fakes for OpenAI, Ultravox, ElevenLabs, Twilio and Telnyx built from recorded traffic |
-| Failover | Each failure class injected at each leg. Assert failover only before ringing, no phone rung twice, breakers open, automatic switch, manual switch-back. An organization's own failing account opens only its own breaker; 429s don't open breakers; no automatic switch to a fallback without the capacity |
-| Credentials | Own key, missing key, a key that fails after verification (falls back to the default), a key rotated mid-call (the call keeps its key) |
+| Failover | Each failure class injected at each leg. Assert failover only before ringing, no phone rung twice, breakers open (by volume, and after three failed probes in a row with no traffic), automatic switch, manual switch-back. An organization's own failing account opens only its own breaker; 429s don't open breakers; no automatic switch to a fallback without the capacity |
+| Credentials | Own key, missing key, a key that fails after verification (falls back to the default), a key rotated mid-call (the call keeps its key), an organization's own Twilio account that fails (nothing falls back; its texts and outbound calls wait, and its owners are told) |
 | Safety net | Monthly on staging: stop every engine origination and the edge, call a number, and check that it forwards to the backup number; repeat without one and check that a voicemail is recorded and imported; repeat for an organization out of minutes |
-| Monthly staging drills | Inbound on each Ready fallback engine (ElevenLabs runs its contract suite until it is Ready); each outbound route; email, LLM jobs and embeddings on their fallbacks; a search index switch to turbopuffer and back; SMS through Telnyx |
+| Monthly staging drills | Inbound on each Ready fallback engine (ElevenLabs runs its contract suite until it is Ready); each outbound route; email, LLM jobs and embeddings on their fallbacks; a search index switch to turbopuffer and back; SMS from a number Telnyx holds |
 | Restore drills | At the phase 1 exit: a point-in-time restore from the WAL-G backups in R2, checked against a known row, with the deletions logged after the restore point replayed before traffic resumes. Quarterly from phase 3: restore staging into AWS from the second provider's copy, timed against the 2–4 h target |
 | Events stream | One organization never receives another's events; replay from `Last-Event-ID`; reconnect across a deploy; two events committed out of order are both delivered |
 | Uploads | Wrong type, oversize, expired URL, completing someone else's upload, unfinished and never-attached uploads cleaned up; bytes that don't match the declared type; a write through the upload URL after completion never reaches the checked file |
@@ -1619,7 +1625,7 @@ The Voice UI gets a **Plan and billing** area: plans, usage this cycle, cap, inv
 | Document lifecycle | Every status and stage change emits its event; only `ready`, `failed` and `deleted` become webhooks; deleting a document mid-processing cancels it; a late retried webhook is ignored by its ID |
 | Extraction quality | An English and French corpus of born-digital and scanned price lists, menus and hours, including real Québec scans; the labelled question set gains price, hours and address questions, and OCR accuracy is measured on it |
 | Deletion | After a delete, no chunk, vector, index entry or file remains in R2 or S3, and the deletion record shows each store; a crash mid-purge resumes; a stale upsert sent with a delete can't bring the document back |
-| Voice UI | End-to-end on staging: sign in on the kit, land in the Voice UI with no extra step, get a Voice token, see only the user's organization; a user without `voice.*` sees no Voice menus and gets 403 from the API |
+| Voice UI | End-to-end on staging: sign in on the kit, land in the Voice UI with no extra step, get a Voice token, see only the user's organization; a user without `voice.*` sees no Voice menus and gets 403 from the API; a session opened by impersonating a user gets no Voice token |
 | API-only rule | The CI checks in 10.8: import lint, declared routes, OpenAPI diff, scope on every route, UI tests limited to the API origin |
 | Billing rating | Table-driven: the 10-second floor, rounding per cycle, the shared allowance and the 50% outbound share, own-key seconds, a key failing mid-cycle, a plan change mid-cycle, cap reached, credits |
 | Billing provider | One contract suite for Polar, Stripe and Paddle against fakes from recorded traffic; webhooks replayed, duplicated and out of order; a monthly sandbox run of checkout, upgrade, portal and an invoice compared with the ledger |
@@ -1668,11 +1674,11 @@ Estimates are in weeks of one developer, including docs and tests.
 | Safety net | **Carrier-hosted last resort from phase 1**: forward to the organization's backup number, else voicemail; also used when an organization is out of minutes or suspended |
 | Outbound | Out-A live, Out-B Ready and automatic from day one; failover before ringing only |
 | Voice fallbacks | Ultravox first, then ElevenLabs; both coded. Ultravox Ready by the end of phase 3; ElevenLabs made Ready when an Enterprise plan or a customer needs it |
-| Carrier fallback | Telnyx, Ready by the end of phase 3; existing numbers stay with their carrier |
+| Carrier fallback | Telnyx, Ready by the end of phase 3; existing numbers stay with their carrier, and a text always goes out through the carrier that holds its number, waiting while it is down (7.1; Dec 8, 2026) |
 | Other fallbacks | Email and LLM jobs Ready and automatic from day one; embeddings, storage, search index and DNS coded by phase 3 |
 | Billing | Its own phase (4). Polar live as merchant of record; Stripe (first) and Paddle (second) coded as fallbacks; our own rating ledger; CAD catalog; monthly allowance cycles from each subscription date; versioned prices; own-key minutes at a platform rate; managed plans until then; Stripe's tax registrations start only when a switch to Stripe becomes likely |
-| Lock-in policy | Every fallback Coded by the end of phase 3 (payments: end of phase 4); one vendor live per dependency; a fallback is switched to automatically only if it has the capacity; breakers per account; switch-back manual |
-| Credentials | Organization credentials (OpenAI and Twilio) loaded on demand, wrapped by AWS KMS; the operator's environment keys used when an organization has none or its key fails |
+| Lock-in policy | Every fallback Coded by the end of phase 3 (payments: end of phase 4); one vendor live per dependency; a fallback is switched to automatically only if it has the capacity; breakers per account; switch-back manual. Three failed probes in a row also open the platform account's breaker (7.3; Dec 8, 2026) |
+| Credentials | Organization credentials (OpenAI and Twilio) loaded on demand, wrapped by AWS KMS; the operator's environment keys used when an organization has none or its key fails. An organization's own Twilio account never falls back: its texts and outbound calls wait for it, and its owners are told at once (7.5; Dec 8, 2026) |
 | Tool path | Responses delegation, unless phase 0 measures client delegation at least 300 ms faster at the median |
 | Outbound scope | Callbacks, reminders and campaigns under the confirmed rules |
 | Outbound defaults | 50% monthly sub-cap, 2 at once, 50 a day per organization; auto-callback on |
@@ -1680,6 +1686,12 @@ Estimates are in weeks of one developer, including docs and tests.
 | Operations | SLOs (99.9% of inbound calls answered by an agent or the safety net), synthetic probe calls, paging, runbooks and a status page from phase 1 (13.4) |
 | Deploys | Every merge to `main` deploys to staging; production only when a person promotes a build that passed on staging (9.3; Dec 8, 2026) |
 | Pilot scope | Consent records, opt-outs, the do-not-call list and callback requests held for staff are built in phase 1, before the pilot; automatic callbacks and the dialer stay in phase 2 (20.5; Dec 8, 2026) |
+| Inbound notice | A fixed sentence before every organization's own greeting: "Hello, this is the automated assistant for {organization}. This call is recorded." (IN-1; Dec 8, 2026) |
+| Call limit | 30 minutes on every plan, stored with the plan; the agent warns, then hangs up (IN-6, 14.3; Dec 8, 2026) |
+| Do-not-call | Entries kept 1 year, for every number (L-2, 12; Dec 8, 2026) |
+| Staff emails | A short email with a link after each message, booking, change or change request and each safety-net voicemail, to the members who may read calls; no caller details (10.4; Dec 8, 2026) |
+| Voice permissions | Ten keys: `voice.calls.manage` for handling calls; deleting a call or an appointment for good still needs `voice.calls.read` and `voice.agents.manage` (10.9; Dec 8, 2026) |
+| Operator access | Only super admins and people a super admin names one by one in DevResponse's own organization; no Voice sign-in from an impersonated kit session; acting for a customer, staff only stop or restrict outbound calling and only read webhooks (10.4, 12; Dec 8, 2026) |
 | Privacy defaults | `store: false` on GPT-Live; default retention per data type (12) |
 | Embeddings | 1024 dimensions on every provider |
 | Knowledge search | **`SearchIndex` interface (7.6).** Postgres live (full-text + pgvector, RRF); turbopuffer Ready by phase 3; Kosha Coded. Postgres holds every chunk and vector, so it is always the automatic fallback and any index can be rebuilt without re-embedding. Our own chunking and embeddings, never the services' |
@@ -1927,26 +1939,26 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | ID | Package | Read | Owns | Builds | Size | Done when |
 | --- | --- | --- | --- | --- | --- | --- |
 | **W1-OA** | GPT-Live engine adapter | 4.1, 9.1, 9.3, 10.2, 19 | `adapters/engine-gptlive` | `VoiceEngine` for GPT-Live: webhook verify, accept with `store: false`, reject, hang up, refer, recording, sideband client, `placeCall` (used in Wave 2), a re-attach attempt | ~700 | Passes the VoiceEngine contract suite against the fake; recorded phase 0 traffic replays cleanly |
-| **W1-TW** | Twilio carrier adapter | 7.1, 7.5, 9.1, 10.2, 11.3 | `adapters/carrier-twilio` | `Carrier` for Twilio: trunks with origination order and the disaster recovery URL; numbers; SMS; webhook signatures; Calls with AMD (used in Wave 2); verified caller IDs | ~600 | Contract suite green; trunk changes are idempotent |
+| **W1-TW** | Twilio carrier adapter | 7.1, 7.5, 9.1, 10.2, 11.3 | `adapters/carrier-twilio` | `Carrier` for Twilio: trunks with origination order and the disaster recovery URL; numbers; SMS, only through the account that holds the number; webhook signatures; Calls with AMD (used in Wave 2); verified caller IDs | ~600 | Contract suite green; trunk changes are idempotent |
 | **W1-SUPA** | Email and LLM adapters | 7.1 | `adapters/email-ses`, `email-postmark`, `llm-openai`, `llm-anthropic` | `Mailer` × 2, `TextModel` × 2 | ~200 | Contract suites green; automatic failover between each pair works with the fakes |
 | **W1-SUPB** | Embeddings and storage adapters | 7.1, 7.7 (deletion), 10.9 (uploads) | `adapters/embed-openai`, `embed-cohere`, `embed-voyage`, `storage-r2`, `storage-s3` | `Embedder` × 3 at 1024 dimensions; `BlobStore` × 2 with signed GET and PUT, head, copy, listing, and prefix deletes that report per-key errors | ~250 | Contract suites green |
-| **W1-FAIL** | Failover mechanism | 7.2, 7.3, 7.4, 13.1 | `failover/` | `withFailover`, breakers per adapter and account (rate rule, minimum volume, 429s treated as capacity), the capacity check before switching, automatic switch, `/v1/ops/vendors/*`, `vendor.*` events | ~750 with probes | Every rule in 7.3 has a test; one organization's failing account never moves the platform binding |
-| **W1-CRED** | Organization credentials | 7.5, 12 | `credentials/`, `adapters/kms-aws` (with a local fake) | Envelope encryption with KMS wrapping and a data-key cache; `credentialFor`; cache with `NOTIFY credentials_changed`; validate on save and daily; `/v1/credentials*`; `/v1/ops/credentials*`; owner emails | ~1,000 | The test list in section 16 ("Credentials") passes |
+| **W1-FAIL** | Failover mechanism | 7.2, 7.3, 7.4, 13.1 | `failover/` | `withFailover`, breakers per adapter and account (rate rule, minimum volume, three failed probes in a row on the platform's account, 429s treated as capacity), the capacity check before switching, automatic switch, an organization's own carrier account that can't be used passing through without a fallback, `/v1/ops/vendors/*`, `vendor.*` events | ~750 with probes | Every rule in 7.3 has a test; one organization's failing account never moves the platform binding |
+| **W1-CRED** | Organization credentials | 7.5, 12 | `credentials/`, `adapters/kms-aws` (with a local fake) | Envelope encryption with KMS wrapping and a data-key cache; `credentialFor`, with no fallback for an organization's own carrier account (7.5 "Resolution"); cache with `NOTIFY credentials_changed`; validate on save and daily; `/v1/credentials*`; `/v1/ops/credentials*`; owner emails | ~1,000 | The test list in section 16 ("Credentials") passes |
 | **W1-EVT** | Events and webhooks | 8 (`events`), 10.5, 10.9 (events stream) | `events/` | `emit(tx, event)`; the safe-horizon reader; one wake-up `NOTIFY` per transaction plus 1-second polling; `GET /v1/events/stream` and the ops stream; outgoing webhooks with Standard Webhooks signatures, 72-hour retries and a payload copy per delivery | ~500 | Out-of-order commit test passes; one organization never sees another's events; replay from `Last-Event-ID` |
 | **W1-UPL** | Uploads | 7.7 (file checks), 10.9 (signed uploads), 12 | `uploads/` | `POST /v1/uploads`; `…/complete` with the real size and first-bytes check and the copy to the final key; cleanup of unfinished and never-attached uploads | ~300 | The upload tests in section 16 pass |
 | **W1-KNOW** | Facts and knowledge | 4.4, 7.6, 7.7, 10.3 (`searchKnowledge`), 10.4 (facts, knowledge), 10.6 (`SearchIndex`, `DocumentExtractor`) | `knowledge/`, `adapters/search-postgres` | Facts endpoints; documents from `upload_id` with the lifecycle and `knowledge_document.*` events; processing jobs that call the parser, and the OCR queue; chunking and embedding jobs; the Postgres `SearchIndex` adapter (full-text + pgvector, RRF in SQL); the index outbox (coalesced per document), generations and drift job, with the storage reconciler; the verified deletion workflow, the deletion log and `GET /v1/deletions/{id}`; `searchKnowledge` with its timeout and Postgres fallback; warm-up at call start; re-embed on embeddings switch; the `KnowledgeService` | ~1,500 | Search returns at most 380 tokens; keyword-only search works while embeddings are switched; the `SearchIndex` contract suite passes for Postgres; the document lifecycle and deletion tests in section 16 pass |
 | **W1-PARSE** | Parser service | 4.5, 7.7, 12, 16 (hostile files, extraction quality) | `parser/` | The `parser` role: a private endpoint taking one file; type checks from the bytes; the ZIP and XML preflight; PDF text with unpdf and scanned-page detection with pdf-inspector; DOCX with mammoth and turndown, plus headers and footers; OCR of flagged pages with tesseract.js; text normalization; each file in a child process (`node:child_process`) with an empty environment, a `SIGKILL` timer, a memory watchdog and an output cap; the `local` `DocumentExtractor`; greeting audio conversion | ~800 | The hostile-file corpus fails cleanly within its limits on Bun and Node 24; the extraction corpus passes; the parser's environment holds no secret |
-| **W1-APPT** | Appointments, messages, verification | 2.1, 10.3, 10.4 | `appointments/` | Availability rules, `findOpenings`, booking, reschedule and cancel; messages (with callback requests creating tasks through the TaskService interface); PIN and texted-code verification; endpoints | ~800 | Time zone and DST tests; the services pass their interface tests |
-| **W1-SETUP** | Call setup and call token | 6.2, 6.3, 7.5, 9.1, 14.5, IN-7, IN-10 | `calls/setup/` | Webhook handlers in 10.1; number → organization; block, minutes and hours checks; 503 for out-of-minutes and suspended; Out-B recognition by task header; HS256 call token with two keys; call row; accept with the session plan | ~600 | Every reject path tested; call setup p95 under 300 ms in a local benchmark |
+| **W1-APPT** | Appointments, messages, verification | 2.1, 7.5 ("Resolution"), 10.3, 10.4, 10.5 | `appointments/` | Availability rules, `findOpenings`, booking, reschedule and cancel; changes that wait for the staff, with `change_requests` and `appointment.change_requested`; messages (with callback requests creating tasks through the TaskService interface); PIN and texted-code verification, texting only through the carrier and account that hold the organization's number; the staff emails (10.4); endpoints | ~900 | Time zone and DST tests; the services pass their interface tests |
+| **W1-SETUP** | Call setup and call token | 6.2, 6.3, 7.5, 9.1, 14.3 ("Call limit"), 14.5, IN-1, IN-7, IN-10 | `calls/setup/` | Webhook handlers in 10.1; number → organization; block, minutes and hours checks; 503 for out-of-minutes and suspended; Out-B recognition by task header; HS256 call token with two keys; call row; accept with the session plan, which carries the fixed inbound notice (IN-1) and the plan's call limit (14.3) | ~600 | Every reject path tested; call setup p95 under 300 ms in a local benchmark |
 | **W1-RUN** | Call runner | 6.2, 9.1, 9.3, 10.2 (sideband) | `calls/runner/` | Leases with epochs; sweeper; sideband handling; transcript turns; greeting nudge; silence, goodbye and limit hang-ups; keypad PIN; commands from tools (transfer, end); usage; record finish; **drain mode** for deploys | ~1,400 | Crash takeover within 10 s; drain keeps calls to the end; works against the GPT-Live fake |
 | **W1-TOOLS** | Tool server | 6.3, 10.3 | `tools/` | `/mcp` (a new server and transport per request) and `/tools/{name}`; token check; one transaction per tool as the organization; the 14 tools calling domain service interfaces | ~600 | Each tool tested with service fakes; reading another organization's data fails |
-| **W1-API** | Organization and operator API | 6.4, 10.4, 10.8 | `org-api/` | `/v1/me`, `/v1/org` (including backup number, safety-net mode, retention), agents, numbers, contacts, calls (list, detail, recording URL), messages, usage, audit; `/v1/ops/orgs`, jobs, calls, health; kit organization sync (fails safe); people lookup cache; retention purge job | ~900 | No 501 left in its routes; org sync never suspends on an error |
-| **W1-LIM** | Managed plans and limits | 14.1, 14.4 ("What counts"), 14.5 | `billing-limits/` | `billing_accounts` and `billing_periods` for managed plans; counters from usage; the inbound and outbound checks; 5-minute outbound reservations (used in Wave 2); wrap-up warning; allowance events and emails; `/v1/ops/billing/accounts/{org}/managed` | ~400 | Rating-rule tests in section 16 that apply to counters pass |
+| **W1-API** | Organization and operator API | 6.4, 10.4, 10.8 | `org-api/` | `/v1/me`, `/v1/org` (including backup number, safety-net mode, retention; no outbound setting changed under `DR-Act-As`), agents, numbers, contacts, calls (list, detail, recording URL), messages, usage, audit; `/v1/ops/orgs`, jobs, calls, health; kit organization sync (fails safe); people lookup cache; retention purge job | ~900 | No 501 left in its routes; org sync never suspends on an error |
+| **W1-LIM** | Managed plans and limits | 14.1, 14.3 ("Call limit"), 14.4 ("What counts"), 14.5 | `billing-limits/` | `billing_accounts` and `billing_periods` for managed plans, with each account's call limit; counters from usage; the inbound and outbound checks; 5-minute outbound reservations (used in Wave 2); wrap-up warning; allowance events and emails; `/v1/ops/billing/accounts/{org}/managed` | ~400 | Rating-rule tests in section 16 that apply to counters pass |
 | **W1-SAFE** | Safety net | 9.1 (safety net), IN-10, 7.1 | `safety-net/` | The Twilio Function (forward, message, voicemail); the number map pushed to Twilio Sync; the voicemail import job creating messages | ~300 | Works with the Voice service stopped (in a Twilio test environment or its fake) |
-| **W1-OPS** | Observability and probes | 13.4, 16 | `observability/`, `docs/runbooks/` index | OpenTelemetry setup; SLO metrics; synthetic probe calls through the adapters; `/v1/ops/probes`, `/v1/ops/slos`; alert rules as code; runbook template and index | ~400 | Each SLO in 13.4 is measured; a failed probe opens the breaker in W1-FAIL's tests |
+| **W1-OPS** | Observability and probes | 13.4, 16 | `observability/`, `docs/runbooks/` index | OpenTelemetry setup; SLO metrics; synthetic probe calls through the adapters; `/v1/ops/probes`, `/v1/ops/slos`; alert rules as code; runbook template and index | ~400 | Each SLO in 13.4 is measured; three failed probes in a row open the breaker in W1-FAIL's tests |
 | **W1-INFRA** | Infrastructure | 4.4, 5, 7.1, 7.7, 9.3, NF-17 | `infra/` | Railway configuration for edge, runner and the parser (no secrets, private network only), in two environments: every merge to `main` deploys to staging, and production takes only a build a person promotes from staging, in one step (9.3); Postgres 18 image with pgvector and WAL-G to R2, kept 30 days; the deletion-log bucket; an R2 lifecycle rule on the staging prefix; the point-in-time restore script and runbook, with the deletion replay; octoDNS zone | ~450 | A restore drill on staging recovers to a chosen minute and replays the deletions logged after it; a merge deploys to staging and never to production |
-| **W1-KIT** | Kit changes (kit repository) | 10.9 (kit changes), 6.4 | `devresponsekit` branch | Voice resource and audience; session grant; `voice.*` permissions with translations; `GET /api/v1/organizations/{id}` | ~550–750 | Tokens match the F3 token spec; the kit's own tests pass |
-| **W1-UI** | Voice UI shell and first screens (apps repository) | 10.8, 10.9, 16 (Voice UI) | `devresponseapps/app-voice` | `app-voice` from `app-shared`, synced to the kit's head; token exchange and refresh; the generated client; the SSE hook invalidating TanStack Query; screens: live calls, call detail with transcript, knowledge with uploads, document status and the extracted text, agent settings, organization settings (backup number, retention), credentials, operator vendors and failover | ~2,500 | The end-to-end sign-in test in section 16 passes against W1-KIT on staging; lint proves only the API client is imported |
+| **W1-KIT** | Kit changes (kit repository) | 10.9 (kit changes), 6.4, 12 ("Operator access") | `devresponsekit` branch | Voice resource and audience; session grant, refusing impersonated sessions; the ten `voice.*` permissions with translations, the operator keys given only by a super admin; `GET /api/v1/organizations/{id}` with owners, billing managers and call readers | ~550–750 | Tokens match the F3 token spec; the kit's own tests pass |
+| **W1-UI** | Voice UI shell and first screens (apps repository) | 10.8, 10.9, 16 (Voice UI) | `devresponseapps/app-voice` | `app-voice` from `app-shared`, synced to the kit's head; token exchange and refresh; the generated client; the SSE hook invalidating TanStack Query; screens: live calls, call detail with transcript, messages, knowledge with uploads, document status and the extracted text, agent settings, organization settings (backup number, retention), credentials, operator vendors and failover | ~2,500 | The end-to-end sign-in test in section 16 passes against W1-KIT on staging; lint proves only the API client is imported |
 
 **Start any time after Wave 0** (pure code, no dependencies): **W2-RULES** (below) and the fallback adapters **W3-UV, W3-EL, W3-TX, W3-TPUF and W3-KOSHA**.
 
@@ -1959,7 +1971,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | **W2-RULES** | Rules engine | 2.3, 11.1, 11.2 | `outbound/rules/` | Pure `mayCall(task, contact, org, now, counters)` | ~350 | Table tests for every reason, time zone, DST and holiday, selling and not selling |
 | **W2-CONS** | Consent and do-not-call (starts with Wave 1) | 2.3, 8, 11.3 (opt-out) | `outbound/consent/` | `consents` (append-only), `do_not_call` with HMAC, `dncl_scrubs`; endpoints; the `recordPreference` service; in-call opt-out | ~300 | Do-not-call survives contact deletion; HMAC key rotation tested |
 | **W2-TASK** | Call tasks (held callbacks start with Wave 1) | 2.2, 10.4 (call tasks) | `outbound/tasks/` | `call_tasks`; held callbacks for the staff, in Wave 1; scheduling, retries, expiry; auto-callback; booking reminders; endpoints; the `TaskService` | ~350 | Retry spacing and expiry tests; in Wave 1, a callback asked for on a call is stored, held for the staff and listed |
-| **W2-DIAL** | Dialer and routes | 4.2, 9.2, 11.2 (caps) | `outbound/dialer/` | Claims due tasks; runs `mayCall`; reserves minutes; route list; Out-A and Out-B routes; failover only before ringing; per-trunk pacing; outcomes | ~600 | Each failure class injected at each leg; no phone rung twice |
+| **W2-DIAL** | Dialer and routes | 4.2, 9.2, 11.2 (caps) | `outbound/dialer/` | Claims due tasks; runs `mayCall`; leaves an organization's tasks waiting while its own carrier account can't be used (7.5); reserves minutes; route list; Out-A and Out-B routes; failover only before ringing; per-trunk pacing; outcomes | ~600 | Each failure class injected at each leg; no phone rung twice |
 | **W2-VM** | Opening and voicemail | 9.2 (opening), 11.3 | `outbound/voicemail/` | Our voicemail detector for Out-A (speech length, greeting phrases, beep); the recorded opening clip; the generic voicemail message | ~300 | Precision and recall on the labelled greeting set |
 | **W2-CID** | Caller ID and reputation | 11.3 | `outbound/caller-id/` | Caller ID rules and warnings; Trust Hub registration calls; answer rate per number with an alert | ~200 | A number at another carrier is refused or warned, as specified |
 | **W2-UI** | Outbound screens | 10.4 (outbound), 11 | `app-voice` outbound screens | Callbacks, tasks, consents, do-not-call, outbound settings | ~800 | End-to-end on staging |
@@ -1972,7 +1984,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | **W3-EL** | ElevenLabs adapter (Coded) | 4.1, 10.1, 10.2 | `adapters/engine-elevenlabs` | `VoiceEngine` for ElevenLabs; routes `A-el-*` | ~700 | Contract suite only; not made Ready |
 | **W3-TPUF** | turbopuffer search adapter | 7.6, 10.6, 12, 16 | `adapters/search-turbopuffer` | `SearchIndex` for turbopuffer: a namespace per organization and generation, hybrid query with RRF, deletes by document, warm-up, backfill support | ~250 | Contract suite on the fake and nightly on a sandbox; recall at 8 within 2 points of Postgres; a staging backfill verified |
 | **W3-KOSHA** | Kosha search adapter (Coded) | 7.6, 10.6, 16 | `adapters/search-kosha` | `SearchIndex` for Kosha over its HTTP API, for the hosted service or our own deployment | ~250 | Contract suite on the fake and against a local Kosha container |
-| **W3-TX** | Telnyx carrier | 7.1, 10.1, 10.2, IN-10 | `adapters/carrier-telnyx` | `Carrier` for Telnyx; Call Control AMD; forwarding on failure for the safety net | ~800 | Contract suite; SMS and outbound drill on staging |
+| **W3-TX** | Telnyx carrier | 7.1, 10.1, 10.2, IN-10 | `adapters/carrier-telnyx` | `Carrier` for Telnyx; texts only from numbers Telnyx holds; Call Control AMD; forwarding on failure for the safety net | ~800 | Contract suite; SMS and outbound drill on staging |
 | **W3-AWS** | AWS fallback host | 7.1, 13.1 | `infra/aws`, `infra/dns-2` | Terraform for the same images; a WAL-G copy to a second provider, kept 30 days, with the deletion log; restore drill into AWS; second DNS provider | ~400 | Timed restore within 2–4 hours |
 | **W3-DRILL** | Drills | 7.3, 10.7, 16 | `drills/` | `drv ops drill` scenarios and the monthly staging drill automation, including the safety-net drill | ~300 | Every scenario in section 16 runs from one command |
 

@@ -16,7 +16,13 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallId, Direction, Money, OrgId, OrgTransaction, PaidBy } from '../common.ts';
-import { BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
+import {
+  BILLING_LIMITS,
+  BILLING_METERING,
+  OUTBOUND_CAPS,
+  OUTBOUND_DIALING,
+  PLAN_CALL_LIMIT_SECONDS,
+} from '../constants.ts';
 import type {
   AllowanceUseCheck,
   AllowanceUseInput,
@@ -57,6 +63,12 @@ export interface BillingLimitsPlanSeed {
    * plan refuses usage past it (Free) or bills it by hand (Enterprise).
    */
   overage: { perMinute: Money; perTextSegment: Money; perTransfer: Money } | null;
+  /**
+   * The longest one call may last (IN-6), in seconds: the catalog plan's `call_limit_seconds`, or the
+   * one the operator set on a managed account. Left out, PLAN_CALL_LIMIT_SECONDS applies (review item
+   * 47; BillingAccountEffect.callLimitSeconds).
+   */
+  callLimitSeconds?: number;
 }
 
 /**
@@ -373,10 +385,14 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
     describe('effect: the account state table (14.5)', () => {
       test('free: Free limits, nothing past the allowance, outbound off (14.5 `free`)', async (c) => {
         await c.seed(ORG_A, { state: 'free', plan: null });
-        expect(await c.effect(ORG_A)).toEqual({
+        const effect = await c.effect(ORG_A);
+        // The Free plan's call limit is catalog data, so any whole number of seconds will do here.
+        expect(Number.isInteger(effect.callLimitSeconds) && effect.callLimitSeconds > 0).toBe(true);
+        expect(effect).toEqual({
           state: 'free',
           suspended: false,
           limits: 'free',
+          callLimitSeconds: effect.callLimitSeconds,
           overageAllowed: false,
           outbound: 'off',
           graceEndsAt: null,
@@ -397,6 +413,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
         const managed = { state: 'managed', suspended: false, limits: 'managed', graceEndsAt: null, paidUntil: null };
         expect(await c.effect(ORG_A)).toEqual({
           ...managed,
+          callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
           overageAllowed: false,
           outbound: 'all',
           cycleStart: CYCLE_START,
@@ -415,6 +432,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           state: 'active',
           suspended: false,
           limits: 'plan',
+          callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
           overageAllowed: true,
           outbound: 'callbacks_and_reminders',
           graceEndsAt: null,
@@ -435,6 +453,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           state: 'past_due',
           suspended: false,
           limits: 'plan',
+          callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
           overageAllowed: true,
           outbound: 'paused',
           graceEndsAt: new Date(since.getTime() + GRACE_MS),
@@ -470,6 +489,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           state: 'canceled',
           suspended: false,
           limits: 'plan',
+          callLimitSeconds: PLAN_CALL_LIMIT_SECONDS,
           overageAllowed: true,
           outbound: 'all',
           graceEndsAt: null,
@@ -507,6 +527,30 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           paidUntil,
         });
         expect((await c.counters(ORG_A)).includedSeconds).toBe(free);
+      });
+
+      test("the call limit: the plan's own, also one the operator set on a managed account, and 30 minutes wherever none is set (IN-6; review item 47; QUESTIONS.md Q196)", async (c) => {
+        expect(PLAN_CALL_LIMIT_SECONDS).toBe(30 * 60);
+        await c.seed(ORG_A, { plan: { ...PRO, callLimitSeconds: 15 * 60 } });
+        await c.seed(ORG_B, { state: 'managed', plan: { ...MANAGED, callLimitSeconds: 60 * 60 } });
+        await c.seed(ORG_C, { state: 'managed', plan: MANAGED });
+        expect((await c.effect(ORG_A)).callLimitSeconds).toBe(15 * 60);
+        expect((await c.effect(ORG_B)).callLimitSeconds).toBe(60 * 60);
+        expect((await c.effect(ORG_C)).callLimitSeconds).toBe(PLAN_CALL_LIMIT_SECONDS);
+      });
+
+      test("under Free limits the Free plan's call limit applies, whatever the paid plan set (IN-6; 14.5; review item 47)", async (c) => {
+        await c.seed(ORG_FREE, { state: 'free', plan: null });
+        const free = (await c.effect(ORG_FREE)).callLimitSeconds;
+        const since = new Date(NOW.getTime() - 2 * DAY_MS);
+        const own = free + 10 * 60;
+        await c.seed(ORG_A, { state: 'past_due', pastDueSince: since, plan: { ...PRO, callLimitSeconds: own } });
+        await c.seed(ORG_B, { state: 'canceled', paidUntil: CYCLE_END, plan: { ...PRO, callLimitSeconds: own } });
+        expect((await c.effect(ORG_A)).callLimitSeconds).toBe(own);
+        expect((await c.effect(ORG_B)).callLimitSeconds).toBe(own);
+        await c.setNow(CYCLE_END);
+        expect(await c.effect(ORG_A)).toMatchObject({ limits: 'free', callLimitSeconds: free });
+        expect(await c.effect(ORG_B)).toMatchObject({ limits: 'free', callLimitSeconds: free });
       });
 
       test("suspension is reported apart from the state, whose effect it doesn't change (BillingAccountEffect; IN-7)", async (c) => {

@@ -96,7 +96,7 @@ export interface DoNotCallEntry {
   /** When the number was last added. */
   addedAt: Date;
   /**
-   * 3 calendar years after `addedAt`, counted in UTC, never 3 × 365 days (L-2;
+   * 1 calendar year after `addedAt`, counted in UTC, never 365 days (L-2;
    * RETENTION_DEFAULTS.DO_NOT_CALL_YEARS; QUESTIONS.md Q64: years count on the calendar). From then on
    * the entry no longer counts, and the implementation purges it.
    */
@@ -209,9 +209,9 @@ export interface ConsentService {
   history(tx: OrgTransaction, phone: E164): Promise<ConsentRecord[]>;
 
   /**
-   * Puts the number on the organization's do-not-call list, stored as its HMAC (8), for 3 calendar
-   * years from now, counted in UTC (L-2; RETENTION_DEFAULTS.DO_NOT_CALL_YEARS; QUESTIONS.md Q64).
-   * Adding a number already on it restarts its 3 years and takes the new source. Refuses nothing.
+   * Puts the number on the organization's do-not-call list, stored as its HMAC (8), for 1 calendar
+   * year from now, counted in UTC (L-2; RETENTION_DEFAULTS.DO_NOT_CALL_YEARS; QUESTIONS.md Q64).
+   * Adding a number already on it restarts its year and takes the new source. Refuses nothing.
    * Called by this service for "stop calling me", by W2-CONS's `POST /v1/do-not-call`, and by imports.
    */
   addDoNotCall(tx: OrgTransaction, input: DoNotCallInput): Promise<DoNotCallEntry>;
