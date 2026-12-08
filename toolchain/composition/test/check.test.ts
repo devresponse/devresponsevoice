@@ -332,13 +332,72 @@ describe('composition check', () => {
     try {
       fixture.write(
         'package.json',
-        JSON.stringify({ name: 'fixture', workspaces: WORKSPACES, devDependencies: { typescript: '^5.9.3' } }),
+        JSON.stringify({
+          name: 'fixture',
+          private: true,
+          license: 'UNLICENSED',
+          workspaces: WORKSPACES,
+          devDependencies: { typescript: '^5.9.3' },
+        }),
       );
       const found = checkRepository(fixture.repo);
       expect(found.map((v) => `${v.rule} ${v.package}`)).toEqual(['deps.exact-version (root)']);
     } finally {
       fixture.dispose();
     }
+  });
+
+  describe('the licence field', () => {
+    /** The rule and package of each violation, after `edit` has rewritten the package files it names. */
+    function licenceViolations(edit: Record<string, Record<string, unknown>>): string[] {
+      const fixture = new Fixture(WORKSPACES, baseLayout([contracts, core, knowledge, events, twilio]), ok);
+      try {
+        for (const [path, json] of Object.entries(edit)) fixture.write(path, JSON.stringify(json));
+        return checkRepository(fixture.repo)
+          .map((v) => `${v.rule} ${v.package}`)
+          .sort();
+      } finally {
+        fixture.dispose();
+      }
+    }
+
+    it('accepts packages that are private and UNLICENSED, the root included', () => {
+      expect(licenceViolations({})).toEqual([]);
+    });
+
+    it('finds a package or a root package.json without the licence field, or with another licence', () => {
+      expect(
+        licenceViolations({
+          'package.json': { name: 'fixture', private: true, workspaces: WORKSPACES },
+          'packages/core/package.json': { name: CORE, private: true, dependencies: { [C]: 'workspace:*' } },
+          'packages/contracts/package.json': { name: C, private: true, license: 'MIT' },
+        }),
+      ).toEqual(['package.license (root)', 'package.license packages/contracts', 'package.license packages/core']);
+    });
+
+    it('finds a package that could be published', () => {
+      const found = licenceViolations({
+        'packages/contracts/package.json': { name: C, license: 'UNLICENSED' },
+        'packages/core/package.json': {
+          name: CORE,
+          private: false,
+          license: 'UNLICENSED',
+          dependencies: { [C]: 'workspace:*' },
+        },
+      });
+      expect(found).toEqual(['package.license packages/contracts', 'package.license packages/core']);
+    });
+
+    it('names both fields when both are missing', () => {
+      const fixture = new Fixture(WORKSPACES, baseLayout([contracts, core, knowledge, events, twilio]), ok);
+      try {
+        fixture.write('packages/contracts/package.json', JSON.stringify({ name: C }));
+        const [violation] = checkRepository(fixture.repo);
+        expect(violation?.message).toContain('"license": "UNLICENSED" and "private": true');
+      } finally {
+        fixture.dispose();
+      }
+    });
   });
 
   describe('code outside every workspace package', () => {

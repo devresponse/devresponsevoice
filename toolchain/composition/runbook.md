@@ -11,6 +11,7 @@ Each line names the rule, the package or file, and what to do. The common ones:
 - `deps.exact-version`: write one exact version in `package.json`, such as `"4.6.7"`, with no `^`, `~`, tag or URL.
 - `layout.no-package`, `layout.not-a-workspace` or `layout.not-typechecked`: the folder holds code that the checks cannot reach. Give it a `package.json` with the name the layout lists, then ask F1 or the integrator to add it to the root `workspaces` list and to the `include` list of the root `tsconfig.json`.
 - `package.docs`: add `README.md` and `runbook.md` to your package.
+- `package.license`: add `"private": true` and `"license": "UNLICENSED"` to the `package.json` it names. Never choose another licence: only Yuri can (LICENSE).
 - `todo.issue-link`: put the issue link on the TODO's line, or remove the TODO.
 
 ## It fails on `main` after a design change

@@ -48,10 +48,13 @@ export class Fixture {
   readonly repo = mkdtempSync(join(tmpdir(), 'voice-composition-'));
 
   constructor(workspaces: string[], layout: Layout, packages: FixturePackage[]) {
-    this.write('package.json', JSON.stringify({ name: 'fixture', private: true, workspaces }));
+    this.write('package.json', JSON.stringify({ name: 'fixture', private: true, license: 'UNLICENSED', workspaces }));
     this.write('workspace-layout.json', JSON.stringify(layout));
     for (const pkg of packages) {
-      this.write(`${pkg.path}/package.json`, JSON.stringify({ name: pkg.name, dependencies: pkg.deps ?? {} }));
+      this.write(
+        `${pkg.path}/package.json`,
+        JSON.stringify({ name: pkg.name, private: true, license: 'UNLICENSED', dependencies: pkg.deps ?? {} }),
+      );
       for (const [file, body] of Object.entries(pkg.files ?? { 'src/index.ts': 'export {};\n' })) {
         this.write(`${pkg.path}/${file}`, body);
       }

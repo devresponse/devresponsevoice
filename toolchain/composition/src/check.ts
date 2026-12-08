@@ -38,6 +38,7 @@ export type Rule =
   | 'deps.cycle'
   | 'env.kit-database'
   | 'package.docs'
+  | 'package.license'
   | 'todo.issue-link'
   | 'design.missing-folder'
   | 'design.owner-mismatch'
@@ -368,6 +369,27 @@ function checkEnvNames(ctx: Context, pkg: WorkspacePackage | null): Violation[] 
   return out;
 }
 
+/** The licence field every package.json carries: npm's word for "not licensed for use by others" (LICENSE). */
+export const UNLICENSED = 'UNLICENSED';
+
+/**
+ * The code is all rights reserved and never published (LICENSE; review item 6, decided 8 December 2026),
+ * so every package.json, the root's included, says so: "license": "UNLICENSED" and "private": true.
+ */
+function checkLicence(path: string, json: WorkspacePackage['json']): Violation[] {
+  const wrong: string[] = [];
+  if (json.license !== UNLICENSED) wrong.push(`"license": "${UNLICENSED}"`);
+  if (json.private !== true) wrong.push('"private": true');
+  if (wrong.length === 0) return [];
+  return [
+    {
+      rule: 'package.license',
+      package: path,
+      message: `${path === ROOT ? 'the root package.json' : `${path}/package.json`} needs ${wrong.join(' and ')}: the code is all rights reserved and never published (LICENSE)`,
+    },
+  ];
+}
+
 const DOCS = ['README.md', 'runbook.md'] as const;
 
 /** AGENTS.md rule 7: "a README.md and a runbook.md exist in your package". */
@@ -445,6 +467,7 @@ export function checkRepository(repo: string, layout: Layout = loadLayout(repo))
   out.push(
     ...checkTypecheckCoverage(ctx),
     ...checkExactVersions(ROOT, readPackageJson(repo)),
+    ...checkLicence(ROOT, readPackageJson(repo)),
     ...checkEnvNames(ctx, null),
     ...checkLooseTodos(ctx),
   );
@@ -456,6 +479,7 @@ export function checkRepository(repo: string, layout: Layout = loadLayout(repo))
       ...checkDeclaredDependencies(ctx, pkg, listed),
       ...checkEnvNames(ctx, pkg),
       ...checkDocs(ctx, pkg, listed),
+      ...checkLicence(pkg.path, pkg.json),
       ...checkTodos(ctx, pkg),
     );
   }

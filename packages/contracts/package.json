@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-contracts",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "Interfaces, types, catalogs, fakes and contract suites every Voice package builds against (F3, design 20.3).",
   "exports": {

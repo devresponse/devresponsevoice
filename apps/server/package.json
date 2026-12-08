@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-server",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "The Voice service's entry point. The role flag picks edge, runner or parser (design 20.2). Seeded by F1; owned by F4.",
   "exports": {

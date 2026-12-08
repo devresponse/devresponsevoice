@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-phase0",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "Phase 0 scripts: test calls against the real vendors, and the traffic recorder that writes fixtures for the fakes (P0-1, design 19).",
   "scripts": {
