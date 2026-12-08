@@ -63,6 +63,20 @@ describe('defineEnv', () => {
     expect(message).not.toContain('eighty');
   });
 
+  it('refuses a value that is no URL at all with a ConfigError that never repeats it', () => {
+    // Without it, `new URL` threw a TypeError whose `input` held the whole value.
+    let error: unknown;
+    try {
+      env.read({ DATABASE_URL: 'postgres://user:hunter2@[db/voice' });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(ConfigError);
+    expect((error as ConfigError).problems).toEqual([{ variable: 'DATABASE_URL', package: null, message: 'a URL' }]);
+    expect((error as Error).message).not.toContain('hunter2');
+    expect(JSON.stringify(error)).not.toContain('hunter2');
+  });
+
   it('refuses a name that is not UPPER_SNAKE and a role that does not exist', () => {
     expect(() => defineEnv({ vars: { databaseUrl: z.string() } })).toThrow(TypeError);
     expect(() => defineEnv({ roles: ['worker' as 'edge'], vars: {} })).toThrow();

@@ -19,3 +19,9 @@ Questions the design didn't answer while building the composition root, with the
 **Design.** 10.4: additive changes only within `/v1`; 10.8: a breaking change fails the build.
 
 **Reading.** Removed operations, success responses or media types; a new required parameter, property or body; a narrower request type, a removed request enum value, a tighter limit or pattern; a removed or newly optional required response property, or a wider response type. New enum values in responses are allowed (clients treat them as open). Any change to a `oneOf` or `anyOf` is reported, the conservative reading. Before the merge bot first writes `apps/server/openapi.json` on main there is nothing to compare with, and the check passes with a note.
+
+### Q4. May the kit be reached over plain HTTP?
+
+**Design.** 10.9 and 12: the kit's tokens are verified against its JWKS, fetched from `KIT_URL`. Nothing says which protocol.
+
+**Reading (integrator, 8 December 2026).** `https:` only, except `http:` on this computer (`localhost`, `127.0.0.1`, `[::1]`) for a kit run locally. Keys fetched in the clear could be swapped on the way, and a swapped key lets anyone mint tokens Voice accepts. The checks use `https://kit.invalid`, which nothing fetches at start.
