@@ -1657,44 +1657,26 @@
         ],
         "additionalProperties": false
       },
-      "AvailableNumbers": {
+      "PhoneNumberPage": {
         "type": "object",
         "properties": {
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/AvailableNumber"
+              "$ref": "#/components/schemas/PhoneNumber"
             }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
-      "AvailableNumber": {
-        "type": "object",
-        "properties": {
-          "phone": {
-            "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
           },
-          "locality": {
+          "next_cursor": {
             "type": [
               "string",
               "null"
-            ]
-          },
-          "region": {
-            "type": [
-              "string",
-              "null"
-            ]
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
           }
         },
         "required": [
-          "phone",
-          "locality",
-          "region"
+          "items",
+          "next_cursor"
         ]
       },
       "PhoneNumber": {
@@ -1738,6 +1720,46 @@
           "verified_caller_id",
           "created_at",
           "updated_at"
+        ]
+      },
+      "AvailableNumbers": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AvailableNumber"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "AvailableNumber": {
+        "type": "object",
+        "properties": {
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "locality": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "region": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "phone",
+          "locality",
+          "region"
         ]
       },
       "NumberBuy": {
@@ -11713,13 +11735,14 @@
         }
       }
     },
-    "/v1/numbers/available": {
+    "/v1/numbers": {
       "get": {
-        "operationId": "listAvailableNumbers",
+        "operationId": "listNumbers",
         "tags": [
           "Numbers"
         ],
-        "summary": "Numbers that can be bought now",
+        "summary": "The organization's numbers",
+        "description": "Each number with the agent that answers it.",
         "security": [
           {
             "kitToken": []
@@ -11746,29 +11769,23 @@
           {
             "schema": {
               "type": "string",
-              "pattern": "^[A-Z]{2}$",
-              "default": "CA",
-              "description": "ISO 3166 country code."
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
             },
             "required": false,
-            "description": "ISO 3166 country code.",
-            "name": "country",
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
             "in": "query"
           },
           {
             "schema": {
-              "type": "string",
-              "pattern": "^\\d{3}$"
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
             },
             "required": false,
-            "name": "area_code",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "integer"
-            },
-            "required": false,
+            "description": "At most this many items (1 to 200).",
             "name": "limit",
             "in": "query"
           },
@@ -11787,11 +11804,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Numbers on offer.",
+            "description": "A page of numbers.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AvailableNumbers"
+                  "$ref": "#/components/schemas/PhoneNumberPage"
                 }
               }
             }
@@ -11847,9 +11864,7 @@
             }
           }
         }
-      }
-    },
-    "/v1/numbers": {
+      },
       "post": {
         "operationId": "buyNumber",
         "tags": [
@@ -11950,6 +11965,142 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/numbers/available": {
+      "get": {
+        "operationId": "listAvailableNumbers",
+        "tags": [
+          "Numbers"
+        ],
+        "summary": "Numbers that can be bought now",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "numbers",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.agents.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Z]{2}$",
+              "default": "CA",
+              "description": "ISO 3166 country code."
+            },
+            "required": false,
+            "description": "ISO 3166 country code.",
+            "name": "country",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{3}$"
+            },
+            "required": false,
+            "name": "area_code",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer"
+            },
+            "required": false,
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Numbers on offer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AvailableNumbers"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
