@@ -7,10 +7,10 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | Brief | Package | State on 8 December 2026 |
 | --- | --- | --- |
 | [F1.md](F1.md) | Repository and toolchain | Merged. Kept as the record of what was asked |
-| [F2.md](F2.md) | Core and database | Handed out on 8 December, building |
+| [F2.md](F2.md) | Core and database | Merged. Kept as the record of what was asked |
 | [F3.md](F3.md) | Contracts | Merged. Kept as the record of what was asked |
-| [F4.md](F4.md) | API skeleton | Handed out on 8 December, building |
-| [F5.md](F5.md) | Jobs and adapter lookup | After F2 and F4 merge |
+| [F4.md](F4.md) | API skeleton | Handed out on 8 December, in review |
+| [F5.md](F5.md) | Jobs and adapter lookup | After F4 merges; F2 is merged |
 | [P0-1.md](P0-1.md) | Phase 0 scripts | Building: the recorder and the OpenAI and Twilio checks are merged, and the brief lists the rows that remain |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.

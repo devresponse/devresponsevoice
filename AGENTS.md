@@ -21,7 +21,7 @@ Read only what your task needs:
    - `routes.ts` exports an `OpenAPIHono`
    - `jobs.ts` exports job definitions
    - `migrations/*.sql`
-   - `env.ts` exports a Zod schema
+   - `env.ts` exports a Zod schema per variable, as `export const env = defineEnv({ roles, vars })` from `@devresponse/voice-core`, naming the roles that read them
    - `runbook.md`
 5. **Migrations** are named `<UTC timestamp>_<package>_<what>.sql`, in the package's own `migrations/` folder. A package may add tables and columns. Changing a table another package owns needs a change request.
 6. **Never commit generated files:** `openapi.json`, `api-client/`, or `bun.lock` changes made only by regeneration. CI regenerates them on `main` after each merge.
