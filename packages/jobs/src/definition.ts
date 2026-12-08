@@ -81,6 +81,30 @@ export interface JobSchedule<D> {
   precision?: 'minute' | 'second';
 }
 
+/** How a send narrows or delays one job (`Jobs.send`, `JobContext.send`). */
+export interface SendOptions {
+  /**
+   * With policy `singleton`, `stately`, `exclusive` or `short`: the policy applies per key, such as an
+   * organization ID. With `standard`: at most one job with this key waits at a time.
+   */
+  singletonKey?: string;
+  /** Run no earlier than this. */
+  startAfter?: Date;
+  /** Higher runs first. Default 0. */
+  priority?: number;
+}
+
+/**
+ * Sends one job, after checking its data against the definition (IDs only, JOB_DATA_MAX_BYTES).
+ * Resolves to its ID, or null when a singleton policy or key turned it away. Throws for a job that
+ * wasn't given to startJobs.
+ */
+export type JobSender = <S extends z.ZodType>(
+  definition: JobDefinition<S>,
+  data: z.input<S>,
+  options?: SendOptions,
+) => Promise<string | null>;
+
 /** What a job's `run` receives for one attempt. */
 export interface JobContext<D> {
   /** pg-boss's job ID: the same across retries, and the ID `/v1/ops/jobs/{id}` takes (10.4). */
@@ -97,6 +121,12 @@ export interface JobContext<D> {
   logger: Logger;
   /** The Voice database. Open `withOrg` or `withPlatform` on it; a bare query is refused. */
   db: Kysely<VoiceDatabase>;
+  /**
+   * Sends another job, as the runner's `Jobs.send` does: a scheduled job fanning out per organization,
+   * or an outbox relay (QUESTIONS.md Q2). A run that sends and then fails sends again on its retry, so
+   * pass a `singletonKey` where a second copy would do harm.
+   */
+  send: JobSender;
 }
 
 export interface JobSpec<S extends z.ZodType> {

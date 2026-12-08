@@ -39,8 +39,7 @@ export const rateAll = defineJob({
   schedules: [{ cron: '0 * * * *', tz: 'UTC', data: {} }],
   async run(job) {
     const orgs = await withPlatform(job.db, (tx) => platformDb(tx).selectFrom('orgs').select('id').execute());
-    // `queue`: the started `Jobs` (startJobs), which the package receives from the runner.
-    for (const { id } of orgs) await queue.send(rateUsage, { orgId: id, periodId: '…' }, { singletonKey: id });
+    for (const { id } of orgs) await job.send(rateUsage, { orgId: id, periodId: '…' }, { singletonKey: id });
   },
 });
 
@@ -52,6 +51,7 @@ export const jobs = [rateUsage, rateAll];
 - **Throw to fail an attempt.** It is retried per `retry`; after the last attempt the job goes to the dead letters (`jobs.dead`), the runner emits `job.dead`, and an operator can retry it by ID. Data its schema refuses at run time goes straight to the dead letters.
 - **Abort on `job.signal`.** It fires when the attempt times out or the runner stops.
 - **Schedules.** A schedule's data is fixed. Give a recurring job empty data and let its run send one job per organization, as above. A schedule for one organization needs a `key` of its own, so two of them don't replace each other.
+- **Sending from a run.** `job.send` sends another job with the same checks as `Jobs.send`. A run that sends and then fails sends again on its retry, so pass a `singletonKey` wherever a second copy would do harm, as the fan-out above does.
 - **Singletons.** A policy holds across every runner; `send(job, data, { singletonKey: orgId })` narrows it to one key, such as one per organization.
 
 ## Starting jobs (the runner role)

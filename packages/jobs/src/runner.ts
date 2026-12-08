@@ -19,8 +19,10 @@ import type { Logger } from '@devresponse/voice-core';
 import { dbEnv, type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { type JobResult, type JobWithMetadata, PgBoss } from 'pg-boss';
-import type { z } from 'zod';
-import { checkData, type JobDefinition, orgIdOf, RESERVED_PREFIX } from './definition.ts';
+import { checkData, type JobDefinition, type JobSender, orgIdOf, RESERVED_PREFIX } from './definition.ts';
+
+export type { SendOptions } from './definition.ts';
+
 import { env } from './env.ts';
 
 /** pg-boss's schema, owned by the `voice_jobs` role (packages/db SCHEMA.md, `pgboss.*`). */
@@ -36,19 +38,6 @@ export const DEAD_LETTER_QUEUE = `${RESERVED_PREFIX}dead`;
 const DEAD_LETTER_RETRY = { retryLimit: 10, retryDelay: 30, retryBackoff: true, retryDelayMax: 3_600 } as const;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** How a send narrows or delays one job. */
-export interface SendOptions {
-  /**
-   * With policy `singleton`, `stately`, `exclusive` or `short`: the policy applies per key, such as an
-   * organization ID. With `standard`: at most one job with this key waits at a time.
-   */
-  singletonKey?: string;
-  /** Run no earlier than this. */
-  startAfter?: Date;
-  /** Higher runs first. Default 0. */
-  priority?: number;
-}
 
 /** One queue's counts (design 13.4 "Dead man's switches": pg-boss's queue age). */
 export interface QueueMetrics {
@@ -93,15 +82,8 @@ export interface StartJobsOptions {
 
 /** The started jobs: send, operate and stop. */
 export interface Jobs {
-  /**
-   * Sends one job, after checking its data against the definition (IDs only, JOB_DATA_MAX_BYTES).
-   * Resolves to its ID, or null when a singleton policy or key turned it away.
-   */
-  send<S extends z.ZodType>(
-    definition: JobDefinition<S>,
-    data: z.input<S>,
-    options?: SendOptions,
-  ): Promise<string | null>;
+  /** Sends one job (JobSender); a job's run gets the same function as `job.send`. */
+  send: JobSender;
   /** Runs a failed or cancelled job again (`POST /v1/ops/jobs/{id}/retry`, 10.4). False when no such job can be retried. */
   retry(id: string): Promise<boolean>;
   /** Cancels a job that hasn't finished (`POST /v1/ops/jobs/{id}/cancel`, 10.4). False when no such job can be cancelled. */
@@ -190,6 +172,18 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     }
   }
 
+  const send: JobSender = async (definition, data, sendOptions = {}) => {
+    if (definitions.get(definition.name) === undefined) {
+      throw new TypeError(`job ${definition.name} was not given to startJobs`);
+    }
+    const checked = checkData(definition.name, definition.data, data);
+    return boss.send(definition.name, checked, {
+      ...(sendOptions.singletonKey === undefined ? {} : { singletonKey: sendOptions.singletonKey }),
+      ...(sendOptions.startAfter === undefined ? {} : { startAfter: sendOptions.startAfter }),
+      ...(sendOptions.priority === undefined ? {} : { priority: sendOptions.priority }),
+    });
+  };
+
   if (options.work) {
     const events = options.events as EventSink<PlatformTransaction>;
     const pollingIntervalSeconds = pollIntervalMs / 1_000;
@@ -203,7 +197,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           includeMetadata: true,
           perJobResults: true,
         },
-        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, logger),
+        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, send, logger),
       );
     }
     await boss.work(
@@ -218,16 +212,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
 
   let stopped = false;
   return {
-    async send(definition, data, sendOptions = {}) {
-      const known = definitions.get(definition.name);
-      if (known === undefined) throw new TypeError(`job ${definition.name} was not given to startJobs`);
-      const checked = checkData(definition.name, definition.data, data);
-      return boss.send(definition.name, checked, {
-        ...(sendOptions.singletonKey === undefined ? {} : { singletonKey: sendOptions.singletonKey }),
-        ...(sendOptions.startAfter === undefined ? {} : { startAfter: sendOptions.startAfter }),
-        ...(sendOptions.priority === undefined ? {} : { priority: sendOptions.priority }),
-      });
-    },
+    send,
     async retry(id) {
       const name = await nameOf(boss, id);
       if (name === null) return false;
@@ -264,6 +249,7 @@ async function runBatch(
   definition: JobDefinition,
   batch: JobWithMetadata<unknown>[],
   db: Kysely<VoiceDatabase>,
+  send: JobSender,
   parent: Logger,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
@@ -296,6 +282,7 @@ async function runBatch(
         signal: job.signal,
         logger,
         db,
+        send,
       });
       logger.info('job completed', { ms: Date.now() - started });
       results.push({ id: job.id, status: 'completed' });

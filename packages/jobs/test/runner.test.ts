@@ -90,7 +90,17 @@ const tick = defineJob({
   },
 });
 
-const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick];
+const fanOut = defineJob({
+  name: 'sample.fan_out',
+  data: IdData,
+  retry: { limit: 0 },
+  async run(job) {
+    // A run sends a second job, which the runner then works (JobContext.send).
+    await job.send(echo, { orgId: job.data.orgId, ref: `from_${job.data.ref}` }, { singletonKey: job.data.ref });
+  },
+});
+
+const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut];
 
 let runner: Jobs;
 let edge: Jobs;
@@ -145,6 +155,16 @@ describe('jobs on pg-boss', () => {
         attempt: 1,
         orgName: 'Jobs Org A',
       });
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'sends a second job from a run, and the runner works it (JobContext.send)',
+    async () => {
+      await edge.send(fanOut, { orgId: ORG, ref: 'fan1' });
+      await until('the job the run sent', () => seen.echo.some((entry) => entry.ref === 'from_fan1'));
+      expect(seen.echo.find((entry) => entry.ref === 'from_fan1')?.orgName).toBe('Jobs Org A');
     },
     { timeout: 30_000 },
   );
