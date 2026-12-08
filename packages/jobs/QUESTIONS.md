@@ -42,7 +42,7 @@ Questions the design didn't answer while building F5, with the reading chosen (A
 
 **Design.** Phase 0 checks "pg-boss on Bun" (P0-1). Its script has not run yet.
 
-**Reading.** F5's tests are the first evidence. pg-boss 12.41.0 on `pg` 8.23.1 passes the same tests on Bun 1.4.4 and Node 24: sending, working, retries with delay, dead letters, singleton policy, cron, retry and cancel by ID, and running as a restricted role. Only `node:` and web APIs are used. A scheduled job waits for pg-boss's cron pass, so a cron test takes up to a minute.
+**Reading.** F5's tests are the first evidence. pg-boss 12.41.0 on `pg` 8.23.1 passes the same tests on Bun 1.4.4 and Node 24: sending, working, retries with delay, dead letters, singleton policy, cron, retry and cancel by ID, and running as a restricted role. Only `node:` and web APIs are used. The cron test uses a second-precision schedule and a 1-second scheduler pass (`cronMonitorIntervalSeconds`), so it runs in about a second; production keeps pg-boss's default pass.
 
 ### Q8. Where do the coded adapters come from?
 

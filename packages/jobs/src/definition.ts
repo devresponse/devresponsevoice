@@ -74,6 +74,11 @@ export interface JobSchedule<D> {
   data: D;
   /** Tells two schedules of one job apart. Default: none, so a job has one unnamed schedule. */
   key?: string;
+  /**
+   * `minute` (the default) sends at most one run a minute. `second` sends one for every occurrence of
+   * an expression with a seconds field, such as `*\/10 * * * * *`.
+   */
+  precision?: 'minute' | 'second';
 }
 
 /** What a job's `run` receives for one attempt. */
@@ -167,6 +172,9 @@ export function defineJob<S extends z.ZodType>(spec: JobSpec<S>): JobDefinition<
   for (const schedule of schedules) {
     if (typeof schedule.cron !== 'string' || schedule.cron.trim() === '') {
       throw new TypeError(`${spec.name}: a schedule needs a cron expression`);
+    }
+    if (schedule.precision !== undefined && schedule.precision !== 'minute' && schedule.precision !== 'second') {
+      throw new TypeError(`${spec.name}: a schedule's precision is minute or second`);
     }
     const key = schedule.key ?? '';
     if (keys.has(key)) throw new TypeError(`${spec.name}: two schedules with the key ${JSON.stringify(key)}`);

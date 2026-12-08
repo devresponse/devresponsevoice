@@ -17,7 +17,7 @@ A package declares its jobs in `src/jobs.ts` (AGENTS.md rule 4):
 
 ```ts
 import { defineJob } from '@devresponse/voice-jobs';
-import { withOrg } from '@devresponse/voice-db';
+import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { z } from 'zod';
 
 export const rateUsage = defineJob({
@@ -26,19 +26,32 @@ export const rateUsage = defineJob({
   retry: { limit: 5, delaySeconds: 30, backoff: true, maxDelaySeconds: 3_600 }, // the defaults
   timeoutSeconds: 900,                        // one attempt; then it counts as failed
   policy: 'singleton',                        // standard | singleton | stately | exclusive | short
-  schedules: [{ cron: '0 * * * *', tz: 'UTC', data: { orgId: '…', periodId: '…' } }],
   async run(job) {
     await withOrg(job.db, job.data.orgId, async (tx) => { /* … */ });
   },
 });
 
-export const jobs = [rateUsage];
+// A schedule's data is fixed, so a recurring job is platform-wide: its run fans out per organization.
+export const rateAll = defineJob({
+  name: 'billing.rate_all',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  schedules: [{ cron: '0 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const orgs = await withPlatform(job.db, (tx) => platformDb(tx).selectFrom('orgs').select('id').execute());
+    // `queue`: the started `Jobs` (startJobs), which the package receives from the runner.
+    for (const { id } of orgs) await queue.send(rateUsage, { orgId: id, periodId: '…' }, { singletonKey: id });
+  },
+});
+
+export const jobs = [rateUsage, rateAll];
 ```
 
 - **Data is IDs only.** pg-boss's tables have no row-level security and their own retention, so a job carries IDs and flags, never a caller's number, name or words. The data is checked against its schema when sent and again when run, and refused past `JOB_DATA_MAX_BYTES`. An `orgId` field names the job's organization for its logs and its `job.dead` event.
 - **Work runs as the organization.** `job.db` is the service's database; open `withOrg` or `withPlatform` on it. pg-boss's own connections can't read Voice tables.
 - **Throw to fail an attempt.** It is retried per `retry`; after the last attempt the job goes to the dead letters (`jobs.dead`), the runner emits `job.dead`, and an operator can retry it by ID. Data its schema refuses at run time goes straight to the dead letters.
 - **Abort on `job.signal`.** It fires when the attempt times out or the runner stops.
+- **Schedules.** A schedule's data is fixed. Give a recurring job empty data and let its run send one job per organization, as above. A schedule for one organization needs a `key` of its own, so two of them don't replace each other.
 - **Singletons.** A policy holds across every runner; `send(job, data, { singletonKey: orgId })` narrows it to one key, such as one per organization.
 
 ## Starting jobs (the runner role)
@@ -74,4 +87,4 @@ lookup.stop();
 
 ## Testing
 
-`bun test packages/jobs` and `node toolchain/testing/src/run-node.ts packages/jobs`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/lookup.test.ts` runs `adapterLookupContract` over a memory store and over `vendor_bindings`; `test/runner.test.ts` runs sample jobs through pg-boss, including a scheduled one, which takes up to a minute.
+`bun test packages/jobs` and `node toolchain/testing/src/run-node.ts packages/jobs`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/lookup.test.ts` runs `adapterLookupContract` over a memory store and over `vendor_bindings`; `test/runner.test.ts` runs sample jobs through pg-boss, including a scheduled one, and checks that `withOrg` and `withPlatform` are refused on `pgboss.job` and `pgboss.queue`.

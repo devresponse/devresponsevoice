@@ -6,9 +6,10 @@
 import type { OrgId } from '@devresponse/voice-contracts';
 import { FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, type PlatformTransaction, withOrg } from '@devresponse/voice-db';
+import { orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import pg from 'pg';
 import { z } from 'zod';
 import { defineJob, type JobDefinition } from '../src/definition.ts';
@@ -83,7 +84,7 @@ const tick = defineJob({
   name: 'sample.tick',
   data: z.strictObject({}),
   retry: { limit: 0 },
-  schedules: [{ cron: '* * * * * *', data: {} }],
+  schedules: [{ cron: '* * * * * *', precision: 'second', data: {} }],
   async run() {
     seen.ticks += 1;
   },
@@ -105,6 +106,7 @@ beforeAll(async () => {
     logger,
     pollIntervalMs: 500,
     stopTimeoutMs: 2_000,
+    cronMonitorIntervalSeconds: 1,
   });
   edge = await startJobs({
     db: database.db,
@@ -200,9 +202,9 @@ describe('jobs on pg-boss', () => {
     'runs a job on its schedule (5 "cron")',
     async () => {
       const before = seen.ticks;
-      await until('a scheduled run', () => seen.ticks > before, 90_000);
+      await until('a scheduled run', () => seen.ticks > before, 20_000);
     },
-    { timeout: 100_000 },
+    { timeout: 30_000 },
   );
 
   it('refuses data its schema refuses, or that is too heavy to be IDs only (Q4)', async () => {
@@ -237,4 +239,26 @@ describe("pg-boss's role (Q1)", () => {
       await client.end();
     }
   });
+});
+
+describe("pg-boss's schema is closed to the service roles (Q1, Q4)", () => {
+  // pg-boss's rows carry every organization's job IDs with no row-level security, so the only guard
+  // is that voice_app and voice_platform hold nothing on its schema. A future grant fails here.
+  for (const table of ['job', 'queue']) {
+    it(`refuses ${JOBS_SCHEMA}.${table} inside withOrg`, async () => {
+      await expect(
+        withOrg(database.db, ORG, (tx) =>
+          sql`SELECT 1 FROM ${sql.table(`${JOBS_SCHEMA}.${table}`)} LIMIT 1`.execute(orgDb(tx)),
+        ),
+      ).rejects.toThrow(/permission denied/);
+    });
+
+    it(`refuses ${JOBS_SCHEMA}.${table} inside withPlatform`, async () => {
+      await expect(
+        withPlatform(database.db, (tx) =>
+          sql`SELECT 1 FROM ${sql.table(`${JOBS_SCHEMA}.${table}`)} LIMIT 1`.execute(platformDb(tx)),
+        ),
+      ).rejects.toThrow(/permission denied/);
+    });
+  }
 });

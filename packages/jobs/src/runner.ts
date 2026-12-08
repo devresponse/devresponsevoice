@@ -84,6 +84,11 @@ export interface StartJobsOptions {
   stopTimeoutMs?: number;
   /** The `application_name` Postgres shows, such as `voice-runner-jobs`. */
   applicationName?: string;
+  /**
+   * How often the runner's scheduler checks for due schedules, in seconds (pg-boss accepts 1 to 45).
+   * Default: pg-boss's own (30). Tests pass 1, so a scheduled run arrives in seconds.
+   */
+  cronMonitorIntervalSeconds?: number;
 }
 
 /** The started jobs: send, operate and stop. */
@@ -137,6 +142,9 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     // Maintenance (expiry, retention, monitoring) and the cron scheduler run only where jobs are worked.
     supervise: options.work,
     schedule: options.work,
+    ...(options.cronMonitorIntervalSeconds === undefined
+      ? {}
+      : { cronMonitorIntervalSeconds: options.cronMonitorIntervalSeconds }),
   });
   boss.on('error', (error: Error) => logger.error('pg-boss error', { error: error.message }));
   await boss.start();
@@ -339,6 +347,7 @@ async function syncSchedules(
       const data = checkData(definition.name, definition.data, schedule.data);
       await boss.schedule(definition.name, schedule.cron, data, {
         tz: schedule.tz ?? 'UTC',
+        precision: schedule.precision ?? 'minute',
         ...(schedule.key === undefined ? {} : { key: schedule.key }),
       });
       wanted.add(`${definition.name}\u0000${schedule.key ?? ''}`);
