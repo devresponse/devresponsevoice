@@ -28,6 +28,26 @@ const OPTIONAL: ReadonlySet<EnvName> = new Set([
   'P0_KEEP_TRANSCRIPTS',
 ]);
 
+/** The longest server name printed; the rest is cut. */
+const SERVER_NAME_MAX = 60;
+
+/**
+ * Who gave an answer that is not the recorder's, from what is safe to print: the status, an ngrok
+ * error code in the body and the `Server` header's printable characters. Never the body itself,
+ * which could be anything, such as a page that names the computer's user.
+ */
+export function describeAnswer(res: Response, body: string): string {
+  const parts = [`HTTP ${res.status}`];
+  const ngrok = /ERR_NGROK_\d{1,5}/.exec(body)?.[0];
+  if (ngrok !== undefined) parts.push(`ngrok's error ${ngrok} (https://ngrok.com/docs/errors/${ngrok.toLowerCase()})`);
+  const server = (res.headers.get('server') ?? '')
+    .replace(/[^\x20-\x7e]/g, '')
+    .trim()
+    .slice(0, SERVER_NAME_MAX);
+  if (server !== '') parts.push(`from a server that calls itself "${server}"`);
+  return `${parts.join(', ')}, and not the recorder's answer`;
+}
+
 async function healthz(fetchImpl: Fetch, origin: string, timeoutMs: number): Promise<string | null> {
   const res = await fetchImpl(`${origin}/healthz`, { signal: AbortSignal.timeout(timeoutMs) });
   const text = await res.text();
@@ -38,7 +58,7 @@ async function healthz(fetchImpl: Fetch, origin: string, timeoutMs: number): Pro
     json = null;
   }
   if (res.status === 200 && str(json, 'recorder') === 'phase0') return null;
-  return `HTTP ${res.status}, and not the recorder's answer`;
+  return describeAnswer(res, text);
 }
 
 export function makeDoctor(options: DoctorOptions = {}): Check {
@@ -119,7 +139,7 @@ export function makeDoctor(options: DoctorOptions = {}): Check {
         else
           report.fail(
             'The tunnel reaches the recorder',
-            `${wrong}. Point the tunnel at the recorder's port and set P0_PUBLIC_URL to its https address`,
+            `${wrong}. Point the tunnel at 127.0.0.1:${recorder.port}, set P0_PUBLIC_URL to its https address, and see "When the doctor fails" in phase0/README.md`,
           );
       });
     } finally {
