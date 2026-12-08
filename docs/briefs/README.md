@@ -10,7 +10,7 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [F2.md](F2.md) | Core and database | Merged. Kept as the record of what was asked |
 | [F3.md](F3.md) | Contracts | Merged. Kept as the record of what was asked |
 | [F4.md](F4.md) | API skeleton | Merged. Kept as the record of what was asked |
-| [F5.md](F5.md) | Jobs and adapter lookup | Ready to hand out |
+| [F5.md](F5.md) | Jobs and adapter lookup | Merged. Kept as the record of what was asked |
 | [P0-1.md](P0-1.md) | Phase 0 scripts | Building: the recorder and the OpenAI and Twilio checks are merged, and the brief lists the rows that remain |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
