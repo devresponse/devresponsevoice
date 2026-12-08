@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-core",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Config with env schema discovery, problem+json errors, prefixed IDs, the logger and OpenTelemetry spans (F2, design 20.2).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@opentelemetry/api": "1.10.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
