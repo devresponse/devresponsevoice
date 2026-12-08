@@ -1,0 +1,18 @@
+{
+  "name": "@devresponse/voice-phase0",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Phase 0 scripts: test calls against the real vendors, and the traffic recorder that writes fixtures for the fakes (P0-1, design 19).",
+  "scripts": {
+    "p0": "bun src/cli.ts",
+    "p0:node": "node src/cli.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

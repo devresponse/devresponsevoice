@@ -8,7 +8,9 @@
     "packages/*/*/src",
     "packages/*/*/test",
     "toolchain/*/src",
-    "toolchain/*/test"
+    "toolchain/*/test",
+    "phase0/src",
+    "phase0/test"
   ],
   "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts"]
 }
