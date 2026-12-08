@@ -7,12 +7,14 @@
 import type { CredentialId, OrgId } from '../common.ts';
 import type { CredentialFailureAlert, CredentialResolverDriver, OrgCredentialSeed } from '../suites/credentials.ts';
 import {
+  CARRIER_VENDORS,
   CREDENTIAL_VENDORS,
   type Credential,
   type CredentialOf,
   type CredentialResolver,
   type CredentialStatus,
   type DefaultCredentialId,
+  OwnCarrierUnavailableError,
   Secret,
   type Vendor,
 } from '../vendors/credentials.ts';
@@ -22,8 +24,8 @@ import type { BreakerState } from '../vendors/dependency.ts';
 export interface FakeCredentialResolverOptions {
   /**
    * The breakers' state (7.3): while the breaker on an organization credential's own account is
-   * open, `credentialFor` returns the default. Default: never open. A FakeHealthRecorder or a
-   * FakeFailover fits.
+   * open, `credentialFor` returns the default, or for a phone carrier throws
+   * OwnCarrierUnavailableError. Default: never open. A FakeHealthRecorder or a FakeFailover fits.
    */
   breakers?: BreakerState;
   /** The clock of alert times. Default: stopped at 2026-01-01T00:00:00Z. */
@@ -56,7 +58,8 @@ const UNVERIFIED_UNTIL_WEBHOOK_SECRET =
  *
  * - `credentialFor`: the organization's latest version when its status is `valid` and the breaker on
  *   its account is closed (the `breakers` option, or `setBreakerOpen`), else the default (7.5
- *   "Resolution"). The breakers are asked only about a valid credential.
+ *   "Resolution"); for a phone carrier (CARRIER_VENDORS) it throws OwnCarrierUnavailableError instead
+ *   of the default (review item 64; Q202). The breakers are asked only about a valid credential.
  * - `byRouteToken`: the latest version of the vendor's credential with that token, the defaults'
  *   included, whatever its status (10.1).
  * - `byId`: that version, or the latest; the default only at its own version; null otherwise, and
@@ -89,9 +92,16 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
 
   async credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>> {
     const row = this.#rowOf(orgId, vendor);
-    if (row !== undefined && row.status === 'valid' && !(await this.#accountOpen(row.id))) {
+    if (row !== undefined) {
+      // The breaker is read only for a valid credential, as W1-CRED does: a half-open breaker lets a
+      // set number of callers through, and a credential that can't be used must not take one.
+      const usable = row.status === 'valid' && !(await this.#accountOpen(row.id));
       const latest = row.versions.at(-1);
-      if (latest !== undefined && isCredentialOf(latest, vendor)) return copyCredential(latest);
+      if (usable && latest !== undefined && isCredentialOf(latest, vendor)) return copyCredential(latest);
+      if (!usable && CARRIER_VENDORS.includes(vendor)) {
+        const reason = row.status === 'valid' ? 'account_open' : row.status;
+        throw new OwnCarrierUnavailableError({ orgId, vendor, credentialId: row.id, reason });
+      }
     }
     const fallback = this.#defaults.get(vendor);
     if (fallback === undefined || !isCredentialOf(fallback, vendor))

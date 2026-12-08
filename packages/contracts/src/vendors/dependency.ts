@@ -43,9 +43,10 @@ export type Dependency = z.infer<typeof DependencySchema>;
 
 /**
  * Dependencies whose binding is always `manual`: an automatic switch never moves them (7.1).
- * - `carrier.numbers`: "new numbers by operator". Texts follow `carrier` and switch automatically; new
- *   numbers, with the trunk a new number needs, follow `carrier.numbers`. `drv ops failover carrier`
- *   moves both.
+ * - `carrier.numbers`: "new numbers by operator". New numbers, with the trunk a new number needs, follow
+ *   `carrier.numbers`; `carrier` switches automatically, and `drv ops failover carrier` moves both. A
+ *   text follows neither: it goes out through the carrier and the account that hold its number, and
+ *   waits while that carrier is down (Yuri, 8 December 2026, review item 65; QUESTIONS.md Q199).
  * - `payments`: 7.1's "Automatic?" column says "Operator". New checkouts move to another provider only
  *   when an operator decides, and Stripe needs our own tax registrations first (14.2).
  */
@@ -192,7 +193,10 @@ export interface FailoverOptions<T> {
   /**
    * New work for an organization. On a dependency whose adapters hold organization credentials, W1-FAIL
    * resolves `credentialFor(orgId, adapter.vendor)` for the adapter it picks, runs `fn` on that adapter
-   * bound to it, and records the outcome on that credential's account (7.3, 7.5).
+   * bound to it, and records the outcome on that credential's account (7.3, 7.5). When it throws
+   * OwnCarrierUnavailableError (an organization's own carrier account that can't be used now), the error
+   * passes through unchanged: `fn` isn't called, nothing is recorded, nothing falls back to the
+   * operator's account, and the caller keeps the work for later (review item 64; QUESTIONS.md Q202).
    */
   orgId?: OrgId;
   /**
@@ -236,7 +240,8 @@ export interface HealthSampleBase {
   /**
    * A synthetic probe call or API check (13.4): it counts as an attempt like any other (7.3). Probes
    * alone never reach BREAKER_RULE.MIN_ATTEMPTS in one window at the rhythm of SYNTHETIC_PROBES, so
-   * with no traffic they page the operator but open no breaker (QUESTIONS.md Q195).
+   * BREAKER_RULE.FAILED_PROBES_IN_A_ROW failed probes in a row on the platform's own account open its
+   * breaker as well (review item 63; QUESTIONS.md Q195).
    */
   probe: boolean;
   at: Date;

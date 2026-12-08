@@ -2,7 +2,7 @@
   "$comment": "The token contract between DevResponse Kit and DevResponse Voice (Voice design 20.1 row 9). Voice keeps it in packages/contracts: src/tokens.ts holds the same contract as Zod, and test/tokens.test.ts fails when the two disagree. Change it only through a contract change request (design 20.3.3).",
   "title": "DevResponse Kit tokens for DevResponse Voice",
   "description": "DevResponse Kit mints short-lived Ed25519 JWTs for the Voice API at its token endpoint: from the user's kit session for the Voice UI, from a kit API key for the CLI and integrations, or from OAuth client credentials. Voice verifies them against the kit's JWKS, and looks up organizations and people in the kit with its own platform OAuth client (design 6.4, 10.4, 10.8, 10.9, 12).",
-  "version": 2,
+  "version": 3,
   "design": ["6.4", "10.4", "10.8", "10.9", "12", "20.1 row 9"],
   "audience": "devresponse-voice",
   "algorithm": "EdDSA",
@@ -52,11 +52,15 @@
   "permissions": [
     {
       "key": "voice.calls.read",
-      "description": "Read calls, transcripts, recordings, messages and appointments. With voice.agents.manage, also archive or delete calls and change appointments and messages"
+      "description": "Read calls, transcripts, recordings, messages and appointments. With voice.agents.manage, also delete calls and appointments for good"
+    },
+    {
+      "key": "voice.calls.manage",
+      "description": "Handle calls: read them, update messages, create and change appointments, archive calls. Turning on a reminder call also needs voice.outbound.manage"
     },
     {
       "key": "voice.agents.manage",
-      "description": "Configure agents, their facts and greetings. Also needs voice.billing.manage to buy or release numbers, voice.outbound.manage to change Voice settings, and voice.calls.read to change call records"
+      "description": "Configure agents, their facts and greetings. Also needs voice.billing.manage to buy or release numbers, voice.outbound.manage to change Voice settings, and voice.calls.read to delete call records"
     },
     {
       "key": "voice.knowledge.manage",
@@ -64,7 +68,7 @@
     },
     {
       "key": "voice.outbound.manage",
-      "description": "Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns. Changing Voice settings also needs voice.agents.manage"
+      "description": "Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns. Changing Voice settings also needs voice.agents.manage, and a reminder call voice.calls.manage"
     },
     {
       "key": "voice.credentials.manage",
@@ -94,14 +98,14 @@
     "exp minus iat is at most max_lifetime_seconds, and for an API key never past the key's own expiry.",
     "scope lists exact keys from permissions, separated by single spaces, once each: expand wildcards such as voice.*, and leave out every other kit scope. Voice ignores anything else.",
     "For every grant, work out scope when the token is minted: the voice.* keys the user in sub holds in org at that moment, narrowed by the scopes stored on the API key or OAuth client and by the request's scope parameter. Never copy a credential's stored scopes into a Voice token without that check, because Voice cannot check them when the token is used. A key taken away from a person then stops working in Voice within max_lifetime_seconds, as a removed member does (6.4).",
-    "Put the keys in operator_permissions into scope only when org is the operator's own organization (DevResponse's, whose kit ID Voice is configured with) and the user is a kit super admin or holds the key through a role in that organization. Only a super admin can grant either key, and no role receives them automatically: keep them out of the keys the seed gives the Platform Administrator role. Voice refuses every token that carries either key for another organization (10.4).",
+    "Put the keys in operator_permissions into scope only when org is the operator's own organization (DevResponse's, whose kit ID Voice is configured with) and the user is a kit super admin or a person a super admin named in that organization. Only a super admin can give a person either key, one person at a time, through a role in that organization that only a super admin can assign, and no role receives them automatically: keep them out of the keys the seed gives the Platform Administrator role. Voice refuses every token that carries either key for another organization (10.4).",
     "cid is <source>:<id>: session and the kit session's ID for the session grant; api_key or oauth_client and the credential's ID for the other grants.",
     "The session grant takes the session cookie's value in session_token, never from a Cookie header. It refuses with 400 invalid_grant an expired or unknown session, a session a kit admin opened by impersonating the user (impersonatedBy is set), a user who is not an active member of organization_id, or an organization that is not active. Staff who help a customer use DR-Act-As instead, which Voice audits (10.4).",
     "Every request names resource: Voice's public origin followed by resource_path, which maps to audience. An unknown resource is 400 invalid_target, as today.",
     "Voice reads endpoints.organization and endpoints.user with one platform OAuth client, which only a super admin can create and which holds their kit_scope and no other scope. That scope opens exactly these two lookups, by ID, for any organization, with no listing. The kit refuses it on every other route, never counts it as an admin.* permission, never includes it when it expands a wildcard, and records every use. This is the one exception to the kit's rule that a machine credential reaches only its own organization (6.4).",
     "organization.status maps the kit's statuses: active is active; pending, suspended and archived are suspended; an organization the kit deleted is deleted, answered with 200. The kit deletes the organization's row today, so it now keeps a record of each deleted organization's ID and last name, written in the same transaction as the deletion, answers from that record, and never gives the ID to another organization. 404 is only for an ID the kit never had, and Voice treats it as an error, never as a deletion (6.4).",
-    "organization.owners lists the organization's active members who hold voice.credentials.manage in it or administer its users in the kit (hold admin.users.manage there): Voice emails them about vendor keys (7.5). organization.billing_managers lists its active members who hold voice.billing.manage in it: Voice emails them about allowances and the spending cap (14.5, 14.9). The kit has no owner flag, so both lists come from permissions, worked out when the kit answers. Either list may be empty, and Voice then alerts the operator.",
-    "sub, owners[].user_id, billing_managers[].user_id and user.id carry the same kit user ID, the one endpoints.user accepts (6.4)."
+    "organization.owners lists the organization's active members who hold voice.credentials.manage in it or administer its users in the kit (hold admin.users.manage there): Voice emails them about vendor keys (7.5). organization.billing_managers lists its active members who hold voice.billing.manage in it: Voice emails them about allowances and the spending cap (14.5, 14.9). organization.call_readers lists its active members who hold voice.calls.read or voice.calls.manage in it: Voice emails them a link when a call leaves a message or a booking, a change or a request for the staff, and for each safety-net voicemail (10.4). The kit has no owner flag, so the three lists come from permissions, worked out when the kit answers. Any list may be empty, and Voice then alerts the operator.",
+    "sub, owners[].user_id, billing_managers[].user_id, call_readers[].user_id and user.id carry the same kit user ID, the one endpoints.user accepts (6.4)."
   ],
   "schemas": {
     "token_header": {
@@ -363,9 +367,26 @@
                 "additionalProperties": {}
               },
               "description": "The people emailed about allowances and the spending cap (14.5): its active members who hold voice.billing.manage (14.9). Emails come from /api/v1/users/{id} (6.4)."
+            },
+            "call_readers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "user_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "description": "A kit user ID, the same value a token carries in sub."
+                  }
+                },
+                "required": ["user_id"],
+                "additionalProperties": {}
+              },
+              "description": "The people emailed a link when a call leaves a message or a booking, a change or a request for the staff, and for each safety-net voicemail (10.4 \"Staff emails\"; review item 21): its active members who hold voice.calls.read or voice.calls.manage. Emails come from /api/v1/users/{id} (6.4)."
             }
           },
-          "required": ["id", "name", "status", "owners", "billing_managers"],
+          "required": ["id", "name", "status", "owners", "billing_managers", "call_readers"],
           "additionalProperties": {}
         }
       },

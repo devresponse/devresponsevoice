@@ -126,7 +126,7 @@ describe('FakeConsentService', () => {
     expect(await consent.doNotCall(tx, JANE)).toEqual({
       source: { kind: 'call', ref: 'call_1' },
       addedAt: new Date('2026-01-01T00:00:00Z'),
-      expiresAt: new Date('2029-01-01T00:00:00Z'),
+      expiresAt: new Date('2027-01-01T00:00:00Z'),
     });
   });
 
@@ -203,7 +203,7 @@ describe('FakeConsentService', () => {
     expect(() => consent.rotateDoNotCallKey('')).toThrow(TypeError);
   });
 
-  it('purgeExpired removes only the entries whose 3 years have ended, as the nightly job does (12)', async () => {
+  it('purgeExpired removes only the entries whose year has ended, as the nightly job does (12)', async () => {
     const clock = new ManualClock();
     const consent = new FakeConsentService({ now: clock.now });
     const tx = fakeOrgTransaction(ORG);
@@ -218,12 +218,12 @@ describe('FakeConsentService', () => {
     expect(consent.doNotCallRowsOf(OTHER_ORG)).toHaveLength(1);
   });
 
-  it('counts the 3 years on the UTC calendar, so 29 February plus 3 years is 1 March, its own choice (QUESTIONS.md Q161; L-2)', async () => {
+  it('counts the year on the UTC calendar, so 29 February plus 1 year is 1 March, its own choice (QUESTIONS.md Q161; L-2)', async () => {
     const clock = new ManualClock();
     clock.set(new Date('2028-02-29T12:00:00Z'));
     const consent = new FakeConsentService({ now: clock.now });
     const entry = await consent.addDoNotCall(fakeOrgTransaction(ORG), { phone: JANE, source: API });
-    expect(entry.expiresAt.toISOString()).toBe('2031-03-01T12:00:00.000Z');
+    expect(entry.expiresAt.toISOString()).toBe('2029-03-01T12:00:00.000Z');
   });
 
   it('recordsOf keeps the order appended, while history orders by when each consent was given (L-1)', async () => {

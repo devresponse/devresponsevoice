@@ -79,8 +79,10 @@ export interface IncomingCall {
  * The platform's fixed sentence on every inbound call (IN-1: the agent "says it's an AI and that the
  * call is recorded"), worded like the approved outbound opening (9.2 "Opening"; L-4). `{organization}`
  * stands for the organization's name. Organizations write or record their own greeting (10.4), so
- * nothing else guarantees the two statements. English and French first (IN-1); the wording, the
- * French above all, awaits the owner's answer to review item 22 (QUESTIONS.md Q201).
+ * nothing else guarantees the two statements. It comes before the organization's own greeting (Yuri,
+ * 8 December 2026, review item 22), and English and French come first (IN-1). The English wording is
+ * Yuri's; the French one is a draft that comes to Yuri with the other fixed texts (review item 104;
+ * QUESTIONS.md Q201).
  */
 export const INBOUND_NOTICE_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
   en: 'Hello, this is the automated assistant for {organization}. This call is recorded.',
@@ -181,9 +183,10 @@ export interface SessionPlan {
    */
   vendorStoresConversation: boolean;
   /**
-   * The plan's call limit (IN-6), at which the engine ends the call: PLAN_CALL_LIMIT_SECONDS on every
-   * plan until the owner gives plans their own (QUESTIONS.md Q196). Call setup and the dialer pass
-   * the same value to `callTokenExpiresAt`, so the call token outlives the call (6.3).
+   * The plan's call limit (IN-6), at which the engine ends the call: BillingAccountEffect.callLimitSeconds,
+   * 30 minutes (PLAN_CALL_LIMIT_SECONDS) unless the plan sets another (review item 47; QUESTIONS.md
+   * Q196). Call setup and the dialer pass the same value to `callTokenExpiresAt`, so the call token
+   * outlives the call (6.3).
    */
   maxDurationSeconds: number;
 }

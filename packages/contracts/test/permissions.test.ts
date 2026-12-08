@@ -4,7 +4,9 @@ import { UPLOAD_KINDS } from '../src/documents.ts';
 import { EVENT_TYPES, isOrgEventType, ORG_STREAM_EVENT_TYPES } from '../src/events.ts';
 import {
   ACT_AS_HEADER,
+  ACT_AS_WRITES,
   APPOINTMENT_FIELD_EXTRA_PERMISSIONS,
+  extraPermissionAllowed,
   holdsOperatorPermission,
   isReadMethod,
   isRequestAllowed,
@@ -211,10 +213,10 @@ function keysOf(rule: ScopeRule): readonly VoicePermission[] {
 }
 
 describe('the voice.* catalog (10.9 "Permissions")', () => {
-  it('has the nine keys 10.9 lists, in its order', () => {
+  it('has the ten keys 10.9 lists, in its order (review item 54 added voice.calls.manage)', () => {
     const row = DESIGN.split('\n').find((line) => line.startsWith('| Permissions |')) ?? '';
     const listed = [...row.matchAll(/`(voice\.[a-z]+\.[a-z]+)`/g)].map((match) => match[1]);
-    expect(listed).toHaveLength(9);
+    expect(listed).toHaveLength(10);
     expect([...VOICE_PERMISSIONS]).toEqual(listed);
   });
 
@@ -229,7 +231,7 @@ describe('the voice.* catalog (10.9 "Permissions")', () => {
     }
   });
 
-  it('parses only the nine keys', () => {
+  it('parses only the ten keys', () => {
     for (const key of VOICE_PERMISSIONS) expect(VoicePermissionSchema.parse(key)).toBe(key);
     for (const bad of ['voice.*', 'voice.calls.write', 'voice.ops', 'admin.orgs.read', 'VOICE.CALLS.READ', '']) {
       expect(VoicePermissionSchema.safeParse(bad).success).toBe(false);
@@ -474,23 +476,61 @@ describe('the other named and derived rules', () => {
     }
   });
 
-  it('reads call outputs with voice.calls.read and changes them only with an agent manager who can read them', () => {
+  it('reads call outputs with either calls key and handles them with voice.calls.manage (review item 54)', () => {
     for (const group of ['calls', 'appointments', 'messages'] as const) {
       expect(isRequestAllowed(['voice.calls.read'], 'GET', group)).toBe(true);
-      expect(isRequestAllowed(['voice.calls.read'], 'PATCH', group)).toBe(false);
-      expect(isRequestAllowed(['voice.agents.manage'], 'PATCH', group)).toBe(false);
-      expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'DELETE', group)).toBe(true);
+      expect(isRequestAllowed(['voice.calls.manage'], 'GET', group)).toBe(true);
+      expect(isRequestAllowed(allBut('voice.calls.read', 'voice.calls.manage'), 'GET', group)).toBe(false);
+      for (const method of ['POST', 'PUT', 'PATCH'] as const) {
+        expect(isRequestAllowed(['voice.calls.manage'], method, group)).toBe(true);
+        expect(isRequestAllowed(allBut('voice.calls.manage'), method, group)).toBe(false);
+      }
     }
+    // Front-desk staff who only read calls still change nothing.
+    expect(isRequestAllowed(['voice.calls.read'], 'PATCH', 'messages')).toBe(false);
+    expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'POST', 'calls')).toBe(false);
   });
 
-  it('needs voice.outbound.manage too to turn on an appointment reminder call (10.4; Q48)', () => {
+  it('deletes a call or an appointment for good only with voice.calls.read and voice.agents.manage (review item 54)', () => {
+    expect(ROUTE_GROUPS.filter((group) => ROUTE_SCOPES[group].delete !== undefined)).toEqual(['calls', 'appointments']);
+    for (const group of ['calls', 'appointments'] as const) {
+      expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'DELETE', group)).toBe(true);
+      expect(isRequestAllowed(['voice.calls.manage'], 'DELETE', group)).toBe(false);
+      expect(isRequestAllowed(['voice.calls.manage', 'voice.agents.manage'], 'DELETE', group)).toBe(false);
+      expect(isRequestAllowed(allBut('voice.agents.manage'), 'DELETE', group)).toBe(false);
+      expect(isRequestAllowed(allBut('voice.calls.read'), 'DELETE', group)).toBe(false);
+      // Archiving is not deleting.
+      expect(isRequestAllowed(['voice.calls.manage'], 'POST', group)).toBe(true);
+    }
+    // An operator deletes as any other write: voice.ops.manage acts (10.4).
+    expect(isRequestAllowed(['voice.ops.manage'], 'DELETE', 'calls', { actAs: true })).toBe(true);
+    expect(isRequestAllowed(['voice.ops.read'], 'DELETE', 'calls', { actAs: true })).toBe(false);
+  });
+
+  it('needs voice.outbound.manage too to turn on an appointment reminder call, and never with DR-Act-As (10.4; Q48; review item 45)', () => {
     expect(APPOINTMENT_FIELD_EXTRA_PERMISSIONS).toEqual({ reminder_call: 'voice.outbound.manage' });
     // The group's own rule does not ask for it, so the handler must: the constant is the only place it is stated.
-    expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'PATCH', 'appointments')).toBe(true);
+    expect(isRequestAllowed(['voice.calls.manage'], 'PATCH', 'appointments')).toBe(true);
     const outbound = requiredScope('POST', 'call_tasks');
     expect(outbound === null || outbound.kind === 'token' ? [] : outbound.permissions).toEqual([
       APPOINTMENT_FIELD_EXTRA_PERMISSIONS.reminder_call,
     ]);
+    const extra = APPOINTMENT_FIELD_EXTRA_PERMISSIONS.reminder_call;
+    expect(extraPermissionAllowed(['voice.calls.manage'], extra)).toBe(false);
+    expect(extraPermissionAllowed(['voice.calls.manage', 'voice.outbound.manage'], extra)).toBe(true);
+    expect(extraPermissionAllowed([...VOICE_PERMISSIONS], extra, { actAs: true })).toBe(false);
+  });
+
+  it("lets voice.ops.manage stand in for a handler's extra key with DR-Act-As, with voice.billing.manage too for billing (10.4, 14.9)", () => {
+    expect(extraPermissionAllowed(['voice.knowledge.manage'], 'voice.knowledge.manage')).toBe(true);
+    expect(extraPermissionAllowed(['voice.ops.manage'], 'voice.knowledge.manage')).toBe(false);
+    expect(extraPermissionAllowed(['voice.ops.manage'], 'voice.knowledge.manage', { actAs: true })).toBe(true);
+    expect(extraPermissionAllowed(['voice.ops.read'], 'voice.agents.manage', { actAs: true })).toBe(false);
+    expect(extraPermissionAllowed(ORG_KEYS, 'voice.agents.manage', { actAs: true })).toBe(false);
+    expect(extraPermissionAllowed(['voice.ops.manage'], 'voice.billing.manage', { actAs: true })).toBe(false);
+    expect(
+      extraPermissionAllowed(['voice.ops.manage', 'voice.billing.manage'], 'voice.billing.manage', { actAs: true }),
+    ).toBe(true);
   });
 
   it('opens uploads to either manager and then checks the kind (10.9 "Signed uploads")', () => {
@@ -515,6 +555,8 @@ describe('the other named and derived rules', () => {
       expect(isRequestAllowed(['voice.credentials.manage'], 'GET', group)).toBe(true);
     }
     expect(requiredScope('POST', 'audit')).toBeNull();
+    for (const method of WRITE_METHODS)
+      expect(isRequestAllowed(['voice.credentials.manage'], method, 'webhooks')).toBe(true);
   });
 });
 
@@ -571,10 +613,78 @@ describe('DR-Act-As (10.4 "Act as an organization")', () => {
     expect(isRequestAllowed(['voice.ops.read'], 'GET', 'billing.account', { actAs: true })).toBe(true);
   });
 
+  it('lets an operator only stop or restrict outbound calling, and add or correct contacts (review item 45)', () => {
+    const outboundGroups: readonly RouteGroup[] = ['contacts', 'consents', 'do_not_call', 'call_tasks', 'campaigns'];
+    const listed = new Set([
+      'POST /v1/contacts',
+      'PATCH /v1/contacts/{id}',
+      'POST /v1/contacts/{id}/block',
+      'POST /v1/do-not-call',
+      'POST /v1/call-tasks/{id}/cancel',
+      'POST /v1/campaigns/{id}/pause',
+      'POST /v1/campaigns/{id}/cancel',
+    ]);
+    let checked = 0;
+    for (const [method, path, group] of ENDPOINTS) {
+      if (!outboundGroups.includes(group)) continue;
+      const allowed = isReadMethod(method) || listed.has(`${method} ${path}`);
+      const concrete = path.replaceAll('{id}', 'con_1');
+      for (const asked of [path, concrete, `${concrete}/`, `${concrete}?force=true`]) {
+        expect(isRequestAllowed(['voice.ops.manage'], method, group, { actAs: true, path: asked })).toBe(allowed);
+      }
+      // The organization's own people keep every endpoint.
+      expect(isRequestAllowed(['voice.outbound.manage'], method, group, { path })).toBe(true);
+      if (!isReadMethod(method)) {
+        expect(isRequestAllowed(['voice.ops.read'], method, group, { actAs: true, path })).toBe(false);
+        // Without the path, the write can't be found in the list, so it is refused.
+        expect(isRequestAllowed(['voice.ops.manage'], method, group, { actAs: true })).toBe(false);
+      }
+      checked += 1;
+    }
+    expect(checked).toBe(23);
+    expect(V1_GROUPS.filter((group) => ROUTE_SCOPES[group].actAs === 'listed_writes')).toEqual(
+      Object.keys(ACT_AS_WRITES),
+    );
+    const listedEndpoints = Object.entries(ACT_AS_WRITES).flatMap(([group, endpoints]) =>
+      (endpoints ?? []).map((endpoint) => `${endpoint.method} ${endpoint.path} ${group}`),
+    );
+    expect(listedEndpoints).toHaveLength(listed.size);
+    for (const entry of listedEndpoints) {
+      expect(ENDPOINTS.some(([method, path, group]) => `${method} ${path} ${group}` === entry)).toBe(true);
+    }
+    // A listed template matches only a whole path, and only its own method.
+    for (const [method, path, group] of [
+      ['POST', '/v1/contacts/con_1/unblock', 'contacts'],
+      ['DELETE', '/v1/contacts/con_1', 'contacts'],
+      ['PUT', '/v1/contacts/con_1', 'contacts'],
+      ['POST', '/v1/contacts/con_1/block/extra', 'contacts'],
+      ['DELETE', '/v1/do-not-call', 'do_not_call'],
+      ['POST', '/v1/call-tasks', 'call_tasks'],
+      ['POST', '/v1/call-tasks//cancel', 'call_tasks'],
+      ['POST', '/v1/campaigns/cmp_1/start', 'campaigns'],
+      ['POST', '/v1/campaigns/cmp_1/contacts', 'campaigns'],
+    ] as const) {
+      expect(isRequestAllowed(['voice.ops.manage'], method, group, { actAs: true, path })).toBe(false);
+    }
+  });
+
+  it('keeps consents and webhooks read-only for an operator (review item 45)', () => {
+    for (const group of ['consents', 'webhooks'] as const) {
+      expect(ROUTE_SCOPES[group].actAs).toBe('read_only');
+      expect(isRequestAllowed(['voice.ops.read'], 'GET', group, { actAs: true })).toBe(true);
+      for (const method of WRITE_METHODS) {
+        expect(isRequestAllowed([...VOICE_PERMISSIONS], method, group, { actAs: true, path: '/v1/webhooks' })).toBe(
+          false,
+        );
+      }
+    }
+  });
+
   it('changes nothing without the header', () => {
     for (const group of ROUTE_GROUPS) {
       for (const method of METHODS) {
         expect(requiredScope(method, group)).toEqual(requiredScope(method, group, { actAs: false }));
+        expect(requiredScope(method, group)).toEqual(requiredScope(method, group, { path: '/v1/contacts' }));
       }
     }
   });

@@ -15,8 +15,8 @@
 //
 // Not here: prices, allowances and overage rates, which are data in `billing/catalog.json` (14.3,
 // 20.1 row 14); and the knowledge document progress throttle, which is in documents.ts with the
-// document states (7.7). A plan's call limit (IN-6) is plan data once the catalog carries one: until
-// the owner decides, PLAN_CALL_LIMIT_SECONDS is every plan's limit (QUESTIONS.md Q196).
+// document states (7.7). A plan's call limit (IN-6) is plan data too (CatalogPlan `call_limit_seconds`):
+// PLAN_CALL_LIMIT_SECONDS is the 30 minutes every plan gets unless it sets another (QUESTIONS.md Q196).
 
 /** 7.1: every embedder, live or fallback, returns 1024 dimensions; 7.6 stores them in `kb_vectors`. */
 export const EMBEDDING_DIMENSIONS = 1024;
@@ -68,14 +68,23 @@ export const BINDING_LOOKUP = {
  * (VendorFailureKind `quota`; QUESTIONS.md Q6).
  *
  * A failed probe counts as an attempt (7.3), but SYNTHETIC_PROBES sends an adapter at most two probes
- * in one window, so below about ten requests a minute this rule never opens a breaker: the operator
- * is paged and switches by hand. Whether failed probes in a row should also open it awaits the
- * owner's answer (QUESTIONS.md Q195).
+ * in one window, so below about ten requests a minute the volume rule never opens a breaker. A second
+ * trigger catches an outage with little or no traffic: FAILED_PROBES_IN_A_ROW failed probes in a row
+ * on the platform's own account open its breaker too, after about three minutes of API checks (Yuri,
+ * 8 December 2026, review item 63; QUESTIONS.md Q195). A brief fault can then move work to the
+ * fallback, and switching back stays the operator's.
  */
 export const BREAKER_RULE = {
   MIN_FAILURE_RATIO: 0.5,
   MIN_ATTEMPTS: 10,
   WINDOW_MS: 60_000,
+  /**
+   * Review item 63: this many probes in a row on the platform's own account that fail in a way that
+   * counts toward the breaker (`countsTowardBreaker`) open it, whatever the traffic. A passing probe
+   * starts the count again; traffic and other failures neither add to it nor reset it. An
+   * organization account follows the volume rule and Q6 only.
+   */
+  FAILED_PROBES_IN_A_ROW: 3,
   OPEN_MS: 300_000,
   /** Calls let through once `OPEN_MS` has passed, before the breaker closes or opens again. */
   PROBES_AFTER_OPEN: 1,
@@ -212,11 +221,12 @@ export const CALL_TIMING = {
 } as const;
 
 /**
- * IN-6: the agent hangs up "at the plan's call limit" (also 6.3 and 9.3). The design gives the limit no
- * number and the catalog has no column for one (14.3), so until the owner decides (review item 47;
- * QUESTIONS.md Q196) every plan and every managed account has this one limit: 30 minutes, as in the
- * current product. It is `SessionPlan.maxDurationSeconds` and the limit `callTokenExpiresAt` takes, so
- * the engine's limit and the call token's expiry can't disagree.
+ * IN-6: the agent hangs up "at the plan's call limit" (also 6.3 and 9.3): 30 minutes on every plan, as
+ * in the current product, unless the plan, or the operator on a managed account, sets another (Yuri,
+ * 8 December 2026, review item 47; QUESTIONS.md Q196). The limit that applies is
+ * BillingAccountEffect.callLimitSeconds; call setup and the dialer pass it as
+ * `SessionPlan.maxDurationSeconds` and to `callTokenExpiresAt`, so the engine's limit and the call
+ * token's expiry can't disagree.
  */
 export const PLAN_CALL_LIMIT_SECONDS = 1_800;
 
@@ -352,8 +362,11 @@ export const RETENTION_DEFAULTS = {
   USAGE_LEDGER_INVOICES_YEARS: 7,
   /** 12: "consents as long as they're in use plus 3 years". */
   CONSENTS_AFTER_LAST_USE_YEARS: 3,
-  /** 12: "do-not-call entries 3 years regardless"; L-2: kept 3 years, surviving contact deletion. */
-  DO_NOT_CALL_YEARS: 3,
+  /**
+   * 12: "do-not-call entries 1 year regardless"; L-2: kept 1 year, surviving contact deletion. The same
+   * for every number, Canadian or US (Yuri, 8 December 2026, review item 42; QUESTIONS.md Q161).
+   */
+  DO_NOT_CALL_YEARS: 1,
   /** 12: "A nightly job purges what has expired". */
   PURGE_INTERVAL_MS: 86_400_000,
 } as const;

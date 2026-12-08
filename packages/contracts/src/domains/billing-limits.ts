@@ -60,6 +60,15 @@ export interface BillingAccountEffect {
   /** Whose allowances apply now: the plan's, the Free plan's, or the operator's (managed; 14.7). */
   limits: 'plan' | 'free' | 'managed';
   /**
+   * The longest one call may last (IN-6), in seconds, from whichever allowances apply now (`limits`):
+   * the paid plan's (CatalogPlan `call_limit_seconds`), the Free plan's, or the one the operator set on
+   * a managed account; PLAN_CALL_LIMIT_SECONDS, 30 minutes, wherever none was set. Call setup and the
+   * dialer pass it as SessionPlan.maxDurationSeconds and to callTokenExpiresAt (6.3), and the runner
+   * warns the caller before the engine ends the call (Yuri, 8 December 2026, review item 47;
+   * QUESTIONS.md Q196).
+   */
+  callLimitSeconds: number;
+  /**
    * Whether calls may go past the allowance, into overage up to the cap: "the plan allows overage"
    * (14.5 "Call setup"; BL-8). One flag for both directions: checkInbound, reserveOutbound and clock
    * all read it.

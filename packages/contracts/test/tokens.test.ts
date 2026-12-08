@@ -371,9 +371,10 @@ describe("the kit's organizations endpoint and JWKS (6.4, 12)", () => {
     status: 'active',
     owners: [{ user_id: 'usr_test_1' }],
     billing_managers: [{ user_id: 'usr_test_2' }],
+    call_readers: [{ user_id: 'usr_test_1' }, { user_id: 'usr_test_3' }],
   };
 
-  it('reads an organization with its name, status, owners and billing managers', () => {
+  it('reads an organization with its name, status, owners, billing managers and call readers', () => {
     expect(accepts(KitOrganizationResponseSchema, { organization: ORGANIZATION })).toBe(true);
     const extra = { ...ORGANIZATION, slug: 'test-dental', owners: [{ user_id: 'usr_test_1', role: 'owner' }] };
     expect(accepts(KitOrganizationResponseSchema, { organization: extra, request_id: 'req_1' })).toBe(true);
@@ -386,7 +387,7 @@ describe("the kit's organizations endpoint and JWKS (6.4, 12)", () => {
     for (const status of ['pending', 'archived', 'Active', '']) {
       expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, status } })).toBe(false);
     }
-    for (const field of ['id', 'name', 'status', 'owners', 'billing_managers']) {
+    for (const field of ['id', 'name', 'status', 'owners', 'billing_managers', 'call_readers']) {
       expect(accepts(KitOrganizationResponseSchema, { organization: without(ORGANIZATION, field) })).toBe(false);
     }
     expect(accepts(KitOrganizationResponseSchema, ORGANIZATION)).toBe(false);
@@ -394,10 +395,13 @@ describe("the kit's organizations endpoint and JWKS (6.4, 12)", () => {
     expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, billing_managers: [{}] } })).toBe(
       false,
     );
+    expect(accepts(KitOrganizationResponseSchema, { organization: { ...ORGANIZATION, call_readers: [{}] } })).toBe(
+      false,
+    );
   });
 
-  it('accepts empty lists of owners and billing managers, which Voice answers by alerting the operator', () => {
-    const nobody = { ...ORGANIZATION, owners: [], billing_managers: [] };
+  it('accepts empty lists of owners, billing managers and call readers, which Voice answers by alerting the operator', () => {
+    const nobody = { ...ORGANIZATION, owners: [], billing_managers: [], call_readers: [] };
     expect(accepts(KitOrganizationResponseSchema, { organization: nobody })).toBe(true);
   });
 

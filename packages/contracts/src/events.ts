@@ -32,7 +32,13 @@ import {
 } from './documents.ts';
 import { AppointmentStatusSchema } from './domains/appointments.ts';
 import { CallTaskReasonSchema, CallTaskStatusSchema } from './domains/tasks.ts';
-import { ConsentChannelSchema, ConsentStatusSchema, OutboundPurposeSchema, TaskOutcomeSchema } from './tools.ts';
+import {
+  ChangeAppointmentActionSchema,
+  ConsentChannelSchema,
+  ConsentStatusSchema,
+  OutboundPurposeSchema,
+  TaskOutcomeSchema,
+} from './tools.ts';
 import { BillingAccountStateSchema, BillingIntervalSchema } from './vendors/billing-provider.ts';
 import { VendorSchema } from './vendors/credentials.ts';
 import { DependencySchema } from './vendors/dependency.ts';
@@ -202,6 +208,20 @@ const AppointmentData = z.strictObject({
   appointment_id: IdSchema,
   /** The appointment's status, as `GET /v1/appointments/{id}` returns it (10.3). */
   status: AppointmentStatusSchema,
+});
+
+/**
+ * `appointment.change_requested` (10.5; Yuri, 8 December 2026, review item 21): a caller asked for a
+ * change that waits for the staff (changeAppointment answered `requested`, 10.3).
+ * `GET /v1/appointments/{id}` lists the appointment's requests as `change_requests`
+ * (AppointmentService.changeRequests), and the staff email links to it (10.4 "Staff emails").
+ */
+const AppointmentChangeRequestedData = z.strictObject({
+  appointment_id: IdSchema,
+  /** What the caller asked: to cancel it, to move it, or to confirm they will come. */
+  action: ChangeAppointmentActionSchema,
+  /** The call it was asked on, whose transcript shows the request. */
+  call_id: IdSchema,
 });
 
 /** A consent was granted or withdrawn (L-1; 8 `consents`, append-only). */
@@ -539,6 +559,15 @@ export const EVENT_CATALOG = {
     section: '10.5, 10.9',
     description: 'An appointment was cancelled.',
     payload: AppointmentData,
+  }),
+  'appointment.change_requested': defineEvent({
+    audience: 'org',
+    orgStream: true,
+    operatorStream: false,
+    webhook: true,
+    section: '10.5, 10.9; review item 21',
+    description: 'A caller asked for a change that waits for the staff: a cancellation, a new time or a confirmation.',
+    payload: AppointmentChangeRequestedData,
   }),
   'campaign.progress': defineEvent({
     audience: 'org',

@@ -340,9 +340,9 @@ const KitOrganizationContactSchema = z.looseObject({
 
 /**
  * One organization: 10.9 "Kit changes": "`GET /api/v1/organizations/{id}` (name, status, owners)".
- * The kit has no owner flag on a membership, so both lists of people are defined by permission, and
- * the kit works them out when it answers. Either list may be empty: W1-CRED and W1-LIM then alert the
- * operator instead of emailing nobody.
+ * The kit has no owner flag on a membership, so the three lists of people are defined by permission,
+ * and the kit works them out when it answers. Any list may be empty: W1-CRED, W1-LIM and W1-APPT then
+ * alert the operator instead of emailing nobody.
  */
 export const KitOrganizationSchema = z.looseObject({
   id: IdSchema.describe("The kit's organization ID, which Voice uses unchanged as org_id."),
@@ -357,6 +357,11 @@ export const KitOrganizationSchema = z.looseObject({
     .array(KitOrganizationContactSchema)
     .describe(
       'The people emailed about allowances and the spending cap (14.5): its active members who hold voice.billing.manage (14.9). Emails come from /api/v1/users/{id} (6.4).',
+    ),
+  call_readers: z
+    .array(KitOrganizationContactSchema)
+    .describe(
+      'The people emailed a link when a call leaves a message or a booking, a change or a request for the staff, and for each safety-net voicemail (10.4 "Staff emails"; review item 21): its active members who hold voice.calls.read or voice.calls.manage. Emails come from /api/v1/users/{id} (6.4).',
     ),
 });
 export type KitOrganization = z.infer<typeof KitOrganizationSchema>;
@@ -476,8 +481,8 @@ export type CallTokenClaims = z.infer<typeof CallTokenClaimsSchema>;
 
 /**
  * 6.3: a call token "expires at the call's limit plus 5 minutes". `callLimitSeconds` is the limit the
- * engine was given for the same call, `SessionPlan.maxDurationSeconds`: PLAN_CALL_LIMIT_SECONDS on
- * every plan until the owner gives plans their own (IN-6; QUESTIONS.md Q196). Call setup and the
+ * engine was given for the same call, `SessionPlan.maxDurationSeconds`: BillingAccountEffect.callLimitSeconds,
+ * 30 minutes unless the plan sets another (IN-6; review item 47; QUESTIONS.md Q196). Call setup and the
  * dialer pass that one value to both, so the token never expires before the engine ends the call.
  */
 export function callTokenExpiresAt(callStartedAt: Date, callLimitSeconds: number): Date {

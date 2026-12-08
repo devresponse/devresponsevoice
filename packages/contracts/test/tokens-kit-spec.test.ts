@@ -19,6 +19,7 @@ import { KIT_TOKEN_SPEC_UNVERSIONED_KEYS, kitTokenSpecFingerprint } from './kit-
 const KIT_TOKEN_SPEC_VERSIONS: ReadonlyArray<{ version: number; fingerprint: string }> = [
   { version: 1, fingerprint: 'f37b8217bcc99712646491d512df0d8c713b7a7301b61d1a0c6476a8c9c9c37d' },
   { version: 2, fingerprint: '428cf264c025ea8149520cfec99a157a9b7abd1999e15ea6f3a6590f7297cfba' },
+  { version: 3, fingerprint: '150ee00aa510091a7d293d84a24785d0cc356049c292dd174130caabce58bef9' },
 ];
 
 /** The one rule that matches, so a test names a missing or doubled rule plainly. */
@@ -96,11 +97,12 @@ describe("spec/kit-token.json: the kit's obligations", () => {
     expect(rule).toMatch(/stops working in Voice within max_lifetime_seconds/);
   });
 
-  it("limits the operator keys to the operator's own organization, granted only by a super admin", () => {
+  it("limits the operator keys to the operator's own organization, granted only by a super admin, one named person at a time (review item 52)", () => {
     const rule = ruleAbout(/operator_permissions/);
     expect(rule).toMatch(/only when org is the operator's own organization/);
-    expect(rule).toMatch(/a kit super admin or holds the key through a role in that organization/);
-    expect(rule).toMatch(/Only a super admin can grant either key/);
+    expect(rule).toMatch(/a kit super admin or a person a super admin named in that organization/);
+    expect(rule).toMatch(/Only a super admin can give a person either key, one person at a time/);
+    expect(rule).toMatch(/a role in that organization that only a super admin can assign/);
     expect(rule).toMatch(/no role receives them automatically/);
     expect(rule).toMatch(/Platform Administrator/);
     expect(rule).toMatch(/Voice refuses every token that carries either key for another organization/);
@@ -150,15 +152,24 @@ describe("spec/kit-token.json: the kit's obligations", () => {
     expect(rule).toMatch(/never as a deletion/);
   });
 
-  it('defines owners and billing managers by permission, and says either list may be empty', () => {
+  it('defines owners, billing managers and call readers by permission, and says any list may be empty', () => {
     const rule = ruleAbout(/^organization\.owners lists/);
     expect(rule).toMatch(/active members who hold voice\.credentials\.manage in it or administer its users in the kit/);
     expect(rule).toMatch(/organization\.billing_managers lists its active members who hold voice\.billing\.manage/);
+    expect(rule).toMatch(
+      /organization\.call_readers lists its active members who hold voice\.calls\.read or voice\.calls\.manage in it/,
+    );
     expect(rule).toMatch(/The kit has no owner flag/);
-    expect(rule).toMatch(/Either list may be empty, and Voice then alerts the operator/);
+    expect(rule).toMatch(/Any list may be empty, and Voice then alerts the operator/);
     const organization = spec.schemas.organization_response.properties.organization;
     expect(organization.required).toContain('owners');
     expect(organization.required).toContain('billing_managers');
-    expect(ruleAbout(/^sub, owners\[\]\.user_id/)).toMatch(/billing_managers\[\]\.user_id/);
+    expect(organization.required).toContain('call_readers');
+    expect(ruleAbout(/^sub, owners\[\]\.user_id/)).toMatch(/billing_managers\[\]\.user_id, call_readers\[\]\.user_id/);
+  });
+
+  it('lists the tenth permission, voice.calls.manage, for the kit to add (review item 54)', () => {
+    expect(spec.permissions.map((permission) => permission.key)).toContain('voice.calls.manage');
+    expect(spec.permissions).toHaveLength(10);
   });
 });

@@ -1,14 +1,15 @@
 // The phone carrier: trunks, numbers, texts and Out-B dialing (10.6). Twilio is live, Telnyx the
-// fallback (7.1). Adapters: W1-TW, W3-TX. Existing numbers stay with their carrier. Texts follow the
-// `carrier` binding, which switches automatically; new numbers follow `carrier.numbers`, which only an
-// operator switches; outbound calls follow the route list (7.1, 4.2; QUESTIONS.md Q1).
+// fallback (7.1). Adapters: W1-TW, W3-TX. Existing numbers stay with their carrier. New numbers follow
+// `carrier.numbers`, which only an operator switches; outbound calls follow the route list; the
+// `carrier` binding, which switches automatically, holds the rest (7.1, 4.2; QUESTIONS.md Q1).
 //
-// One limit the binding can't lift: a carrier sends a text, and shows a caller ID, only from a number
-// its own account holds (`sendText`, `dialAndBridge`). A text from an organization's number therefore
-// goes out through the carrier and the account that hold that number, whatever the `carrier` binding
-// or `credentialFor` answer, and code that sends one binds the carrier to them (`adapter('carrier',
-// id, { credential })`). After a switch, texts from numbers the other carrier holds can't move with
-// the binding: whether they wait is the owner's to decide (review items 64 and 65; QUESTIONS.md Q199).
+// A carrier sends a text, and shows a caller ID, only from a number its own account holds
+// (`sendText`, `dialAndBridge`). So a text goes out through the carrier and the account that hold its
+// number, whatever the `carrier` binding answers, and code that sends one binds the carrier to them
+// (`adapter('carrier', id, { credential })`). While that carrier is down, the text waits and is tried
+// again; it never moves to the other carrier (Yuri, 8 December 2026, review item 65). For a number in
+// an organization's own account, its texts and outbound calls wait while that account can't be used
+// (OwnCarrierUnavailableError; review item 64). QUESTIONS.md Q199, Q202.
 
 import type { CredentialId, E164 } from '../common.ts';
 import type { Credential, DefaultCredentialId, Secret, Vendor } from './credentials.ts';

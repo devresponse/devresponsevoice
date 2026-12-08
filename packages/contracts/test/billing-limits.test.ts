@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { Money, OrgTransaction } from '../src/common.ts';
+import { PLAN_CALL_LIMIT_SECONDS } from '../src/constants.ts';
 import { FAKE_BILLING_LIMITS_FREE_PLAN, FakeBillingLimits } from '../src/fakes/billing-limits.ts';
 import { fakeOrgTransaction } from '../src/fakes/org-transaction.ts';
 import { REFERENCE_MAY_CALL_SHORT_DELAYS_MS } from '../src/fakes/rules.ts';
@@ -78,6 +79,7 @@ describe('FakeBillingLimits', () => {
       state: 'free',
       suspended: false,
       limits: 'free',
+      callLimitSeconds: FAKE_BILLING_LIMITS_FREE_PLAN.callLimitSeconds,
       overageAllowed: false,
       outbound: 'off',
       graceEndsAt: null,
@@ -87,6 +89,19 @@ describe('FakeBillingLimits', () => {
     });
     expect((await limits.counters(TX)).includedSeconds).toBe(FAKE_BILLING_LIMITS_FREE_PLAN.voiceMinutes * 60);
     expect(await limits.checkInbound(TX, { paidBy: 'deployment' })).toEqual({ allowed: true, secondsLeft: 1800 });
+  });
+
+  it('gives a Free plan passed in its own call limit, 30 minutes when it sets none, and refuses a limit of zero (IN-6; review item 47)', async () => {
+    const short = new FakeBillingLimits({ freePlan: { ...FAKE_BILLING_LIMITS_FREE_PLAN, callLimitSeconds: 600 } });
+    expect((await short.effect(TX)).callLimitSeconds).toBe(600);
+    const unset = new FakeBillingLimits({ freePlan: { voiceMinutes: 30, textSegments: 10, transfers: 2 } });
+    expect((await unset.effect(TX)).callLimitSeconds).toBe(PLAN_CALL_LIMIT_SECONDS);
+    expect(
+      () => new FakeBillingLimits({ freePlan: { ...FAKE_BILLING_LIMITS_FREE_PLAN, callLimitSeconds: 0 } }),
+    ).toThrow(TypeError);
+    expect(() =>
+      new FakeBillingLimits().seedAccount(ORG, { state: 'active', plan: { ...PRO, callLimitSeconds: 0 } }),
+    ).toThrow(TypeError);
   });
 
   it('without a clock, stands still at 2026-01-01T00:00:00Z, so runs are deterministic (README "Fakes"; FakeBillingLimitsOptions.now)', async () => {

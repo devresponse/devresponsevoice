@@ -18,7 +18,7 @@ Questions the design didn't answer while the integrator filled in and corrected 
 
 **Design.** The P0-1 card says nothing about keys. AGENTS.md says never to commit secrets. The design does not say whether a real key may be stored in GitHub, where every agent that can push a branch could read it.
 
-**Reading.** The stricter reading, which is also the review's recommendation: phase 0 keys stay only on the computer that runs the scripts, in `phase0/.env.local` or the shell. No real key goes into GitHub, as a repository secret or in any other form, and no workflow uses one. The P0-1 brief says so. This reading awaits the owner's answer to review item 7.
+**Reading.** Decided by Yuri on 8 December 2026 (review item 7): phase 0 keys stay only on the computer that runs the scripts, in `phase0/.env.local` or the shell. Production keys live only in the hosting platform's secret store. The only real keys GitHub may ever hold are test keys with a spending cap, in a protected GitHub environment that only `main` can read, which Yuri creates; until it exists, no real key goes into GitHub in any form, and no workflow uses one. AGENTS.md ("Where keys live") and the P0-1 brief say so.
 
 ### Q4. Do the F2 and F4 briefs ask for the fields the review proposed?
 

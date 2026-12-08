@@ -7,17 +7,19 @@ import {
   ROUTE_GROUPS,
   ROUTE_SCOPES,
   type RouteGroup,
+  type ScopeRule,
   VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH,
   VOICE_PERMISSION_DESCRIPTIONS,
   VOICE_PERMISSIONS,
   type VoicePermission,
 } from '../src/permissions.ts';
 
-/** Each write that needs several keys together: its group and the keys. */
+/** Each write or delete that needs several keys together: its group and the keys. */
 const JOINT_WRITES: ReadonlyArray<readonly [RouteGroup, readonly VoicePermission[]]> = ROUTE_GROUPS.flatMap((group) => {
-  const write = ROUTE_SCOPES[group].write;
-  if (write === null || write.kind !== 'all' || write.permissions.length < 2) return [];
-  return [[group, write.permissions] as const];
+  const { write, delete: remove } = ROUTE_SCOPES[group];
+  return [write, remove ?? null]
+    .filter((rule): rule is ScopeRule => rule !== null && rule.kind === 'all' && rule.permissions.length >= 2)
+    .map((rule) => [group, rule.kind === 'token' ? [] : rule.permissions] as const);
 });
 
 /** The part of a description before its first full stop: what the key does by itself. */
@@ -26,13 +28,12 @@ function alone(key: VoicePermission): string {
 }
 
 describe('permission descriptions say what the rules allow (10.9; QUESTIONS.md Q54)', () => {
-  it('finds the writes that need two keys: organization settings, numbers, call records and operator billing', () => {
+  it('finds the writes that need two keys: organization settings, numbers, deleting call records and operator billing', () => {
     expect(JOINT_WRITES.map(([group]) => group)).toEqual([
       'org',
       'numbers',
       'calls',
       'appointments',
-      'messages',
       'ops.billing.catalog',
       'ops.billing.accounts',
     ]);
@@ -72,11 +73,22 @@ describe('permission descriptions say what the rules allow (10.9; QUESTIONS.md Q
     );
   });
 
-  it('says that reading calls together with voice.agents.manage changes and deletes call records', () => {
+  it('says that reading calls together with voice.agents.manage deletes call records for good (review item 54)', () => {
     expect(VOICE_PERMISSION_DESCRIPTIONS['voice.calls.read']).toMatch(
-      /With voice\.agents\.manage, also archive or delete calls and change appointments and messages/,
+      /With voice\.agents\.manage, also delete calls and appointments for good/,
     );
-    expect(alone('voice.calls.read')).not.toMatch(/delete|change|archive/i);
+    expect(alone('voice.calls.read')).not.toMatch(/delete|change|archive|update/i);
+  });
+
+  it('says what voice.calls.manage handles by itself, and that a reminder call needs voice.outbound.manage too (review item 54)', () => {
+    expect(alone('voice.calls.manage')).toBe(
+      'Handle calls: read them, update messages, create and change appointments, archive calls',
+    );
+    expect(alone('voice.calls.manage')).not.toMatch(/delete/i);
+    expect(VOICE_PERMISSION_DESCRIPTIONS['voice.calls.manage']).toMatch(
+      /reminder call also needs voice\.outbound\.manage/,
+    );
+    expect(VOICE_PERMISSION_DESCRIPTIONS['voice.outbound.manage']).toMatch(/a reminder call voice\.calls\.manage/);
   });
 
   it("says the operator keys count only in the operator's own organization", () => {

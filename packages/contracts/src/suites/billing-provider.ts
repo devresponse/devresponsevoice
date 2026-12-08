@@ -840,6 +840,7 @@ function catalog(): Catalog {
         managed: false,
         allowances: { voice_minutes: 150, text_segments: 50, transfers: 20, phone_numbers: 1 },
         outbound: 'callbacks_and_reminders',
+        call_limit_seconds: 1_800,
         prices: [
           starterMonth(),
           {
@@ -860,6 +861,7 @@ function catalog(): Catalog {
         managed: false,
         allowances: { voice_minutes: 500, text_segments: 200, transfers: 100, phone_numbers: 1 },
         outbound: 'all',
+        call_limit_seconds: 1_800,
         prices: [
           {
             key: 'pro-month-cad',

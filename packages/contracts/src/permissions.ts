@@ -3,8 +3,10 @@
 // its `scope` claim (tokens.ts). Every /v1 and /v1/ops route declares its group, and the API checks
 // the group's rule on each request (10.8: "Every route has auth middleware with a declared scope").
 //
-// 10.4 and 14.9 name some rules; the rest are derived from the nine keys' names, taking the most
-// restrictive sensible reading. Each derivation is listed in F3's answer for QUESTIONS.md.
+// 10.4 and 14.9 name some rules; the rest are derived from the ten keys' names, taking the most
+// restrictive sensible reading. Each derivation is listed in F3's answer for QUESTIONS.md. Yuri decided
+// three of them on 8 December 2026: the tenth key, `voice.calls.manage` (review item 54); what
+// `DR-Act-As` may do in outbound and webhooks (item 45); and where the operator keys count (item 52).
 
 import { z } from 'zod';
 import type { UploadKind } from './documents.ts';
@@ -12,9 +14,13 @@ import type { Dependency } from './vendors/dependency.ts';
 
 // The catalog -------------------------------------------------------------------------------------
 
-/** 10.9 "Permissions": the nine `voice.*` keys W1-KIT adds to the kit's permission catalog. */
+/**
+ * 10.9 "Permissions": the ten `voice.*` keys W1-KIT adds to the kit's permission catalog. The tenth,
+ * `voice.calls.manage`, handles what calls leave behind (Yuri, 8 December 2026, review item 54).
+ */
 export const VOICE_PERMISSIONS = [
   'voice.calls.read',
+  'voice.calls.manage',
   'voice.agents.manage',
   'voice.knowledge.manage',
   'voice.outbound.manage',
@@ -47,12 +53,14 @@ export const VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH = 200;
  */
 export const VOICE_PERMISSION_DESCRIPTIONS: Readonly<Record<VoicePermission, string>> = {
   'voice.calls.read':
-    'Read calls, transcripts, recordings, messages and appointments. With voice.agents.manage, also archive or delete calls and change appointments and messages',
+    'Read calls, transcripts, recordings, messages and appointments. With voice.agents.manage, also delete calls and appointments for good',
+  'voice.calls.manage':
+    'Handle calls: read them, update messages, create and change appointments, archive calls. Turning on a reminder call also needs voice.outbound.manage',
   'voice.agents.manage':
-    'Configure agents, their facts and greetings. Also needs voice.billing.manage to buy or release numbers, voice.outbound.manage to change Voice settings, and voice.calls.read to change call records',
+    'Configure agents, their facts and greetings. Also needs voice.billing.manage to buy or release numbers, voice.outbound.manage to change Voice settings, and voice.calls.read to delete call records',
   'voice.knowledge.manage': 'Upload, read, reprocess and delete knowledge documents, and search them',
   'voice.outbound.manage':
-    'Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns. Changing Voice settings also needs voice.agents.manage',
+    'Run outbound calling: contacts, consents, do-not-call, call tasks and campaigns. Changing Voice settings also needs voice.agents.manage, and a reminder call voice.calls.manage',
   'voice.credentials.manage': "Manage the organization's own vendor keys and its webhooks, and read its audit log",
   'voice.billing.read': 'See plans, the billing account, usage, invoices and billing history',
   'voice.billing.manage':
@@ -81,10 +89,14 @@ export type ScopeRule =
  * What the `DR-Act-As` header may do in a route group (10.4 "Act as an organization"):
  * - `read_write`: `voice.ops.manage` acts, `voice.ops.read` reads only; a write whose own rule needs
  *   `voice.billing.manage` needs it from the operator too (14.9)
+ * - `listed_writes`: reads as above; `voice.ops.manage` writes only on the endpoints `ACT_AS_WRITES`
+ *   lists for the group, and every other write is refused. Outbound uses it: acting for an
+ *   organization, DevResponse staff see everything but only stop or restrict calling, because every
+ *   call must start from the organization's own action (Yuri, 8 December 2026, review item 45)
  * - `read_only`: reads as above; every write is refused
  * - `refused`: the header is refused, whatever the token holds
  */
-export type ActAsPolicy = 'read_write' | 'read_only' | 'refused';
+export type ActAsPolicy = 'read_write' | 'listed_writes' | 'read_only' | 'refused';
 
 /** One route group: a resource row of 10.4 or 14.6 and the rules its endpoints need. */
 export interface RouteGroupScope {
@@ -99,6 +111,11 @@ export interface RouteGroupScope {
   readonly read: ScopeRule | null;
   /** What POST, PUT, PATCH and DELETE need; null when the group has no write endpoint. */
   readonly write: ScopeRule | null;
+  /**
+   * What DELETE needs where it differs from `write`: deleting a call or an appointment for good
+   * (review item 54). Absent: DELETE needs `write`.
+   */
+  readonly delete?: ScopeRule;
   readonly actAs: ActAsPolicy;
 }
 
@@ -112,9 +129,12 @@ function allOf(...permissions: VoicePermission[]): ScopeRule {
   return { kind: 'all', permissions };
 }
 
-const CALLS_READ = anyOf('voice.calls.read');
-/** Call outputs have no manage key: changing them needs the agent manager who can also read them. */
-const CALL_OUTPUTS_WRITE = allOf('voice.calls.read', 'voice.agents.manage');
+/** Calls and what they leave behind; `voice.calls.manage` holders see what they handle. */
+const CALLS_READ = anyOf('voice.calls.read', 'voice.calls.manage');
+/** Review item 54: marking messages, creating and changing appointments, archiving calls. */
+const CALL_OUTPUTS_WRITE = anyOf('voice.calls.manage');
+/** Review item 54: deleting a call or an appointment for good keeps the stricter pair it always had. */
+const CALL_OUTPUTS_DELETE = allOf('voice.calls.read', 'voice.agents.manage');
 const AGENTS = anyOf('voice.agents.manage');
 const KNOWLEDGE = anyOf('voice.knowledge.manage');
 const OUTBOUND = anyOf('voice.outbound.manage');
@@ -194,7 +214,9 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   /**
    * `GET/PATCH /v1/org` (10.4 "Organization"): the agent's settings (backup number, safety-net mode,
    * retention) and the outbound ones (window, caps, voicemail, route order, auto-callback), so a change
-   * needs both managers' keys.
+   * needs both managers' keys. With `DR-Act-As` the handler refuses a change to an outbound setting:
+   * an operator stops an organization's outbound calling through `/v1/ops/orgs` (review item 45;
+   * QUESTIONS.md Q242).
    */
   org: {
     api: 'v1',
@@ -234,6 +256,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     paths: ['/v1/events'],
     read: anyOf(
       'voice.calls.read',
+      'voice.calls.manage',
       'voice.agents.manage',
       'voice.knowledge.manage',
       'voice.outbound.manage',
@@ -254,33 +277,54 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   /** 10.4 "Credentials": "Only holders of `voice.credentials.manage`" (7.5 "Access"; 12), so never by act-as. */
   credentials: { api: 'v1', paths: ['/v1/credentials'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'refused' },
-  /** 10.4 "Contacts": the people outbound calls go to (11.2 step 2), with their blocks. */
-  contacts: { api: 'v1', paths: ['/v1/contacts'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
-  /** 10.4 "Consents" (L-1). */
+  /**
+   * 10.4 "Contacts": the people outbound calls go to (11.2 step 2), with their blocks. Acting for the
+   * organization, an operator may add or correct a contact and block one, never unblock or delete one
+   * (`ACT_AS_WRITES`; review item 45).
+   */
+  contacts: { api: 'v1', paths: ['/v1/contacts'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
+  /** 10.4 "Consents" (L-1). Only the organization's own people record consent (review item 45). */
   consents: {
     api: 'v1',
     paths: ['/v1/consents', '/v1/contacts/{id}/consents'],
     read: OUTBOUND,
     write: OUTBOUND,
+    actAs: 'read_only',
+  },
+  /** 10.4 "Do-not-call" (L-2). Acting, an operator may add an entry, never remove one (review item 45). */
+  do_not_call: { api: 'v1', paths: ['/v1/do-not-call'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
+  /**
+   * 10.4 "Calls": reading is `voice.calls.read` or `voice.calls.manage`; archiving is
+   * `voice.calls.manage`; deleting a call for good needs `voice.calls.read` and `voice.agents.manage`
+   * (review item 54).
+   */
+  calls: {
+    api: 'v1',
+    paths: ['/v1/calls'],
+    read: CALLS_READ,
+    write: CALL_OUTPUTS_WRITE,
+    delete: CALL_OUTPUTS_DELETE,
     actAs: 'read_write',
   },
-  /** 10.4 "Do-not-call" (L-2). */
-  do_not_call: { api: 'v1', paths: ['/v1/do-not-call'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
-  /** 10.4 "Calls": reading is `voice.calls.read`; archive and delete are writes on call outputs. */
-  calls: { api: 'v1', paths: ['/v1/calls'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
-  /** 10.4 "Call tasks" (OUT-1). */
-  call_tasks: { api: 'v1', paths: ['/v1/call-tasks'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
-  /** 10.4 "Campaigns" (OUT-3). */
-  campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_write' },
-  /** 10.4 "Appointments": booked by agents on calls (IN-3). Setting `reminder_call` also needs `voice.outbound.manage` (`APPOINTMENT_FIELD_EXTRA_PERMISSIONS`). */
+  /** 10.4 "Call tasks" (OUT-1). Acting, an operator may only cancel a task (review item 45). */
+  call_tasks: { api: 'v1', paths: ['/v1/call-tasks'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
+  /** 10.4 "Campaigns" (OUT-3). Acting, an operator may only pause or cancel one (review item 45). */
+  campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
+  /**
+   * 10.4 "Appointments": booked by agents on calls (IN-3). Creating and changing one is
+   * `voice.calls.manage`, deleting one for good needs `voice.calls.read` and `voice.agents.manage`
+   * (review item 54), and setting `reminder_call` also needs `voice.outbound.manage`
+   * (`APPOINTMENT_FIELD_EXTRA_PERMISSIONS`).
+   */
   appointments: {
     api: 'v1',
     paths: ['/v1/appointments'],
     read: CALLS_READ,
     write: CALL_OUTPUTS_WRITE,
+    delete: CALL_OUTPUTS_DELETE,
     actAs: 'read_write',
   },
-  /** 10.4 "Messages": taken by agents on calls (IN-3). */
+  /** 10.4 "Messages": taken by agents on calls (IN-3); updating one is `voice.calls.manage` (review item 54). */
   messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
   /** 10.4 "Usage": "`voice.billing.read` can see plans, usage and invoices" (BL-2). */
   usage: { api: 'v1', paths: ['/v1/usage'], read: BILLING_READ, write: null, actAs: 'read_write' },
@@ -310,8 +354,11 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: null,
     actAs: 'read_only',
   },
-  /** 10.4 "Webhooks": each endpoint holds a signing secret and can receive every event (10.5). */
-  webhooks: { api: 'v1', paths: ['/v1/webhooks'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'read_write' },
+  /**
+   * 10.4 "Webhooks": each endpoint holds a signing secret and can receive every event (10.5). Acting,
+   * an operator only reads them, so nobody can point a customer's notifications elsewhere (review item 45).
+   */
+  webhooks: { api: 'v1', paths: ['/v1/webhooks'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'read_only' },
   /** 10.4 "Audit": the organization's own entries, operator access included (12 "Operator access"). */
   audit: { api: 'v1', paths: ['/v1/audit'], read: CREDENTIALS, write: null, actAs: 'read_write' },
 
@@ -412,8 +459,9 @@ export const VENDOR_SWITCH_EXTRA_PERMISSIONS: Readonly<Partial<Record<Dependency
 
 /**
  * What setting a field of an appointment needs on top of the `appointments` group's write rule, which
- * the handler checks: `reminder_call: true` creates an outbound call, so it also needs
- * `voice.outbound.manage` (10.4 "Appointments"; QUESTIONS.md Q48).
+ * the handler checks with `extraPermissionAllowed`: `reminder_call: true` creates an outbound call, so
+ * it also needs `voice.outbound.manage` (10.4 "Appointments"; QUESTIONS.md Q48), and it is refused
+ * with `DR-Act-As`, because an operator never starts a call for an organization (review item 45).
  */
 export const APPOINTMENT_FIELD_EXTRA_PERMISSIONS = {
   reminder_call: 'voice.outbound.manage',
@@ -432,6 +480,34 @@ export const OPS_ORG_CHANGE_EXTRA_PERMISSIONS = {
 /** 10.4: the header an operator sends to act as one organization on any `/v1` call. */
 export const ACT_AS_HEADER = 'DR-Act-As';
 
+/** One endpoint: a method and a path template from 10.4, with `{name}` for a segment. */
+export interface RouteEndpoint {
+  readonly method: RouteMethod;
+  readonly path: string;
+}
+
+/**
+ * The writes `DR-Act-As` may make in each `listed_writes` group, with `voice.ops.manage` (review item 45):
+ * the ones that stop or restrict calling, and correcting the contact list. An operator acting for an
+ * organization may add or correct a contact and block one, add a do-not-call entry, cancel a call task,
+ * and pause or cancel a campaign. Starting calls and campaigns, adding a campaign's contacts, recording
+ * consent, removing a do-not-call entry, unblocking or deleting a contact (which would lift its block)
+ * stay with the organization's own people. Every write not listed is refused.
+ */
+export const ACT_AS_WRITES: Readonly<Partial<Record<RouteGroup, readonly RouteEndpoint[]>>> = {
+  contacts: [
+    { method: 'POST', path: '/v1/contacts' },
+    { method: 'PATCH', path: '/v1/contacts/{id}' },
+    { method: 'POST', path: '/v1/contacts/{id}/block' },
+  ],
+  do_not_call: [{ method: 'POST', path: '/v1/do-not-call' }],
+  call_tasks: [{ method: 'POST', path: '/v1/call-tasks/{id}/cancel' }],
+  campaigns: [
+    { method: 'POST', path: '/v1/campaigns/{id}/pause' },
+    { method: 'POST', path: '/v1/campaigns/{id}/cancel' },
+  ],
+};
+
 // Checks -----------------------------------------------------------------------------------------
 
 /** The HTTP methods /v1 routes use (10.4). */
@@ -446,23 +522,32 @@ export function isReadMethod(method: RouteMethod): boolean {
 export interface ScopeOptions {
   /** The request carries `DR-Act-As` (10.4). */
   actAs?: boolean;
+  /**
+   * The request's path, such as `/v1/call-tasks/task_1/cancel`, or the route's template, such as
+   * `/v1/call-tasks/{id}/cancel`. A write with `DR-Act-As` in a `listed_writes` group needs it, to find
+   * the endpoint in `ACT_AS_WRITES`; without it such a write is refused.
+   */
+  path?: string;
 }
 
 /**
  * The rule a request on a route group must meet, or null when it is refused whatever the token holds:
- * the group has no endpoint of that kind, or `DR-Act-As` may not do it there. With `actAs`, the
- * operator's own `voice.ops.*` keys decide instead of the organization-level ones (10.4), and a write
- * whose own rule needs `voice.billing.manage` needs it from the operator too (14.9).
+ * the group has no endpoint of that kind, or `DR-Act-As` may not do it there. DELETE takes the group's
+ * `delete` rule where it has one. With `actAs`, the operator's own `voice.ops.*` keys decide instead
+ * of the organization-level ones (10.4), a write whose own rule needs `voice.billing.manage` needs it
+ * from the operator too (14.9), and in a `listed_writes` group only the endpoints `ACT_AS_WRITES`
+ * lists may be written, found by `options.path` (review item 45).
  */
 export function requiredScope(method: RouteMethod, group: RouteGroup, options: ScopeOptions = {}): ScopeRule | null {
   const scope = ROUTE_SCOPES[group];
   const read = isReadMethod(method);
-  const own = read ? scope.read : scope.write;
+  const own = read ? scope.read : method === 'DELETE' && scope.delete !== undefined ? scope.delete : scope.write;
   if (own === null) return null;
   if (options.actAs !== true) return own;
   if (scope.actAs === 'refused') return null;
   if (!read && scope.actAs === 'read_only') return null;
   if (read) return ACT_AS_READ;
+  if (scope.actAs === 'listed_writes' && !actAsWriteListed(group, method, options.path)) return null;
   return own.kind !== 'token' && own.permissions.includes('voice.billing.manage') ? ACT_AS_BILLING_WRITE : ACT_AS_WRITE;
 }
 
@@ -487,6 +572,25 @@ export function isRequestAllowed(
   options: ScopeOptions = {},
 ): boolean {
   return scopeSatisfies(granted, requiredScope(method, group, options));
+}
+
+/**
+ * Whether a request meets an extra permission that a handler checks on top of its group's rule
+ * (`UPLOAD_KIND_PERMISSIONS`, `APPOINTMENT_FIELD_EXTRA_PERMISSIONS`, `VENDOR_SWITCH_EXTRA_PERMISSIONS`,
+ * `OPS_ORG_CHANGE_EXTRA_PERMISSIONS`). Without `DR-Act-As` the token must hold it. With the header,
+ * the operator's `voice.ops.manage` stands in for an organization key (10.4), except that
+ * `voice.billing.manage` is needed as well (14.9) and `voice.outbound.manage` is never met: an
+ * operator doesn't start calls for an organization (review item 45).
+ */
+export function extraPermissionAllowed(
+  granted: readonly VoicePermission[],
+  extra: VoicePermission,
+  options: ScopeOptions = {},
+): boolean {
+  if (options.actAs !== true) return granted.includes(extra);
+  if (extra === 'voice.outbound.manage') return false;
+  if (!granted.includes('voice.ops.manage')) return false;
+  return extra === 'voice.billing.manage' ? granted.includes('voice.billing.manage') : true;
 }
 
 /** Whether these permissions include an operator key (`OPERATOR_PERMISSIONS`). */
@@ -518,6 +622,28 @@ function isParameter(segment: string): boolean {
   return segment.startsWith('{') && segment.endsWith('}');
 }
 
+/** A path's segments, without the query, the fragment and trailing slashes. */
+function pathSegments(path: string): string[] {
+  return (path.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '').split('/');
+}
+
+/** Whether `template`'s segments match `segments` one for one; `{name}` matches any non-empty segment. */
+function matchesWholly(template: readonly string[], segments: readonly string[]): boolean {
+  return (
+    template.length === segments.length &&
+    template.every((segment, i) => segment === segments[i] || (isParameter(segment) && (segments[i] ?? '') !== ''))
+  );
+}
+
+/** Whether `ACT_AS_WRITES` lists this write for the group. A missing path is never listed. */
+function actAsWriteListed(group: RouteGroup, method: RouteMethod, path: string | undefined): boolean {
+  if (path === undefined) return false;
+  const segments = pathSegments(path);
+  return (ACT_AS_WRITES[group] ?? []).some(
+    (endpoint) => endpoint.method === method && matchesWholly(endpoint.path.split('/'), segments),
+  );
+}
+
 /**
  * The route group a request path belongs to, by the longest matching template, or null when no group
  * covers it (a route without a group has no scope, so it is refused: 10.8). Takes a concrete path,
@@ -525,8 +651,7 @@ function isParameter(segment: string): boolean {
  * string and trailing slashes are ignored.
  */
 export function routeGroupForPath(path: string): RouteGroup | null {
-  const bare = (path.split(/[?#]/, 1)[0] ?? '').replace(/\/+$/, '');
-  const segments = bare.split('/');
+  const segments = pathSegments(path);
   let best: ParsedTemplate | null = null;
   for (const template of TEMPLATES) {
     if (template.segments.length > segments.length) continue;

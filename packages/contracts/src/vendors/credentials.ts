@@ -9,6 +9,13 @@ export const CREDENTIAL_VENDORS = ['openai', 'twilio', 'ultravox', 'elevenlabs',
 export const VendorSchema = z.enum(CREDENTIAL_VENDORS);
 export type Vendor = z.infer<typeof VendorSchema>;
 
+/**
+ * The phone carriers' vendors. An organization that brought its own account at one of them never gets
+ * the operator's default for it from `credentialFor` (OwnCarrierUnavailableError; Yuri, 8 December
+ * 2026, review item 64; QUESTIONS.md Q202).
+ */
+export const CARRIER_VENDORS: readonly Vendor[] = ['twilio', 'telnyx'];
+
 /** A credential row's status (8, `credentials.status`). Only `valid` ones are used (7.5). */
 export const CredentialStatusSchema = z.enum(['unverified', 'valid', 'invalid']);
 export type CredentialStatus = z.infer<typeof CredentialStatusSchema>;
@@ -120,6 +127,44 @@ export function paidBy(credential: Pick<Credential, 'source'>): PaidBy {
   return credential.source === 'org' ? 'org' : 'deployment';
 }
 
+/** Why an organization's own carrier credential can't be used now (OwnCarrierUnavailableError). */
+export type OwnCarrierUnavailableReason = 'unverified' | 'invalid' | 'account_open';
+
+/**
+ * `credentialFor` throws it for a phone carrier (CARRIER_VENDORS) when the organization has its own
+ * credential there and can't use it now: the credential is `unverified` or `invalid`, or the breaker on
+ * its account is open (`account_open`, 7.3). The operator's account can't stand in, because it holds
+ * none of the organization's numbers, so the organization's texts and outbound calls wait until its own
+ * account works again (Yuri, 8 December 2026, review item 64; QUESTIONS.md Q202): the job that sends
+ * them keeps the work and tries again later (W1-TW and W1-APPT for texts, W2-DIAL for outbound tasks),
+ * and nothing goes out through the operator's account. During a call, a texted code answers
+ * `unavailable` instead, and the caller uses the keypad PIN or leaves a message (CallerVerification).
+ *
+ * It is not a VendorError, so it never counts toward a breaker. The organization's owners
+ * (KitOrganizationSchema.owners) are told at once that its texts and outbound calls are waiting: by
+ * `reportFailure` when the credential is refused or its quota runs out, and by W1-FAIL when the
+ * breaker on its carrier account opens. Calls to the organization's numbers are not affected: they
+ * arrive on its account's webhooks (`byRouteToken`) and are answered as long as the account itself is
+ * active; a suspended account gets none.
+ */
+export class OwnCarrierUnavailableError extends Error {
+  override readonly name = 'OwnCarrierUnavailableError';
+  readonly orgId: OrgId;
+  readonly vendor: Vendor;
+  readonly credentialId: CredentialId;
+  readonly reason: OwnCarrierUnavailableReason;
+
+  constructor(init: { orgId: OrgId; vendor: Vendor; credentialId: CredentialId; reason: OwnCarrierUnavailableReason }) {
+    super(
+      `The organization's own ${init.vendor} account can't be used now (${init.reason}), so its texts and outbound calls wait for it.`,
+    );
+    this.orgId = init.orgId;
+    this.vendor = init.vendor;
+    this.credentialId = init.credentialId;
+    this.reason = init.reason;
+  }
+}
+
 /** `credentialFor` and the lookups around it (10.6, 7.5). Implemented by W1-CRED. */
 export interface CredentialResolver {
   /**
@@ -127,12 +172,15 @@ export interface CredentialResolver {
    * closed (BreakerState, 7.3), otherwise the operator's default (7.5 "Resolution"). Work on a call
    * that has started uses `byId` with the call's own credential instead (7.5 "Per call").
    *
-   * The rule is the same for every vendor, Twilio included (7.5, NF-5). For a carrier the default is
-   * of limited use: the operator's account holds none of the numbers in the organization's own
+   * The phone carriers are the exception (CARRIER_VENDORS; 7.5 "Resolution", NF-5; Yuri, 8 December
+   * 2026, review item 64; QUESTIONS.md Q202). An organization with its own credential at a carrier never
+   * gets the default for it: the operator's account holds none of the numbers in the organization's
    * account, and a carrier texts and shows caller ID only from numbers its account holds
-   * (Carrier.sendText, Carrier.dialAndBridge). A caller that sends from an organization's number checks
-   * `source`: on a default credential, that number can't send. Whether the carrier credential should
-   * fall back at all awaits the owner's answer (review item 64; QUESTIONS.md Q202).
+   * (Carrier.sendText, Carrier.dialAndBridge). While that credential is `unverified` or `invalid`, or
+   * the breaker on its account is open, this throws OwnCarrierUnavailableError, and the organization's
+   * texts and outbound calls wait until its account works again. An organization with no credential at
+   * the carrier gets the default, whose account holds the numbers bought for it. Whatever this answers,
+   * a text goes out through the carrier and the account that hold its number (review item 65; Q199).
    */
   credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>>;
   /** The credential a webhook path names (10.1), or null when no credential has that token. */

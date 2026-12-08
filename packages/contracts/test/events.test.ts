@@ -38,6 +38,7 @@ const WEBHOOKS_10_5 = [
   'appointment.created',
   'appointment.changed',
   'appointment.cancelled',
+  'appointment.change_requested',
   'call_task.skipped',
   'call_task.completed',
   'campaign.completed',
@@ -53,7 +54,7 @@ const WEBHOOKS_10_5 = [
 const OPERATOR_10_5 = ['vendor.failover', 'vendor.switched_back', 'job.dead'];
 
 /**
- * 10.9 "Events" for an organization's stream. `appointment.*` is 10.5's three appointment events;
+ * 10.9 "Events" for an organization's stream. `appointment.*` is 10.5's four appointment events;
  * `knowledge_document.*` is 7.7's six.
  */
 const STREAM_10_9 = [
@@ -66,6 +67,7 @@ const STREAM_10_9 = [
   'appointment.created',
   'appointment.changed',
   'appointment.cancelled',
+  'appointment.change_requested',
   'campaign.progress',
   'credential.invalid',
   'knowledge_document.created',
@@ -439,6 +441,14 @@ describe('Event payloads (20.1 row 6)', () => {
       }
       expect(accepts(type, { ...sampleData, status: 'rescheduled' })).toBe(false);
     }
+
+    // A change that waits for the staff names what was asked and the call it was asked on (review item 21).
+    const requested = EVENT_PAYLOAD_SAMPLES['appointment.change_requested'];
+    for (const action of ['cancel', 'reschedule', 'confirm']) {
+      expect(accepts('appointment.change_requested', { ...requested, action })).toBe(true);
+    }
+    expect(accepts('appointment.change_requested', { ...requested, action: 'move' })).toBe(false);
+    expect(accepts('appointment.change_requested', { appointment_id: 'apt_9', action: 'cancel' })).toBe(false);
   });
 });
 

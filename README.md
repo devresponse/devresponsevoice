@@ -4,6 +4,8 @@ AI phone agents that answer and place calls for organizations, by DevResponse.
 
 Copyright (c) 2026 devresponse. All rights reserved: the code is public to read, and no licence is granted ([LICENSE](LICENSE)). Third-party material keeps its own licence ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
+Contributions from outside are not accepted for now: pull requests and issues from outside the team are not merged or acted on. To report a vulnerability, follow [SECURITY.md](SECURITY.md).
+
 **Status (Dec 8, 2026):** the design is approved (Version 1) and Wave 0 of the build plan is under way. F1 (the repository and toolchain) and F3 (the contracts) are merged, and the first phase 0 scripts (P0-1) are in. No product feature is built yet. [STATUS.md](STATUS.md) has the state of every work package.
 
 ## Start here
