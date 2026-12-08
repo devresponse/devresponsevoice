@@ -70,7 +70,7 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 const database = useTestDatabase(); // a fresh database for this file, every migration applied
 
 beforeAll(async () => {
-  await database.ready(); // on Node, a file's top-level hooks start together
+  // Runs after the harness's own beforeAll on both runtimes (toolchain/testing), so the database is ready.
   await database.seedOrg('org_a');
 });
 
