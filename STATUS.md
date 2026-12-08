@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: F1, F2 and F3 are merged; F4 is in review, moving onto F2's modules before it merges; F5 follows F4. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: F1 to F4 are merged, and F5 can start from its brief; Check 0 follows F5. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
@@ -46,8 +46,8 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. P0-1 c
 | F1 | Repository and toolchain | Claude | `wp/f1-toolchain` | Merged (#1) | |
 | F2 | Core and database | Claude, in its own project thread | `wp/f2-core-db` | Merged (#17) | The integrator reviewed the schema spec (card, 20.5) and asked for four changes, made before the merge: a pooled connection outside `withOrg` and `withPlatform` is refused, deleting a call takes its legs, turns, state and commands and keeps its usage, and an organization may change only its own settings in `orgs` and never delete a deletion record |
 | F3 | Contracts | Claude | `wp/f3-contracts`, `wp/f3-vendor-fakes`, `wp/f3-domain-fakes` | Merged (#2, #3, #4) | Open items, several for Yuri, are listed at the end of `packages/contracts/QUESTIONS.md` |
-| F4 | API skeleton | Claude, in its own project thread | `wp/f4-api-skeleton` | In review (#18) | Before the merge it moves onto F2's modules (brief F4, notes): `defineEnv` and `checkEnv` per role, the package list, the migration runner, the logger, and `errors.ts` as the API's one problem shape. `packages/api-kit/QUESTIONS.md` Q10, a list of the organization's numbers, waits for Yuri |
-| F5 | Jobs and adapter lookup | | | Not started | Waits for F4; F2 is merged and the brief's notes follow it |
+| F4 | API skeleton | Claude, in its own project thread | `wp/f4-api-skeleton` | Merged (#18) | Built on F2's modules before the merge, as its brief asked: `defineEnv` and `checkEnv` per role, the package list, the migration runner, the logger, and core's `errors.ts` as the API's one problem shape. `packages/api-kit/QUESTIONS.md` Q10, a list of the organization's numbers, waits for Yuri. After the merge the integrator owns `apps/server` (design 20.3.4) and wires the runner role to F5 |
+| F5 | Jobs and adapter lookup | | `wp/f5-jobs` | Not started | Ready: F2 and F4 are merged, and the brief's notes follow them |
 | P0-1 | Phase 0 scripts | Integrator | `wp/p0-1-phase0-scripts` | In progress: the recorder and the OpenAI and Twilio checks are in; the rows that need other accounts follow | |
 
 Integrator guards (#19): CI refuses a pull request whose new migration sorts before or with the latest on `main`, or that changes or removes one on `main` (AGENTS.md rule 5), and a file's top-level `beforeAll` hooks run in order on Node as on Bun.
