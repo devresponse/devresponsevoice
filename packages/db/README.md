@@ -1,0 +1,81 @@
+# packages/db
+
+`@devresponse/voice-db` (F2, design 20.2): the Voice database (design 6.4) through Kysely on `pg`, the migration runner, the row-level security helpers, the shared tables and their schema spec, and the test database harness.
+
+| Path | What |
+| --- | --- |
+| `src/database.ts` | `createDatabase()`: Kysely on a `pg` pool, from `DATABASE_URL` and `DATABASE_POOL_MAX` (`src/env.ts`) |
+| `src/transactions.ts` | `withOrg`, `withPlatform`, `orgDb`, `platformDb`, `DB_ROLES` |
+| `src/migrations.ts` | `discoverMigrations`, `migrate`, `plan` |
+| `src/tables.ts` | Kysely types of the shared tables (`VoiceDatabase`) |
+| `src/spec/` | The schema spec of every table; [SCHEMA.md](SCHEMA.md) is generated from it |
+| `migrations/` | F2's migrations: roles and helpers, then the shared tables |
+| `test/harness.ts` | The test harness, imported as `@devresponse/voice-db/testing` |
+
+## Running work as an organization
+
+Every query runs in a transaction opened by `withOrg` or `withPlatform`, never on the bare pool.
+
+```ts
+import { orgDb, withOrg } from '@devresponse/voice-db';
+
+await withOrg(db, orgId, async (tx) => {
+  // tx is the contracts' OrgTransaction: pass it first to every domain service and to emit().
+  const contacts = await orgDb(tx).selectFrom('contacts').selectAll().execute();
+});
+```
+
+`withOrg` opens one transaction, switches to the `voice_app` role and sets `voice.org_id`, both transaction-local. Forced row-level security then shows and accepts only that organization's rows, even when the service logs in as a superuser. The handle works only while its transaction is open. `withPlatform` does the same as `voice_platform`, which sees every row: operator routes, jobs that span organizations, vendor bindings and health, operator events. Use it only where no single organization applies.
+
+A package with tables of its own declares their Kysely types and widens the handle: `orgDb<MyTables & VoiceDatabase>(tx)`.
+
+## Migrations
+
+Each package keeps its own SQL in `migrations/`, named `<UTC YYYYMMDDHHMMSS>_<package>_<what>.sql`, where `<package>` is its npm name without `@devresponse/voice-` (`knowledge`, `calls-setup`). The runner finds every package's files and applies them in time order, each in its own transaction, unless its first line is `-- voice:no-transaction` (for `CREATE INDEX CONCURRENTLY`). It refuses to start when an applied file changed or disappeared, or when a new file sorts before one already applied: never edit a merged migration, add a new one with the current time. Run it with `bun run migrate` in this package, or `node packages/db/src/cli.ts migrate`.
+
+## Row-level security
+
+Every organization table calls one helper at the end of its migration (migrations/20261208220000_db_roles_and_helpers.sql):
+
+```sql
+CREATE TABLE kb_docs (id text PRIMARY KEY, org_id text NOT NULL REFERENCES orgs (id), …, UNIQUE (org_id, id));
+SELECT voice_track_updated_at('kb_docs');   -- keeps updated_at
+SELECT voice_org_table('kb_docs');          -- forced RLS, per-organization policy, grants
+```
+
+| Helper | Does |
+| --- | --- |
+| `voice_org_table(t, append_only => false)` | Enables and forces row-level security; `voice_app` sees and writes only rows whose `org_id` is its organization's; `voice_platform` sees every row; grants both roles SELECT, INSERT, UPDATE, DELETE, or only SELECT and INSERT when `append_only` |
+| `voice_platform_table(t, append_only => false)` | A table with no organization: forced row-level security and access for `voice_platform` only |
+| `voice_platform_may_purge(t)` | Lets `voice_platform` delete from an append-only table, for retention purges |
+| `voice_track_updated_at(t)` | The trigger that keeps `updated_at` |
+| `voice_current_org()` | The organization the transaction runs as, or null |
+
+A child table references its parent on `(org_id, parent_id)`, so a row can never point into another organization. `test/schema.test.ts` fails for any table in the database that has `org_id` without forced row-level security and the platform policy.
+
+## The schema spec
+
+[SCHEMA.md](SCHEMA.md) lists every table of design 8 and 14.7, its owner package, who may read it and every column. Owner packages build their migrations from it. Change `src/spec/tables.ts`, then run `bun run spec:schema` in this package; a test fails while the two differ, and another checks F2's tables in a migrated database against the spec.
+
+## Testing
+
+Tests that touch the database use the harness:
+
+```ts
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+
+const database = useTestDatabase(); // a fresh database for this file, every migration applied
+
+beforeAll(async () => {
+  await database.ready(); // on Node, a file's top-level hooks start together
+  await database.seedOrg('org_a');
+});
+
+it('…', async () => {
+  await withOrg(database.db, 'org_a', async (tx) => { … });
+});
+
+myServiceContract('postgres', { create: () => ({ subject: createService(), driver: database.driver }) });
+```
+
+It needs `DATABASE_URL` pointing at a Postgres 18 server with pgvector, whose user may create databases; CI gives one. Locally: `docker run -d -p 5432:5432 -e POSTGRES_HOST_AUTH_METHOD=trust pgvector/pgvector:pg18`, then `DATABASE_URL=postgres://postgres@localhost:5432/postgres bun test packages/db`. `database.driver` is the contracts' `TransactionDriver`: each call opens its own transaction on its own connection, as `expectConcurrentTransactions` requires.
