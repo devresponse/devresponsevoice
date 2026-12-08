@@ -25,6 +25,8 @@ The check trusts the branch name, so it is no substitute for review (README, "Th
 
 Build and check locally: `docker build --build-arg RUNTIME=bun --build-arg INSTALL_FLAGS= -t voice:bun .`, then `bun toolchain/ci/src/image.ts voice:bun bun`. A role that doesn't answer prints its container log. An OCR checksum failure during the build means the npm package changed; never just update the checksum: check the new file's origin first.
 
+A build that stops at `apt-get update` could not reach Debian's archive, and refuses to build an image without Debian's updates (`Dockerfile`, `APT::Update::Error-Mode=any`). Run it again later; if it keeps failing, check Debian's status before anything else.
+
 ## The merge bot fails
 
 A failed run opens the issue "The merge bot failed on main", or adds a comment to the open one. Close the issue when a later run passes.
@@ -71,7 +73,8 @@ It runs on Mondays and by hand only. The log lists each open alert with its GHSA
 The gate step prints a table: the package, the vulnerability, the installed and the fixed version.
 
 - **A library under `/app/node_modules`:** upgrade it as for "Dependency audit".
-- **A base image package** (Debian, under `oven/bun` or `node`): a newer patch release of the same runtime usually brings the fix. Move `BUN_VERSION` or `NODE_VERSION` in the `Dockerfile`, with `packageManager` in `package.json` or `.node-version` (a test keeps them equal), and run everything on both runtimes.
+- **A Debian package** of the base image: each runtime stage of the `Dockerfile` installs Debian's updates (`apt-get upgrade`), so a finding that stays means the fixed package is not in Debian's archive yet, or the upgrade held it back; the gate step's table names the fixed version. Run the scan again in a day or two. If it must merge sooner, accept the ID in `.trivyignore` with a date to look again a week out. A newer patch release of the runtime can also bring a newer base: move `BUN_VERSION` or `NODE_VERSION` with `packageManager` in `package.json` or `.node-version` (a test keeps them equal), and run everything on both runtimes.
+- **npm, npx, corepack or yarn** in the Node image: the `Dockerfile` removes them, because the server never runs them. Remove the new one the same way.
 - **No fix can be taken yet, or the code can't be reached:** add the ID to `.trivyignore` with the comment its header asks for.
 
 ## CodeQL finds something

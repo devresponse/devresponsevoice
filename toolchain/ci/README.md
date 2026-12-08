@@ -79,7 +79,7 @@ Files can't set these. The owner sets them in GitHub, and until then the rule th
 | --- | --- | --- |
 | `Secret scan` | gitleaks 8.30.1, from its image pinned by digest, with `.gitleaks.toml`: the tree; on a pull request, its own commits; on Mondays and by hand, every commit of every branch. Every scan redacts, because the run logs are public | Any finding |
 | `Dependency audit` | `bun install` from the `package.json` files, as CI installs, then `bun audit --audit-level=high` | A high or critical advisory, or a library version younger than 24 hours (below) |
-| `Image scan on bun`, `Image scan on node` | Builds each image as CI builds a pull request and scans it with Trivy, which sees the base image and the libraries in it | A fixable high or critical vulnerability that `.trivyignore` doesn't accept |
+| `Image scan on bun`, `Image scan on node` | Builds each image as CI builds a pull request and scans it with Trivy, which sees the base image and the libraries in it. The `Dockerfile` installs Debian's updates in both images and removes the package managers the Node image ships, which the server never runs | A fixable high or critical vulnerability that `.trivyignore` doesn't accept |
 | `Analyze (javascript-typescript)` | CodeQL's `security-extended` queries over the TypeScript | Never: its findings show on the pull request and in the Security tab, as in the kit |
 | `Dependabot alerts` | Mondays and by hand only: lists GitHub's open high and critical alerts, which know advisories `bun audit` doesn't | An open high or critical alert, or a list it can't read (the setting is off) |
 
