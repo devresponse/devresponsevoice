@@ -7,7 +7,11 @@
 --                 vendor bindings and health, operator events. Sees every row, through policies of its
 --                 own rather than BYPASSRLS, which only a superuser may grant.
 --
--- Both are NOLOGIN. The service logs in as the database's user and switches role inside each
+-- voice_none     the role every pooled connection starts in (createDatabase): it holds no privilege
+--                 at all, so a query run outside withOrg or withPlatform is refused instead of running
+--                 as the login user, who owns every table.
+--
+-- All three are NOLOGIN. The service logs in as the database's user and switches role inside each
 -- transaction with SET LOCAL ROLE, so a superuser connection still runs under the policies. Roles
 -- belong to the whole cluster, so creating them tolerates another database having done it first.
 
@@ -25,12 +29,19 @@ EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
 
--- The user that runs the migrations is the one the service logs in as, and needs to SET ROLE to both.
+DO $$
+BEGIN
+  CREATE ROLE voice_none NOLOGIN;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+END
+$$;
+
+-- The user that runs the migrations is the one the service logs in as, and needs to SET ROLE to all three.
 -- A superuser can already; another user gets membership here.
 DO $$
 BEGIN
   IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-    EXECUTE format('GRANT voice_app, voice_platform TO %I', current_user);
+    EXECUTE format('GRANT voice_app, voice_platform, voice_none TO %I', current_user);
   END IF;
 END
 $$;

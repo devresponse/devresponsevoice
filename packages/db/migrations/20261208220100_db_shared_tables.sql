@@ -25,14 +25,19 @@ CREATE TABLE orgs (
   CONSTRAINT orgs_forward_needs_backup_number CHECK (safety_net_mode <> 'forward' OR backup_number IS NOT NULL)
 );
 SELECT voice_track_updated_at('orgs');
--- voice_app sees and changes only its own organization's row, and never creates or removes one: the
--- operator enables Voice for an organization, and the purge removes it (6.4).
+-- voice_app sees only its own organization's row, changes only its settings, and never creates or
+-- removes one: the operator enables Voice for an organization, and the purge removes it (6.4). The
+-- name, the suspension and the kit's status belong to the operator and the organization sync.
 ALTER TABLE orgs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE orgs FORCE ROW LEVEL SECURITY;
 CREATE POLICY voice_org_isolation ON orgs TO voice_app
   USING (id = voice_current_org()) WITH CHECK (id = voice_current_org());
 CREATE POLICY voice_platform_all ON orgs TO voice_platform USING (true) WITH CHECK (true);
-GRANT SELECT, UPDATE ON orgs TO voice_app;
+GRANT SELECT ON orgs TO voice_app;
+GRANT UPDATE (
+  timezone, locale, outbound_enabled_at, outbound_terms_version, outbound_route_order, auto_callback,
+  backup_number, safety_net_mode, recording_retention_days, transcript_retention_days
+) ON orgs TO voice_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON orgs TO voice_platform;
 
 -- Agents, trunks, numbers, contacts ---------------------------------------------------------------------
@@ -108,6 +113,8 @@ SELECT voice_track_updated_at('contacts');
 SELECT voice_org_table('contacts');
 
 -- Calls -------------------------------------------------------------------------------------------------
+-- A call is deleted for good (10.4 "Calls"; 12: "immediately for calls"): its legs, turns, state and
+-- commands go with it; its usage stays 7 years without the link (12).
 
 CREATE TABLE calls (
   id text PRIMARY KEY,
@@ -137,7 +144,8 @@ CREATE TABLE calls (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id),
-  FOREIGN KEY (org_id, phone_number_id) REFERENCES phone_numbers (org_id, id),
+  -- Releasing a number never fails on the calls it took.
+  FOREIGN KEY (org_id, phone_number_id) REFERENCES phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id),
   CONSTRAINT calls_outbound_has_task CHECK (direction = 'inbound' OR task_id IS NOT NULL),
   CONSTRAINT calls_inbound_has_no_task_or_route CHECK (direction = 'outbound' OR (task_id IS NULL AND route IS NULL)),
   CONSTRAINT calls_credential_with_version CHECK ((credential_id IS NULL) = (credential_version IS NULL))
@@ -167,7 +175,7 @@ CREATE TABLE call_attempt_legs (
   started_at timestamptz NOT NULL DEFAULT now(),
   ended_at timestamptz,
   UNIQUE (call_id, seq),
-  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE,
   CONSTRAINT call_attempt_legs_credential_with_version CHECK ((credential_id IS NULL) = (credential_version IS NULL))
 );
 SELECT voice_org_table('call_attempt_legs');
@@ -181,7 +189,7 @@ CREATE TABLE call_turns (
   at_ms integer NOT NULL CHECK (at_ms >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (call_id, seq),
-  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)
+  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE
 );
 SELECT voice_org_table('call_turns', true);
 SELECT voice_platform_may_purge('call_turns');
@@ -195,7 +203,7 @@ CREATE TABLE call_state (
   state jsonb NOT NULL DEFAULT '{}',
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)
+  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE
 );
 CREATE INDEX call_state_lease ON call_state (lease_until) WHERE holder IS NOT NULL;
 SELECT voice_track_updated_at('call_state');
@@ -211,7 +219,7 @@ CREATE TABLE call_commands (
   handled_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)
+  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE
 );
 CREATE INDEX call_commands_pending ON call_commands (call_id, created_at) WHERE status = 'pending';
 SELECT voice_track_updated_at('call_commands');
@@ -228,7 +236,7 @@ CREATE TABLE usage (
   vendor text NOT NULL,
   paid_by text NOT NULL CHECK (paid_by IN ('deployment', 'org')),
   at timestamptz NOT NULL DEFAULT now(),
-  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)
+  FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)
 );
 CREATE INDEX usage_org_at ON usage (org_id, at);
 SELECT voice_org_table('usage', true);
@@ -337,3 +345,5 @@ CREATE TABLE deletions (
 CREATE INDEX deletions_org_requested ON deletions (org_id, requested_at DESC);
 SELECT voice_track_updated_at('deletions');
 SELECT voice_org_table('deletions');
+-- The rows are the deletion record (7.7): an organization's work may write and update them, never delete.
+REVOKE DELETE ON deletions FROM voice_app;

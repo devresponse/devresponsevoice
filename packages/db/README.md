@@ -5,7 +5,8 @@
 | Path | What |
 | --- | --- |
 | `src/database.ts` | `createDatabase()`: Kysely on a `pg` pool, from `DATABASE_URL` and `DATABASE_POOL_MAX` (`src/env.ts`) |
-| `src/transactions.ts` | `withOrg`, `withPlatform`, `orgDb`, `platformDb`, `DB_ROLES` |
+| `src/transactions.ts` | `withOrg`, `withPlatform`, `orgDb`, `platformDb` |
+| `src/roles.ts` | `DB_ROLES`: `voice_app`, `voice_platform`, and `voice_none`, the role every pooled connection starts in |
 | `src/migrations.ts` | `discoverMigrations`, `migrate`, `plan` |
 | `src/tables.ts` | Kysely types of the shared tables (`VoiceDatabase`) |
 | `src/spec/` | The schema spec of every table; [SCHEMA.md](SCHEMA.md) is generated from it |
@@ -14,7 +15,7 @@
 
 ## Running work as an organization
 
-Every query runs in a transaction opened by `withOrg` or `withPlatform`, never on the bare pool.
+Every query runs in a transaction opened by `withOrg` or `withPlatform`, never on the bare pool. The pool fails closed: each connection starts in `voice_none`, a role with no privileges, so a query outside those two gets "permission denied" instead of rows.
 
 ```ts
 import { orgDb, withOrg } from '@devresponse/voice-db';
@@ -26,6 +27,8 @@ await withOrg(db, orgId, async (tx) => {
 ```
 
 `withOrg` opens one transaction, switches to the `voice_app` role and sets `voice.org_id`, both transaction-local. Forced row-level security then shows and accepts only that organization's rows, even when the service logs in as a superuser. The handle works only while its transaction is open. `withPlatform` does the same as `voice_platform`, which sees every row: operator routes, jobs that span organizations, vendor bindings and health, operator events. Use it only where no single organization applies.
+
+`voice_app` may change only an organization's settings in `orgs` (column grants), and can't delete from `deletions`. Deleting a call under `withOrg` takes its legs, turns, state and commands with it and keeps its `usage` rows (SCHEMA.md, `calls`).
 
 A package with tables of its own declares their Kysely types and widens the handle: `orgDb<MyTables & VoiceDatabase>(tx)`.
 

@@ -18,9 +18,15 @@ Never edit `voice_migrations` by hand to get past this.
 
 `<file> failed: <reason>`. A transactional file is rolled back whole and isn't recorded, so fix it in a pull request and run the runner again. A `-- voice:no-transaction` file may have applied some statements: check what exists before running again, and write such files so each statement can run twice (`IF NOT EXISTS`, `CONCURRENTLY`).
 
-## "permission denied to set role voice_app"
+## "permission denied to set role voice_app" (or `voice_none`)
 
-The user in `DATABASE_URL` can't switch to the service roles. The first migration grants `voice_app` and `voice_platform` to the user that runs it, unless that user is a superuser. Run the migrations as the user the service logs in as, or `GRANT voice_app, voice_platform TO <user>` as a superuser.
+The user in `DATABASE_URL` can't switch to the service roles. The first migration grants `voice_app`, `voice_platform` and `voice_none` to the user that runs it, unless that user is a superuser. Run the migrations as the user the service logs in as, or `GRANT voice_app, voice_platform, voice_none TO <user>` as a superuser.
+
+## "permission denied for table …" from a query
+
+The query ran on the bare pool, outside `withOrg` and `withPlatform`. Every pooled connection starts as `voice_none`, which may read nothing, on purpose: put the query in the right transaction. The migration runner uses its own connection and isn't affected.
+
+In `withOrg` the same error on `orgs` means an update touched a column only the operator may change (`name`, the suspension, the kit's status); on `deletions` it means a `DELETE`, which only `withPlatform` may do.
 
 ## "new row violates row-level security policy"
 

@@ -4,6 +4,7 @@
 export { createDatabase, type DatabaseOptions } from './database.ts';
 export { env as dbEnv } from './env.ts';
 export * from './migrations.ts';
+export { DB_ROLES } from './roles.ts';
 export { DESIGN_TABLES, SHARED_TABLES, TABLES } from './spec/tables.ts';
 export type { ColumnSpec, TableAccess, TableSpec } from './spec/types.ts';
 export * from './tables.ts';

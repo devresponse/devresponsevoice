@@ -16,15 +16,8 @@
 import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { IdSchema } from '@devresponse/voice-contracts';
 import { type IsolationLevel, type Kysely, sql, type Transaction } from 'kysely';
+import { DB_ROLES } from './roles.ts';
 import type { VoiceDatabase } from './tables.ts';
-
-/** The database roles (migrations/…_db_roles_and_helpers.sql). */
-export const DB_ROLES = {
-  /** An organization's work: sees only its rows. */
-  app: 'voice_app',
-  /** Work outside any organization: sees every row. */
-  platform: 'voice_platform',
-} as const;
 
 /** The transaction-local setting row-level security reads (`voice_current_org()`). */
 export const ORG_SETTING = 'voice.org_id';

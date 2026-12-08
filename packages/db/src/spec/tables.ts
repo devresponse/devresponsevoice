@@ -28,7 +28,7 @@ export const TABLES: readonly TableSpec[] = [
     ...F2,
     design: '8, 6.4',
     access: 'org',
-    note: 'One row per kit organization Voice is enabled for, created by the operator (8). Its key is `id`, not `org_id`: `voice_app` sees and updates only its own row and can never insert or delete one. The plan lives in `billing_accounts`.',
+    note: "One row per kit organization Voice is enabled for, created by the operator (8). Its key is `id`, not `org_id`: `voice_app` sees only its own row, can update only its settings (`timezone`, `locale`, the outbound settings, `auto_callback`, `backup_number`, `safety_net_mode` and the two retention columns), and can never insert or delete one. `name`, the suspension and the kit's status are the operator's and the organization sync's (`withPlatform`). The plan lives in `billing_accounts`.",
     columns: [
       col('id', 'text', "The kit's organization ID, unchanged (6.4). Primary key."),
       col('name', 'text', 'Copied from the kit by the organization sync every 5 minutes (6.4).'),
@@ -234,7 +234,7 @@ export const TABLES: readonly TableSpec[] = [
     ...F2,
     design: '8, 9.1, 9.2, 7.5; contracts Q5',
     access: 'org',
-    note: 'One row per call, inbound or outbound. `status` and `outcome` use the vocabulary of the call packages (W1-SETUP, W1-RUN, W2-DIAL), so they are checked as codes, not listed (contracts `DomainCode`).',
+    note: 'One row per call, inbound or outbound. `status` and `outcome` use the vocabulary of the call packages (W1-SETUP, W1-RUN, W2-DIAL), so they are checked as codes, not listed (contracts `DomainCode`). A call is deleted for good (10.4 "Calls"; 12: "immediately for calls") with one `DELETE` under `withOrg`: its legs, turns, state and commands go with it (`ON DELETE CASCADE`), and its `usage` rows stay, kept 7 years, with `call_id` set to null. Other owners\' tables that point at a call: `messages` and `appointments` keep the message or booking with `call_id` set to null (`ON DELETE SET NULL (call_id)`); `appointment_change_requests` and `contact_text_codes`, whose `call_id` is required, go with the call (`ON DELETE CASCADE`); `safety_net_voicemails` names the carrier\'s call, not a `calls` row, so it is untouched. Deleting the recording object is the deleting package\'s job (W1-API).',
     columns: [
       id('call', ''),
       orgId(),
@@ -278,7 +278,7 @@ export const TABLES: readonly TableSpec[] = [
       'UNIQUE (org_id, id)',
       'FOREIGN KEY (org_id) REFERENCES orgs (id)',
       'FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id)',
-      'FOREIGN KEY (org_id, phone_number_id) REFERENCES phone_numbers (org_id, id)',
+      'FOREIGN KEY (org_id, phone_number_id) REFERENCES phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id)',
       "CHECK (direction IN ('inbound', 'outbound'))",
       "CHECK (direction = 'inbound' OR task_id IS NOT NULL)",
       "CHECK (direction = 'outbound' OR (task_id IS NULL AND route IS NULL))",
@@ -324,7 +324,7 @@ export const TABLES: readonly TableSpec[] = [
     keys: [
       'PRIMARY KEY (id)',
       'UNIQUE (call_id, seq)',
-      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       'CHECK ((credential_id IS NULL) = (credential_version IS NULL))',
       "CHECK (failure_class IN ('pre_ring', 'config', 'auth', 'rate_limited'))",
       "CHECK (failure_kind IN ('unavailable', 'timeout', 'quota', 'rate_limited', 'auth', 'invalid_request', 'not_found'))",
@@ -349,7 +349,7 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: [
       'PRIMARY KEY (call_id, seq)',
-      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       "CHECK (speaker IN ('caller', 'agent'))",
       'CHECK (seq >= 0 AND at_ms >= 0)',
     ],
@@ -371,7 +371,7 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: [
       'PRIMARY KEY (call_id)',
-      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       'CHECK (epoch >= 0)',
       'INDEX (lease_until) WHERE holder IS NOT NULL',
     ],
@@ -394,7 +394,7 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: [
       'PRIMARY KEY (id)',
-      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       "CHECK (kind ~ '^[a-z][a-z0-9_]*$' AND status ~ '^[a-z][a-z0-9_]*$')",
       "INDEX (call_id, created_at) WHERE status = 'pending'",
     ],
@@ -419,7 +419,7 @@ export const TABLES: readonly TableSpec[] = [
     keys: [
       'PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY',
       'FOREIGN KEY (org_id) REFERENCES orgs (id)',
-      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)',
       "CHECK (kind IN ('voice_in_seconds', 'voice_out_seconds', 'transfers', 'sms', 'amd'))",
       "CHECK (paid_by IN ('deployment', 'org'))",
       'CHECK (quantity >= 0)',
@@ -547,7 +547,7 @@ export const TABLES: readonly TableSpec[] = [
     ...F2,
     design: '8, 7.7 "Deletion"; contracts `DeletionRecordSchema`',
     access: 'org',
-    note: "The evidence of a verified deletion: a knowledge document, or a whole organization when its retention ends. IDs only, never a title or a file name; each row is also written to the deletion log outside the database (7.7). Written by W1-KNOW and W1-API. No foreign key to `orgs`, so an organization's purge record outlives it.",
+    note: "The evidence of a verified deletion: a knowledge document, or a whole organization when its retention ends. IDs only, never a title or a file name; each row is also written to the deletion log outside the database (7.7). Written by W1-KNOW and W1-API: `voice_app` may insert and update a record, never delete one. No foreign key to `orgs`, so an organization's purge record outlives it.",
     columns: [
       id('del', 'The `deletion_id` returned with the 202.'),
       orgId(),
@@ -822,6 +822,7 @@ export const TABLES: readonly TableSpec[] = [
       'PRIMARY KEY (id)',
       'UNIQUE (org_id, id)',
       'FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)',
       "CHECK (status IN ('requested', 'booked', 'confirmed', 'cancelled'))",
     ],
   },
@@ -868,7 +869,11 @@ export const TABLES: readonly TableSpec[] = [
       col('handled_at', 'timestamptz?', ''),
       ...timestamps(),
     ],
-    keys: ['PRIMARY KEY (id)', 'UNIQUE (org_id, id)'],
+    keys: [
+      'PRIMARY KEY (id)',
+      'UNIQUE (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)',
+    ],
   },
   {
     name: 'contact_pins',
@@ -907,7 +912,11 @@ export const TABLES: readonly TableSpec[] = [
       col('call_id', 'text', ''),
       col('sent_at', 'timestamptz', '', { default: 'now()' }),
     ],
-    keys: ['PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY', 'INDEX (contact_id, sent_at)'],
+    keys: [
+      'PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
+      'INDEX (contact_id, sent_at)',
+    ],
   },
   {
     name: 'appointment_change_requests',
@@ -929,6 +938,7 @@ export const TABLES: readonly TableSpec[] = [
     keys: [
       'PRIMARY KEY (id)',
       'FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id)',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       'INDEX (appointment_id, requested_at)',
     ],
   },
