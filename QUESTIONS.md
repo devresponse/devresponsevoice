@@ -101,3 +101,9 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 **Design.** Not covered. The repository is public by choice.
 
 **Decided.** Yuri, 8 December 2026 (item 6 of the review of 5 December 2026): all rights reserved, in the name the kit's licence uses, `devresponse`, until Yuri gives a legal name. `LICENSE` says so, `THIRD_PARTY_NOTICES.md` lists the third-party material the repository and the image carry, and every `package.json` has `"private": true` and `"license": "UNLICENSED"`, which the composition check enforces (`package.license`). Only Yuri can grant a licence; an agent never adds one.
+
+## Q17. Which security checks run, and what blocks a merge?
+
+**Design.** Not covered.
+
+**Decided.** Yuri, 8 December 2026 (item 4 of the review of 5 December 2026): the checks DevResponse Kit runs. `.github/workflows/security.yml` runs a secret scan (gitleaks, over the tree, a pull request's own commits and, weekly, the whole history), a dependency audit (`bun audit`, high and critical), a scan of both images (Trivy, fixable high and critical) and CodeQL's security-extended queries, on every pull request and every change to `main`, and again every Monday with GitHub's Dependabot alerts. The secret scan, the audit and the image scans fail their check; CodeQL reports without blocking, as in the kit. `bunfig.toml` holds back any library version younger than 24 hours (`minimumReleaseAge`). `SECURITY.md` sends reports to GitHub's private vulnerability reporting and publishes no address. Exceptions live in `.gitleaks.toml`, the audit step and `.trivyignore`, each with its reason, and the tests in `toolchain/ci/test/repo.test.ts` hold the secret scan's exceptions to one rule, one file and one exact value. Yuri turns on secret scanning with push protection, private vulnerability reporting and Dependabot alerts in the repository settings (`toolchain/ci/README.md`, "Repository settings the workflows rely on").

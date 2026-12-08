@@ -24,6 +24,7 @@ Copyright (c) 2026 devresponse. All rights reserved: the code is public to read,
 | [docs/briefs/](docs/briefs/) | Filled-in briefs for the first work packages, ready to give to an agent |
 | [STATUS.md](STATUS.md) | The status board: every work package with its owner, branch and state, plus the accounts to create |
 | [AGENTS.md](AGENTS.md) | The rules every agent and person follows in this repository |
+| [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the checks that guard the repository |
 
 ## The product in brief
 

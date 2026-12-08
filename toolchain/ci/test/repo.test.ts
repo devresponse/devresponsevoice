@@ -145,13 +145,16 @@ describe('workflows', () => {
   /** A GitHub Actions expression, as it is written in a workflow file. */
   const expression = (inner: string): string => `\${{ ${inner} }}`;
 
-  const workflowFiles = ['ci.yml', 'merge-bot.yml', 'tz-watch.yml'].map((name) => `.github/workflows/${name}`);
+  const workflowFiles = ['ci.yml', 'merge-bot.yml', 'tz-watch.yml', 'security.yml'].map(
+    (name) => `.github/workflows/${name}`,
+  );
 
   it('pin every action by a full commit hash', () => {
     for (const file of workflowFiles) {
       const uses = read(file).match(/uses: .*/g) ?? [];
       expect(uses.length).toBeGreaterThan(0);
-      for (const use of uses) expect(use).toMatch(/^uses: [\w-]+\/[\w-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
+      // An action may sit in a folder of its repository, such as github/codeql-action/upload-sarif.
+      for (const use of uses) expect(use).toMatch(/^uses: [\w-]+\/[\w-]+(?:\/[\w-]+)*@[0-9a-f]{40} # v\d+\.\d+\.\d+$/);
     }
   });
 
@@ -292,5 +295,226 @@ describe('workflows', () => {
       expect(report).toContain("if: failure() && github.event_name != 'pull_request'");
       expect(report).toMatch(/permissions:\n\s+issues: write\n/);
     });
+  });
+
+  describe('security checks', () => {
+    const file = '.github/workflows/security.yml';
+    const security = jobs(file);
+    const whole = read(file);
+    /** The step of a job that starts with `- name: <name>`, up to the next step. */
+    const step = (job: string, name: string): string => {
+      const start = job.indexOf(`- name: ${name}\n`);
+      expect(start).toBeGreaterThan(-1);
+      const next = job.indexOf('\n      - ', start);
+      return job.slice(start, next === -1 ? undefined : next);
+    };
+
+    it('run on every pull request and change to main, in a merge queue, weekly and by hand', () => {
+      const triggers = whole.slice(whole.indexOf('\non:\n'), whole.indexOf('\npermissions:'));
+      for (const trigger of ['pull_request', 'merge_group', 'workflow_dispatch']) {
+        expect(triggers).toMatch(new RegExp(`^ {2}${trigger}:$`, 'm'));
+      }
+      expect(triggers).toMatch(/^ {2}push:\n {4}branches: \[main\]$/m);
+      expect(triggers).toMatch(/^ {2}schedule:\n(?: {4}#.*\n)* {4}- cron: "\d+ \d+ \* \* \d"$/m);
+    });
+
+    it('keeps the weekly run out of the group that a push to main cancels', () => {
+      expect(whole).toContain(
+        [
+          'concurrency:',
+          `  group: security-${expression('github.event_name')}-${expression('github.ref')}`,
+          '  cancel-in-progress: true',
+        ].join('\n'),
+      );
+    });
+
+    it('gives no job a right by default, and each job only the right to write what it uploads or opens', () => {
+      expect(whole).toMatch(/^permissions: \{\}$/m);
+      const writes = Object.fromEntries(
+        Object.entries(security).map(([id, job]) => [id, code(job).match(/[\w-]+: write/g) ?? []]),
+      );
+      expect(writes).toEqual({
+        secrets: ['security-events: write'],
+        audit: [],
+        alerts: [],
+        image: ['security-events: write'],
+        codeql: ['security-events: write'],
+        report: ['issues: write'],
+      });
+    });
+
+    it('keeps the names the rule on main requires', () => {
+      const names = Object.fromEntries(
+        Object.entries(security).map(([id, job]) => [id, /^ {4}name: (.+)$/m.exec(job)?.[1]]),
+      );
+      expect(names).toMatchObject({
+        secrets: 'Secret scan',
+        audit: 'Dependency audit',
+        image: `Image scan on ${expression('matrix.runtime')}`,
+        codeql: 'Analyze (javascript-typescript)',
+      });
+    });
+
+    it("scans the tree, a pull request's commits and the whole history with the pinned gitleaks, redacted", () => {
+      const secrets = code(security.secrets);
+      expect(whole).toMatch(/^ {2}GITLEAKS_IMAGE: ghcr\.io\/gitleaks\/gitleaks:v\d+\.\d+\.\d+@sha256:[0-9a-f]{64}$/m);
+      expect(secrets).toContain('fetch-depth: 0');
+      expect(step(secrets, 'Scan the tree')).toContain(
+        'detect --source=/repo --no-git --config=/repo/.gitleaks.toml --redact',
+      );
+      const history = step(secrets, 'Scan the history');
+      expect(history).toContain(
+        "if: github.event_name == 'pull_request' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
+      );
+      // The range comes through the environment, never written into the shell line.
+      expect(history).toContain(`BASE_SHA: ${expression('github.event.pull_request.base.sha')}`);
+      expect(history).toContain(`HEAD_SHA: ${expression('github.event.pull_request.head.sha')}`);
+      expect(history).toContain('git /repo "$@" --config=/repo/.gitleaks.toml --redact');
+      // Public run logs: every scan redacts what it finds.
+      expect(secrets.match(/"\$GITLEAKS_IMAGE"/g)).toHaveLength(2);
+      expect(secrets.match(/ --redact /g)).toHaveLength(2);
+      const gate = step(secrets, 'Fail when a secret was found');
+      expect(gate).toContain("if: steps.tree.outcome == 'failure' || steps.history.outcome == 'failure'");
+      expect(gate).toContain('exit 1');
+      for (const scan of ['Scan the tree', 'Scan the history']) {
+        expect(step(secrets, scan)).toContain('continue-on-error: true');
+      }
+    });
+
+    it('audits the libraries a pull request brings, after the install that holds back young versions', () => {
+      const audit = code(security.audit);
+      expect(audit).toMatch(/permissions:\n\s+contents: read\n/);
+      expect(audit).not.toMatch(/vulnerability-alerts|github\.token|secrets\./);
+      expect(step(audit, 'Install dependencies')).toContain('run: bun install\n');
+      expect(audit).toContain('run: bun audit --audit-level=high');
+      expect(audit.indexOf('run: bun install')).toBeLessThan(audit.indexOf('run: bun audit'));
+    });
+
+    it('reads the Dependabot alerts weekly and by hand only, in a job that runs no code from the repository', () => {
+      const alerts = code(security.alerts);
+      expect(alerts).toContain("if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'");
+      expect(alerts).toMatch(/permissions:\n\s+vulnerability-alerts: read\n/);
+      expect(alerts).not.toMatch(/actions\/checkout|bun /);
+      for (const [id, job] of Object.entries(security)) {
+        if (id !== 'alerts') expect(code(job)).not.toContain('vulnerability-alerts');
+      }
+    });
+
+    it('scans both images and fails on a fixable high or critical vulnerability that .trivyignore does not accept', () => {
+      const image = code(security.image);
+      expect(image).toContain('runtime: [bun, node]');
+      const gate = step(image, 'Fail on a fixable high or critical vulnerability');
+      for (const line of [
+        `image-ref: voice-scan:${expression('matrix.runtime')}`,
+        'scanners: vuln',
+        'ignore-unfixed: true',
+        'severity: HIGH,CRITICAL',
+        'trivyignores: .trivyignore',
+        'exit-code: "1"',
+      ]) {
+        expect(gate).toContain(line);
+      }
+      expect(gate).not.toContain('continue-on-error');
+    });
+
+    it("runs CodeQL's security-extended queries over the TypeScript", () => {
+      const codeql = code(security.codeql);
+      expect(codeql).toContain('languages: javascript-typescript');
+      expect(codeql).toContain('queries: security-extended');
+    });
+
+    it('opens an issue when any check fails outside a pull request', () => {
+      const report = code(security.report);
+      const others = Object.keys(security).filter((id) => id !== 'report');
+      expect(report).toContain(`needs: [${others.join(', ')}]`);
+      expect(report).toContain("if: failure() && github.event_name != 'pull_request'");
+      expect(report).toContain('gh issue create');
+    });
+  });
+});
+
+describe('the secret scan configuration', () => {
+  const config = read('.gitleaks.toml');
+  /** The text of a TOML table up to the next table, without comment lines. */
+  const table = (text: string): string =>
+    (text.split(/^\[/m)[0] ?? '')
+      .split('\n')
+      .filter((line) => !line.trim().startsWith('#'))
+      .join('\n');
+  const allowlists = config
+    .split(/^\[\[allowlists\]\]$/m)
+    .slice(1)
+    .map(table);
+  const ownRules = [...config.matchAll(/^id = "([\w-]+)"$/gm)].map((match) => match[1]);
+  /** The '''-quoted strings of a key's array, such as the paths of an allowlist. */
+  const strings = (block: string, key: string): string[] => {
+    const array = new RegExp(`^${key} = \\[([^\\]]*(?:\\][^\\]]*)*?)\\]$`, 'm').exec(block)?.[1] ?? '';
+    return [...array.matchAll(/'''(.*?)'''/g)].map((match) => match[1] ?? '');
+  };
+
+  it("keeps gitleaks' bundled rules", () => {
+    expect(config).toMatch(/^\[extend\]\nuseDefault = true$/m);
+  });
+
+  it('adds the rules for the kit credentials and webhook signing secrets', () => {
+    expect(ownRules).toEqual([
+      'devresponse-api-key',
+      'devresponse-oauth-client-secret',
+      'devresponse-oauth-client-id',
+      'webhook-signing-secret',
+    ]);
+  });
+
+  it('allows nothing everywhere except installed packages and scan reports', () => {
+    expect(allowlists.length).toBeGreaterThan(1);
+    expect(strings(allowlists[0] ?? '', 'paths')).toEqual(['(^|/)node_modules/', '(^|/)[\\w-]+\\.sarif$']);
+    expect(allowlists[0]).not.toMatch(/^(?:regexes|stopwords|commits|targetRules) =/m);
+  });
+
+  it('fences every other allowance to its rules and one file, and to exact test values or one old commit', () => {
+    for (const allowlist of allowlists.slice(1)) {
+      expect(allowlist).toMatch(/^condition = "AND"$/m);
+      expect(allowlist).not.toMatch(/^(?:stopwords|regexTarget) =/m);
+      const rules = strings(allowlist.replace(/"/g, "'''"), 'targetRules');
+      expect(rules.length).toBeGreaterThan(0);
+      const paths = strings(allowlist, 'paths');
+      expect(paths).toHaveLength(1);
+      expect(paths[0]).toMatch(/^\(\^\|\/\)(?:[\w.-]+\/)*[\w-]+(?:\\\.[\w-]+)+\$$/);
+      const commits = strings(allowlist.replace(/"/g, "'''"), 'commits');
+      if (commits.length > 0) {
+        // A revoked secret that stays in main's history: that one commit, any rule.
+        expect(commits).toHaveLength(1);
+        expect(commits[0]).toMatch(/^[0-9a-f]{40}$/);
+        continue;
+      }
+      // A made-up value in a test: the bundled rules only, a test file, the exact values.
+      for (const rule of rules) {
+        expect(['generic-api-key', 'jwt']).toContain(rule);
+        expect(ownRules).not.toContain(rule);
+      }
+      expect(paths[0]).toMatch(/^\(\^\|\/\)(?:[\w-]+\/)+test\/[\w/-]+\\\.test\\\.ts\$$/);
+      const values = strings(allowlist, 'regexes');
+      expect(values.length).toBeGreaterThan(0);
+      for (const value of values) expect(value).toMatch(/^\^[^*+?|()[\]{}]+\$$/);
+    }
+  });
+});
+
+describe('the 24-hour hold', () => {
+  it('never resolves a library version published less than a day ago', () => {
+    const bunfig = read('bunfig.toml');
+    const install = bunfig.slice(
+      bunfig.indexOf('[install]\n'),
+      bunfig.indexOf('\n[', bunfig.indexOf('[install]\n') + 1),
+    );
+    expect(install).toMatch(/^minimumReleaseAge = 86400$/m);
+  });
+});
+
+describe('the security policy', () => {
+  it('sends reports to private vulnerability reporting and publishes no email address', () => {
+    const policy = read('SECURITY.md');
+    expect(policy).toContain('https://github.com/devresponse/devresponsevoice/security/advisories/new');
+    expect(policy).not.toMatch(/[\w.+-]+@[\w-]+\.[a-z]{2,}/i);
   });
 });

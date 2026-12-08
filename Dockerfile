@@ -42,6 +42,14 @@ RUN bun install --omit=dev ${INSTALL_FLAGS}
 FROM oven/bun:${BUN_VERSION}-slim AS runtime-bun
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr ICU_TIMEZONE_FILES_DIR=/opt/icu-tz
+# Debian's security updates, which a base image gets only when it is rebuilt: the image scan fails on
+# a fixable high or critical vulnerability (toolchain/ci/README.md, "Security checks"). Within a
+# Debian release these are fixes only. Error-Mode=any fails the build when the lists can't be
+# fetched, which apt otherwise only warns about, so no image is built without the updates
+# unnoticed. The package lists are removed again.
+RUN apt-get update -o APT::Update::Error-Mode=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=ocr-data /ocr /opt/ocr
 COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app
@@ -52,6 +60,16 @@ CMD ["bun", "apps/server/src/main.ts"]
 FROM node:${NODE_VERSION}-slim AS runtime-node
 WORKDIR /app
 ENV NODE_ENV=production PORT=8080 OCR_DATA_DIR=/opt/ocr ICU_TIMEZONE_FILES_DIR=/opt/icu-tz
+# Debian's security updates, as in the Bun image above.
+RUN apt-get update -o APT::Update::Error-Mode=any \
+ && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
+ && rm -rf /var/lib/apt/lists/*
+# The base image's package managers: the server never runs them, and their own libraries (npm's
+# tar, for one) carry vulnerabilities the image scan finds. Without them nothing in the image can
+# install a package. As in DevResponse Kit's image.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+           /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-v*
 COPY --from=ocr-data /ocr /opt/ocr
 COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app

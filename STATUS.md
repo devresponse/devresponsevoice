@@ -2,13 +2,15 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed on `wp/review-fixes`, which is in review (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: F1 and F3 are merged, so F2 and F4 can start; F5 follows them. The 62 defects of the review of 5 December 2026 are fixed and merged, and review items 3, 4 and 6, which Yuri decided on 8 December, follow on their own branches (below). Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
 | Branch | Owner | State | Open approvals |
 | --- | --- | --- | --- |
-| `wp/review-fixes` | Integrator | In review: all 62 defects are fixed in the files; not merged | Defects 3, 55, 38, 41, 32, 31, 45, 26 and 58 each have a part that waits for Yuri: a change to the design, or a repository setting. The branch does not edit `docs/design/` and changes no setting. For review items 52, 53, 47 and 22, which Yuri has not answered, the branch applies a reading, recorded in the `QUESTIONS.md` of the package it touches; his answer can overrule it |
+| `wp/review-fixes` | Integrator | Merged (#6): all 62 defects are fixed in the files | Defects 3, 55, 38, 41, 32, 31, 45, 26 and 58 each have a part that waits for Yuri: a change to the design, or a repository setting. The branch does not edit `docs/design/` and changes no setting. For review items 52, 53, 47 and 22, which Yuri has not answered, the branch applies a reading, recorded in the `QUESTIONS.md` of the package it touches; his answer can overrule it |
+| `wp/integrator-ownership-notice` | Integrator | Merged (#7): item 6, all rights reserved, with third-party notices and `"license": "UNLICENSED"` in every package | |
+| `wp/integrator-security-checks` | Integrator | In review: item 4, the security checks (`.github/workflows/security.yml`), the 24-hour hold and `SECURITY.md` | Yuri turns on secret scanning with push protection, private vulnerability reporting and Dependabot alerts (`toolchain/ci/README.md`, "Repository settings the workflows rely on") |
 
 ## Human track
 
