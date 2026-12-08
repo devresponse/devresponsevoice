@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-composition",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "Checks the workspace against workspace-layout.json and design 20.2: owners, import boundaries, vendor SDKs, database access.",
   "bin": {

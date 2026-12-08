@@ -95,3 +95,9 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 **Design.** 20.7 says the next wave starts only when the previous integration check passes, and 20.8 gives the integrator the merges. Yuri's instruction of 4 December 2026 lets pull requests merge without his approval once the checks pass. Neither says whether he is told, or asked, before a new wave starts. The review of 5 December 2026 put the question to him as item 12.
 
 **Reading.** Until he answers, the item's "if unanswered" line applies: the integrator starts each wave when the previous wave's integration check passes, and asks nothing in between. Yuri still approves design changes, and the accounts and credentials (`STATUS.md`, H1 and H2). The root `README.md` says the same under "Decisions" and says the question is open.
+
+## Q16. Who owns the code, and may others reuse it?
+
+**Design.** Not covered. The repository is public by choice.
+
+**Decided.** Yuri, 8 December 2026 (item 6 of the review of 5 December 2026): all rights reserved, in the name the kit's licence uses, `devresponse`, until Yuri gives a legal name. `LICENSE` says so, `THIRD_PARTY_NOTICES.md` lists the third-party material the repository and the image carry, and every `package.json` has `"private": true` and `"license": "UNLICENSED"`, which the composition check enforces (`package.license`). Only Yuri can grant a licence; an agent never adds one.

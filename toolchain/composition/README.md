@@ -32,6 +32,7 @@ It checks the tree as it stands. Which files a pull request may change (AGENTS.m
 | `deps.cycle` | Internal dependencies form a cycle |
 | `env.kit-database` | Code, a workflow or a configuration file names the kit's database URL; Voice never connects to it (design 6.4) |
 | `package.docs` | A package has no `README.md` or no `runbook.md` (AGENTS.md rule 7) |
+| `package.license` | A `package.json`, in a package or at the root, lacks `"license": "UNLICENSED"` or `"private": true`. The code is all rights reserved and never published ([LICENSE](../../LICENSE)) |
 | `todo.issue-link` | A TODO or FIXME has no issue link on the same line (AGENTS.md rule 7). Outside the packages it counts when it stands in a comment or is written as `TODO:` or `TODO(` |
 
 ## Kinds

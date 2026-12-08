@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-testing",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "One test API for Bun and Node 24: bun:test on Bun, node:test with expect on Node.",
   "exports": {

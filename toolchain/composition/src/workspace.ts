@@ -11,6 +11,7 @@ const DependencyMap = z.record(z.string(), z.string()).optional();
 export const PackageJsonSchema = z.looseObject({
   name: z.string().optional(),
   private: z.boolean().optional(),
+  license: z.string().optional(),
   workspaces: z.array(z.string()).optional(),
   dependencies: DependencyMap,
   devDependencies: DependencyMap,

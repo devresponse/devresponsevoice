@@ -1,6 +1,7 @@
 {
   "name": "devresponsevoice",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "packageManager": "bun@1.4.4",
   "engines": {

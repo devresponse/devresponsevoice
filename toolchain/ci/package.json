@@ -2,6 +2,7 @@
   "name": "@devresponse/voice-ci",
   "version": "0.0.0",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "description": "CI scripts: the role smoke test, the image check, the pinned time zone data and the merge bot's regeneration step.",
   "devDependencies": {
