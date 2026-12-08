@@ -100,11 +100,16 @@ export interface AppointmentService {
   /**
    * bookAppointment (10.3; IN-3): books the slot under the name given, for the contact with the
    * caller's number (`ctx.phone`), made with that name when the organization has none (8 `contacts`).
-   * It is `booked` when both the service's booking and `mode` are `book`; a `request` on either side
-   * makes it `requested`, for the organization to confirm. A `requested` appointment holds its slot as
-   * a `booked` one does, until it is cancelled or moved: findOpenings no longer offers the slot, and
-   * booking it again answers `conflict`. A slot is never promised twice (QUESTIONS.md Q137), also
-   * when two calls book it at the same time: one gets the appointment and the other `conflict`.
+   * When the caller's number is withheld, the booking goes under the number they give (`phone`),
+   * which the agent reads back to them (Yuri, 8 December 2026, review item 26). That number is never
+   * checked: a misheard or false one files the booking under the wrong contact, and no consent is
+   * recorded for it (ConsentService refuses on a withheld number), so the booking gets no reminder
+   * call. It is `booked` when both the service's booking and `mode` are `book`; a `request` on
+   * either side makes it `requested`, for the organization to confirm. A `requested` appointment
+   * holds its slot as a `booked` one does, until it is cancelled or moved: findOpenings no longer
+   * offers the slot, and booking it again answers `conflict`. A slot is never promised twice
+   * (QUESTIONS.md Q137), also when two calls book it at the same time: one gets the appointment and
+   * the other `conflict`.
    * Booking the same slot again on the same call answers the same appointment, so a retried tool call
    * never books twice.
    *
@@ -116,11 +121,11 @@ export interface AppointmentService {
    *
    * Refuses with:
    * - `not_found`: no such service; a slot ID that is unknown, passed or another organization's.
-   * - `invalid_input`: the slot is for another service than `service`.
+   * - `invalid_input`: the slot is for another service than `service`; the caller's number is withheld
+   *   and `phone` is missing (the agent asks for the number), or it is known and `phone` is given.
    * - `conflict`: the slot was taken since findOpenings, also by a booking made at the same time
    *   (search again).
-   * - `not_allowed`: the service's booking is `none`; the caller's number is withheld, so there is no
-   *   one to book for (the agent takes a message instead); an outbound call (W1-TOOLS doesn't offer it).
+   * - `not_allowed`: the service's booking is `none`; an outbound call (W1-TOOLS doesn't offer it).
    *
    * Called by W1-TOOLS, inbound.
    */
@@ -150,9 +155,12 @@ export interface AppointmentService {
 
   /**
    * changeAppointment (10.3; IN-5, OUT-6): cancels it, reschedules it to a slot from findOpenings, or
-   * confirms the customer will come. When the service's booking is `request` or `none`, or `mode` is
-   * `request`, nothing changes and the change is recorded for the organization to make, as an
-   * AppointmentChangeRequest that `changeRequests` lists: `requested`.
+   * confirms the customer will come. A change waits for the organization when `mode` is `request`,
+   * when the service's booking is `none`, and, for a reschedule, when it is `request`: nothing
+   * changes, and the change is recorded for the organization to make, as an AppointmentChangeRequest
+   * that `changeRequests` lists: `requested`. So on a service whose bookings the organization
+   * approves, a cancellation or a confirmation takes effect at once and only a new time waits (Yuri,
+   * 8 December 2026, review item 27).
    * Otherwise `cancelled`, `rescheduled` or `confirmed`. It answers `refused`, with a reason the agent
    * can say, when the appointment can't take the change as it stands: it is cancelled, it has passed,
    * or, to confirm, it is still `requested`. Repeating the same change on the same call answers the

@@ -610,12 +610,7 @@ export class FakeAppointmentService implements AppointmentService {
       throw new DomainError('not_allowed', 'Appointments are not booked on outbound calls.');
     }
     const service = bookableService(org, input.service);
-    if (ctx.phone === null) {
-      throw new DomainError(
-        'not_allowed',
-        "The caller's number is withheld, so there is no one to book for. Offer to take a message instead.",
-      );
-    }
+    const phone = bookingPhone(ctx, input);
     const slot = org.slots.get(input.slot);
     if (slot === undefined || !offerable(org, slot)) {
       throw new DomainError('not_found', 'No such slot. Search again with findOpenings.');
@@ -641,7 +636,7 @@ export class FakeAppointmentService implements AppointmentService {
     if (slot.heldBy !== null) {
       throw new DomainError('conflict', 'That slot was just taken. Search again with findOpenings.');
     }
-    const contact = contactByPhone(org, ctx.phone) ?? this.#newContact(org, ctx.phone, input.name);
+    const contact = contactByPhone(org, phone) ?? this.#newContact(org, phone, input.name);
     const status = service.booking === 'book' && input.mode === 'book' ? 'booked' : 'requested';
     const id = this.#state.nextId('apt', (candidate) => org.appointments.has(candidate));
     org.appointments.set(id, {
@@ -739,7 +734,7 @@ export class FakeAppointmentService implements AppointmentService {
     }
     const service = requireRow(org.services, row.record.serviceId, 'service');
     let output: ChangeAppointmentOutput;
-    if (input.mode === 'request' || service.booking !== 'book') {
+    if (changeWaits(service.booking, input)) {
       org.changeRequests.push({
         id: this.#state.nextId('acr', (candidate) => org.changeRequests.some((request) => request.id === candidate)),
         appointmentId: row.record.id,
@@ -1183,6 +1178,30 @@ function contactByPhone(org: OrgBook, phone: E164): FakeAppointmentContact | nul
 }
 
 /**
+ * The number a booking goes under: the caller's, or, when theirs is withheld, the one they gave
+ * (`phone`; review item 26). Refuses `invalid_input` when a withheld caller gave none, and when a
+ * caller whose number is known gave one.
+ */
+function bookingPhone(ctx: CallContext, input: BookAppointmentInput): E164 {
+  if (ctx.phone === null) {
+    if (input.phone === undefined) {
+      throw new DomainError(
+        'invalid_input',
+        "The caller's number is withheld. Ask for the number to book under, read it back, and pass it as phone.",
+      );
+    }
+    return input.phone;
+  }
+  if (input.phone !== undefined) {
+    throw new DomainError(
+      'invalid_input',
+      "The caller's number is known, so leave phone out: the booking goes under the number they are calling from.",
+    );
+  }
+  return ctx.phone;
+}
+
+/**
  * The `service` of findOpenings and bookAppointment: by ID or by a name only one service has, matched
  * as KnowledgeService.findService matches them (serviceNameKey; an ID with spaces around it, as
  * FakeKnowledgeService finds it), and bookable by phone. Refuses `not_found` when none matches and
@@ -1270,6 +1289,17 @@ function refusalOf(record: AppointmentRecord, action: ChangeAppointmentInput['ac
     return 'This appointment is still waiting for the organization to confirm it, so it can only be confirmed once they have.';
   }
   return null;
+}
+
+/**
+ * Whether a change waits for the organization (10.3 changeAppointment `requested`): when `mode` is
+ * `request`, when the service can't be booked by phone, and, on a service whose bookings the
+ * organization approves, for a new time only. A cancellation or a confirmation adds nothing to the
+ * calendar, so there it takes effect at once (review item 27).
+ */
+function changeWaits(booking: ServiceBooking, input: ChangeAppointmentInput): boolean {
+  if (input.mode === 'request' || booking === 'none') return true;
+  return booking === 'request' && input.action === 'reschedule';
 }
 
 /** Makes the change at once (10.3 changeAppointment) and answers its result. */

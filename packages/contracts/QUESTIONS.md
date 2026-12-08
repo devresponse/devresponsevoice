@@ -991,9 +991,9 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 ### Q135. What happens on a call from a withheld number?
 
-**Design.** recordPreference, bookAppointment, findMyAppointment and verifyCaller key on the caller's number; 10.3 doesn't say what happens when it is withheld.
+**Design.** recordPreference, bookAppointment, findMyAppointment and verifyCaller key on the caller's number; 10.3 didn't say what happens when it is withheld.
 
-**Reading.** recordPreference and bookAppointment refuse with `not_allowed`, so the agent takes a message instead (Q19). verifyCaller without `appointment_id` refuses with `not_found`. findMyAppointment answers none. takeMessage answers `not_possible` for a callback when no number was given.
+**Decided.** Yuri, 8 December 2026 (item 26 of the review of 5 December 2026): the agent asks for a number, reads it back and books under it, as the current product does, and recording consent stays refused. bookAppointment takes that number as `phone`, which design 10.3 now lists. It refuses with `invalid_input` when the caller's number is withheld and `phone` is missing, and when the number is known and `phone` is given, so a booking goes under the number calling or, only when that is withheld, the number the caller gave. The number given isn't checked: a misheard or false one files the booking under the wrong contact. recordPreference still refuses with `not_allowed`, the stricter reading, because nothing shows that a number the caller speaks is theirs: the agent takes a message for the staff instead (Q19), and no consent is recorded for the number given. verifyCaller without `appointment_id` refuses with `not_found`, findMyAppointment answers none, and takeMessage answers `not_possible` for a callback when no number was given.
 
 ### Q136. What does "subject only" mean on an outbound call?
 
@@ -1041,7 +1041,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Design.** 10.3 changeAppointment, with Q22's `booking` and `mode`. Nothing says what a change does on a `request` or `none` service, or what confirming a `requested` appointment does.
 
-**Reading.** When the service's booking is `request` or `none`, or `mode` is `request`, the answer is `requested` and nothing changes until the organization acts. Confirming a still-`requested` appointment, or changing a cancelled or past one, answers `refused` with a reason. findOpenings on a `none` service is `not_allowed`. A service name two services share resolves to null, which the tools answer as `not_found`.
+**Decided.** Yuri, 8 December 2026 (item 27 of the review of 5 December 2026): on a service whose booking is `request`, a cancellation or a confirmation takes effect at once, and only a reschedule waits for the organization, because approval controls what goes onto the calendar and the first two add nothing to it. On a `none` service every change still waits. A change that waits answers `requested` and changes nothing until the organization acts, and so does any change with `mode` `request`; the agent passes `book` to cancel or confirm, and to reschedule passes `book` only on a `book` service. Confirming a still-`requested` appointment, or changing a cancelled or past one, answers `refused` with a reason. findOpenings on a `none` service is `not_allowed`. A service name two services share resolves to null, which the tools answer as `not_found`.
 
 ### Q144. How long is a retried tool call answered the same?
 
@@ -1588,7 +1588,7 @@ Each entry that names a review item awaits the owner's answer to that item
 
 **Design.** 10.3: takeMessage with a callback request creates a callback task. Nothing says what happens to the message when that fails.
 
-**Reading.** The message is kept and the output's `callback` is `not_arranged`: the agent tells the caller the message was taken and that it couldn't arrange the callback, and the staff see the message. A caller's message is never lost because the task service failed. The service catches whatever `createCallback` throws, a programmer's error included, so it must report what it caught, with the organization and the message, to the log and the error tracker: otherwise a broken task service would turn every callback into "no call promised" without a trace. `FakeMessageService` keeps the errors for its `callbackFailures` control, and the suite reads them through the driver's `reportedCallbackFailures`. `MessageCallbackSchema`, the task's message subject and the `message.created` event accept `not_arranged`. This awaits the owner's answer to review item 20, which decides whether the task service exists in phase 1 at all (defect 7).
+**Reading.** The message is kept and the output's `callback` is `not_arranged`: the agent tells the caller the message was taken and that it couldn't arrange the callback, and the staff see the message. A caller's message is never lost because the task service failed. The service catches whatever `createCallback` throws, a programmer's error included, so it must report what it caught, with the organization and the message, to the log and the error tracker: otherwise a broken task service would turn every callback into "no call promised" without a trace. `FakeMessageService` keeps the errors for its `callbackFailures` control, and the suite reads them through the driver's `reportedCallbackFailures`. `MessageCallbackSchema`, the task's message subject and the `message.created` event accept `not_arranged`. Review item 20 asked whether the task service exists in phase 1 at all (defect 7); Yuri decided on 8 December 2026 that held callbacks are built in Wave 1, with W2-CONS (design 20.5), so the task service answers in the pilot and this reading covers its failures.
 
 ### Q235. Until when does a canceled yearly plan keep its limits?
 

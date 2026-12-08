@@ -289,7 +289,7 @@ describe('the appointment fakes answer what the tools promise (10.3)', () => {
       await appointments.changeAppointment(tx, jane, {
         appointment_id: asked.appointment_id,
         action: 'cancel',
-        mode: 'book',
+        mode: 'request',
       }),
     );
     changes.push(

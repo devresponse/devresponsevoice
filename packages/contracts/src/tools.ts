@@ -443,12 +443,20 @@ export const FindOpeningsOutputSchema = z.strictObject({
 });
 export type FindOpeningsOutput = z.infer<typeof FindOpeningsOutputSchema>;
 
+/**
+ * bookAppointment (10.3). `phone` is the number the caller gives when theirs is withheld, read back to
+ * them, and the booking goes under it (Yuri, 8 December 2026, review item 26). AppointmentService
+ * refuses a withheld caller's booking without it, and a `phone` on a call whose number is known.
+ */
 export const BookAppointmentInputSchema = z.strictObject({
   service: Text(120).describe('The same service you gave findOpenings.'),
   slot: IdSchema.describe('A slot `id` from findOpenings, unchanged.'),
   name: Text(120).describe('The name the appointment is under, as the caller gave it.'),
   mode: BookingModeSchema.describe(
     "The service's `booking` from getServices: `book` to book it now, `request` to ask the organization to confirm it.",
+  ),
+  phone: E164Schema.optional().describe(
+    "Only when the caller's number is withheld: the number to book under, such as +15145550100. Ask for it, read it back, and pass it once they confirm it. Leave it out when their number is known.",
   ),
 });
 export type BookAppointmentInput = z.infer<typeof BookAppointmentInputSchema>;
@@ -539,7 +547,9 @@ export type VerifyCallerOutput = z.infer<typeof VerifyCallerOutputSchema>;
  * changeAppointment (10.3). Inbound, the ToolDispatcher refuses it with `not_verified` until
  * verifyCaller succeeded with `pin` or `text_code` (`after_verification`), and AppointmentService
  * answers `not_verified` when the verified contact doesn't own the appointment (IN-5). Outbound, only
- * the call's subject (OUT-6), after `confirm_subject`.
+ * the call's subject (OUT-6), after `confirm_subject`. On a service whose booking is `request`, a
+ * cancellation or a confirmation takes effect at once and only a new time waits for the organization;
+ * on a `none` service every change waits (Yuri, 8 December 2026, review item 27).
  */
 export const ChangeAppointmentInputSchema = z
   .strictObject({
@@ -549,7 +559,7 @@ export const ChangeAppointmentInputSchema = z
       .describe('`cancel`; `reschedule` to a new slot; or `confirm` that the customer will come.'),
     slot: IdSchema.optional().describe('Only to reschedule: a slot `id` from findOpenings, unchanged.'),
     mode: BookingModeSchema.describe(
-      "`book` to make the change now, `request` to ask the organization to make it. Use the service's `booking` from getServices.",
+      "`book` to make the change now, `request` to ask the organization to make it. To cancel or confirm, pass `book`. To reschedule, pass `book` only when the service's `booking` from getServices is `book`, else `request`.",
     ),
   })
   .refine((input) => input.action !== 'reschedule' || input.slot !== undefined, {
@@ -736,7 +746,7 @@ export const TOOLS = {
   }),
   bookAppointment: tool({
     description:
-      "Books a slot from findOpenings, or requests it when the service's booking is `request`. Tell the caller what `status` says.",
+      "Books a slot from findOpenings, or requests it when the service's booking is `request`. When the caller's number is withheld, ask for the number to book under and pass it as phone. Tell the caller what `status` says.",
     input: BookAppointmentInputSchema,
     output: BookAppointmentOutputSchema,
     inbound: 'yes',
@@ -762,7 +772,8 @@ export const TOOLS = {
     outboundNeedsIdentity: false,
   }),
   changeAppointment: tool({
-    description: 'Cancels, reschedules or confirms an appointment. Verify its owner with verifyCaller first.',
+    description:
+      "Cancels, reschedules or confirms an appointment. Verify its owner with verifyCaller first. When the service's booking is `request`, a cancellation or a confirmation still takes effect at once and only a new time is a request. Tell the caller what `result` says.",
     input: ChangeAppointmentInputSchema,
     output: ChangeAppointmentOutputSchema,
     inbound: 'after_verification',
