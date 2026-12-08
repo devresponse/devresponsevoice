@@ -11,7 +11,7 @@ import {
   DISASTER_RECOVERY_WAITS,
   makeDisasterRecovery,
 } from '../src/checks/disaster-recovery.ts';
-import { makeDoctor } from '../src/checks/doctor.ts';
+import { describeAnswer, makeDoctor } from '../src/checks/doctor.ts';
 import { makeFailoverCodes } from '../src/checks/failover-codes.ts';
 import { makeOutB } from '../src/checks/out-b.ts';
 import { readTrunkState, restoreTrunk, trunkBeforeFile } from '../src/checks/twilio-common.ts';
@@ -1118,5 +1118,38 @@ describe('doctor', () => {
         'FAIL it is not secure (SRTP and TLS); its termination domain is not P0_TRUNK_DOMAIN; it has no credential list',
       );
     });
+  });
+
+  it('names who answered in place of the recorder, from the status, an ngrok error code and the server name only', async () => {
+    const twilio = withTrunk();
+    twilio.trunks.get(TRUNK)?.credentialLists.push({ sid: `CL${'7'.repeat(32)}` });
+    const h = await startHarness({ name: 'doctor', twilio });
+    await using(h, async () => {
+      const page =
+        '<html><body>Blocked on workstation-of-someone. ERR_NGROK_3200: the endpoint is offline.</body></html>';
+      const filtered: Fetch = ((input: string | URL | Request, init?: RequestInit) => {
+        if (String(input).startsWith(ORIGIN))
+          return Promise.resolve(new Response(page, { status: 403, headers: { server: 'example-filter/2.1' } }));
+        return tunnel(h)(input, init);
+      }) as Fetch;
+      await makeDoctor({ fetch: filtered, readEnv: () => ({}) }).run(h.ctx);
+      const line = finding(h, /^The tunnel reaches the recorder$/);
+      expect(line).toContain('FAIL HTTP 403');
+      expect(line).toContain("ngrok's error ERR_NGROK_3200 (https://ngrok.com/docs/errors/err_ngrok_3200)");
+      expect(line).toContain('from a server that calls itself "example-filter/2.1"');
+      expect(line).toContain(`Point the tunnel at 127.0.0.1:${h.recorder.port}`);
+      expect(line).not.toContain('workstation-of-someone');
+      expect(h.lines.join('\n')).not.toContain('workstation-of-someone');
+    });
+  });
+
+  it('prints at most 60 characters of a server name', () => {
+    const answer = describeAnswer(new Response('', { status: 404, headers: { server: `x${'y'.repeat(99)}` } }), '');
+    expect(answer).toBe(
+      `HTTP 404, from a server that calls itself "x${'y'.repeat(59)}", and not the recorder's answer`,
+    );
+    expect(describeAnswer(new Response('', { status: 502 }), 'bad gateway')).toBe(
+      "HTTP 502, and not the recorder's answer",
+    );
   });
 });
