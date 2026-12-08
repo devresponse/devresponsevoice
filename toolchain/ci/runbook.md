@@ -31,7 +31,8 @@ A build that stops at `apt-get update` could not reach Debian's archive, and ref
 
 A failed run opens the issue "The merge bot failed on main", or adds a comment to the open one. Close the issue when a later run passes.
 
-- **Push rejected by branch protection:** the bot needs an identity the rule on `main` lets through (README, "Repository settings the workflows rely on"; root QUESTIONS.md, Q9).
+- **"main refused the push":** `main` has its rule and the bot pushed without the app: the variable `MERGE_BOT_APP_ID` is empty. Set up the app (README, "Protecting main", steps 1 to 4). If the step "Get the merge bot's token" did run, the app is missing from the rule's bypass list (step 5).
+- **"Get the merge bot's token" fails:** its error names the cause. "does not belong to the app": the secret `MERGE_BOT_PRIVATE_KEY` is not the key of the app `MERGE_BOT_APP_ID` names, or the key was deleted; generate a new key and replace the secret. "not installed": install the app on this repository. "Contents: Read and write": give the app that permission, then accept it on the installation (GitHub asks the owner by email). "not a private key": paste the whole `.pem` file, both marker lines included.
 - **"main moved during this run":** not a failure; the run for the newer merge regenerates.
 - **A `generate` script or the typecheck fails:** `main` itself is broken. Fix forward with a pull request; the bot runs again after it merges.
 - **"No package defines ...":** `packages/api-kit` exists and no package has the `generate` script. F4 adds it (README, "Scripts that become required").
@@ -41,7 +42,15 @@ A failed run opens the issue "The merge bot failed on main", or adds a comment t
 
 ## The issue "CI failed on main"
 
-CI failed on a push to `main` or in the run the merge bot starts on its own commit. Two pull requests that were each green can do this together when the second was not checked against the first. Fix `main` first, with a pull request, and tell the packages that rebased onto the broken commit. The lasting cure is the branch rule in README, "Repository settings the workflows rely on".
+CI failed on a push to `main` or in the run the merge bot starts on its own commit. Two pull requests that were each green can do this together when the second was not checked against the first. Fix `main` first, with a pull request, and tell the packages that rebased onto the broken commit. The lasting cure is the rule on `main`, which merges a pull request only when its branch is up to date with `main` (README, "Protecting main").
+
+## A pull request can't merge
+
+With the rule on `main` on (README, "Protecting main"):
+
+- **"This branch is out of date with the base branch":** something merged after the branch's checks ran. Update the branch ("Update branch", or merge `main` into it), let the checks run, then merge.
+- **A required check stays "Expected, waiting for status to be reported":** no job reports that name. A job was renamed or removed: put the name back, or change `github/main-ruleset.json` (the test in `test/repo.test.ts` says which) and ask the owner to change the rule to match.
+- **"Changes must be made through a pull request" on a push to `main`:** nobody pushes to `main`; open a pull request. Only the merge bot's app may push there.
 
 ## "OpenAPI breaking-change check" fails with "No package defines"
 

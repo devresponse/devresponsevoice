@@ -2,7 +2,7 @@
 // the lint rule against the Bun global, and the shape of the workflows.
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it } from '@devresponse/voice-testing';
@@ -197,10 +197,31 @@ describe('workflows', () => {
       expect(push).toMatch(/contents: write/);
       expect(push).not.toMatch(/bun install|bun run|bunx|npm |regenerate\.ts/);
       expect(push).toContain('bun toolchain/ci/src/generated.ts --staged');
-      // The token reaches the two steps that need it and no other.
-      expect(push.match(/\$\{\{ github\.token \}\}/g)).toHaveLength(2);
+      // The workflow's token reaches the two steps that need it and no other: the push, when the app
+      // is not set up, and the start of CI.
+      expect(push.match(/\bgithub\.token\b/g)).toHaveLength(2);
       expect(push.indexOf('generated.ts --staged')).toBeLessThan(push.indexOf('git commit'));
       expect(push.indexOf('git commit')).toBeLessThan(push.indexOf('github.token'));
+    });
+
+    it("pushes as the merge bot's GitHub App once it is set up, and gives its key to one step", () => {
+      const push = code(bot.push);
+      // The key: one step, which runs only node: modules from the checked-out main, after the check.
+      expect(whole.match(/secrets\./g)).toEqual(['secrets.']);
+      const mint = push.slice(push.indexOf("- name: Get the merge bot's token"), push.indexOf('- name: Commit\n'));
+      expect(mint).toContain("if: steps.stage.outputs.ready == 'true' && vars.MERGE_BOT_APP_ID != ''");
+      expect(mint).toContain(`APP_ID: ${expression('vars.MERGE_BOT_APP_ID')}`);
+      expect(mint).toContain(`APP_PRIVATE_KEY: ${expression('secrets.MERGE_BOT_PRIVATE_KEY')}`);
+      expect(mint).toContain('run: bun toolchain/ci/src/app-token.ts');
+      expect(push.indexOf('generated.ts --staged')).toBeLessThan(push.indexOf('secrets.MERGE_BOT_PRIVATE_KEY'));
+      // The app's token: only the push, which falls back to the workflow's token without the app.
+      expect(push.match(/steps\.app\.outputs\.token/g)).toHaveLength(1);
+      const pushStep = push.slice(push.indexOf('- name: Push\n'));
+      expect(pushStep).toContain(`PUSH_TOKEN: ${expression('steps.app.outputs.token || github.token')}`);
+      // The commit is the app bot's, and the step that makes it holds no token.
+      const commit = push.slice(push.indexOf('- name: Commit\n'), push.indexOf('- name: Push\n'));
+      expect(commit).toContain(`BOT_NAME: ${expression("steps.app.outputs.name || 'github-actions[bot]'")}`);
+      expect(commit).not.toMatch(/token|secrets\./i);
     });
 
     it('applies the patch to the index only, so the check that follows is the checked-out one', () => {
@@ -430,6 +451,91 @@ describe('workflows', () => {
       expect(report).toContain("if: failure() && github.event_name != 'pull_request'");
       expect(report).toContain('gh issue create');
     });
+  });
+});
+
+describe('the rule on main', () => {
+  interface Rule {
+    type: string;
+    parameters?: Record<string, unknown>;
+  }
+  interface Ruleset {
+    name: string;
+    target: string;
+    enforcement: string;
+    conditions: { ref_name: { include: string[]; exclude: string[] } };
+    rules: Rule[];
+    bypass_actors: unknown[];
+  }
+  const ruleset = JSON.parse(read('toolchain/ci/github/main-ruleset.json')) as Ruleset;
+  const parameters = (type: string): Record<string, unknown> =>
+    ruleset.rules.find((rule) => rule.type === type)?.parameters ?? {};
+  /** GitHub Actions' app, which reports every check of these workflows. */
+  const GITHUB_ACTIONS = 15368;
+
+  /**
+   * The checks every pull request reports: the jobs with no condition of their own in each workflow
+   * that runs on pull requests, by name, with the runtime matrix filled in.
+   */
+  function pullRequestChecks(): string[] {
+    const names: string[] = [];
+    for (const file of readdirSync(join(repo, '.github/workflows')).filter((name) => name.endsWith('.yml'))) {
+      const text = read(`.github/workflows/${file}`);
+      const triggers = text.slice(text.indexOf('\non:\n'), text.indexOf('\njobs:\n'));
+      if (!/^ {2}pull_request:$/m.test(triggers)) continue;
+      const body = text.slice(text.indexOf('\njobs:\n') + '\njobs:\n'.length);
+      for (const job of body.split(/^ {2}[a-z][\w-]*:\s*$/m).slice(1)) {
+        if (/^ {4}if: /m.test(job)) continue;
+        const name = /^ {4}name: (.+)$/m.exec(job)?.[1] ?? '';
+        const runtimes = /^ {8}runtime: \[([^\]]+)\]$/m.exec(job)?.[1]?.split(', ') ?? [];
+        const matrix = `\${{ matrix.runtime }}`;
+        if (name.includes(matrix)) for (const runtime of runtimes) names.push(name.replace(matrix, runtime));
+        else names.push(name);
+      }
+    }
+    return names.sort();
+  }
+
+  it('covers the default branch, active, with nobody written in to bypass it', () => {
+    expect(ruleset.target).toBe('branch');
+    expect(ruleset.enforcement).toBe('active');
+    expect(ruleset.conditions.ref_name).toEqual({ include: ['~DEFAULT_BRANCH'], exclude: [] });
+    // The merge bot's app is added in GitHub once it exists (toolchain/ci/README.md, "Protecting main").
+    expect(ruleset.bypass_actors).toEqual([]);
+  });
+
+  it('refuses deletion and force pushes, and takes changes only through a pull request, with no approval', () => {
+    expect(ruleset.rules.map((rule) => rule.type)).toEqual([
+      'deletion',
+      'non_fast_forward',
+      'pull_request',
+      'required_status_checks',
+    ]);
+    expect(parameters('pull_request')).toMatchObject({
+      required_approving_review_count: 0,
+      require_code_owner_review: false,
+      require_last_push_approval: false,
+    });
+  });
+
+  it('requires every check a pull request reports, from GitHub Actions, on a branch up to date with main', () => {
+    const checks = parameters('required_status_checks');
+    expect(checks.strict_required_status_checks_policy).toBe(true);
+    const required = checks.required_status_checks as { context: string; integration_id: number }[];
+    for (const check of required) expect(check.integration_id).toBe(GITHUB_ACTIONS);
+    expect(required.map((check) => check.context).sort()).toEqual(pullRequestChecks());
+    expect(pullRequestChecks()).toEqual([
+      'Analyze (javascript-typescript)',
+      'Dependency audit',
+      'Image on bun',
+      'Image on node',
+      'Image scan on bun',
+      'Image scan on node',
+      'Secret scan',
+      'Tests and roles on bun',
+      'Tests and roles on node',
+      'Typecheck, lint, composition',
+    ]);
   });
 });
 
