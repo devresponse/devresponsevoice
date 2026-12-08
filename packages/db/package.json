@@ -1,0 +1,27 @@
+{
+  "name": "@devresponse/voice-db",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Kysely on pg, the migration runner, row-level security helpers, the test database harness and the shared tables (F2, design 8, 12, 20.2).",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./test/harness.ts"
+  },
+  "scripts": {
+    "migrate": "bun src/cli.ts migrate",
+    "spec:schema": "bun src/cli.ts spec"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "kysely": "0.29.9",
+    "pg": "8.23.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}
