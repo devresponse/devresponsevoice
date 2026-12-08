@@ -42,8 +42,8 @@ export type CallTaskSubject = z.infer<typeof CallTaskSubjectSchema>;
 /**
  * A task's status (8 `call_tasks.status`), as `/v1/call-tasks` returns it:
  * - `held`: waits for the organization's staff and is never dialled: a callback while auto-callback is
- *   off or the organization can't call out on its own (QUESTIONS.md Q18). Staff call back themselves;
- *   the API can cancel it.
+ *   off, the organization can't call out on its own, or mayCall names no time at which the call could
+ *   ever be placed (QUESTIONS.md Q18, Q231). Staff call back themselves; the API can cancel it.
  * - `scheduled`: waits for `nextAttemptAt` (10.4).
  * - `in_progress`: a dialer copy claimed it for an attempt (startAttempt), until the attempt finishes.
  * - `done`: ended with its final outcome (OUT-4), in `outcome`.
@@ -101,6 +101,13 @@ export interface CallTask {
   status: CallTaskStatus;
   /** Calls placed so far: at most 3 (11.2 step 6). An attempt that placed no call doesn't count. */
   attempts: number;
+  /**
+   * Attempts skipped as `route_failed` so far, whatever came between them: at most
+   * OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK. The skip that reaches the limit ends the task as
+   * `done` with the outcome `failed` (finishAttempt; QUESTIONS.md Q232), so a number no route can
+   * reach is never dialled for ever.
+   */
+  routeFailures: number;
   /** When the dialer may next start it, while `scheduled` (10.4 `next_attempt_at`); null in every other status. */
   nextAttemptAt: Date | null;
   /** When the last attempt that placed a call was started (claimed); null before the first. */
@@ -191,7 +198,7 @@ export type CallTaskAttemptResult =
       reason: CallTaskReason;
       /**
        * When to try again (MayCallResult, OutboundReservation, or the dialer's choice after failed
-       * routes); null for never. `outbound_paused`, `org_suspended` and `terms_not_accepted` end when
+       * routes, which the task follows only until its `routeFailures` reach their limit); null for never. `outbound_paused`, `org_suspended` and `terms_not_accepted` end when
        * the invoice is paid, the operator resumes the organization or it accepts the current terms:
        * mayCall answers them with null (and so does the minute reservation, for the first two), but the
        * dialer passes the time it will check again instead, so the task waits; a `notAfter` before that
@@ -250,8 +257,9 @@ export interface TaskService {
    *   `reminder`, `confirmation` or `reschedule` without an appointment subject whose contact is the
    *   task's; an appointment subject of another contact, whatever the purpose; a `callback` whose
    *   subject is a message that didn't ask for a callback to the contact's number (MessageService.get:
-   *   its `callbackNumber` isn't the contact's phone, or its `callback` is neither `automatic` nor
-   *   `staff_will_call`), because that request is the callback's consent basis, which mayCall takes in
+   *   its `callbackNumber` isn't the contact's phone, or its `callback` is none of `automatic`,
+   *   `staff_will_call` and `not_arranged`, the three that mean a callback was asked for with a number;
+   *   QUESTIONS.md Q234), because that request is the callback's consent basis, which mayCall takes in
    *   place of a recorded grant (11.1; MayCall step 4). A callback with no subject or an appointment
    *   subject stands on a recorded grant instead, and this rule doesn't refuse it.
    *
@@ -264,12 +272,17 @@ export interface TaskService {
    * Makes the callback task a caller asked for (OUT-8; QUESTIONS.md Q18), in takeMessage's
    * transaction: purpose `callback`, the message as subject, the number to call back, and the
    * organization's contact with that number, made with the caller's name when there is none (8
-   * `contacts`). No `notAfter` (its attempts end it), `allowTransfer` false.
+   * `contacts`). No `notAfter` (its attempts and its failed routes end it: `attempts`,
+   * `routeFailures`), `allowTransfer` false.
    *
    * It runs on its own (`scheduled`; `callback: 'automatic'`) when auto-callback is on
-   * (`orgs.auto_callback`, on by default) and mayCall answers no standing reason for it now; otherwise
-   * it is `held` for staff (`staff_will_call`). Windows and caps are left to the dialer, so nothing
-   * here promises a time. Its `notBefore` is now plus TaskServiceOptions.callbackDelaySeconds, so
+   * (`orgs.auto_callback`, on by default) and mayCall, asked for it now, either allows it or refuses
+   * it with a reason that isn't standing and with a next time to try. Otherwise it is `held` for staff
+   * (`staff_will_call`): on a standing reason, and on any refusal with no next time to try, which
+   * means the call can't be placed as things stand (MayCallResult), as when the organization has set
+   * no opening hours or its outbound window never opens (QUESTIONS.md Q231). The agent must not
+   * promise a call the dialer would end as `not_callable`. A window or cap that names a next time is
+   * left to the dialer, so nothing here promises a time. Its `notBefore` is now plus TaskServiceOptions.callbackDelaySeconds, so
    * the dialer never rings a caller who is still on the line.
    *
    * Refuses with `not_found` when the message doesn't exist, and reads nothing else of it: takeMessage
@@ -326,7 +339,10 @@ export interface TaskService {
    * Ends the attempt in progress (9.2: "outcome, usage, task status") and answers the task as it now
    * stands.
    *
-   * - `skipped`: `attempts` doesn't change and the reason becomes `lastReason`. With a next time to
+   * - `skipped`: `attempts` doesn't change and the reason becomes `lastReason`. A skip for
+   *   `route_failed` adds one to `routeFailures`, and the one that brings it to
+   *   OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK ends the task whatever next time it carries: `done`,
+   *   with the outcome `failed` (QUESTIONS.md Q232). Otherwise, with a next time to
    *   try, the task is `scheduled` then, or `expired` when that is after `notAfter` (one at exactly
    *   `notAfter` schedules it; QUESTIONS.md Q114). With none, it is `expired` for the reason
    *   `expired`, and `not_callable` for any other; the dialer never passes none for `outbound_paused`,

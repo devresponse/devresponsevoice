@@ -103,7 +103,7 @@ describe('constants (20.1 row 8)', () => {
         pairs += 1;
       }
     }
-    expect(pairs).toBe(3);
+    expect(pairs).toBe(4);
   });
 
   it('times of day are HH:MM and each calling window starts before it ends (L-3, L-7)', () => {
@@ -117,6 +117,10 @@ describe('constants (20.1 row 8)', () => {
     expect(constants.EMBEDDING_DIMENSIONS).toBe(1024);
     expect(constants.FIND_OPENINGS_MAX_SLOTS).toBe(6);
     expect(constants.SEARCH_KNOWLEDGE_MAX_TOKENS).toBe(380);
+  });
+
+  it("every plan's call limit is 30 minutes until the owner gives plans their own (IN-6; QUESTIONS.md Q196)", () => {
+    expect(constants.PLAN_CALL_LIMIT_SECONDS).toBe(1_800);
   });
 
   it('the SIP answers fit what VoiceEngine.reject takes (IN-7, 6.2)', () => {

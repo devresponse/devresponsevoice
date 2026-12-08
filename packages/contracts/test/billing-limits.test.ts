@@ -81,6 +81,7 @@ describe('FakeBillingLimits', () => {
       overageAllowed: false,
       outbound: 'off',
       graceEndsAt: null,
+      paidUntil: null,
       cycleStart: new Date('2026-12-09T15:00:00Z'),
       cycleEnd: new Date('2027-01-09T15:00:00Z'),
     });
@@ -106,7 +107,7 @@ describe('FakeBillingLimits', () => {
     });
   });
 
-  it('opens the next monthly cycle at the end of each, with its counters at zero (BL-6; 14.8 `billing.closeCycle`)', async () => {
+  it("opens the next monthly cycle at the end of each, with its counters at zero, standing in for W1-LIM's roll-over job (BL-6; BillingLimits.rollCycle)", async () => {
     const { clock, limits } = fake();
     limits.seedAccount(ORG, {
       state: 'active',
@@ -183,7 +184,7 @@ describe('FakeBillingLimits', () => {
     });
   });
 
-  it("holds an organization's cycle past its end until released, as before `billing.closeCycle` runs, where a reservation refused for the minutes is tried again shortly, never at the past end (holdCycle; QUESTIONS.md Q126, Q159)", async () => {
+  it("holds an organization's cycle past its end until released, as before the roll-over job runs, where a reservation refused for the minutes is tried again shortly, never at the past end (holdCycle; QUESTIONS.md Q126, Q159)", async () => {
     const { clock, limits } = fake();
     const reserve = (callId: string) =>
       limits.reserveOutbound(TX, { callId, taskId: `task_${callId}`, purpose: 'reminder', paidBy: 'deployment' });
@@ -207,7 +208,7 @@ describe('FakeBillingLimits', () => {
       reason: 'outbound_minutes_cap',
       nextAttemptAt: new Date(Date.parse('2026-12-20T00:00:00Z') + REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE),
     });
-    // Released, as when closeCycle runs late: the next read opens the cycle the clock falls in.
+    // Released, as when the roll-over job runs late: the next read opens the cycle the clock falls in.
     limits.holdCycle(ORG, false);
     expect(await limits.counters(TX)).toMatchObject({
       cycleStart: new Date('2026-12-15T17:00:00Z'),

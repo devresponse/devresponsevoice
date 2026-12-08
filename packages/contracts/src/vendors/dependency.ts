@@ -21,6 +21,8 @@ import type { VoiceEngine } from './voice-engine.ts';
  * One `vendor_bindings` row each (7.2). Two are named here, because 7.2 lists no name for them
  * (QUESTIONS.md Q1): `document.extraction`, and `carrier.numbers`, the carrier new numbers are bought
  * from, which only an operator switches (7.1 "new numbers by operator"; `MANUAL_ONLY_DEPENDENCIES`).
+ * `payments` is switched only by an operator too, and `search.index` moves automatically only back to
+ * Postgres (`AUTO_SWITCH_TARGETS`).
  */
 export const DEPENDENCIES = [
   'voice.inbound',
@@ -40,11 +42,31 @@ export const DependencySchema = z.enum(DEPENDENCIES);
 export type Dependency = z.infer<typeof DependencySchema>;
 
 /**
- * Dependencies whose binding is always `manual`: an automatic switch never moves them (7.1). Texts
- * follow `carrier` and switch automatically; new numbers, with the trunk a new number needs, follow
- * `carrier.numbers`. `drv ops failover carrier` moves both.
+ * Dependencies whose binding is always `manual`: an automatic switch never moves them (7.1).
+ * - `carrier.numbers`: "new numbers by operator". Texts follow `carrier` and switch automatically; new
+ *   numbers, with the trunk a new number needs, follow `carrier.numbers`. `drv ops failover carrier`
+ *   moves both.
+ * - `payments`: 7.1's "Automatic?" column says "Operator". New checkouts move to another provider only
+ *   when an operator decides, and Stripe needs our own tax registrations first (14.2).
  */
-export const MANUAL_ONLY_DEPENDENCIES: readonly Dependency[] = ['carrier.numbers'];
+export const MANUAL_ONLY_DEPENDENCIES: readonly Dependency[] = ['carrier.numbers', 'payments'];
+
+/**
+ * Dependencies an automatic switch moves only to the adapters listed (7.1 "Search index": "Back to
+ * Postgres: yes. To an external index: operator"). The binding may be `auto`, so a failing external
+ * index hands new searches back to Postgres by itself, but a breaker that opens on Postgres never
+ * moves them to an external index: that needs a backfill and an operator (QUESTIONS.md Q197).
+ */
+export const AUTO_SWITCH_TARGETS: { readonly [K in Dependency]?: readonly string[] } = {
+  'search.index': ['postgres'],
+};
+
+/** Whether an automatic switch may move the dependency's new work to this adapter (7.1; AUTO_SWITCH_TARGETS). */
+export function autoSwitchAllowed(dependency: Dependency, to: string): boolean {
+  if (MANUAL_ONLY_DEPENDENCIES.includes(dependency)) return false;
+  const targets = AUTO_SWITCH_TARGETS[dependency];
+  return targets === undefined || targets.includes(to);
+}
 
 /** The interface each dependency's adapters implement. */
 export interface AdapterMap {
@@ -186,7 +208,8 @@ export interface Failover {
   /**
    * Runs `fn` on the active adapter, for new work, and records one health sample. A failure that
    * counts toward the breaker (`countsTowardBreaker`) may move later work to the next Ready adapter
-   * (7.3). Results and errors pass through unchanged. Work already started is never retried on
+   * (7.3), where an automatic switch may go there (`autoSwitchAllowed`: never on a manual-only
+   * dependency, and on `search.index` only back to Postgres; 7.1). Results and errors pass through unchanged. Work already started is never retried on
    * another adapter here: callers decide that.
    *
    * While the breaker on the adapter's platform account is open and the work can't move (the binding
@@ -210,7 +233,11 @@ export interface HealthSampleBase {
   adapter: string;
   account: HealthAccount;
   latencyMs: number;
-  /** A synthetic probe call or API check (13.4): it counts as an attempt even with no traffic (7.3). */
+  /**
+   * A synthetic probe call or API check (13.4): it counts as an attempt like any other (7.3). Probes
+   * alone never reach BREAKER_RULE.MIN_ATTEMPTS in one window at the rhythm of SYNTHETIC_PROBES, so
+   * with no traffic they page the operator but open no breaker (QUESTIONS.md Q195).
+   */
   probe: boolean;
   at: Date;
 }

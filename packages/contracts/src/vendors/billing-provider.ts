@@ -75,7 +75,12 @@ export const CatalogPlanSchema = z
     name: z.string().min(1),
     /** Allowances and prices set by the operator per organization (Enterprise; `managed` accounts, 14.5). */
     managed: z.boolean(),
-    /** Per cycle (BL-6); null on a managed plan, whose allowances live on each account (14.7). */
+    /**
+     * Per cycle (BL-6); null on a managed plan, whose allowances live on each account (14.7). A plan
+     * carries no call limit (IN-6): every plan's is PLAN_CALL_LIMIT_SECONDS until the owner decides
+     * whether plans get their own (QUESTIONS.md Q196), and the schema is strict, so a catalog can't
+     * carry one that nothing reads.
+     */
     allowances: z
       .strictObject({
         voice_minutes: z.number().int().nonnegative(),
@@ -188,6 +193,15 @@ export interface BillingAccount {
   /** The allowance cycle: monthly from the subscription date, also on yearly plans (BL-6). */
   cycleStart: Date;
   cycleEnd: Date;
+  /**
+   * `canceled`: when the paid period ends, the `endsAt` of the provider's `subscription.canceled`
+   * event, which `billing.reconcile` stores with the state (14.7 `billing_accounts`); null in every
+   * other state, and null again once a later `subscription.updated` withdraws the cancellation
+   * (`changePlan`). On a yearly plan it is up to a year after `cycleEnd`. W1-LIM answers it as
+   * BillingAccountEffect.paidUntil, so a canceled account keeps its plan until then (QUESTIONS.md
+   * Q235). No provider call reads it: the provider keeps its own period end.
+   */
+  paidUntil: Date | null;
   /** The overage cap for the cycle; null for none. */
   cap: Money | null;
 }
@@ -284,7 +298,10 @@ export interface BillingProvider {
   syncCatalog(catalog: Catalog, options: { dryRun: boolean }): Promise<CatalogDiff>;
   /** Returns the provider's customer ID, creating the customer once. */
   ensureCustomer(account: BillingAccount, contact: { email: string; name: string }): Promise<string>;
-  /** A checkout page for a new subscription, or `changed` when an existing one moved to the price. */
+  /**
+   * A checkout page for a new subscription, or `changed` when an existing one moved to the price. A
+   * move withdraws a pending cancellation, as `changePlan` with `now` does.
+   */
   checkout(input: {
     account: BillingAccount;
     priceId: string;
@@ -297,11 +314,20 @@ export interface BillingProvider {
    * `periodEnd`, a year away on a yearly plan. Never BillingAccount.cycleEnd, the monthly allowance
    * cycle (BL-6). So the customer keeps what they paid for, every provider does it natively, and no
    * mid-term proration is needed (QUESTIONS.md Q15).
+   *
+   * The latest choice holds. A change made `now` drops a change scheduled for `cycle_end` and
+   * withdraws a cancellation set for `cycle_end`: the subscription is no longer set to end, and the
+   * provider sends `subscription.updated`. No event names the withdrawal, so `billing.reconcile` reads
+   * a `subscription.updated` that follows a `subscription.canceled` whose `endsAt` has not passed as
+   * the cancellation withdrawn, and the account stays on its plan. A change scheduled for `cycle_end`
+   * withdraws nothing (QUESTIONS.md Q76, Q203).
    */
   changePlan(account: BillingAccount, priceId: string, when: 'now' | 'cycle_end'): Promise<void>;
   /**
    * `cycle_end` as in `changePlan`: a canceled account keeps its paid plan until the provider's period
-   * ends (14.5 "Paid plan until the cycle ends", read the same way; Q15).
+   * ends (14.5 "Paid plan until the cycle ends", read the same way; Q15). The provider sends
+   * `subscription.canceled` at once, with `endsAt` at that period end. A plan picked `now` before
+   * then withdraws the cancellation (`changePlan`, `checkout`; Q203).
    */
   cancel(account: BillingAccount, when: 'now' | 'cycle_end'): Promise<void>;
   /**

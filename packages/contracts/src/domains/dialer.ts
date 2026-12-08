@@ -64,6 +64,13 @@ export interface DialerProgress {
    *   report names its leg by `callId` and `leg` together, so it never moves a leg of another call,
    *   even one with the same vendor ID.
    * - A report made in another organization's transaction never moves this organization's legs.
+   * - The reporter checks the credential first. Call setup reports a carrier status only when the
+   *   webhook's credential (`VerifiedHook.credential`) is the one the dialer placed that call's legs
+   *   with, and drops it otherwise, before it opens the call's organization transaction: the `call`
+   *   parameter of a status URL names the call, and a default credential serves every organization,
+   *   so nothing else stops one account's webhook from moving another organization's leg
+   *   (DialAndBridgeInput.statusUrl; QUESTIONS.md Q174). `report` can't check it, because it never
+   *   sees the webhook; the test is W1-SETUP's.
    * The dialer, which waits for its leg, then moves on as OutboundRoute.place describes.
    */
   report(tx: OrgTransaction, report: LegProgressReport): Promise<void>;

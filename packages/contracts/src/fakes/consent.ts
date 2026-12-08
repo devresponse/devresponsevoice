@@ -122,6 +122,9 @@ const CHANNELS: readonly ConsentChannel[] = ConsentChannelSchema.options;
  * - Whichever method appends voice, `any`, withdrawn ("stop calling me") also puts the number on the
  *   do-not-call list with the record's source, for 3 years from now (not from the record's `at`), in
  *   the same step (11.3; L-2).
+ * - A record is in writing when its source is `message`, or `api` or `import` with `inWriting` true,
+ *   and never when its source is `call`; taskConsentInWriting answers for the record that gives
+ *   taskConsent's grant (QUESTIONS.md Q233).
  * - A record's own `at` orders it: status takes the latest by `at`, with a withdrawal winning at the
  *   same instant; taskConsent reads status for the task's purpose and its basis (CONSENT_BASIS) on
  *   voice; optedOut looks for a grant after the latest `any` withdrawal on each channel; history lists
@@ -182,6 +185,7 @@ export class FakeConsentService implements ConsentService {
       status: input.status,
       source: { kind: 'call', ref: ctx.callId },
       wording: input.wording,
+      inWriting: false,
       at: this.#now(),
     });
     return { consent_id: record.id };
@@ -192,6 +196,12 @@ export class FakeConsentService implements ConsentService {
     assertSource(input.source);
     assertChoice(input.channel, input.purpose, input.status);
     refuseInvalidChoice(input.purpose, input.status, input.wording);
+    if (input.inWriting === true && input.source.kind === 'call') {
+      throw new DomainError(
+        'invalid_input',
+        'What a person says on a call is spoken, so it is never recorded as given in writing.',
+      );
+    }
     const now = this.#now();
     const at = input.at ?? now;
     if (!(at instanceof Date) || Number.isNaN(at.getTime())) throw new TypeError('`at` is a valid Date');
@@ -205,12 +215,19 @@ export class FakeConsentService implements ConsentService {
       status: input.status,
       source: structuredClone(input.source),
       wording: input.wording,
+      inWriting: input.source.kind === 'message' || (input.source.kind !== 'call' && input.inWriting === true),
       at: new Date(at.getTime()),
     });
   }
 
   async status(tx: OrgTransaction, query: ConsentQuery): Promise<ConsentStatus | null> {
     return this.#latestStatus(tx.orgId, query);
+  }
+
+  async taskConsentInWriting(tx: OrgTransaction, phone: E164, purpose: OutboundPurpose): Promise<boolean> {
+    if ((await this.taskConsent(tx, phone, purpose)) !== 'granted') return false;
+    const basis = CONSENT_BASIS[purpose] ?? purpose;
+    return this.#latest(tx.orgId, { phone, channel: 'voice', purpose: basis })?.inWriting ?? false;
   }
 
   async taskConsent(tx: OrgTransaction, phone: E164, purpose: OutboundPurpose): Promise<ConsentStatus | null> {
@@ -338,13 +355,18 @@ export class FakeConsentService implements ConsentService {
    * `any` (status, taskConsent): latest by `at`, a withdrawal winning at the same instant; null when none.
    */
   #latestStatus(orgId: OrgId, query: ConsentQuery): ConsentStatus | null {
+    return this.#latest(orgId, query)?.status ?? null;
+  }
+
+  /** The record that decides the status for the query: the latest by `at`, a withdrawal first at the same instant. */
+  #latest(orgId: OrgId, query: ConsentQuery): ConsentRecord | null {
     let latest: ConsentRecord | null = null;
     for (const record of this.#byOrg.get(orgId)?.records ?? []) {
       if (record.phone !== query.phone || record.channel !== query.channel) continue;
       if (record.purpose !== query.purpose && record.purpose !== 'any') continue;
       if (latest === null || isLater(record, latest)) latest = record;
     }
-    return latest === null ? null : latest.status;
+    return latest;
   }
 
   /** Appends a record, and puts "stop calling me" on the do-not-call list in the same step (11.3; L-2). */

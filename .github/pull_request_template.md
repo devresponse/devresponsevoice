@@ -12,7 +12,8 @@
 - [ ] The OpenAPI diff shows no breaking change
 - [ ] The package has a `README.md` and a `runbook.md`
 - [ ] No TODO without an issue link
-- [ ] Changes only inside this package's folders, or this is a contract change request
+- [ ] The branch is named `wp/<id>-<slug>` after this work package, and every changed file is in a folder it owns in `workspace-layout.json` on `main`; or this is a contract change request that changes only `packages/contracts/`. Nothing under `docs/design/` changes. CI checks this from the branch name (`toolchain/ci/src/ownership.ts`)
+- [ ] The branch is rebased on today's `main`, so the checks ran against what it merges into (AGENTS.md rule 8)
 
 ## Questions and readings
 

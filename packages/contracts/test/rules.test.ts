@@ -49,6 +49,7 @@ const CONTACT: MayCallContact = {
   doNotCall: false,
   optedOut: false,
   consent: 'granted',
+  consentInWriting: false,
   dnclScrub: null,
 };
 

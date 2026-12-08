@@ -4,8 +4,13 @@ import { UPLOAD_KINDS } from '../src/documents.ts';
 import { EVENT_TYPES, isOrgEventType, ORG_STREAM_EVENT_TYPES } from '../src/events.ts';
 import {
   ACT_AS_HEADER,
+  APPOINTMENT_FIELD_EXTRA_PERMISSIONS,
+  holdsOperatorPermission,
   isReadMethod,
   isRequestAllowed,
+  OPERATOR_PERMISSIONS,
+  OPS_ORG_CHANGE_EXTRA_PERMISSIONS,
+  operatorPermissionsAllowed,
   ROUTE_GROUPS,
   ROUTE_SCOPES,
   type RouteGroup,
@@ -17,6 +22,7 @@ import {
   streamEventRouteGroup,
   UPLOAD_KIND_PERMISSIONS,
   VENDOR_SWITCH_EXTRA_PERMISSIONS,
+  VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH,
   VOICE_PERMISSION_DESCRIPTIONS,
   VOICE_PERMISSIONS,
   type VoicePermission,
@@ -217,7 +223,7 @@ describe('the voice.* catalog (10.9 "Permissions")', () => {
     for (const key of VOICE_PERMISSIONS) {
       const description = VOICE_PERMISSION_DESCRIPTIONS[key];
       expect(description.length).toBeGreaterThan(10);
-      expect(description.length).toBeLessThanOrEqual(120);
+      expect(description.length).toBeLessThanOrEqual(VOICE_PERMISSION_DESCRIPTION_MAX_LENGTH);
       expect(description).not.toMatch(/[\r\n]/);
       expect(description).not.toMatch(/\.$/);
     }
@@ -336,6 +342,43 @@ describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
     }
   });
 
+  it("needs voice.billing.manage too when an operator's organization patch changes allowances (14.9; Q50)", () => {
+    expect(OPS_ORG_CHANGE_EXTRA_PERMISSIONS).toEqual({ allowances: 'voice.billing.manage' });
+    // The group's own rule does not ask for it, so the handler must: the constant is the only place it is stated.
+    expect(isRequestAllowed(['voice.ops.manage'], 'PATCH', 'ops.orgs')).toBe(true);
+    const managed = requiredScope('PUT', 'ops.billing.accounts');
+    expect(managed?.kind).toBe('all');
+    expect(managed === null || managed.kind === 'token' ? [] : managed.permissions).toContain(
+      OPS_ORG_CHANGE_EXTRA_PERMISSIONS.allowances,
+    );
+  });
+
+  it("counts operator keys only for the operator's own organization, and for none when it is not configured", () => {
+    expect([...OPERATOR_PERMISSIONS]).toEqual(OPS_KEYS);
+    expect(operatorPermissionsAllowed('org_operator', 'org_operator')).toBe(true);
+    expect(operatorPermissionsAllowed('org_customer', 'org_operator')).toBe(false);
+    expect(operatorPermissionsAllowed('org_operator', null)).toBe(false);
+    expect(operatorPermissionsAllowed('', '')).toBe(false);
+    expect(operatorPermissionsAllowed('org_operator', '')).toBe(false);
+    expect(operatorPermissionsAllowed('ORG_OPERATOR', 'org_operator')).toBe(false);
+    for (const key of OPS_KEYS) expect(holdsOperatorPermission([key])).toBe(true);
+    expect(holdsOperatorPermission([...ORG_KEYS])).toBe(false);
+    expect(holdsOperatorPermission([])).toBe(false);
+  });
+
+  it('names as operator keys exactly the keys that open /v1/ops and DR-Act-As', () => {
+    const asked = new Set<VoicePermission>();
+    for (const group of OPS_GROUPS) for (const rule of rulesOf(group)) for (const key of keysOf(rule)) asked.add(key);
+    for (const group of V1_GROUPS) {
+      for (const method of METHODS) {
+        const rule = requiredScope(method, group, { actAs: true });
+        if (rule !== null) for (const key of keysOf(rule)) asked.add(key);
+      }
+    }
+    asked.delete('voice.billing.manage');
+    expect([...asked].sort()).toEqual([...OPERATOR_PERMISSIONS].sort());
+  });
+
   it('never asks an organization-level route for an ops key: operators come in through DR-Act-As', () => {
     for (const group of V1_GROUPS) {
       for (const rule of rulesOf(group)) for (const key of keysOf(rule)) expect(OPS_KEYS).not.toContain(key);
@@ -438,6 +481,16 @@ describe('the other named and derived rules', () => {
       expect(isRequestAllowed(['voice.agents.manage'], 'PATCH', group)).toBe(false);
       expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'DELETE', group)).toBe(true);
     }
+  });
+
+  it('needs voice.outbound.manage too to turn on an appointment reminder call (10.4; Q48)', () => {
+    expect(APPOINTMENT_FIELD_EXTRA_PERMISSIONS).toEqual({ reminder_call: 'voice.outbound.manage' });
+    // The group's own rule does not ask for it, so the handler must: the constant is the only place it is stated.
+    expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'PATCH', 'appointments')).toBe(true);
+    const outbound = requiredScope('POST', 'call_tasks');
+    expect(outbound === null || outbound.kind === 'token' ? [] : outbound.permissions).toEqual([
+      APPOINTMENT_FIELD_EXTRA_PERMISSIONS.reminder_call,
+    ]);
   });
 
   it('opens uploads to either manager and then checks the kind (10.9 "Signed uploads")', () => {

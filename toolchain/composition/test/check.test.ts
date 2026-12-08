@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { checkRepository, type Rule } from '../src/check.ts';
+import { checkRepository, includedBy, isTestFile, type Rule } from '../src/check.ts';
 import { importsOf } from '../src/imports.ts';
 import { LayoutSchema } from '../src/layout.ts';
 import { matches, packageOf } from '../src/patterns.ts';
@@ -22,6 +22,18 @@ const twilio = {
 };
 
 const WORKSPACES = ['packages/*', 'packages/adapters/*'];
+
+/** Each violation's rule and file, without the line number, sorted. */
+function violationsFor(packages: FixturePackage[]): [Rule, string][] {
+  const fixture = new Fixture(WORKSPACES, baseLayout([contracts, core, knowledge, events, twilio]), packages);
+  try {
+    return checkRepository(fixture.repo)
+      .map((v): [Rule, string] => [v.rule, (v.file ?? '').replace(/:\d+$/, '')])
+      .sort((a, b) => a[1].localeCompare(b[1]));
+  } finally {
+    fixture.dispose();
+  }
+}
 
 function rulesFor(packages: FixturePackage[], layoutPackages = [contracts, core, knowledge, events, twilio]): Rule[] {
   const fixture = new Fixture(WORKSPACES, baseLayout(layoutPackages), packages);
@@ -217,6 +229,221 @@ describe('composition check', () => {
     } finally {
       fixture.dispose();
     }
+  });
+
+  it('finds a fake imported by product code, and lets tests import it', () => {
+    const product: FixturePackage = {
+      path: 'packages/events',
+      name: events.name,
+      deps: { [C]: 'workspace:*' },
+      files: { 'src/index.ts': `import { FakeMailer } from '${C}/fakes';\nexport const mailer = new FakeMailer();\n` },
+    };
+    expect(rulesFor([...ok, product])).toEqual(['imports.test-only']);
+    const deeper: FixturePackage = {
+      ...product,
+      files: { 'src/local.ts': `export * from '${C}/fakes/mailer.ts';\n` },
+    };
+    expect(rulesFor([...ok, deeper])).toEqual(['imports.test-only']);
+    const tests: FixturePackage = {
+      ...product,
+      files: {
+        'src/index.ts': `import type { X } from '${C}';\nexport type Y = X;\n`,
+        'src/index.test.ts': `import { FakeMailer } from '${C}/fakes';\nexport { FakeMailer };\n`,
+        'test/helpers.ts': `export * from '${C}/fakes';\n`,
+        'test/a.test.ts': `import { FakeMailer } from '${C}/fakes';\nexport { FakeMailer };\n`,
+      },
+    };
+    expect(rulesFor([...ok, tests])).toEqual([]);
+  });
+
+  it('finds product code that imports a test file, and lets tests import their helpers', () => {
+    // Test code may load fakes and suites, so a product file that imports it would carry them into the image.
+    const base: FixturePackage = { path: 'packages/events', name: events.name, deps: { [C]: 'workspace:*' } };
+    const helper = `export * from '${C}/fakes';\n`;
+    const named: FixturePackage = {
+      ...base,
+      files: {
+        'src/index.ts': "export { d } from './d.test.ts';\n",
+        'src/d.test.ts': `import '${C}/fakes';\nexport const d = 1;\n`,
+      },
+    };
+    expect(violationsFor([...ok, named])).toEqual([['imports.test-only', 'packages/events/src/index.ts']]);
+    const folder: FixturePackage = {
+      ...base,
+      files: {
+        'src/index.ts': "import { helper } from '../test/helper.ts';\nexport const h = helper;\n",
+        'src/deep/lazy.ts': "export const load = () => import('../../test/helper.ts');\n",
+        'routes.ts': "export type { Helper } from './test/helper.ts';\n",
+        'test/helper.ts': `${helper}export const helper = 1;\nexport type Helper = number;\n`,
+      },
+    };
+    expect(violationsFor([...ok, folder])).toEqual([
+      ['imports.test-only', 'packages/events/routes.ts'],
+      ['imports.test-only', 'packages/events/src/deep/lazy.ts'],
+      ['imports.test-only', 'packages/events/src/index.ts'],
+    ]);
+    const tests: FixturePackage = {
+      ...base,
+      files: {
+        'src/index.ts': "export { real } from './real.ts';\n",
+        'src/real.ts': 'export const real = 1;\n',
+        'src/real.test.ts':
+          "import { helper } from '../test/helper.ts';\nimport { real } from './real.ts';\nexport const both = [helper, real];\n",
+        'test/helper.ts': `${helper}export const helper = 1;\n`,
+        'test/deep/other.ts': "export { helper } from '../helper.ts';\n",
+        'test/a.test.ts':
+          "import { helper } from './helper.ts';\nimport { both } from '../src/real.test.ts';\nexport const all = [helper, both];\n",
+      },
+    };
+    expect(violationsFor([...ok, tests])).toEqual([]);
+  });
+
+  it('knows a test file by its folder or its name', () => {
+    expect(isTestFile('packages/events', 'packages/events/test/helpers.ts')).toBe(true);
+    expect(isTestFile('packages/events', 'packages/events/src/a.test.ts')).toBe(true);
+    expect(isTestFile('packages/events', 'packages/events/src/test/a.ts')).toBe(false);
+    expect(isTestFile('packages/events', 'packages/events/src/testing.ts')).toBe(false);
+  });
+
+  it('finds a third-party dependency that is not one exact version', () => {
+    const exact: FixturePackage = {
+      path: 'packages/events',
+      name: events.name,
+      deps: { [C]: 'workspace:*', zod: '4.6.7', hono: '5.0.0-rc.1', kysely: '0.29.9+build.5' },
+    };
+    expect(rulesFor([...ok, exact])).toEqual([]);
+    const ranges = ['^4.0.0', '~4.6.7', 'latest', '4.x', '4.6', '>=4.6.7', '*', '', 'npm:zod@4.6.7'];
+    const loose: FixturePackage = {
+      path: 'packages/events',
+      name: events.name,
+      deps: {
+        ...Object.fromEntries(ranges.map((range, index) => [`library-${index}`, range])),
+        'from-git': 'github:example/library#main',
+        'from-url': 'https://example.com/library.tgz',
+        'from-disk': 'file:../library',
+      },
+    };
+    const found = rulesFor([...ok, loose]);
+    expect(found).toEqual(Array.from({ length: ranges.length + 3 }, () => 'deps.exact-version'));
+  });
+
+  it('holds the root package.json to exact versions too', () => {
+    const fixture = new Fixture(WORKSPACES, baseLayout([contracts, core, knowledge, events, twilio]), ok);
+    try {
+      fixture.write(
+        'package.json',
+        JSON.stringify({ name: 'fixture', workspaces: WORKSPACES, devDependencies: { typescript: '^5.9.3' } }),
+      );
+      const found = checkRepository(fixture.repo);
+      expect(found.map((v) => `${v.rule} ${v.package}`)).toEqual(['deps.exact-version (root)']);
+    } finally {
+      fixture.dispose();
+    }
+  });
+
+  describe('code outside every workspace package', () => {
+    const infra = { path: 'infra', name: '@devresponse/voice-infra', owner: 'W1-INFRA', kind: 'domain' };
+    const aws = { path: 'infra/aws', name: '@devresponse/voice-infra-aws', owner: 'W3-AWS', kind: 'domain' };
+    const layoutPackages = [contracts, core, knowledge, events, twilio, infra, aws];
+
+    function found(files: Record<string, string>, packages: FixturePackage[] = ok, workspaces = WORKSPACES) {
+      const fixture = new Fixture(workspaces, baseLayout(layoutPackages), packages);
+      try {
+        for (const [file, body] of Object.entries(files)) fixture.write(file, body);
+        return checkRepository(fixture.repo).map((v) => `${v.rule} ${v.file ?? v.package}`);
+      } finally {
+        fixture.dispose();
+      }
+    }
+
+    it('finds a listed folder that holds code but is not a package', () => {
+      expect(found({ 'infra/railway.toml': '[deploy]\n' })).toEqual([]);
+      expect(found({ 'infra/restore.ts': 'export {};\n' })).toEqual(['layout.no-package infra/restore.ts']);
+      expect(found({ 'infra/aws/drill.ts': 'export {};\n' })).toEqual(['layout.no-package infra/aws/drill.ts']);
+    });
+
+    it('checks the folder like any other once it is a package', () => {
+      const restore =
+        "import pg from 'pg';\n// TODO replay the deletions\nexport const url = process.env.KIT_DATABASE_URL;\nexport { pg };\n";
+      const pkg: FixturePackage = {
+        path: 'infra',
+        name: infra.name,
+        deps: { pg: '8.0.0' },
+        files: { 'src/restore.ts': restore, 'aws/drill.ts': 'export {};\n' },
+      };
+      expect(found({}, [...ok, pkg], [...WORKSPACES, 'infra']).sort()).toEqual([
+        'env.kit-database infra/src/restore.ts',
+        'imports.database infra/src/restore.ts',
+        'todo.issue-link infra/src/restore.ts:2',
+      ]);
+      expect(found({}, [...ok, pkg])).toContain('layout.not-a-workspace infra');
+    });
+
+    it("finds the kit database's URL in a workflow, a root file or infrastructure configuration", () => {
+      expect(
+        found({
+          '.github/workflows/deploy.yml': 'env:\n  KIT_DATABASE_URL: x\n',
+          'infra/railway.toml': 'KIT_DATABASE_URL = "x"\n',
+          Dockerfile: 'ENV KIT_DATABASE_URL=x\n',
+          'docs/briefs/F9.md': 'Voice never reads KIT_DATABASE_URL.\n',
+          'docs/design/notes.yml': 'KIT_DATABASE_URL: x\n',
+        }).sort(),
+      ).toEqual([
+        'env.kit-database .github/workflows/deploy.yml',
+        'env.kit-database Dockerfile',
+        'env.kit-database infra/railway.toml',
+      ]);
+    });
+
+    it('finds a TODO without an issue link outside the packages, but not prose about the rule', () => {
+      expect(
+        found({
+          '.github/workflows/deploy.yml': 'steps:\n  # TODO pin this action\n  - name: Check the TODO links\n',
+          '.github/pull_request_template.md': '- [ ] No TODO without an issue link\n<!-- FIXME reword -->\n',
+          'infra/restore.sh': '#!/bin/sh\n# FIXME(#7) verify the checksum\n# TODO verify the checksum\n',
+          'infra/zone.tf': '// TODO: add the second provider\n',
+          'AGENTS.md': 'No TODOs without a link, such as `// TODO(#12): ...`.\nTODO: write the rest\n',
+          'docs/design/research/notes.md': 'TODO: ask the vendor\n',
+        }).sort(),
+      ).toEqual([
+        'todo.issue-link .github/pull_request_template.md:2',
+        'todo.issue-link .github/workflows/deploy.yml:2',
+        'todo.issue-link AGENTS.md:2',
+        'todo.issue-link infra/restore.sh:3',
+        'todo.issue-link infra/zone.tf:1',
+      ]);
+    });
+
+    it('finds a package whose code the root typecheck does not include', () => {
+      const tsconfig = (include: string[]) => ({
+        'tsconfig.json': `{\n  // the root typecheck\n  "include": ${JSON.stringify(include)}\n}\n`,
+      });
+      const pkg: FixturePackage = {
+        path: 'infra',
+        name: infra.name,
+        files: { 'src/restore.ts': 'export {};\n', 'test/restore.test.ts': 'export {};\n' },
+      };
+      const all = ['packages/*/src', 'packages/*/*/src'];
+      const workspaces = [...WORKSPACES, 'infra'];
+      expect(found(tsconfig(all), [...ok, pkg], workspaces)).toEqual([
+        'layout.not-typechecked infra',
+        'layout.not-typechecked infra',
+      ]);
+      expect(found(tsconfig([...all, 'infra/src']), [...ok, pkg], workspaces)).toEqual([
+        'layout.not-typechecked infra',
+      ]);
+      expect(found(tsconfig([...all, 'infra/src', './infra/test/']), [...ok, pkg], workspaces)).toEqual([]);
+      expect(found(tsconfig(['**/*.ts']), [...ok, pkg], workspaces)).toEqual([]);
+    });
+
+    it('matches tsconfig include entries one path segment at a time', () => {
+      expect(includedBy(['packages/*/src'], 'packages/events/src')).toBe(true);
+      expect(includedBy(['packages/*/src'], 'packages/adapters/kms-aws/src')).toBe(false);
+      expect(includedBy(['packages/*/*/src'], 'packages/adapters/kms-aws/src')).toBe(true);
+      expect(includedBy(['infra'], 'infra/src')).toBe(true);
+      expect(includedBy(['infra'], 'infrastructure/src')).toBe(false);
+      expect(includedBy(['phase0/src'], 'phase0/test')).toBe(false);
+    });
   });
 
   it('finds a layout folder with a package.json that no workspace glob covers', () => {

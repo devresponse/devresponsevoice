@@ -23,6 +23,13 @@ export interface OrgOpeningInterval {
    * After `opens`. Open from `opens` up to, not including, `closes`, by the organization's wall
    * clock: 17:00 closes at 17:00:00 (QUESTIONS.md Q153). `24:00` is midnight at the end of the day;
    * hours past midnight continue in the next day's entry from 00:00 (QUESTIONS.md Q22).
+   *
+   * On a day the clocks change, each end is one instant, and the interval is open for the whole
+   * span between the two (QUESTIONS.md Q153): a time the clocks repeat (01:30 when they go back
+   * from 02:00 to 01:00) is its first pass, and a time the clocks skip (02:30 when they jump from
+   * 02:00 to 03:00) is moved later by the jump, to 03:30. So an interval never opens twice, and it
+   * is never open for longer or shorter than its two ends say. getOrgHours' `open_now`, mayCall's
+   * window and call setup's hours check all read it this way, so they agree on every instant.
    */
   closes: LocalTime | '24:00';
 }
@@ -46,8 +53,8 @@ export interface OrgClosure {
  * The organization's opening hours, local to its time zone (8 `orgs.timezone`, `org_facts`): what
  * the dialer passes to mayCall's window check (11.2 step 5: "narrowed by ... its opening hours",
  * closures counting as holidays) and what call setup's hours check reads (20.5 W1-SETUP). Both read
- * it as getOrgHours' `open_now` does, by OrgOpeningInterval's and OrgClosure's rules (QUESTIONS.md
- * Q153), except on a day the clocks skip or repeat a time, which the design leaves open (Q153).
+ * it as getOrgHours' `open_now` does, by OrgOpeningInterval's and OrgClosure's rules, a day the
+ * clocks skip or repeat a time included (QUESTIONS.md Q153).
  */
 export interface OrgOpeningHours {
   timeZone: TimeZone;
@@ -93,7 +100,8 @@ export interface KnowledgeService {
    * or later, nearest first (QUESTIONS.md Q22). It is open now from an interval's `opens` up to, not
    * including, its `closes`, and never on a local day a closure covers, that day's 00:00 entry
    * included, while the day before the closure keeps its own hours up to 24:00 (OrgOpeningInterval,
-   * OrgClosure; QUESTIONS.md Q153). An organization with no hours gets an empty `weekly` and
+   * OrgClosure; QUESTIONS.md Q153). On a day the clocks change it follows OrgOpeningInterval's rule
+   * for a repeated or skipped time, as mayCall does. An organization with no hours gets an empty `weekly` and
    * `open_now: false`. Refuses nothing. Called by W1-TOOLS; outbound, W1-TOOLS first requires
    * `confirm_subject` (`outboundNeedsIdentity`; QUESTIONS.md Q21).
    */

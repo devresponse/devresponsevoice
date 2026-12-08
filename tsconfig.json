@@ -10,7 +10,13 @@
     "toolchain/*/src",
     "toolchain/*/test",
     "phase0/src",
-    "phase0/test"
+    "phase0/test",
+    "apps/*/*.ts",
+    "packages/*/*.ts",
+    "packages/*/*/*.ts",
+    "toolchain/*/*.ts",
+    "phase0/*.ts",
+    "infra/**/*.ts"
   ],
   "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts"]
 }

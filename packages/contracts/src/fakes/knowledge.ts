@@ -47,6 +47,7 @@ import {
   weekdayOf,
 } from '../tools.ts';
 import { VendorError } from '../vendors/errors.ts';
+import { referenceOpenAt } from './rules.ts';
 
 /** Where the service's default clock stands still: 2026-01-01T00:00:00Z, a Thursday. */
 const FAKE_KNOWLEDGE_EPOCH_MS = Date.UTC(2026, 0, 1);
@@ -85,7 +86,8 @@ export interface FakeUnansweredQuestion {
  *   weekday (`today_weekday`), `now` (HH:MM, seconds dropped), and `open_now`, which is false all day
  *   on any local day a closure covers, its 00:00 entry included, and otherwise true from an interval's
  *   `opens` up to, not including, its `closes` on that weekday (QUESTIONS.md Q153; `24:00` is the end
- *   of the day, QUESTIONS.md Q22). Weekly hours come back sorted by day (Monday first), then by `opens`
+ *   of the day, QUESTIONS.md Q22); on a day the clocks change it reads a repeated or skipped
+ *   time as `referenceMayCall` does, through `referenceOpenAt`, so the two never disagree). Weekly hours come back sorted by day (Monday first), then by `opens`
  *   (QUESTIONS.md Q154); closures that ended before today are left out and the rest come nearest
  *   first.
  * - getServices lists the services in the order added, each priced in integer minor units, never
@@ -134,7 +136,7 @@ export class FakeKnowledgeService implements KnowledgeService {
       today: here.date,
       today_weekday: here.weekday,
       now: here.time,
-      open_now: isOpenAt(org, here),
+      open_now: referenceOpenAt({ timeZone: org.timeZone, weekly: org.weekly, closures: org.closures }, this.#now()),
       weekly: sortedWeekly(org.weekly),
       closures: upcomingClosures(org.closures, here.date).map((closure) => ({
         start_date: closure.startDate,
@@ -394,19 +396,6 @@ function wallClock(at: Date, timeZone: TimeZone): WallClock {
   };
   const date = `${part('year')}-${part('month')}-${part('day')}`;
   return { date, time: `${part('hour')}:${part('minute')}`, weekday: weekdayOf(date) };
-}
-
-/**
- * Closed all day on any local day a closure covers, its 00:00 entry included, while the day before
- * the closure keeps its own hours up to 24:00; otherwise open from `opens` up to, not including,
- * `closes` (QUESTIONS.md Q153). `24:00` sorts after every HH:MM, so it closes at the end of the day
- * (QUESTIONS.md Q22).
- */
-function isOpenAt(org: OrgKnowledge, here: WallClock): boolean {
-  if (org.closures.some((closure) => closure.startDate <= here.date && here.date <= closure.endDate)) return false;
-  return org.weekly.some(
-    (interval) => interval.day === here.weekday && interval.opens <= here.time && here.time < interval.closes,
-  );
 }
 
 /** Closures that end today or later, nearest first (10.3 getOrgHours). Copies. */

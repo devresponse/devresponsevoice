@@ -216,6 +216,10 @@ class ConsentSuiteCase {
     return this.driver.inTransaction(orgId, (tx) => this.#service.taskConsent(tx, phone, purpose));
   }
 
+  inWriting(phone: E164, purpose: OutboundPurpose, orgId: OrgId = ORG_A): Promise<boolean> {
+    return this.driver.inTransaction(orgId, (tx) => this.#service.taskConsentInWriting(tx, phone, purpose));
+  }
+
   /** taskConsent for every purpose, as `[purpose, answer]` pairs, so a failure names the purpose. */
   async taskConsents(phone: E164, orgId: OrgId = ORG_A): Promise<Array<[OutboundPurpose, ConsentStatus | null]>> {
     const answers: Array<[OutboundPurpose, ConsentStatus | null]> = [];
@@ -286,6 +290,7 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
             status: 'granted',
             source: { kind: 'call', ref: 'call_consent_1' },
             wording,
+            inWriting: false,
             at: NOW,
           },
         ]);
@@ -442,6 +447,7 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
           status: 'granted',
           source: IMPORT_SOURCE,
           wording,
+          inWriting: false,
           at: signedUp,
         });
         const replied = await c.record(
@@ -598,6 +604,61 @@ export function consentServiceContract(subject: string, options: ConsentServiceC
         });
         expect(await c.status({ phone: JANE, channel: 'voice', purpose: 'survey' })).toBe('withdrawn');
         expect(await c.taskConsent(JANE, 'survey')).toBe('withdrawn');
+      });
+    });
+
+    describe('taskConsentInWriting', () => {
+      const selling = { channel: 'voice', purpose: 'selling', status: 'granted' } as const;
+
+      test('a grant said on a call is spoken, never in writing: taskConsent is granted and taskConsentInWriting false (L-6; QUESTIONS.md Q233)', async (c) => {
+        expect(await c.inWriting(JANE, 'selling')).toBe(false);
+        await c.prefer(c.inbound('call_consent_written_1', JANE), {
+          ...selling,
+          wording: 'Agent: "May we call you about our offers?" Caller: "Yes."',
+        });
+        expect(await c.taskConsent(JANE, 'selling')).toBe('granted');
+        expect(await c.inWriting(JANE, 'selling')).toBe(false);
+        expect((await c.history(JANE)).map((record) => record.inWriting)).toEqual([false]);
+      });
+
+      test('a grant in a message is in writing, and one from the API or an import only when the organization attests it (L-6; ConsentRecordInput.inWriting)', async (c) => {
+        const typed = await c.record(fromApi(JANE, selling));
+        expect(typed.inWriting).toBe(false);
+        expect(await c.inWriting(JANE, 'selling')).toBe(false);
+        const form = await c.record(fromApi(JOHN, selling, { inWriting: true, source: IMPORT_SOURCE }));
+        expect(form.inWriting).toBe(true);
+        expect(await c.inWriting(JOHN, 'selling')).toBe(true);
+        const reply = await c.record(
+          fromApi(PAT, selling, { source: { kind: 'message', ref: 'msg_consent_written' } }),
+        );
+        expect(reply.inWriting).toBe(true);
+        expect(await c.inWriting(PAT, 'selling')).toBe(true);
+        // It is another purpose's grant that is in writing, not this one's.
+        expect(await c.inWriting(PAT, 'survey')).toBe(false);
+      });
+
+      test('the record that gives the grant decides: a later spoken grant replaces a written one, and a withdrawal answers false (ConsentService.taskConsentInWriting)', async (c) => {
+        await c.record(fromApi(JANE, selling, { inWriting: true }));
+        expect(await c.inWriting(JANE, 'selling')).toBe(true);
+        await c.advance(MINUTE_MS);
+        await c.prefer(c.inbound('call_consent_written_2', JANE), { ...selling, wording: 'Caller: "Yes, call me."' });
+        expect(await c.taskConsent(JANE, 'selling')).toBe('granted');
+        expect(await c.inWriting(JANE, 'selling')).toBe(false);
+        await c.advance(MINUTE_MS);
+        await c.record(fromApi(JANE, selling, { inWriting: true }));
+        expect(await c.inWriting(JANE, 'selling')).toBe(true);
+        await c.advance(MINUTE_MS);
+        await c.record(fromApi(JANE, { channel: 'voice', purpose: 'any', status: 'withdrawn' }));
+        expect(await c.inWriting(JANE, 'selling')).toBe(false);
+      });
+
+      test('record refuses a call source marked as in writing: invalid_input, and nothing is appended (ConsentService.record)', async (c) => {
+        const spoken = fromApi(JANE, selling, {
+          inWriting: true,
+          source: { kind: 'call', ref: 'call_consent_written_3' },
+        });
+        expect(await refusal(c.record(spoken))).toBe('invalid_input');
+        expect(await c.history(JANE)).toEqual([]);
       });
     });
 

@@ -54,7 +54,10 @@ export const MayCallReasonSchema = z.enum([
   'opted_out',
 
   // 4. Consent (11.2 step 4; 11.1; L-1, L-6).
-  /** No voice consent is on record for this purpose (a callback's own request counts, 11.1). */
+  /**
+   * No voice consent is on record for this purpose (a callback's own request counts, 11.1), or the
+   * task sells to a US number and the grant on record wasn't given in writing (L-6; QUESTIONS.md Q233).
+   */
   'no_consent',
   /** The latest voice record for this purpose is a withdrawal. */
   'consent_withdrawn',
@@ -136,6 +139,15 @@ export const MayCallStandingReasonSchema = MayCallReasonSchema.extract([
 export type MayCallStandingReason = z.infer<typeof MayCallStandingReasonSchema>;
 
 /**
+ * mayCall's number guard by itself (MayCall step 2 from `+1` on, without the contact check): null for
+ * a Canadian or US number that may be dialled, or the reason mayCall would give. It reads only the
+ * number. W2-RULES exports the one its mayCall applies, and whatever else sends calls or texts to a
+ * number a caller chose is given it: CallerVerification asks it before texting a code (12 "Toll
+ * fraud"; QUESTIONS.md Q239). `referenceNumberGuard` is the reference one (fakes/rules.ts).
+ */
+export type NumberGuard = (phone: E164) => Extract<MayCallReason, 'not_nanp' | 'restricted_number'> | null;
+
+/**
  * The task as mayCall reads it (11.2): the call task's own fields (tasks.ts), plus whether it
  * sells. The dialer passes the task it claimed (TaskService.startAttempt), so `attempts` counts the
  * calls placed before this one.
@@ -184,6 +196,12 @@ export interface MayCallContact {
    * is recorded.
    */
   consent: ConsentStatus | null;
+  /**
+   * ConsentService.taskConsentInWriting for this number and the task's purpose: the grant in `consent`
+   * was given in writing. Read for selling to a US number only (L-6: "prior express written consent
+   * (US)"; QUESTIONS.md Q233). Pass false when `consent` isn't `granted`.
+   */
+  consentInWriting: boolean;
   /**
    * ConsentService.dnclScrub: the number's last National DNCL scrub; null when never scrubbed. Read
    * for selling only.
@@ -264,7 +282,7 @@ export interface MayCallCounters {
   includedSeconds: number;
   /**
    * When the cycle ends and the minutes reset (BL-6): the next time to try after
-   * `outbound_minutes_cap` while it is after now. From the cycle's end until `billing.closeCycle` rolls
+   * `outbound_minutes_cap` while it is after now. From the cycle's end until `BillingLimits.rollCycle` rolls
    * the cycle over it isn't, and mayCall then answers a short delay (MayCall step 6; QUESTIONS.md
    * Q157, Q159).
    */
@@ -324,8 +342,11 @@ export type MayCallResult = { allow: true } | { allow: false; reason: MayCallRea
  * 4. **Consent** (11.1): `consent` is `granted` for the purpose. A callback with none recorded passes
  *    when its subject is a message, because the person's request is its basis (TaskService.create
  *    makes sure the message asked for a callback to the task's number; QUESTIONS.md Q160); that never
- *    covers selling, which needs a grant (L-6). Selling also needs a scrub no older than 31 days that
- *    didn't list the number.
+ *    covers selling, which needs a grant (L-6). Selling to a US number (step 6 says which numbers
+ *    are US) needs that grant in writing: with `consentInWriting` false the answer is `no_consent`,
+ *    so a yes spoken on a call never carries a selling call to the US, while a Canadian number is
+ *    called on any grant (L-6: "prior express written consent (US)"; QUESTIONS.md Q233). Selling also
+ *    needs a scrub no older than 31 days that didn't list the number.
  * 5. **Window:** not before `notBefore`; inside L-3's window (and L-7's for selling to a US number)
  *    narrowed by `callingWindow` in every possible time zone of the callee (the contact's, else every
  *    zone of the area code; an area code with no zone of its own, such as toll-free, or one the

@@ -43,6 +43,19 @@ export interface MessageServiceDriver extends TransactionDriver {
   /** The callback tasks the service asked its TaskService for in the organization, oldest first, with its answers. */
   callbackRequests(orgId: OrgId): Promise<MessageCallbackRequest[]>;
   /**
+   * Makes the service's TaskService fail the next createCallback in the organization, once, with an
+   * error that isn't a DomainError, as a lost connection or a table that can't be read would
+   * (MessageService.takeMessage; QUESTIONS.md Q234). A failed createCallback isn't listed by
+   * `callbackRequests`.
+   */
+  failNextCallback(orgId: OrgId): Promise<void>;
+  /**
+   * The createCallback errors the service caught and reported in the organization, oldest first, as
+   * thrown: read from wherever the service reports them, such as the test's logger or error tracker.
+   * A service that swallows the error fails the suite (MessageService.takeMessage; QUESTIONS.md Q234).
+   */
+  reportedCallbackFailures(orgId: OrgId): Promise<unknown[]>;
+  /**
    * Optional hook: makes the call in `ctx` exist for its organization, agent and number (8 `calls`),
    * for an implementation whose tables need the call before a message can name it. The suite calls it
    * before each takeMessage, so a call may be started more than once: later starts change nothing.
@@ -244,6 +257,43 @@ export function messageServiceContract(subject: string, options: MessageServiceC
         callbackTaskId: null,
       });
       expect(await instance.driver.callbackRequests(ORG_A)).toEqual([]);
+    });
+
+    test("a callback that can't be made never costs the caller their message: it is kept with the number to call back, the answer is not_arranged with no task, and the next request works again (IN-3; QUESTIONS.md Q234)", async (instance) => {
+      await instance.driver.setAutoCallback(ORG_A, true);
+      await instance.driver.failNextCallback(ORG_A);
+      const ctx = inbound(ORG_A, 'call_a1', CALLER);
+      const input: TakeMessageInput = {
+        name: 'Jane Doe',
+        body: 'Please call me about my order.',
+        wants_callback: true,
+      };
+      const output = await take(instance, ctx, input);
+      expect(output).toMatchObject({ callback: 'not_arranged', callback_task_id: null });
+      expect(await read(instance, ORG_A, output.message_id)).toMatchObject({
+        id: output.message_id,
+        callId: 'call_a1',
+        from: CALLER,
+        name: 'Jane Doe',
+        callbackNumber: CALLER,
+        body: 'Please call me about my order.',
+        callback: 'not_arranged',
+        callbackTaskId: null,
+      });
+      expect(await instance.driver.callbackRequests(ORG_A)).toEqual([]);
+      // The error is reported, never swallowed, and only in its own organization.
+      const reported = await instance.driver.reportedCallbackFailures(ORG_A);
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(Error);
+      expect(await instance.driver.reportedCallbackFailures(ORG_B)).toEqual([]);
+      // The failure was the callback's alone: the same request, made again, gets its task.
+      const again = await take(instance, ctx, input);
+      expect(await instance.driver.reportedCallbackFailures(ORG_A)).toHaveLength(1);
+      expect(again.callback).toBe('automatic');
+      expect(again.message_id).not.toBe(output.message_id);
+      expect((await instance.driver.callbackRequests(ORG_A)).map((request) => request.taskId)).toEqual([
+        again.callback_task_id as string,
+      ]);
     });
 
     test("on an outbound call the callee's number is the number called back (10.3: takeMessage on outbound calls)", async (instance) => {

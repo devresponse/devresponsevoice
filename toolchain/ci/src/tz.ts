@@ -7,6 +7,21 @@
 /** The IANA tz release in toolchain/ci/tz. */
 export const TZ_VERSION = '2026e';
 
+/**
+ * The files in toolchain/ci/tz and the SHA-256 of each, as published for the release in
+ * `tzdata/icunew/<release>/44/le` of the unicode-org/icu-data repository. test/tz.test.ts checks
+ * every file against it, so a wrong or half-updated folder fails whatever zone it changes.
+ */
+export const TZ_FILES: Readonly<Record<string, string>> = {
+  'metaZones.res': '5b484c7f02c99d5164208ce84e18fba67c6314d77cf60503e2b19f708b66c6da',
+  'timezoneTypes.res': '5e77ce5afb7374a36cbe3be197d0a6deaa919e6f672c2a372f7a9d91b7f8534f',
+  'windowsZones.res': 'b8c3a7adb94fd659f8203ee4af4dc72a4e6b14566baac1855c493096f337184b',
+  'zoneinfo64.res': '5a168fb78cccfc872f9a50e91facf0bf8b7204a6c4f92fe5c64a8165e9e62448',
+};
+
+/** The Unicode licence notice that must travel with the files, in the same folder and the image. */
+export const TZ_LICENSE_FILE = 'LICENSE';
+
 /** A zone and an instant on which the pinned data and Bun 1.4.4's built-in data disagree. */
 export const TZ_CANARY = { zone: 'America/Vancouver', at: '2026-11-15T12:00:00Z', offset: 'GMT-07:00' } as const;
 
@@ -37,4 +52,21 @@ export function tzProblem(): string | null {
     return `${TZ_CANARY.zone} at ${TZ_CANARY.at} is ${offset} here, ${TZ_CANARY.offset} in tz ${TZ_VERSION}: ${fix}`;
   }
   return null;
+}
+
+const RELEASE = /^(\d{4})([a-z]+)$/;
+
+/**
+ * The releases in `names` that are newer than `pinned`, oldest first. Names that are not IANA
+ * releases (four digits and letters, such as 2026e) are ignored. tz-watch.ts uses it.
+ */
+export function newerReleases(pinned: string, names: readonly string[]): string[] {
+  const key = (release: string): string => {
+    const match = RELEASE.exec(release);
+    // The letters sort by length first: after 2026z comes 2026za.
+    return match ? `${match[1]}${String(match[2]?.length).padStart(2, '0')}${match[2]}` : '';
+  };
+  const floor = key(pinned);
+  if (floor === '') throw new Error(`"${pinned}" is not an IANA tz release such as 2026e`);
+  return names.filter((name) => key(name) > floor).sort((a, b) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
 }

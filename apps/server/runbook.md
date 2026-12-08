@@ -4,6 +4,10 @@
 
 `ROLE` is missing or misspelled. Set it on the container or the command: `ROLE=runner`. Each Railway service runs the same image with its own `ROLE`.
 
+## The service exits at start with "Wrong time zone data"
+
+The runtime did not read the pinned time zone files, so local times, and with them calling hours, would be wrong. `ICU_TIMEZONE_FILES_DIR` must hold the full path of the pinned files before the runtime starts: `/opt/icu-tz` in the image (the `Dockerfile` sets it), `toolchain/ci/tz` in a checkout. Setting it from inside a running process does nothing. If the message names a release that Node loaded, Node moved to newer data than the pinned release: update the pinned files (`toolchain/ci/runbook.md`, "Updating the time zone data"). Never remove the check to get a deploy through.
+
 ## "PORT must be a port number"
 
 `PORT` holds something other than 0 to 65535. Unset it to use 8080.

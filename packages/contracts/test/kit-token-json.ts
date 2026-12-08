@@ -4,16 +4,18 @@
 // src/tokens.ts, src/permissions.ts or KIT_TOKEN_LIMITS, refresh the file with
 // `bun run spec:kit-token` in this package. When anything but `$comment`, `title`, `description` and
 // `design` changes, the hand-written `issuer` and `rules` included, first raise `version` by one in the
-// JSON, so the kit's copy names the spec it holds (QUESTIONS.md Q175).
+// JSON, so the kit's copy names the spec it holds (QUESTIONS.md Q175), and add the new version's
+// fingerprint to test/tokens-kit-spec.test.ts, which fails until both are done.
 
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { KIT_TOKEN_LIMITS } from '../src/constants.ts';
-import { VOICE_PERMISSION_DESCRIPTIONS, VOICE_PERMISSIONS } from '../src/permissions.ts';
+import { OPERATOR_PERMISSIONS, VOICE_PERMISSION_DESCRIPTIONS, VOICE_PERMISSIONS } from '../src/permissions.ts';
 import {
   KIT_API_PATHS,
-  KIT_ORGANIZATIONS_SCOPE,
+  KIT_PLATFORM_LOOKUP_SCOPE,
   KIT_SCOPE_PATTERN,
   KIT_TOKEN_ALGORITHM,
   KIT_TOKEN_AUDIENCE,
@@ -65,8 +67,14 @@ export function kitTokenSpec(prose: KitTokenSpecProse): Record<string, unknown> 
       organization: {
         method: 'GET',
         path: KIT_API_PATHS.ORGANIZATION,
-        kit_scope: KIT_ORGANIZATIONS_SCOPE,
+        kit_scope: KIT_PLATFORM_LOOKUP_SCOPE,
         response_schema: 'organization_response',
+      },
+      user: {
+        method: 'GET',
+        path: KIT_API_PATHS.USER,
+        kit_scope: KIT_PLATFORM_LOOKUP_SCOPE,
+        response_schema: 'user_response',
       },
     },
     resource_path: VOICE_RESOURCE_PATH,
@@ -79,9 +87,26 @@ export function kitTokenSpec(prose: KitTokenSpecProse): Record<string, unknown> 
     },
     organization_statuses: [...KitOrganizationStatusSchema.options],
     permissions: VOICE_PERMISSIONS.map((key) => ({ key, description: VOICE_PERMISSION_DESCRIPTIONS[key] })),
+    operator_permissions: [...OPERATOR_PERMISSIONS],
     rules: prose.rules,
     schemas,
   };
+}
+
+/** The keys a change may touch without raising `version` (README, "What's where"). */
+export const KIT_TOKEN_SPEC_UNVERSIONED_KEYS: readonly string[] = ['$comment', 'title', 'description', 'design'];
+
+/**
+ * A fingerprint of everything in the spec that a change must raise `version` for: the SHA-256, in
+ * hex, of the file's content without `version` and the unversioned keys. The hand-written `issuer`
+ * and `rules` are in it, so a rule can't be reworded or dropped without the fingerprint changing.
+ * test/tokens-kit-spec.test.ts keeps the fingerprint of every version.
+ */
+export function kitTokenSpecFingerprint(spec: Record<string, unknown>): string {
+  const versioned = Object.entries(spec).filter(
+    ([key]) => key !== 'version' && !KIT_TOKEN_SPEC_UNVERSIONED_KEYS.includes(key),
+  );
+  return createHash('sha256').update(JSON.stringify(versioned)).digest('hex');
 }
 
 /** Reads the committed file. */

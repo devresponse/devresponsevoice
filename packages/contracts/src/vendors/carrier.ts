@@ -2,6 +2,13 @@
 // fallback (7.1). Adapters: W1-TW, W3-TX. Existing numbers stay with their carrier. Texts follow the
 // `carrier` binding, which switches automatically; new numbers follow `carrier.numbers`, which only an
 // operator switches; outbound calls follow the route list (7.1, 4.2; QUESTIONS.md Q1).
+//
+// One limit the binding can't lift: a carrier sends a text, and shows a caller ID, only from a number
+// its own account holds (`sendText`, `dialAndBridge`). A text from an organization's number therefore
+// goes out through the carrier and the account that hold that number, whatever the `carrier` binding
+// or `credentialFor` answer, and code that sends one binds the carrier to them (`adapter('carrier',
+// id, { credential })`). After a switch, texts from numbers the other carrier holds can't move with
+// the binding: whether they wait is the owner's to decide (review items 64 and 65; QUESTIONS.md Q199).
 
 import type { CredentialId, E164 } from '../common.ts';
 import type { Credential, DefaultCredentialId, Secret, Vendor } from './credentials.ts';
@@ -60,6 +67,11 @@ export interface DialAndBridgeInput {
    * credential the carrier is bound to. The dialer adds the call's ID as the `call` query parameter,
    * so call setup can report a status that arrives before `place` answers (DialerProgress.report;
    * QUESTIONS.md Q174). The adapter keeps the URL's query and may add its own.
+   *
+   * The `call` parameter alone proves nothing: an organization with its own carrier account can sign
+   * a status that names another organization's call. Call setup reports a status only when the
+   * webhook's credential (`VerifiedHook.credential`) is the one the dialer placed that call's legs
+   * with, and drops it otherwise, before it opens the call's organization transaction (Q174).
    */
   statusUrl: string;
   /**
@@ -168,12 +180,22 @@ export interface Carrier {
    * yet answers `unsupported` (QUESTIONS.md Q12).
    */
   registerOutboundNumber?(e164: E164, callerName: string): Promise<'registered' | 'pending' | 'unsupported'>;
-  /** Texts a message. `segments` is the carrier's count when it knows it at once; `sms.status` events settle it (14.4). */
+  /**
+   * Texts a message. `segments` is the carrier's count when it knows it at once; `sms.status` events
+   * settle it (14.4). `from` is a number the bound credential's account holds at this carrier: for any
+   * other sender it throws a VendorError `invalid_request` and sends nothing, as carriers refuse it
+   * (7.1 "Existing numbers stay with their carrier"; Q199).
+   */
   sendText(message: { from: E164; to: E164; body: string; statusUrl?: string }): Promise<{
     id: string;
     segments: number | null;
   }>;
-  /** Out-B: the carrier dials, detects a machine, and bridges a human to the engine (9.2). */
+  /**
+   * Out-B: the carrier dials, detects a machine, and bridges a human to the engine (9.2). `from` is a
+   * number the bound credential's account holds, or one it has verified as caller ID (`verifyCallerId`):
+   * for any other it throws a VendorError `invalid_request` and dials nothing (11.3 "caller ID only
+   * from numbers held at the dialing carrier"; Q199).
+   */
   dialAndBridge(input: DialAndBridgeInput): Promise<{ carrierCallId: string }>;
   /**
    * Ends or cancels a call the carrier dialled, before or after the bridge, so a phone is never rung

@@ -63,6 +63,14 @@ export interface FakeMessageSeed {
   createdAt?: Date;
 }
 
+/** A createCallback failure FakeMessageService caught and reported (`callbackFailures`; QUESTIONS.md Q234). */
+export interface FakeCallbackFailure {
+  /** The message that was kept, with `callback` `not_arranged`. */
+  messageId: MessageId;
+  /** What createCallback threw, as thrown. */
+  error: unknown;
+}
+
 /**
  * MessageService in memory (W1-APPT). takeMessage follows QUESTIONS.md Q18 exactly:
  * - the number to call back is `callback_number`, else the caller's number (`ctx.phone`);
@@ -74,18 +82,22 @@ export interface FakeMessageSeed {
  *   staff, so the callback is never `not_possible` for it (MessageCallbackSchema).
  *
  * The message is stored before the task is made, because the task's subject is the message (11.1)
- * and TaskService refuses a message that doesn't exist. Both happen in one transaction (W1-APPT): when
- * createCallback throws, the message is removed again, as the rollback would, and the error is
- * rethrown. A call context naming another organization than the transaction is a caller's bug and
+ * and TaskService refuses a message that doesn't exist. Both happen in one transaction (W1-APPT). When
+ * createCallback throws, whatever the error, the message stays, its callback is `not_arranged` with no
+ * task, and that answer is returned: a caller's message is never lost because its callback couldn't be
+ * made (MessageService.takeMessage; QUESTIONS.md Q234). A call context naming another organization than the transaction is a caller's bug and
  * throws a TypeError (QUESTIONS.md Q24).
  *
- * Test controls: `messagesOf`, `seedMessage`.
+ * The error is reported, as the interface requires: the fake keeps it for `callbackFailures`.
+ *
+ * Test controls: `messagesOf`, `callbackFailures`, `seedMessage`.
  */
 export class FakeMessageService implements MessageService {
   readonly #tasks: TaskService;
   readonly #now: () => Date;
   #nextId = 1;
   readonly #byOrg = new Map<OrgId, Map<MessageId, MessageRecord>>();
+  readonly #failures: Array<{ orgId: OrgId } & FakeCallbackFailure> = [];
 
   constructor(options: FakeMessageServiceOptions) {
     this.#tasks = options.tasks;
@@ -123,8 +135,10 @@ export class FakeMessageService implements MessageService {
           message.callback = made.callback;
           message.callbackTaskId = made.task.id;
         } catch (error) {
-          messages.delete(message.id);
-          throw error;
+          // Whatever failed, the message is kept and the agent is told no callback was set up (Q234).
+          // The error is reported, never swallowed, so a test sees a bug in its own wiring.
+          message.callback = 'not_arranged';
+          this.#failures.push({ orgId: tx.orgId, messageId: message.id, error });
         }
       }
     }
@@ -139,6 +153,18 @@ export class FakeMessageService implements MessageService {
   /** Test control: the organization's messages, oldest first. Copies. */
   messagesOf(orgId: OrgId): MessageRecord[] {
     return [...(this.#byOrg.get(orgId)?.values() ?? [])].map((message) => structuredClone(message));
+  }
+
+  /**
+   * Test control: the createCallback failures the fake caught for the organization, oldest first, each
+   * with the message it kept. It stands for the report the interface requires of a real service
+   * (MessageService.takeMessage). A test that expects every callback to be made checks that it is
+   * empty: a stub wired wrongly shows here, where the answer alone would only say `not_arranged`.
+   */
+  callbackFailures(orgId: OrgId): FakeCallbackFailure[] {
+    return this.#failures.flatMap((failure) =>
+      failure.orgId === orgId ? [{ messageId: failure.messageId, error: failure.error }] : [],
+    );
   }
 
   /**

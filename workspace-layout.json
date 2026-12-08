@@ -59,10 +59,21 @@
       "database": "none"
     },
     "scripts": {
-      "description": "Phase 0 scripts: real vendor calls and the traffic recorder that writes fixtures for the fakes (design 19, 20.5 P0-1).",
+      "description": "Phase 0 scripts: real vendor calls and the traffic recorder that writes fixtures for the fakes (design 19, 20.5 P0-1). The section 19 list includes the jobs library on Bun, which needs a database driver, so these scripts may use one against a throwaway database.",
       "internal": ["@devresponse/voice-contracts", "@devresponse/voice-testing"],
       "vendorSdks": true,
-      "database": "none"
+      "database": "driver"
+    },
+    "infra": {
+      "description": "Infrastructure as code and its scripts: hosting configuration, the restore script and the deletion replay (design 20.5 W1-INFRA, W3-AWS). Reaches the Voice database only through Kysely and names no vendor SDK (toolchain/composition/QUESTIONS.md Q2).",
+      "internal": [
+        "@devresponse/voice-contracts",
+        "@devresponse/voice-core",
+        "@devresponse/voice-db",
+        "@devresponse/voice-testing"
+      ],
+      "vendorSdks": false,
+      "database": "kysely"
     },
     "toolchain": {
       "description": "Build, test and lint tooling (F1). Not product code.",
@@ -97,6 +108,7 @@
     "exceptFiles": ["toolchain/testing/src/bun.ts"],
     "envNames": ["KIT_DATABASE_URL", "KIT_DB_URL", "NEON_DATABASE_URL"]
   },
+  "testOnlyImports": ["@devresponse/voice-contracts/fakes", "@devresponse/voice-contracts/suites"],
   "packages": [
     {
       "path": "apps/server",
@@ -455,11 +467,32 @@
       "kind": "client"
     },
     {
+      "path": "infra",
+      "name": "@devresponse/voice-infra",
+      "owner": "W1-INFRA",
+      "kind": "infra",
+      "note": "Design 20.2 names W1-INFRA and W3-AWS; W3-AWS owns the two subfolders below. Once the folder holds code it needs a package.json, a root workspaces entry and a root tsconfig.json include (rules layout.no-package, layout.not-a-workspace, layout.not-typechecked)."
+    },
+    {
+      "path": "infra/aws",
+      "name": "@devresponse/voice-infra-aws",
+      "owner": "W3-AWS",
+      "kind": "infra",
+      "note": "A folder of the infra package unless W3-AWS gives it its own package.json."
+    },
+    {
+      "path": "infra/dns-2",
+      "name": "@devresponse/voice-infra-dns-2",
+      "owner": "W3-AWS",
+      "kind": "infra",
+      "note": "A folder of the infra package unless W3-AWS gives it its own package.json."
+    },
+    {
       "path": "phase0",
       "name": "@devresponse/voice-phase0",
       "owner": "P0-1",
       "kind": "scripts",
-      "note": "Not a workspace member until P0-1 adds it to the root workspaces list."
+      "note": "A workspace member since P0-1's first pull request. Its kind allows a database driver for the section 19 check of the jobs library on Bun (toolchain/composition/QUESTIONS.md Q1)."
     },
     {
       "path": "toolchain/testing",

@@ -334,6 +334,7 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
           allowTransfer: false,
           status: 'scheduled',
           attempts: 0,
+          routeFailures: 0,
           nextAttemptAt: notBefore,
           lastAttemptAt: null,
           lastAttemptOutcome: null,
@@ -478,7 +479,7 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
           expect([id, await refusal(c.create(callback({ kind: 'message', id })))]).toEqual([id, 'invalid_input']);
         }
         expect(await c.open(JANE)).toEqual([]);
-        for (const asked of ['automatic', 'staff_will_call'] as const) {
+        for (const asked of ['automatic', 'staff_will_call', 'not_arranged'] as const) {
           const id = await c.driver.seedMessage(ORG_A, { from: SAM, callbackNumber: JANE, callback: asked });
           expect((await c.made(callback({ kind: 'message', id }))).subject).toEqual({ kind: 'message', id });
         }
@@ -580,6 +581,7 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
           allowTransfer: false,
           status: 'scheduled',
           attempts: 0,
+          routeFailures: 0,
           nextAttemptAt: due,
           lastAttemptAt: null,
           lastAttemptOutcome: null,
@@ -629,7 +631,7 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
         expect(await c.get(result.task.id)).toEqual(result.task);
       });
 
-      test("a callback is held for staff while mayCall has a standing reason, but a window or cap doesn't hold it (QUESTIONS.md Q18; 11.2)", async (c) => {
+      test("a callback is held for staff while mayCall has a standing reason, but a window or cap that names a next time doesn't hold it (QUESTIONS.md Q18; 11.2)", async (c) => {
         await c.contact(JANE);
         await c.contact(JOHN, 'John Roe');
         await c.driver.setAutoCallback(ORG_A, true);
@@ -647,6 +649,27 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
         const automatic = await c.callback({ messageId: fromJohn, phone: JOHN, name: null, goal: CALLBACK_GOAL });
         expect(automatic.callback).toBe('automatic');
         expect(automatic.task).toMatchObject({ status: 'scheduled', nextAttemptAt: later(c.callbackDelayMs) });
+      });
+
+      test("a callback mayCall refuses with no next time to try is held for staff, whatever the reason: it can't be placed as things stand, so it is never promised as automatic (MayCallResult; QUESTIONS.md Q231)", async (c) => {
+        await c.contact(JANE);
+        await c.contact(JOHN, 'John Roe');
+        await c.driver.setAutoCallback(ORG_A, true);
+        // What mayCall answers for an organization with no opening hours: a window that never opens.
+        await c.driver.setMayCallAnswer(ORG_A, JANE, { allow: false, reason: 'not_before', nextAttemptAt: null });
+        await c.driver.setMayCallAnswer(ORG_A, JOHN, { allow: false, reason: 'org_closed', nextAttemptAt: null });
+        for (const phone of [JANE, JOHN]) {
+          const message = await c.driver.seedMessage(ORG_A, { from: phone });
+          const held = await c.callback({ messageId: message, phone, name: null, goal: CALLBACK_GOAL });
+          expect([phone, held.callback, held.task.status, held.task.nextAttemptAt]).toEqual([
+            phone,
+            'staff_will_call',
+            'held',
+            null,
+          ]);
+          await c.advance(c.callbackDelayMs);
+          expect(await c.start(held.task.id)).toMatchObject({ started: false, why: 'not_scheduled' });
+        }
       });
 
       test("a callback calls the organization's contact with that number, or one made with the caller's name (8 contacts; OUT-8)", async (c) => {
@@ -1105,6 +1128,44 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
           nextAttemptAt: next,
           lastReason: 'outside_calling_hours',
         });
+      });
+
+      test('a task whose routes keep failing before ringing ends as failed: each route_failed skip counts in routeFailures, and the one that reaches ROUTE_FAILED_SKIPS_PER_TASK ends it, next time or not (QUESTIONS.md Q232)', async (c) => {
+        const sam = await c.contact(SAM, 'Sam Poe');
+        await c.driver.setAutoCallback(ORG_A, true);
+        const message = await c.driver.seedMessage(ORG_A, { from: SAM });
+        const { task } = await c.callback({ messageId: message, phone: SAM, name: null, goal: CALLBACK_GOAL });
+        expect(task).toMatchObject({ contactId: sam, notAfter: null, routeFailures: 0 });
+        await c.advance(c.callbackDelayMs);
+        const limit = OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK;
+        for (let skip = 1; skip < limit; skip += 1) {
+          await c.claim(task.id);
+          // Another skip between the failed routes doesn't reset the count.
+          const waiting = await c.finish(task.id, skipped('org_concurrent_cap', later(MINUTE_MS)));
+          expect(waiting).toMatchObject({ status: 'scheduled', routeFailures: skip - 1 });
+          await c.advance(MINUTE_MS);
+          await c.claim(task.id);
+          const again = await c.finish(task.id, skipped('route_failed', later(5 * MINUTE_MS)));
+          expect([skip, again.status, again.routeFailures, again.attempts, again.lastReason]).toEqual([
+            skip,
+            'scheduled',
+            skip,
+            0,
+            'route_failed',
+          ]);
+          await c.advance(5 * MINUTE_MS);
+        }
+        await c.claim(task.id);
+        expect(await c.finish(task.id, skipped('route_failed', later(5 * MINUTE_MS)))).toMatchObject({
+          status: 'done',
+          outcome: 'failed',
+          routeFailures: limit,
+          attempts: 0,
+          nextAttemptAt: null,
+          lastReason: 'route_failed',
+        });
+        await c.advance(DAY_MS);
+        expect(await c.start(task.id)).toMatchObject({ started: false, why: 'not_scheduled' });
       });
 
       test('a skipped attempt without a next time ends the task: not_callable, a feature reason with no way back included, or expired for the reason expired (11.2; 10.4; QUESTIONS.md Q193)', async (c) => {

@@ -1,4 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { findBunOnlyTestFiles, findTestFiles } from '../src/run-node.ts';
+import { ASSERTION_CASE_VARIABLE, ASSERTION_CASES, type AssertionCase } from './fixtures/assertions.fixture.ts';
 
 const order: string[] = [];
 
@@ -78,5 +84,87 @@ describe('toMatchObject compares Dates on both runtimes', () => {
   it('still matches the rest of the object as before', () => {
     expect(() => expect({ at: new Date(5), id: 1 }).toMatchObject({ at: new Date(5), id: 2 })).toThrow();
     expect({ at: new Date(5), id: 1 }).not.toMatchObject({ id: 2 });
+  });
+});
+
+describe('expect.assertions counts on both runtimes', () => {
+  const fixture = resolve(import.meta.dirname, 'fixtures/assertions.fixture.ts');
+  const onBun = typeof process.versions.bun === 'string';
+
+  /** Runs the fixture's case on this runtime's test runner and says whether the run passed. */
+  function passes(chosen: AssertionCase): boolean {
+    const args = onBun ? ['test', fixture] : ['--test', fixture];
+    // Node marks a test process with NODE_TEST_CONTEXT, and a child that inherits it reports to its
+    // parent and does not set its own exit code. The child here is a run of its own.
+    const { NODE_TEST_CONTEXT: _parentRun, ...env } = process.env;
+    const result = spawnSync(process.execPath, args, {
+      cwd: import.meta.dirname,
+      env: { ...env, [ASSERTION_CASE_VARIABLE]: chosen },
+      encoding: 'utf8',
+    });
+    return result.status === 0;
+  }
+
+  it('passes in the test that declares it when the count is met', () => {
+    expect.assertions(2);
+    expect(1).toBe(1);
+    expect(2).toBe(2);
+  });
+
+  for (const [chosen, expected] of Object.entries(ASSERTION_CASES)) {
+    it(
+      `${expected.passes ? 'passes' : 'fails'} a test in the case "${chosen}"`,
+      () => {
+        expect(passes(chosen as AssertionCase)).toBe(expected.passes);
+      },
+      { timeout: 30_000 },
+    );
+  }
+});
+
+describe('the Node runner sees every file bun test runs', () => {
+  const names = ['a.test.ts', 'b.spec.ts', 'c_test.ts', 'd.test.tsx', 'e_spec.ts', 'f.test.js', 'g.spec.jsx'];
+
+  function scratch(): string {
+    const root = mkdtempSync(join(tmpdir(), 'voice-testing-'));
+    mkdirSync(join(root, 'pkg/test'), { recursive: true });
+    mkdirSync(join(root, 'node_modules/x'), { recursive: true });
+    for (const name of [...names, 'helper.ts', 'latest.ts']) writeFileSync(join(root, 'pkg/test', name), '');
+    writeFileSync(join(root, 'node_modules/x/x.spec.ts'), '');
+    return root;
+  }
+
+  it('runs *.test.ts and reports every other name Bun would run', () => {
+    const root = scratch();
+    try {
+      const at = (name: string): string => join(root, 'pkg/test', name);
+      expect(findTestFiles(root)).toEqual([at('a.test.ts')]);
+      expect(findBunOnlyTestFiles(root)).toEqual(names.filter((name) => name !== 'a.test.ts').map(at));
+      expect(findBunOnlyTestFiles(at('b.spec.ts'))).toEqual([at('b.spec.ts')]);
+      expect(findBunOnlyTestFiles(at('a.test.ts'))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports the module forms of those names too, which Bun runs as well', () => {
+    const modules = ['h.test.mts', 'i.test.mjs', 'j.test.cts', 'k.test.cjs', 'l.spec.mts', 'm_test.mjs', 'n_spec.cts'];
+    const root = mkdtempSync(join(tmpdir(), 'voice-testing-'));
+    try {
+      mkdirSync(join(root, 'pkg/test/sub'), { recursive: true });
+      const at = (name: string): string => join(root, 'pkg/test/sub', name);
+      // The last three are not tests by any name Bun knows.
+      for (const name of [...modules, 'a.test.ts', 'helper.mts', 'o.test.json', 'p.test.d.txt']) {
+        writeFileSync(at(name), '');
+      }
+      expect(findTestFiles(root)).toEqual([at('a.test.ts')]);
+      expect(findBunOnlyTestFiles(root)).toEqual(modules.map(at));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('finds no such file in this repository', () => {
+    expect(findBunOnlyTestFiles(resolve(import.meta.dirname, '../../..'))).toEqual([]);
   });
 });

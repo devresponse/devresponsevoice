@@ -4,6 +4,9 @@
 
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import type { CallContext, E164, OrgId, OrgTransaction, ServiceId } from '../src/common.ts';
+import { CALLER_VERIFICATION } from '../src/constants.ts';
+import { CallerPinSchema } from '../src/domains/appointments.ts';
+import type { AllowanceUseCheck, AllowanceUseRefusal } from '../src/domains/billing-limits.ts';
 import { isDomainError } from '../src/domains/errors.ts';
 import { FakeAppointmentBook, FakeAppointmentService, FakeCallerVerification } from '../src/fakes/appointments.ts';
 import { fakeOrgTransaction } from '../src/fakes/org-transaction.ts';
@@ -47,8 +50,19 @@ function appointmentFakes(
 ) {
   const clock = new ManualClock();
   const book = new FakeAppointmentBook({ now: clock.now });
+  /** The numbers that opted out, as `optedOut` answers them: the organization, then the number. */
+  const optedOut = new Set<string>();
+  /** What `checkUse` refuses a text segment with, per organization. */
+  const textRefusals = new Map<OrgId, AllowanceUseRefusal>();
   const verification = new FakeCallerVerification({
     book,
+    consent: { optedOut: async (tx, phone) => optedOut.has(`${tx.orgId} ${phone}`) },
+    limits: {
+      checkUse: async (tx, input): Promise<AllowanceUseCheck> => {
+        const reason = input.kind === 'text_segment' ? textRefusals.get(tx.orgId) : undefined;
+        return reason === undefined ? { allowed: true } : { allowed: false, reason };
+      },
+    },
     attemptsPerCall: options.attemptsPerCall ?? ATTEMPTS_PER_CALL,
     ...(options.codes === undefined ? {} : { codes: options.codes }),
   });
@@ -57,7 +71,7 @@ function appointmentFakes(
     verification,
     ...(options.searchHorizonDays === undefined ? {} : { searchHorizonDays: options.searchHorizonDays }),
   });
-  return { clock, book, verification, appointments };
+  return { clock, book, verification, appointments, optedOut, textRefusals };
 }
 
 /** The fakes keep no transaction: the handle only names the organization (src/fakes/org-transaction.ts). */
@@ -114,8 +128,6 @@ appointmentServiceContract('FakeAppointmentService', {
       verifyOnCall: (orgId, callId, contact, method) => verification.markVerified(orgId, callId, contact, method),
       setServiceBooking: (orgId, service, booking) => book.setServiceBooking(orgId, service, booking),
       contact: (orgId, id) => book.contact(orgId, id),
-      changeRequests: (orgId, appointment) =>
-        book.changeRequests(orgId).filter((request) => request.appointmentId === appointment),
     };
     return tracked(appointments, driver);
   },
@@ -124,13 +136,22 @@ appointmentServiceContract('FakeAppointmentService', {
 callerVerificationContract('FakeCallerVerification', {
   attemptsPerCall: ATTEMPTS_PER_CALL,
   create: () => {
-    const { book, verification } = appointmentFakes();
+    const { clock, book, verification, optedOut, textRefusals } = appointmentFakes();
     /** The service the driver's appointments are for, one per organization. */
     const services = new Map<OrgId, ServiceId>();
     let seeded = 0;
     const driver: CallerVerificationDriver = {
       inTransaction,
+      setNow: (at) => clock.set(at),
       seedContact: (orgId, seed) => book.addContact(orgId, seed),
+      setPin: (orgId, contact, pin) => book.setPin(orgId, contact, pin),
+      optOut: (orgId, phone) => {
+        optedOut.add(`${orgId} ${phone}`);
+      },
+      refuseTexts: (orgId, refusal) => {
+        if (refusal === null) textRefusals.delete(orgId);
+        else textRefusals.set(orgId, refusal);
+      },
       seedAppointment: (orgId, seed) => {
         let serviceId = services.get(orgId);
         if (serviceId === undefined) {
@@ -673,10 +694,40 @@ describe('FakeAppointmentBook, FakeAppointmentService and FakeCallerVerification
     });
     clock.advance(MINUTE_MS);
     await appointments.changeAppointment(tx, call, { appointment_id: appointment, action: 'cancel', mode: 'request' });
-    expect(book.changeRequests(ORG).map(({ action, slot: asked, callId }) => ({ action, asked, callId }))).toEqual([
+    expect(book.changeRequests(ORG).map(({ action, slotId: asked, callId }) => ({ action, asked, callId }))).toEqual([
       { action: 'reschedule', asked: slot, callId: 'call_requests' },
       { action: 'cancel', asked: null, callId: 'call_requests' },
     ]);
     expect(book.changeRequests('org_appointments_other')).toEqual([]);
+  });
+});
+
+describe('CallerPinSchema (CALLER_VERIFICATION; QUESTIONS.md Q239)', () => {
+  const { PIN_MIN_DIGITS: min, PIN_MAX_DIGITS: max } = CALLER_VERIFICATION;
+
+  it('accepts the shortest and the longest PIN of digits', () => {
+    expect(CallerPinSchema.safeParse('1'.repeat(min)).success).toBe(true);
+    expect(CallerPinSchema.safeParse('9'.repeat(max)).success).toBe(true);
+  });
+
+  it('refuses a PIN that is too short, too long or not only the digits 0 to 9', () => {
+    const refused = [
+      '',
+      '1'.repeat(min - 1),
+      '1'.repeat(max + 1),
+      `${'1'.repeat(min - 1)}a`,
+      `${'1'.repeat(min)}#`,
+      ' 1234',
+    ];
+    for (const pin of refused) expect([pin, CallerPinSchema.safeParse(pin).success]).toEqual([pin, false]);
+  });
+
+  it('the fake book refuses to seed or set a PIN the schema refuses, and a new PIN unlocks', () => {
+    const { book } = appointmentFakes();
+    const short = '1'.repeat(min - 1);
+    expect(() => book.addContact(ORG, { phone: JANE_PHONE, name: 'Jane Doe', pin: short })).toThrow();
+    const jane = book.addContact(ORG, { phone: JANE_PHONE, name: 'Jane Doe', pin: '1'.repeat(min) });
+    expect(() => book.setPin(ORG, jane, short)).toThrow();
+    book.setPin(ORG, jane, '2'.repeat(max));
   });
 });

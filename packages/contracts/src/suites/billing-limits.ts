@@ -7,10 +7,10 @@
 // Each test seeds the accounts it needs, states one rule with its section, and reads the answer back
 // through the interface. Plans follow 14.3's draft catalog. The Free plan's allowance is the catalog's
 // (data, not a number of this suite): tests that need it read it from a `free` account's counters.
-// Cycle roll-over is `billing.closeCycle`'s (14.8), not BillingLimits', and nothing runs it here: the
-// subject reads the cycle a test seeded, also past its end (BillingLimitsDriver.seedAccount; Q159).
-// Only the test of a reservation refused in that gap, before closeCycle would run, reads counters
-// after a cycle ends (Q126, Q157). Two tests reserve at the same time, as W2-DIAL's workers do: the
+// Cycle roll-over is BillingLimits.rollCycle, which W1-LIM's job runs (Q236), and no job runs here:
+// the subject reads the cycle a test seeded, also past its end, until a test calls rollCycle
+// (BillingLimitsDriver.seedAccount; Q159). Only the rollCycle tests, the test of a yearly plan and the
+// test of a reservation refused in that gap read counters after a cycle ends (Q126, Q157). Two tests reserve at the same time, as W2-DIAL's workers do: the
 // driver runs each call in its own transaction and never queues them (TransactionDriver), which each
 // test checks first (expectConcurrentTransactions), so they test the service's own lock (Q117, Q127).
 
@@ -18,6 +18,8 @@ import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallId, Direction, Money, OrgId, OrgTransaction, PaidBy } from '../common.ts';
 import { BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
 import type {
+  AllowanceUseCheck,
+  AllowanceUseInput,
   BillingAccountEffect,
   BillingCycleCounters,
   BillingLimits,
@@ -76,6 +78,12 @@ export interface BillingLimitsAccountSeed {
   /** `past_due`: when the payment failed; its 7 days of grace run from then (14.5). Null in other states. */
   pastDueSince: Date | null;
   /**
+   * `canceled`: when the period the customer paid the provider for ends, the `endsAt` of its
+   * `subscription.canceled` event, up to a year away on a yearly plan (BillingAccountEffect.paidUntil;
+   * QUESTIONS.md Q235). Null in other states.
+   */
+  paidUntil: Date | null;
+  /**
    * `managed`: whether the operator lets calls, inbound and outbound, go past the allowance
    * (BillingAccountEffect.overageAllowed: one flag for both directions; QUESTIONS.md Q128). False
    * elsewhere.
@@ -105,10 +113,10 @@ export interface BillingLimitsDriver extends TransactionDriver {
   setNow(at: Date): unknown;
   /**
    * Writes the organization's account and cycle (14.7; 8 `billing_periods`) before the subject reads
-   * them. Nothing rolls the cycle over during the suite, as nothing runs `billing.closeCycle` (14.8):
-   * the subject reads and counts into this cycle also past its end (BillingLimits; QUESTIONS.md Q159).
-   * A subject that also stands in for closeCycle is held from it here, as FakeBillingLimits is with
-   * its holdCycle.
+   * them. No job rolls the cycle over during the suite: the subject reads and counts into this cycle
+   * also past its end, until the suite calls rollCycle (BillingLimits; QUESTIONS.md Q159, Q236). A
+   * subject that also stands in for the job is held from it here, as FakeBillingLimits is with its
+   * holdCycle.
    */
   seedAccount(orgId: OrgId, seed: BillingLimitsAccountSeed): unknown;
 }
@@ -154,13 +162,16 @@ function cad(amountMinor: number): Money {
   return { amountMinor, currency: 'CAD' };
 }
 
+/** 14.3 Starter's price for a text segment or a transfer past the allowance: $0.02. */
+const STARTER_SEGMENT_PRICE = cad(2);
+
 /** 14.3 Starter: 150 minutes, callbacks and reminders, $0.20 a minute and $0.02 a segment or transfer past them. */
 const STARTER: BillingLimitsPlanSeed = {
   voiceMinutes: 150,
   textSegments: 50,
   transfers: 20,
   outbound: 'callbacks_and_reminders',
-  overage: { perMinute: cad(20), perTextSegment: cad(2), perTransfer: cad(2) },
+  overage: { perMinute: cad(20), perTextSegment: STARTER_SEGMENT_PRICE, perTransfer: STARTER_SEGMENT_PRICE },
 };
 
 /** 14.3 Pro: 500 minutes, every purpose, $0.18 a minute past them. */
@@ -204,6 +215,8 @@ function account(changes: AccountChanges = {}): BillingLimitsAccountSeed {
     cycleEnd: CYCLE_END,
     cap: null,
     pastDueSince: null,
+    // A canceled account in these tests is on a monthly plan unless the test gives another date.
+    paidUntil: rest.state === 'canceled' ? CYCLE_END : null,
     overageAllowed: false,
     suspended: false,
     ...rest,
@@ -320,6 +333,14 @@ class LimitsCase {
     return this.#run(orgId, (s, tx) => s.countCall(tx, callUsage));
   }
 
+  use(orgId: OrgId, input: AllowanceUseInput): Promise<AllowanceUseCheck> {
+    return this.#run(orgId, (s, tx) => s.checkUse(tx, input));
+  }
+
+  roll(orgId: OrgId): Promise<BillingCycleCounters> {
+    return this.#run(orgId, (s, tx) => s.rollCycle(tx));
+  }
+
   texts(orgId: OrgId, carrierMessageId: string, segments: number, paidBy: PaidBy = 'deployment'): Promise<void> {
     return this.#run(orgId, (s, tx) => s.countTextSegments(tx, { carrierMessageId, segments, paidBy }));
   }
@@ -359,6 +380,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: false,
           outbound: 'off',
           graceEndsAt: null,
+          paidUntil: null,
           cycleStart: CYCLE_START,
           cycleEnd: CYCLE_END,
         });
@@ -372,7 +394,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: true,
         });
         await c.seed(ORG_C, { state: 'managed', plan: { ...MANAGED, outbound: 'off' } });
-        const managed = { state: 'managed', suspended: false, limits: 'managed', graceEndsAt: null };
+        const managed = { state: 'managed', suspended: false, limits: 'managed', graceEndsAt: null, paidUntil: null };
         expect(await c.effect(ORG_A)).toEqual({
           ...managed,
           overageAllowed: false,
@@ -396,6 +418,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: true,
           outbound: 'callbacks_and_reminders',
           graceEndsAt: null,
+          paidUntil: null,
           cycleStart: CYCLE_START,
           cycleEnd: CYCLE_END,
         });
@@ -415,6 +438,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: true,
           outbound: 'paused',
           graceEndsAt: new Date(since.getTime() + GRACE_MS),
+          paidUntil: null,
           cycleStart: CYCLE_START,
           cycleEnd: CYCLE_END,
         });
@@ -435,12 +459,13 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: false,
           outbound: 'paused',
           graceEndsAt,
+          paidUntil: null,
         });
         expect((await c.counters(ORG_A)).includedSeconds).toBe(free);
       });
 
-      test('canceled: the paid plan until the cycle ends, then Free limits and no outbound (14.5 `canceled`)', async (c) => {
-        await c.seed(ORG_A, { state: 'canceled' });
+      test('canceled on a monthly plan: the paid plan until the paid period ends with the cycle, then Free limits and no outbound (14.5 `canceled`)', async (c) => {
+        await c.seed(ORG_A, { state: 'canceled', paidUntil: CYCLE_END });
         expect(await c.effect(ORG_A)).toEqual({
           state: 'canceled',
           suspended: false,
@@ -448,6 +473,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
           overageAllowed: true,
           outbound: 'all',
           graceEndsAt: null,
+          paidUntil: CYCLE_END,
           cycleStart: CYCLE_START,
           cycleEnd: CYCLE_END,
         });
@@ -455,6 +481,32 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
         expect(await c.effect(ORG_A)).toMatchObject({ limits: 'plan', overageAllowed: true, outbound: 'all' });
         await c.setNow(CYCLE_END);
         expect(await c.effect(ORG_A)).toMatchObject({ limits: 'free', overageAllowed: false, outbound: 'off' });
+      });
+
+      test("canceled on a yearly plan: the paid plan lasts until the provider's period ends, months after the allowance cycle it was canceled in, and only then come Free limits (14.5 `canceled`; QUESTIONS.md Q15, Q235)", async (c) => {
+        const free = await c.freeSeconds();
+        // Paid for a year, canceled in its second month: the period ends ten cycles later.
+        const paidUntil = new Date('2027-10-15T17:00:00Z');
+        await c.seed(ORG_A, { state: 'canceled', paidUntil });
+        const paid = { limits: 'plan', overageAllowed: true, outbound: 'all', paidUntil };
+        expect(await c.effect(ORG_A)).toMatchObject(paid);
+        // The allowance cycle's end changes nothing, rolled over or not.
+        await c.setNow(new Date(CYCLE_END.getTime() + DAY_MS));
+        expect(await c.effect(ORG_A)).toMatchObject(paid);
+        expect((await c.roll(ORG_A)).includedSeconds).toBe(PRO.voiceMinutes * 60);
+        expect(await c.effect(ORG_A)).toMatchObject(paid);
+        expect(await c.reserve(ORG_A, 'call_paid_year')).toEqual(RESERVATION);
+        await c.setNow(new Date(paidUntil.getTime() - 1));
+        expect(await c.effect(ORG_A)).toMatchObject(paid);
+        await c.setNow(paidUntil);
+        expect(await c.effect(ORG_A)).toMatchObject({
+          state: 'canceled',
+          limits: 'free',
+          overageAllowed: false,
+          outbound: 'off',
+          paidUntil,
+        });
+        expect((await c.counters(ORG_A)).includedSeconds).toBe(free);
       });
 
       test("suspension is reported apart from the state, whose effect it doesn't change (BillingAccountEffect; IN-7)", async (c) => {
@@ -728,7 +780,7 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
         expect(await c.inbound(ORG_B)).toEqual({ allowed: true, secondsLeft: 299 });
       });
 
-      test("a reservation refused for the minutes is tried again at the cycle's end however soon it comes, and once that has passed, before `billing.closeCycle` rolls the cycle over, after a short delay, never at the past end (OutboundReservation.nextAttemptAt; QUESTIONS.md Q126, Q157, Q159)", async (c) => {
+      test("a reservation refused for the minutes is tried again at the cycle's end however soon it comes, and once that has passed, before rollCycle rolls the cycle over, after a short delay, never at the past end (OutboundReservation.nextAttemptAt; QUESTIONS.md Q126, Q157, Q159)", async (c) => {
         // Used up: outbound's share (A), the allowance where the account may not go past it (B), and the
         // allowance and a $10.00 cap at $0.20 a minute (C).
         const share = PRO.voiceMinutes * 60 * SHARE;
@@ -1117,6 +1169,211 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
         await c.texts(ORG_A, 'msg_carrier_1', 2, 'org');
         await c.texts(ORG_A, 'msg_carrier_1', 5, 'org');
         expect(await c.counters(ORG_A)).toMatchObject({ textSegments: 0, ownKeyTextSegments: 5 });
+      });
+    });
+
+    describe('checkUse: one more text segment or transfer (14.3; BL-8; QUESTIONS.md Q237)', () => {
+      const TEXT: AllowanceUseInput = { kind: 'text_segment', paidBy: 'deployment' };
+      const TRANSFER: AllowanceUseInput = { kind: 'transfer' };
+      const ALLOWED: AllowanceUseCheck = { allowed: true };
+
+      test('allowed while the cycle has counted fewer than the allowance, and the last one of the allowance is allowed (14.3)', async (c) => {
+        await c.seed(ORG_A, {
+          plan: NO_OVERAGE,
+          used: { textSegments: NO_OVERAGE.textSegments - 1, transfers: NO_OVERAGE.transfers - 1 },
+        });
+        expect(await c.use(ORG_A, TEXT)).toEqual(ALLOWED);
+        expect(await c.use(ORG_A, TRANSFER)).toEqual(ALLOWED);
+      });
+
+      test('refused allowance_used once the allowance is used up where the account may not go past it: each kind by its own count (14.3 Free "Refused")', async (c) => {
+        await c.seed(ORG_A, { plan: NO_OVERAGE, used: { textSegments: NO_OVERAGE.textSegments } });
+        expect(await c.use(ORG_A, TEXT)).toEqual({ allowed: false, reason: 'allowance_used' });
+        expect(await c.use(ORG_A, TRANSFER)).toEqual(ALLOWED);
+        await c.seed(ORG_B, { plan: NO_OVERAGE, used: { transfers: NO_OVERAGE.transfers } });
+        expect(await c.use(ORG_B, TRANSFER)).toEqual({ allowed: false, reason: 'allowance_used' });
+        expect(await c.use(ORG_B, TEXT)).toEqual(ALLOWED);
+      });
+
+      test('a Free account is refused past the Free allowance, which countTextSegments and countCall fill (14.3 Free; 14.5 `free`)', async (c) => {
+        await c.seed(ORG_A, { state: 'free', plan: null });
+        let texts = 0;
+        while ((await c.use(ORG_A, TEXT)).allowed) {
+          texts += 1;
+          await c.texts(ORG_A, `SM_free_${texts}`, 1);
+          expect(texts).toBeLessThan(1000);
+        }
+        expect(texts).toBeGreaterThan(0);
+        expect((await c.counters(ORG_A)).textSegments).toBe(texts);
+        expect(await c.use(ORG_A, TEXT)).toEqual({ allowed: false, reason: 'allowance_used' });
+        let transfers = 0;
+        while ((await c.use(ORG_A, TRANSFER)).allowed) {
+          transfers += 1;
+          await c.count(ORG_A, usage(`call_free_${transfers}`, { transfersConnected: 1 }));
+          expect(transfers).toBeLessThan(1000);
+        }
+        expect(transfers).toBeGreaterThan(0);
+        expect(await c.use(ORG_A, TRANSFER)).toEqual({ allowed: false, reason: 'allowance_used' });
+      });
+
+      test('a managed account goes past the allowance only where the operator set it (BillingAccountEffect.overageAllowed; QUESTIONS.md Q128)', async (c) => {
+        const used = { textSegments: MANAGED.textSegments, transfers: MANAGED.transfers };
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED, used });
+        await c.seed(ORG_B, { state: 'managed', plan: MANAGED, overageAllowed: true, used });
+        for (const input of [TEXT, TRANSFER]) {
+          expect(await c.use(ORG_A, input)).toEqual({ allowed: false, reason: 'allowance_used' });
+          expect(await c.use(ORG_B, input)).toEqual(ALLOWED);
+        }
+      });
+
+      test('with overage and no cap, texts and transfers past the allowance are allowed and charged (14.3 "Past the allowance")', async (c) => {
+        await c.seed(ORG_A, {
+          plan: STARTER,
+          used: { textSegments: STARTER.textSegments + 40, transfers: STARTER.transfers + 40 },
+        });
+        expect(await c.use(ORG_A, TEXT)).toEqual(ALLOWED);
+        expect(await c.use(ORG_A, TRANSFER)).toEqual(ALLOWED);
+      });
+
+      test('with a cap, one more is allowed only while it fits in what the cap leaves: refused cap_reached at the cap (BL-8)', async (c) => {
+        // A $10.00 cap at $0.02 a segment or transfer: 499 past the allowance leave room for one more.
+        const cap = cad(1000);
+        const room = cap.amountMinor / STARTER_SEGMENT_PRICE.amountMinor;
+        await c.seed(ORG_A, { plan: STARTER, cap, used: { textSegments: STARTER.textSegments + room - 1 } });
+        expect(await c.use(ORG_A, TEXT)).toEqual(ALLOWED);
+        expect(await c.use(ORG_A, TRANSFER)).toEqual(ALLOWED);
+        await c.seed(ORG_B, { plan: STARTER, cap, used: { textSegments: STARTER.textSegments + room } });
+        expect(await c.use(ORG_B, TEXT)).toEqual({ allowed: false, reason: 'cap_reached' });
+        // The cap is on all overage: a transfer past its own allowance has no room either, while one
+        // within its allowance costs nothing and is allowed.
+        expect(await c.use(ORG_B, TRANSFER)).toEqual(ALLOWED);
+        await c.seed(ORG_C, {
+          plan: STARTER,
+          cap,
+          used: { textSegments: STARTER.textSegments + room, transfers: STARTER.transfers },
+        });
+        expect(await c.use(ORG_C, TRANSFER)).toEqual({ allowed: false, reason: 'cap_reached' });
+      });
+
+      test("the cap counts the cycle's overage minutes too, in whole minutes rounded up (BL-8; 14.4)", async (c) => {
+        // $10.00 at $0.20 a minute: 49 minutes and 1 second of overage are rated as 50 minutes, the cap.
+        const used = { allowanceSeconds: 9000, textSegments: STARTER.textSegments, transfers: STARTER.transfers };
+        await c.seed(ORG_A, { plan: STARTER, cap: cad(1000), used: { ...used, overageSeconds: 49 * 60 + 1 } });
+        expect(await c.use(ORG_A, TEXT)).toEqual({ allowed: false, reason: 'cap_reached' });
+        expect(await c.use(ORG_A, TRANSFER)).toEqual({ allowed: false, reason: 'cap_reached' });
+        await c.seed(ORG_B, { plan: STARTER, cap: cad(1000), used: { ...used, overageSeconds: 49 * 60 } });
+        expect(await c.use(ORG_B, TEXT)).toEqual(ALLOWED);
+        expect(await c.use(ORG_B, TRANSFER)).toEqual(ALLOWED);
+      });
+
+      test('a text on the own carrier account draws on no allowance: allowed whatever is used (BL-7)', async (c) => {
+        await c.seed(ORG_A, { plan: NO_OVERAGE, used: { textSegments: NO_OVERAGE.textSegments } });
+        expect(await c.use(ORG_A, { kind: 'text_segment', paidBy: 'org' })).toEqual(ALLOWED);
+      });
+
+      test('a suspended organization is refused first, own key included (IN-7)', async (c) => {
+        await c.seed(ORG_A, { suspended: true });
+        expect(await c.use(ORG_A, { kind: 'text_segment', paidBy: 'org' })).toEqual({
+          allowed: false,
+          reason: 'suspended',
+        });
+        expect(await c.use(ORG_A, TRANSFER)).toEqual({ allowed: false, reason: 'suspended' });
+      });
+
+      test('checkUse counts and holds nothing: asking again answers the same (BillingLimits.checkUse)', async (c) => {
+        await c.seed(ORG_A, { plan: NO_OVERAGE, used: { textSegments: NO_OVERAGE.textSegments - 1 } });
+        const before = await c.counters(ORG_A);
+        expect(await c.use(ORG_A, TEXT)).toEqual(ALLOWED);
+        expect(await c.use(ORG_A, TEXT)).toEqual(ALLOWED);
+        expect(await c.counters(ORG_A)).toEqual(before);
+      });
+    });
+
+    describe('rollCycle: the allowance cycle rolls over (BL-6; QUESTIONS.md Q236)', () => {
+      const NEXT_END = new Date('2027-01-15T17:00:00Z');
+
+      test("changes nothing while the cycle hasn't ended, and answers its counters (BillingLimits.rollCycle)", async (c) => {
+        await c.seed(ORG_A, { used: { allowanceSeconds: 1200, textSegments: 3, transfers: 1 } });
+        const before = await c.counters(ORG_A);
+        await c.setNow(new Date(CYCLE_END.getTime() - 1));
+        expect(await c.roll(ORG_A)).toEqual(before);
+        expect(await c.counters(ORG_A)).toEqual(before);
+      });
+
+      test('once the cycle has ended, opens the next one where it ended, a calendar month long, with every counter at zero, so used-up minutes come back (BL-6; 14.5)', async (c) => {
+        // A managed account that used its allowance up: inbound goes to the safety net, outbound waits.
+        const all = MANAGED.voiceMinutes * 60;
+        await c.seed(ORG_A, {
+          state: 'managed',
+          plan: MANAGED,
+          used: {
+            allowanceSeconds: all,
+            outboundSeconds: 600,
+            ownKeySeconds: 60,
+            textSegments: 9,
+            ownKeyTextSegments: 2,
+            transfers: 3,
+          },
+        });
+        expect(await c.inbound(ORG_A)).toEqual({ allowed: false, reason: 'out_of_minutes' });
+        await c.setNow(CYCLE_END);
+        // Nothing rolls by itself: the ended cycle is still read.
+        expect(await c.inbound(ORG_A)).toEqual({ allowed: false, reason: 'out_of_minutes' });
+        const rolled = await c.roll(ORG_A);
+        expect(rolled).toEqual({
+          cycleStart: CYCLE_END,
+          cycleEnd: NEXT_END,
+          includedSeconds: all,
+          allowanceSeconds: 0,
+          overageSeconds: 0,
+          ownKeySeconds: 0,
+          outboundSeconds: 0,
+          heldOutboundSeconds: 0,
+          textSegments: 0,
+          ownKeyTextSegments: 0,
+          transfers: 0,
+        });
+        expect(await c.counters(ORG_A)).toEqual(rolled);
+        expect(await c.effect(ORG_A)).toMatchObject({ cycleStart: CYCLE_END, cycleEnd: NEXT_END });
+        expect(await c.inbound(ORG_A)).toEqual({ allowed: true, secondsLeft: all });
+        expect(await c.reserve(ORG_A, 'call_after_roll')).toEqual(RESERVATION);
+        // Rolling again changes nothing.
+        expect(await c.roll(ORG_A)).toMatchObject({
+          cycleStart: CYCLE_END,
+          cycleEnd: NEXT_END,
+          heldOutboundSeconds: RESERVED,
+        });
+      });
+
+      test('a roll that comes late opens the cycle the clock falls in, on the same day of the month (BL-6)', async (c) => {
+        await c.seed(ORG_A, { used: { allowanceSeconds: 1200 } });
+        await c.setNow(new Date('2027-02-20T00:00:00Z'));
+        expect(await c.roll(ORG_A)).toMatchObject({
+          cycleStart: new Date('2027-02-15T17:00:00Z'),
+          cycleEnd: new Date('2027-03-15T17:00:00Z'),
+          allowanceSeconds: 0,
+        });
+      });
+
+      test("after the roll a reservation refused for the minutes waits for the new cycle's end again (OutboundReservation.nextAttemptAt)", async (c) => {
+        await c.seed(ORG_A, { plan: NO_OVERAGE, used: { allowanceSeconds: 9000 } });
+        await c.setNow(new Date(CYCLE_END.getTime() + HOUR_MS));
+        expectShortDelay(
+          await c.reserve(ORG_A, 'call_before_roll'),
+          'no_minutes_left',
+          new Date(CYCLE_END.getTime() + HOUR_MS),
+        );
+        await c.roll(ORG_A);
+        await c.count(ORG_A, usage('call_uses_all', { billedSeconds: 9000 }));
+        expect(await c.reserve(ORG_A, 'call_after_roll')).toEqual(refusedReservation('no_minutes_left', NEXT_END));
+      });
+
+      test("rolling one organization's cycle leaves another's in place (12)", async (c) => {
+        await c.seed(ORG_A, { used: { allowanceSeconds: 600 } });
+        await c.seed(ORG_B, { used: { allowanceSeconds: 900 } });
+        await c.setNow(CYCLE_END);
+        await c.roll(ORG_A);
+        expect(await c.counters(ORG_B)).toMatchObject({ cycleEnd: CYCLE_END, allowanceSeconds: 900 });
       });
     });
 

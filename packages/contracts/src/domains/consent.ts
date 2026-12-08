@@ -43,6 +43,14 @@ export interface ConsentRecord {
   source: ConsentSource;
   /** The question and the answer, word for word: the proof L-1 asks for. */
   wording: string;
+  /**
+   * Whether it was given in writing (L-6: "prior express written consent (US)"; QUESTIONS.md Q233).
+   * Always false for source `call`, since a yes said on a call is spoken. Always true for source
+   * `message`: the person wrote it, in a text reply. A message the agent took by voice on a call
+   * (takeMessage) is spoken and is never such a source. For `api` and `import` it is what the organization attested when
+   * it entered or imported the record (ConsentRecordInput `inWriting`).
+   */
+  inWriting: boolean;
   /** When it was given. */
   at: Date;
 }
@@ -56,6 +64,12 @@ export interface ConsentRecordInput {
   source: ConsentSource;
   /** The consent text the person agreed to or refused, word for word. */
   wording: string;
+  /**
+   * For source `api` or `import`: the organization attests that the person gave this in writing, on
+   * a signed or online form whose text is the wording (L-6; QUESTIONS.md Q233). False when absent.
+   * Source `message` is in writing whatever is passed, and source `call` never is.
+   */
+  inWriting?: boolean;
   /** When it was given; defaults to now. An import carries the original time (L-1 "time"). */
   at?: Date;
 }
@@ -139,7 +153,8 @@ export interface ConsentService {
   /**
    * Appends a record from another source: the API, an import, a message (L-1). Refuses with
    * `invalid_input` for purpose `any` with status `granted`, a wording that is empty or only
-   * whitespace, or an `at` in the future; a refusal appends nothing and adds nothing to do-not-call.
+   * whitespace, an `at` in the future, or `inWriting` true with source `call` (a yes said on a call is
+   * spoken; QUESTIONS.md Q233); a refusal appends nothing and adds nothing to do-not-call.
    * A "stop calling me" record with a past `at` (an import) still starts its do-not-call entry now.
    * Called by W2-CONS's `POST /v1/consents`, by W5-CAMP's list import, and by whatever reads a
    * person's reply to a text.
@@ -165,6 +180,17 @@ export interface ConsentService {
    * Refuses nothing. Called by W2-DIAL for mayCall (`MayCallContact.consent`) and by TaskService.
    */
   taskConsent(tx: OrgTransaction, phone: E164, purpose: OutboundPurpose): Promise<ConsentStatus | null>;
+
+  /**
+   * Whether the grant a call task of this purpose stands on was given in writing (L-6: selling to a
+   * US number needs "prior express written consent"; QUESTIONS.md Q233): true when taskConsent
+   * answers `granted` and the record that gives that answer, the latest voice record for the task's
+   * basis, has `inWriting`. False in every other case: no record, a withdrawal, or a grant that was
+   * spoken or that nobody attested as written. An older written grant doesn't count once a later
+   * spoken one replaced it. Refuses nothing. Called by W2-DIAL for mayCall
+   * (`MayCallContact.consentInWriting`) and by TaskService.
+   */
+  taskConsentInWriting(tx: OrgTransaction, phone: E164, purpose: OutboundPurpose): Promise<boolean>;
 
   /**
    * Whether the person opted out on some channel (11.2 step 3: "an opt-out on any channel"): a

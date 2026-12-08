@@ -16,11 +16,33 @@ function suite(run: NodeSuite): Suite {
   };
 }
 
+// Jest's expect only records what expect.assertions(count) asked for; a test runner has to compare
+// it with the number of assertions that ran, and node:test knows nothing of it. So every test is
+// wrapped: the record is cleared before the test and checked after it, as bun:test does on Bun.
+// The record is one per process, which is safe because node:test runs the tests of a file one at
+// a time and each file in its own process.
+function clearAssertionRecord(): void {
+  jestExpect.extractExpectedAssertionsErrors();
+}
+
+/** Throws when the test that just ran declared a number of assertions and ran another number. */
+function checkAssertionRecord(): void {
+  const [first] = jestExpect.extractExpectedAssertionsErrors();
+  if (first !== undefined) throw first.error;
+}
+
 function testCase(run: NodeCase): Case {
   return (name, fn, options) => {
     const timeout = options?.timeout;
     void run(name, timeout === undefined ? {} : { timeout }, async () => {
-      await fn();
+      clearAssertionRecord();
+      try {
+        await fn();
+      } catch (error) {
+        clearAssertionRecord();
+        throw error;
+      }
+      checkAssertionRecord();
     });
   };
 }

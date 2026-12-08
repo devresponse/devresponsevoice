@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { currentRuntime, isRole, parseRole, ROLES } from '../src/role.ts';
 import { startServer } from '../src/server.ts';
+import { assertPinnedTz, readTz, TZ_CANARY, TZ_VERSION, tzProblem } from '../src/tz.ts';
 
 describe('roles', () => {
   it('accepts the three roles and nothing else', () => {
@@ -29,4 +30,25 @@ describe('the empty service', () => {
       }
     });
   }
+});
+
+describe('the time zone check at start', () => {
+  it('accepts the pinned release, which this test run reads', () => {
+    expect(tzProblem(readTz())).toBeNull();
+    expect(() => assertPinnedTz()).not.toThrow();
+    expect(tzProblem({ loaded: undefined, canaryOffset: TZ_CANARY.offset })).toBeNull();
+    expect(tzProblem({ loaded: TZ_VERSION, canaryOffset: TZ_CANARY.offset })).toBeNull();
+  });
+
+  it('refuses data that puts the canary zone at another offset, as Bun 1.4.4 does on its own data', () => {
+    const builtIn = { loaded: undefined, canaryOffset: 'GMT-08:00' };
+    expect(tzProblem(builtIn)).toMatch(/America\/Vancouver.*GMT-08:00.*ICU_TIMEZONE_FILES_DIR/);
+    expect(() => assertPinnedTz(builtIn)).toThrow('Wrong time zone data');
+  });
+
+  it('refuses another release even when the canary zone agrees', () => {
+    const other = { loaded: '2027a', canaryOffset: TZ_CANARY.offset };
+    expect(tzProblem(other)).toMatch(/2027a.*2026e.*ICU_TIMEZONE_FILES_DIR/);
+    expect(() => assertPinnedTz(other)).toThrow('Wrong time zone data');
+  });
 });

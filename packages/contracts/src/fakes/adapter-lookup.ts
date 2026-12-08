@@ -22,6 +22,7 @@ import {
   type AdapterLevel,
   type AdapterLookup,
   type AdapterOf,
+  autoSwitchAllowed,
   type Binding,
   type BindingMode,
   BindingSchema,
@@ -83,7 +84,7 @@ export interface FakeAdapterLookupRecord {
 /**
  * A valid binding for tests (7.2): `active` (default: the first in `order`) is live and the others
  * are ready, unless `levels` says otherwise; mode `auto` unless `mode` says otherwise, and `manual` for
- * a dependency only an operator switches (MANUAL_ONLY_DEPENDENCIES: `carrier.numbers`, 7.1); never
+ * a dependency only an operator switches (MANUAL_ONLY_DEPENDENCIES: `carrier.numbers` and `payments`, 7.1); never
  * switched. Checked with BindingSchema, so inconsistent levels, or `auto` for a manual-only
  * dependency, throw.
  */
@@ -114,7 +115,8 @@ export function fakeBinding(
  * `adapter(dependency, id)` reads no binding: it returns the coded adapter with that ID, or null.
  * `adapters` lists the binding's adapters in its order with their levels. Every adapter is made by
  * its factory with the CredentialBinding the lookup was given (Q4). Every binding is checked with
- * BindingSchema, so `carrier.numbers` is never in `auto` mode (MANUAL_ONLY_DEPENDENCIES, 7.1).
+ * BindingSchema, so `carrier.numbers` and `payments` are never in `auto` mode
+ * (MANUAL_ONLY_DEPENDENCIES, 7.1).
  *
  * Test controls: `setBinding`, `switchTo`, `binding`, `lookups`, `bindingReads`, `boundTo`.
  */
@@ -360,7 +362,8 @@ const platformGates = new WeakMap<FakeHealthRecorder, PlatformGate>();
  *
  * When the platform account's breaker opens on a dependency's active adapter, and the binding's
  * mode is `auto`, new work moves to the first later adapter in its order that is Ready with a
- * closed breaker, if the capacity check passes (7.3); otherwise the operator is paged (a
+ * closed breaker and that an automatic switch may go to (`autoSwitchAllowed`: on `search.index` only
+ * Postgres, 7.1), if the capacity check passes (7.3); otherwise the operator is paged (a
  * FakeSwitchDecision records why). An organization account's breaker never moves a binding, and
  * nothing here switches back: that is the operator's (7.3).
  *
@@ -529,6 +532,7 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
     const later = binding.order.slice(binding.order.indexOf(from) + 1);
     const to = later.find(
       (id) =>
+        autoSwitchAllowed(dependency, id) &&
         binding.levels[id] === 'ready' &&
         this.breakerStatus({ dependency, adapter: id, account: { kind: 'default' } }) === 'closed',
     );

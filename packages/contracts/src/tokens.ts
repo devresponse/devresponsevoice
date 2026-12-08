@@ -13,7 +13,13 @@ import { z } from 'zod';
 import type { KitUserId, OrgId } from './common.ts';
 import { IdSchema } from './common.ts';
 import { CALL_TOKEN_LIMITS, KIT_TOKEN_LIMITS } from './constants.ts';
-import { VOICE_PERMISSIONS, type VoicePermission } from './permissions.ts';
+import {
+  holdsOperatorPermission,
+  OPERATOR_PERMISSIONS,
+  operatorPermissionsAllowed,
+  VOICE_PERMISSIONS,
+  type VoicePermission,
+} from './permissions.ts';
 import { TOOLS, type ToolName, ToolNameSchema } from './tools.ts';
 
 // The kit token: constants ------------------------------------------------------------------------
@@ -32,15 +38,25 @@ export const KIT_API_PATHS = {
   TOKEN: '/api/v1/auth/token',
   /** `GET`: the public keys tokens are verified with; refetched on an unknown `kid` (12). */
   JWKS: '/api/v1/jwks.json',
-  /** `GET`: one organization's name, status and owners, for Voice's organization sync (6.4, 10.9). */
+  /** `GET`: one organization's name, status, owners and billing managers, for Voice's organization sync (6.4, 10.9). */
   ORGANIZATION: '/api/v1/organizations/{id}',
+  /** `GET`: one person's name and email, for alert emails and audit views (6.4 "People details"). */
+  USER: '/api/v1/users/{id}',
 } as const;
 
 /** 10.9 "Kit changes": a token request names `resource=<voice>/v1`, Voice's public origin plus this path. */
 export const VOICE_RESOURCE_PATH = '/v1';
 
-/** The kit permission Voice's platform OAuth client holds to read organizations (6.4). */
-export const KIT_ORGANIZATIONS_SCOPE = 'admin.orgs.read';
+/**
+ * The one kit scope Voice's platform OAuth client holds (6.4). It is a scope of its own, not one of the
+ * kit's general `admin.*` permissions, and not a `voice.*` key that a wildcard in a role could grant:
+ * it opens exactly the two lookups by ID, `KIT_API_PATHS.ORGANIZATION` and `KIT_API_PATHS.USER`, for
+ * any organization, and nothing else in the kit. So a leak of the client's secret exposes one
+ * organization's or one person's details per request for a known ID, never a list of customers or
+ * their people. The kit confines every other machine credential to its own organization; this client
+ * is the one exception, which W1-KIT builds (`spec/kit-token.json`, `rules`).
+ */
+export const KIT_PLATFORM_LOOKUP_SCOPE = 'platform.voice.lookup';
 
 // The kit token: claims ---------------------------------------------------------------------------
 
@@ -156,6 +172,7 @@ export interface KitCaller {
   userId: KitUserId;
   /** The kit organization the token acts in (`org`). `DR-Act-As` may name another one (10.4). */
   orgId: OrgId;
+  /** Holds `voice.ops.*` only when `orgId` is the operator's own organization (`kitCallerFromClaims`). */
   permissions: VoicePermission[];
   /** The rate limit key (10.4) and the audit log's source credential (8). */
   source: KitTokenSourceRef;
@@ -166,14 +183,55 @@ export interface KitCaller {
   expiresAt: Date;
 }
 
-/** Turns claims that `KitTokenClaimsSchema` accepted into the caller. */
-export function kitCallerFromClaims(claims: KitTokenClaims): KitCaller {
+/** Why Voice refuses a kit token whose signature and claims are valid. */
+export const KIT_TOKEN_REFUSALS = ['operator_permission_outside_operator_org'] as const;
+export type KitTokenRefusal = (typeof KIT_TOKEN_REFUSALS)[number];
+
+/**
+ * Thrown by `kitCallerFromClaims` for a token Voice must refuse although the kit signed it. F4 answers
+ * it as a refused token and records it, because it means the kit minted a token the contract forbids.
+ */
+export class KitTokenRefusedError extends Error {
+  readonly reason: KitTokenRefusal;
+
+  constructor(reason: KitTokenRefusal, message: string) {
+    super(message);
+    this.name = 'KitTokenRefusedError';
+    this.reason = reason;
+  }
+}
+
+/** What Voice is configured with to turn claims into a caller. */
+export interface KitCallerOptions {
+  /**
+   * The kit ID of the operator's own organization, DevResponse's, from Voice's configuration (F4), or
+   * null when none is configured. Operator keys count only on a token for this organization; with
+   * null, no token may carry them.
+   */
+  operatorOrgId: OrgId | null;
+}
+
+/**
+ * Turns claims that `KitTokenClaimsSchema` accepted into the caller. Refuses, with a
+ * `KitTokenRefusedError`, a token that carries `voice.ops.read` or `voice.ops.manage` for any
+ * organization but the operator's own (`operatorPermissionsAllowed`): those keys open every
+ * organization's data, so one role mis-built in a customer's organization must not yield them. The
+ * whole token is refused, not only the two keys, so the kit's mistake is seen at once.
+ */
+export function kitCallerFromClaims(claims: KitTokenClaims, options: KitCallerOptions): KitCaller {
   const source = parseKitTokenSource(claims.cid);
   if (source === null) throw new TypeError('the token has no valid cid claim; parse it with KitTokenClaimsSchema');
+  const permissions = parseKitScope(claims.scope);
+  if (holdsOperatorPermission(permissions) && !operatorPermissionsAllowed(claims.org, options.operatorOrgId)) {
+    throw new KitTokenRefusedError(
+      'operator_permission_outside_operator_org',
+      `a token carries ${OPERATOR_PERMISSIONS.join(' or ')} for an organization that is not the operator's own (10.4)`,
+    );
+  }
   return {
     userId: claims.sub,
     orgId: claims.org,
-    permissions: parseKitScope(claims.scope),
+    permissions,
     source,
     tokenId: claims.jti,
     issuedAt: new Date(claims.iat * 1000),
@@ -265,34 +323,67 @@ export type KitTokenResponse = z.infer<typeof KitTokenResponseSchema>;
  * nothing in the kit; `deleted` is an organization the kit deleted. Voice suspends only on an
  * explicit `suspended` or `deleted`, never on a timeout or an error, and purges a deleted
  * organization's data after its retention period.
+ *
+ * The kit has no `deleted` status of its own: today it deletes the organization's row and keeps only
+ * an audit entry. So W1-KIT adds a record of each deleted organization (its ID and last name), written
+ * in the deletion's own transaction, and the lookup answers `deleted` from it (`spec/kit-token.json`,
+ * `rules`). Without that record a deletion would look like an unknown ID, which Voice must never
+ * take for a deletion.
  */
 export const KitOrganizationStatusSchema = z.enum(['active', 'suspended', 'deleted']);
 export type KitOrganizationStatus = z.infer<typeof KitOrganizationStatusSchema>;
 
-/** One organization: 10.9 "Kit changes": "`GET /api/v1/organizations/{id}` (name, status, owners)". */
+/** One person the kit names for an organization's alert emails. */
+const KitOrganizationContactSchema = z.looseObject({
+  user_id: IdSchema.describe('A kit user ID, the same value a token carries in sub.'),
+});
+
+/**
+ * One organization: 10.9 "Kit changes": "`GET /api/v1/organizations/{id}` (name, status, owners)".
+ * The kit has no owner flag on a membership, so both lists of people are defined by permission, and
+ * the kit works them out when it answers. Either list may be empty: W1-CRED and W1-LIM then alert the
+ * operator instead of emailing nobody.
+ */
 export const KitOrganizationSchema = z.looseObject({
   id: IdSchema.describe("The kit's organization ID, which Voice uses unchanged as org_id."),
   name: z.string().min(1).max(200).describe("The organization's name; for a deleted one, its last name."),
   status: KitOrganizationStatusSchema,
   owners: z
-    .array(
-      z.looseObject({
-        user_id: IdSchema.describe('A kit user ID, the same value a token carries in sub.'),
-      }),
-    )
+    .array(KitOrganizationContactSchema)
     .describe(
-      "The organization's owners, who are emailed about credentials (7.5). Emails come from /api/v1/users (6.4).",
+      "The people emailed about the organization's vendor keys (7.5): its active members who hold voice.credentials.manage or administer its users in the kit. Emails come from /api/v1/users/{id} (6.4).",
+    ),
+  billing_managers: z
+    .array(KitOrganizationContactSchema)
+    .describe(
+      'The people emailed about allowances and the spending cap (14.5): its active members who hold voice.billing.manage (14.9). Emails come from /api/v1/users/{id} (6.4).',
     ),
 });
 export type KitOrganization = z.infer<typeof KitOrganizationSchema>;
 
 /**
  * `GET /api/v1/organizations/{id}`, read with a kit API token (the kit's own audience) from Voice's
- * platform OAuth client holding `admin.orgs.read` (6.4). An organization the kit deleted answers 200
- * with status `deleted`; 404 means an ID the kit never had, which Voice treats as an error.
+ * platform OAuth client holding `KIT_PLATFORM_LOOKUP_SCOPE` (6.4). The client reads any organization
+ * by ID, which the kit allows no other machine credential. An organization the kit deleted answers 200
+ * with status `deleted`, from the record the kit keeps of it; 404 means an ID the kit never had, which
+ * Voice treats as an error, never as a deletion.
  */
 export const KitOrganizationResponseSchema = z.looseObject({ organization: KitOrganizationSchema });
 export type KitOrganizationResponse = z.infer<typeof KitOrganizationResponseSchema>;
+
+/**
+ * `GET /api/v1/users/{id}` (6.4 "People details"), read by the same platform client with the same
+ * scope, for any organization's person by ID. The fields are the ones the kit's route answers today;
+ * Voice reads only these three and caches them for 10 minutes.
+ */
+export const KitUserResponseSchema = z.looseObject({
+  user: z.looseObject({
+    id: IdSchema.describe('The kit user ID, the same value a token carries in sub.'),
+    primary_email: z.email().max(320).describe("The person's email, for alert emails (7.5, 14.5)."),
+    display_name: z.string().max(200).nullable().describe("The person's name for audit views, or null when unset."),
+  }),
+});
+export type KitUserResponse = z.infer<typeof KitUserResponseSchema>;
 
 // The kit's JWKS -----------------------------------------------------------------------------------
 
@@ -323,6 +414,7 @@ export const KIT_TOKEN_SPEC_SCHEMAS = {
   client_credentials_grant_request: KitClientCredentialsGrantRequestSchema,
   token_response: KitTokenResponseSchema,
   organization_response: KitOrganizationResponseSchema,
+  user_response: KitUserResponseSchema,
   jwks: KitJwksSchema,
 } as const;
 
@@ -382,7 +474,12 @@ export const CallTokenClaimsSchema = z
   });
 export type CallTokenClaims = z.infer<typeof CallTokenClaimsSchema>;
 
-/** 6.3: a call token "expires at the call's limit plus 5 minutes". */
+/**
+ * 6.3: a call token "expires at the call's limit plus 5 minutes". `callLimitSeconds` is the limit the
+ * engine was given for the same call, `SessionPlan.maxDurationSeconds`: PLAN_CALL_LIMIT_SECONDS on
+ * every plan until the owner gives plans their own (IN-6; QUESTIONS.md Q196). Call setup and the
+ * dialer pass that one value to both, so the token never expires before the engine ends the call.
+ */
 export function callTokenExpiresAt(callStartedAt: Date, callLimitSeconds: number): Date {
   if (!Number.isFinite(callLimitSeconds) || callLimitSeconds < 0) {
     throw new RangeError('callLimitSeconds must be a finite number of seconds, zero or more');

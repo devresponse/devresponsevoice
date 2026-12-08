@@ -154,7 +154,7 @@ export interface FakeTaskMessageSeed {
   callbackNumber?: E164 | null;
   /**
    * What happened to the callback (MessageRecord `callback`). Default `not_requested`. A `callback`
-   * task stands on the message only when it is `automatic` or `staff_will_call` and `callbackNumber`
+   * task stands on the message only when it is `automatic`, `staff_will_call` or `not_arranged` and `callbackNumber`
    * is the contact's number (TaskService.create).
    */
   callback?: MessageCallback;
@@ -239,7 +239,11 @@ const APPOINTMENT_PURPOSES: ReadonlySet<OutboundPurpose> = new Set<OutboundPurpo
   'reschedule',
 ]);
 /** A message's `callback` when the caller asked for one and there was a number to call (QUESTIONS.md Q18). */
-const CALLBACK_REQUESTS: ReadonlySet<MessageCallback> = new Set<MessageCallback>(['automatic', 'staff_will_call']);
+const CALLBACK_REQUESTS: ReadonlySet<MessageCallback> = new Set<MessageCallback>([
+  'automatic',
+  'staff_will_call',
+  'not_arranged',
+]);
 /**
  * The skipped reasons that end when something outside the task changes: the invoice is paid, the
  * operator resumes the organization, or it accepts the current terms. The dialer finishes them with
@@ -375,8 +379,7 @@ export class FakeTaskService implements TaskService {
       nextAttemptAt: new Date(notBefore.getTime()),
       createdAt: now,
     });
-    const automatic =
-      (org.autoCallback ?? this.#autoCallback) && standingReason(await this.#ask(tx, org, task, now)) === null;
+    const automatic = (org.autoCallback ?? this.#autoCallback) && canRunUnattended(await this.#ask(tx, org, task, now));
     if (!automatic) {
       task.status = 'held';
       task.nextAttemptAt = null;
@@ -451,7 +454,10 @@ export class FakeTaskService implements TaskService {
     if (result.kind === 'skipped') {
       task.lastReason = result.reason;
       const next = result.nextAttemptAt;
-      if (next !== null && (task.notAfter === null || next.getTime() <= task.notAfter.getTime())) {
+      if (result.reason === 'route_failed') task.routeFailures += 1;
+      if (result.reason === 'route_failed' && task.routeFailures >= OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK) {
+        end(task, 'done', 'failed');
+      } else if (next !== null && (task.notAfter === null || next.getTime() <= task.notAfter.getTime())) {
         task.status = 'scheduled';
         task.nextAttemptAt = new Date(next.getTime());
       } else if (next !== null || result.reason === 'expired') {
@@ -673,6 +679,7 @@ export class FakeTaskService implements TaskService {
       id: this.#nextId('task', this.#org(orgId).tasks),
       ...fields,
       attempts: 0,
+      routeFailures: 0,
       lastAttemptAt: null,
       lastAttemptOutcome: null,
       lastCallId: null,
@@ -763,6 +770,16 @@ function standingReason(answer: MayCallResult): MayCallStandingReason | null {
 
 function isStandingReason(reason: string): reason is MayCallStandingReason {
   return STANDING_REASONS.has(reason);
+}
+
+/**
+ * Whether a callback may be promised as automatic on this answer of mayCall (TaskService.createCallback;
+ * QUESTIONS.md Q18, Q231): it allows the call, or refuses it for a reason that isn't standing and names
+ * a next time to try. A refusal with no next time means the call can't be placed as things stand.
+ */
+function canRunUnattended(answer: MayCallResult): boolean {
+  if (answer.allow) return true;
+  return !isStandingReason(answer.reason) && answer.nextAttemptAt !== null;
 }
 
 /** Ends the task in `status` with `outcome` (OUT-4; 11.2 step 7); it has no next attempt. */

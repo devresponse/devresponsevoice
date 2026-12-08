@@ -8,6 +8,7 @@
   "files": {
     "includes": ["**", "!**/node_modules", "!docs", "!packages/api-client", "!**/openapi.json", "!bun.lock", "!**/*.md"]
   },
+  "plugins": ["./toolchain/ci/no-bun-global.grit"],
   "formatter": {
     "enabled": true,
     "indentStyle": "space",

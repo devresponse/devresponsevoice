@@ -20,9 +20,9 @@
 // empty key, as a forger could.
 //
 // Time. The fake reads one clock (`now`). Every webhook it signs carries the time it signed, which the
-// signature covers, as all three engines sign one; verifyWebhook refuses a webhook signed more than
-// INBOUND_WEBHOOKS.REPLAY_WINDOW_MS before or after now (12; VerifiedHook.signedAt). Events are
-// stamped with it too.
+// signature covers, as the contract assumes of all three engines (QUESTIONS.md Q200). verifyWebhook
+// refuses a webhook signed more than INBOUND_WEBHOOKS.REPLAY_WINDOW_MS before or after now (12;
+// VerifiedHook.signedAt). Events are stamped with it too.
 //
 // The fake is also the driver of its own vendor side, so voiceEngineContract runs against it in
 // test/voice-engine.test.ts, with the instance test/telephony-fixtures.ts builds: it implements
@@ -70,7 +70,12 @@ import type {
   VoiceEvent,
   WebhookVoiceEvents,
 } from '../vendors/voice-engine.ts';
-import { FixtureFormatSchema, VoiceEventSchema, WebhookVoiceEventsSchema } from '../vendors/voice-engine.ts';
+import {
+  checkSessionPlan,
+  FixtureFormatSchema,
+  VoiceEventSchema,
+  WebhookVoiceEventsSchema,
+} from '../vendors/voice-engine.ts';
 
 // Shared by the telephony fakes: the fake webhook signature -----------------------------------------
 // Real vendors each sign their own way (10.1), and their adapters check that. The telephony fakes all
@@ -407,10 +412,13 @@ export type FakeEngineEventsData = z.infer<typeof FakeEngineEventsDataSchema>;
 /** The plan Ultravox and ElevenLabs take in the webhook's own response (9.1 step 3b): first message, HTTPS tools. */
 export const FakeEnginePlanBodySchema = z.strictObject({
   instructions: z.string(),
+  /** The platform's notice, then the greeting's text (IN-1; GreetingPlan.notice). */
   first_message: z.string(),
   voice: z.string(),
   language: LanguageTagSchema,
   max_duration_seconds: z.number().int().nonnegative(),
+  /** Whether the vendor may keep a copy of the conversation (SessionPlan.vendorStoresConversation; 10.2, 12). */
+  store: z.boolean(),
   tools: z.strictObject({
     /** The call token, sent as each tool call's authorization (6.3, 10.3). */
     authorization: z.string(),
@@ -855,9 +863,11 @@ export class FakeVoiceEngine implements VoiceEngine, Omit<VoiceEngineDriver, 'cr
    * and ElevenLabs: no request; a 200 whose JSON body is the plan (step 3b; FakeEnginePlanBodySchema).
    * Answering a call that is no longer incoming fails as `invalid_request`. An IncomingCall the vendor
    * side never announced is taken as ringing in its credential's account. A failed answer leaves the
-   * call ringing, so reject can pass it on (AnswerResult).
+   * call ringing, so reject can pass it on (AnswerResult). A plan `checkSessionPlan` refuses throws its
+   * TypeError before anything else happens.
    */
   async answer(call: IncomingCall, plan: SessionPlan): Promise<AnswerResult> {
+    checkSessionPlan(plan);
     try {
       const record = this.#incomingRecord(call);
       if (!this.#wire.planInResponse) this.#own(record, await this.#request('answer'));
@@ -1169,6 +1179,7 @@ export class FakeVoiceEngine implements VoiceEngine, Omit<VoiceEngineDriver, 'cr
       return {
         instructions: body.instructions,
         greeting: body.first_message,
+        store: body.store,
         voice: body.voice,
         callToken: body.tools.authorization,
         allowedTools: body.tools.endpoints.map((endpoint) => endpoint.name),
@@ -1179,7 +1190,8 @@ export class FakeVoiceEngine implements VoiceEngine, Omit<VoiceEngineDriver, 'cr
     if (plan === null) return null;
     return {
       instructions: plan.instructions,
-      greeting: plan.greeting.text,
+      greeting: firstMessage(plan),
+      store: plan.vendorStoresConversation,
       voice: plan.voice,
       callToken: plan.tools.callToken,
       allowedTools: [...plan.tools.allowedTools],
@@ -1228,6 +1240,7 @@ export class FakeVoiceEngine implements VoiceEngine, Omit<VoiceEngineDriver, 'cr
   // Internals ------------------------------------------------------------------------------------------
 
   async #placeCall(input: PlaceCallInput): Promise<{ engineCallId: string }> {
+    checkSessionPlan(input.plan);
     const credential = await this.#request('placeCall');
     for (const number of [input.to, input.from]) {
       if (!E164Schema.safeParse(number).success) throw this.#error('invalid_request', `${number} is not E.164`);
@@ -1562,14 +1575,21 @@ function toolUrls(plan: SessionPlan, transport: EngineWire['tools']): string[] {
   return plan.tools.allowedTools.map((name) => `${origin}/tools/${name}`);
 }
 
+/** What the agent says first: the platform's notice where the plan has one, then the greeting's text (IN-1). */
+function firstMessage(plan: SessionPlan): string {
+  const { notice, text } = plan.greeting;
+  return notice === null ? text : `${notice} ${text}`;
+}
+
 function planBody(plan: SessionPlan): FakeEnginePlanBody {
   const urls = toolUrls(plan, 'https');
   return {
     instructions: plan.instructions,
-    first_message: plan.greeting.text,
+    first_message: firstMessage(plan),
     voice: plan.voice,
     language: plan.language,
     max_duration_seconds: plan.maxDurationSeconds,
+    store: plan.vendorStoresConversation,
     tools: {
       authorization: plan.tools.callToken,
       endpoints: plan.tools.allowedTools.map((name, index) => ({ name, url: urls[index] ?? '' })),

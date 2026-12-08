@@ -50,6 +50,11 @@ export const LayoutSchema = z
       exceptFiles: z.array(z.string()),
       envNames: z.array(z.string()),
     }),
+    /**
+     * Import paths only tests may use, such as the contracts package's fakes. A file is a test when
+     * it sits in its package's `test/` folder or is named `*.test.ts`.
+     */
+    testOnlyImports: z.array(z.string().min(1)).optional(),
     packages: z.array(PackageSchema).min(1),
   })
   .superRefine((layout, ctx) => {

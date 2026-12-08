@@ -14,8 +14,9 @@
 // - Times of day are `HH:MM` strings in the callee's local time zone, as `LocalTime` in common.ts.
 //
 // Not here: prices, allowances and overage rates, which are data in `billing/catalog.json` (14.3,
-// 20.1 row 14); a plan's call limit, which is plan data (IN-6); and the knowledge document progress
-// throttle, which is in documents.ts with the document states (7.7).
+// 20.1 row 14); and the knowledge document progress throttle, which is in documents.ts with the
+// document states (7.7). A plan's call limit (IN-6) is plan data once the catalog carries one: until
+// the owner decides, PLAN_CALL_LIMIT_SECONDS is every plan's limit (QUESTIONS.md Q196).
 
 /** 7.1: every embedder, live or fallback, returns 1024 dimensions; 7.6 stores them in `kb_vectors`. */
 export const EMBEDDING_DIMENSIONS = 1024;
@@ -65,6 +66,11 @@ export const BINDING_LOOKUP = {
  * through." Per adapter and account. 429s never count. One exception: a `quota` failure on an
  * organization's own account opens that account's breaker at once, without the minimum volume
  * (VendorFailureKind `quota`; QUESTIONS.md Q6).
+ *
+ * A failed probe counts as an attempt (7.3), but SYNTHETIC_PROBES sends an adapter at most two probes
+ * in one window, so below about ten requests a minute this rule never opens a breaker: the operator
+ * is paged and switches by hand. Whether failed probes in a row should also open it awaits the
+ * owner's answer (QUESTIONS.md Q195).
  */
 export const BREAKER_RULE = {
   MIN_FAILURE_RATIO: 0.5,
@@ -205,6 +211,15 @@ export const CALL_TIMING = {
   LEASE_LAPSE_MS: 10_000,
 } as const;
 
+/**
+ * IN-6: the agent hangs up "at the plan's call limit" (also 6.3 and 9.3). The design gives the limit no
+ * number and the catalog has no column for one (14.3), so until the owner decides (review item 47;
+ * QUESTIONS.md Q196) every plan and every managed account has this one limit: 30 minutes, as in the
+ * current product. It is `SessionPlan.maxDurationSeconds` and the limit `callTokenExpiresAt` takes, so
+ * the engine's limit and the call token's expiry can't disagree.
+ */
+export const PLAN_CALL_LIMIT_SECONDS = 1_800;
+
 /** Placing outbound calls (9.2, 11.3, 14.5). */
 export const OUTBOUND_DIALING = {
   /** 9.2 "Failover rules": "No ringing or SIP progress within 10 s": try the next route. */
@@ -292,6 +307,31 @@ export const OUTBOUND_RETRIES = {
   MIN_GAP_MS: 14_400_000,
   /** 11.2: "never twice in one window after a voicemail". */
   ATTEMPTS_PER_WINDOW_AFTER_VOICEMAIL: 1,
+  /**
+   * How many attempts of one task may be skipped as `route_failed`, every route having failed before
+   * ringing, before the task ends as failed (TaskService.finishAttempt). This contract's own number,
+   * not the design's: 9.2 and 11.2 set no limit, and without one a callback to a dead number is
+   * dialled for ever (QUESTIONS.md Q232; for Yuri to confirm).
+   */
+  ROUTE_FAILED_SKIPS_PER_TASK: 3,
+} as const;
+
+/**
+ * Limits on identity checks across calls (IN-5; W1-APPT's CallerVerification). The design sets none:
+ * these are this contract's own numbers, carried over from the current product, so that a PIN can't be
+ * guessed over many calls and a customer's phone can't be flooded with codes (QUESTIONS.md Q239; for
+ * Yuri to confirm).
+ */
+export const CALLER_VERIFICATION = {
+  /** Wrong PIN entries in a row, across calls, that lock a contact's PIN until staff set a new one. */
+  PIN_LOCK_AFTER_WRONG_ENTRIES: 5,
+  /** The fewest and the most digits a keypad PIN has. */
+  PIN_MIN_DIGITS: 4,
+  PIN_MAX_DIGITS: 8,
+  /** Codes texted to one contact within TEXT_CODES_WINDOW_MS, across calls, at most. */
+  TEXT_CODES_PER_CONTACT: 5,
+  /** The 24 hours the texted codes are counted over. */
+  TEXT_CODES_WINDOW_MS: 86_400_000,
 } as const;
 
 /** 12 "Toll fraud on termination trunks". The per-trunk pace is `OUTBOUND_CAPS.TRUNK_CALLS_PER_SECOND`. */

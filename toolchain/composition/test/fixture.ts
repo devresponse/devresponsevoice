@@ -30,6 +30,7 @@ export function baseLayout(packages: Layout['packages']): Layout {
       exceptFiles: ['toolchain/testing/src/bun.ts'],
       envNames: ['KIT_DATABASE_URL'],
     },
+    testOnlyImports: [`${C}/fakes`],
     packages,
   };
 }

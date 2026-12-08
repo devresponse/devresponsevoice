@@ -2,7 +2,7 @@
 // controls. Each fake passes its own suite (README, "Contract suites").
 
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { INBOUND_WEBHOOKS } from '../src/constants.ts';
+import { INBOUND_WEBHOOKS, PLAN_CALL_LIMIT_SECONDS } from '../src/constants.ts';
 import type { TelephonyFakeCredentialLookup } from '../src/fakes/voice-engine.ts';
 import {
   FAKE_ENGINE_CAPABILITIES,
@@ -27,9 +27,17 @@ import {
 } from '../src/fakes/voice-engine.ts';
 import type { VoiceEventInput } from '../src/suites/voice-engine.ts';
 import { contractSessionPlan, voiceEngineContract } from '../src/suites/voice-engine.ts';
+import { callTokenExpiresAt } from '../src/tokens.ts';
 import type { Credential } from '../src/vendors/credentials.ts';
 import { credentialRef, Secret } from '../src/vendors/credentials.ts';
-import type { FixtureFormat, TerminationRef, VoiceEvent } from '../src/vendors/voice-engine.ts';
+import type { FixtureFormat, SessionPlan, TerminationRef, VoiceEvent } from '../src/vendors/voice-engine.ts';
+import {
+  checkSessionPlan,
+  INBOUND_NOTICE_TEMPLATES,
+  inboundNotice,
+  isInboundNotice,
+  VENDOR_STORES_CONVERSATION_DEFAULT,
+} from '../src/vendors/voice-engine.ts';
 import {
   answered,
   CALLEE,
@@ -517,10 +525,11 @@ describe('FakeVoiceEngine controls', () => {
       expect(result.webhookResponse.headers['content-type']).toBe('application/json');
       expect(FakeEnginePlanBodySchema.parse(JSON.parse(result.webhookResponse.body ?? 'null'))).toEqual({
         instructions: plan.instructions,
-        first_message: plan.greeting.text,
+        first_message: `${plan.greeting.notice} ${plan.greeting.text}`,
         voice: plan.voice,
         language: 'en',
-        max_duration_seconds: 600,
+        max_duration_seconds: PLAN_CALL_LIMIT_SECONDS,
+        store: false,
         tools: {
           authorization: 'call-token-contract',
           endpoints: [
@@ -927,5 +936,121 @@ describe('contractSessionPlan', () => {
     const local = `${part('weekday')} ${part('day')} ${part('month')} ${part('year')}, ${part('hour')}:${part('minute')}`;
     expect(local).toBe('Friday 4 December 2026, 14:00');
     expect(contractSessionPlan().instructions).toContain(`It is ${local}, in America/Toronto.`);
+  });
+});
+
+describe('what every call starts with (IN-1, IN-6, 10.2, 12)', () => {
+  it("every plan's call limit is PLAN_CALL_LIMIT_SECONDS, 30 minutes, and the call token outlives it by 5 minutes (IN-6, 6.3; Q196)", () => {
+    expect(PLAN_CALL_LIMIT_SECONDS).toBe(30 * 60);
+    expect(contractSessionPlan().maxDurationSeconds).toBe(PLAN_CALL_LIMIT_SECONDS);
+    expect(contractSessionPlan({ direction: 'outbound' }).maxDurationSeconds).toBe(PLAN_CALL_LIMIT_SECONDS);
+    const start = new Date('2026-12-04T19:00:00Z');
+    expect(callTokenExpiresAt(start, PLAN_CALL_LIMIT_SECONDS).toISOString()).toBe('2026-12-04T19:35:00.000Z');
+  });
+
+  it('the inbound notice says it is an automated assistant and that the call is recorded, in English and French, and names the organization (IN-1; Q201)', () => {
+    expect(inboundNotice('Contract Dental', 'en')).toBe(
+      'Hello, this is the automated assistant for Contract Dental. This call is recorded.',
+    );
+    expect(inboundNotice(' Clinique $& Tremblay ', 'fr-CA')).toBe(
+      "Bonjour, ici l'assistant automatisé de Clinique $& Tremblay. Cet appel est enregistré.",
+    );
+    expect(inboundNotice('Contract Dental', 'fr')).toContain('enregistré');
+    // Another language gets the English notice until the owner adds its wording.
+    expect(inboundNotice('Contract Dental', 'es-419')).toBe(inboundNotice('Contract Dental', 'en'));
+    expect(inboundNotice('Contract Dental', 'fro')).toBe(inboundNotice('Contract Dental', 'en'));
+    // A language tag's letter case carries no meaning.
+    expect(inboundNotice('Contract Dental', 'FR')).toBe(inboundNotice('Contract Dental', 'fr'));
+    expect(inboundNotice('Contract Dental', 'Fr-ca')).toBe(inboundNotice('Contract Dental', 'fr'));
+    for (const template of Object.values(INBOUND_NOTICE_TEMPLATES)) expect(template).toContain('{organization}');
+    expect(() => inboundNotice('  ', 'en')).toThrow(TypeError);
+  });
+
+  it("the suite's inbound plan carries the notice beside a greeting that says neither statement, and its outbound plan the fixed opening without one (IN-1, 9.2)", () => {
+    const inbound = contractSessionPlan();
+    expect(inbound.greeting.notice).toBe(inboundNotice('Contract Dental', 'en'));
+    expect(inbound.greeting.text).not.toContain('recorded');
+    expect(inbound.greeting.text).not.toContain('automated');
+    const outbound = contractSessionPlan({ direction: 'outbound' });
+    expect(outbound.greeting.notice).toBeNull();
+    expect(outbound.greeting.text).toContain('automated assistant');
+    expect(outbound.greeting.text).toContain('This call is recorded.');
+  });
+
+  it('checkSessionPlan refuses an inbound plan without the notice and any greeting without a text, with a TypeError (IN-1, 10.4)', () => {
+    const inbound = contractSessionPlan();
+    const outbound = contractSessionPlan({ direction: 'outbound' });
+    expect(() => checkSessionPlan(inbound)).not.toThrow();
+    expect(() => checkSessionPlan(outbound)).not.toThrow();
+    const broken: SessionPlan[] = [
+      { ...inbound, greeting: { ...inbound.greeting, notice: null } },
+      { ...inbound, greeting: { ...inbound.greeting, notice: '' } },
+      { ...inbound, greeting: { ...inbound.greeting, text: '', fixtureUrl: 'https://edge.example.test/greeting.wav' } },
+      { ...outbound, greeting: { ...outbound.greeting, text: ' ' } },
+    ];
+    for (const plan of broken) expect(() => checkSessionPlan(plan)).toThrow(TypeError);
+  });
+
+  it('checkSessionPlan accepts only a notice in the wording of INBOUND_NOTICE_TEMPLATES around a name (IN-1)', () => {
+    const inbound = contractSessionPlan();
+    const withNotice = (notice: string): SessionPlan => ({ ...inbound, greeting: { ...inbound.greeting, notice } });
+    for (const language of ['en', 'fr', 'fr-CA', 'FR', 'es-419']) {
+      const notice = inboundNotice('Clinique $& Tremblay', language);
+      expect(isInboundNotice(notice)).toBe(true);
+      expect(() => checkSessionPlan(withNotice(notice))).not.toThrow();
+    }
+    const english = inboundNotice('Contract Dental', 'en');
+    const refused = [
+      'Hi.',
+      'Hello, this is Contract Dental.',
+      english.replace(' This call is recorded.', ''),
+      english.replace('automated assistant', 'assistant'),
+      `${english} Or maybe not.`,
+      `Well. ${english}`,
+      english.toUpperCase(),
+      INBOUND_NOTICE_TEMPLATES.en.replace('{organization}', ''),
+      INBOUND_NOTICE_TEMPLATES.fr.replace('{organization}', '  '),
+    ];
+    for (const notice of refused) {
+      expect(isInboundNotice(notice)).toBe(false);
+      expect(() => checkSessionPlan(withNotice(notice))).toThrow(TypeError);
+    }
+  });
+
+  it('FakeVoiceEngine refuses such a plan before any request, on every engine, and the call can still be answered (IN-1)', async () => {
+    for (const id of ['gpt-live', 'ultravox', 'elevenlabs'] as const) {
+      const { engine } = fakeEngine({ engine: id });
+      const call = await incoming(engine);
+      const plan = contractSessionPlan();
+      const withoutNotice = { ...plan, greeting: { ...plan.greeting, notice: null } };
+      let error: unknown = null;
+      try {
+        await engine.answer(call, withoutNotice);
+      } catch (thrown) {
+        error = thrown;
+      }
+      expect(error).toBeInstanceOf(TypeError);
+      expect(engine.requests()).toEqual([]);
+      expect(engine.call(call.engineCallId)).toMatchObject({ state: 'incoming' });
+      expect(await engine.answer(call, plan)).toMatchObject({ ok: true });
+    }
+  });
+
+  it('FakeVoiceEngine records whether the vendor may keep the conversation: false by default, true only when the plan says so (10.2 store: false; 12; 20.1 row 10)', async () => {
+    expect(VENDOR_STORES_CONVERSATION_DEFAULT).toBe(false);
+    for (const id of ['gpt-live', 'ultravox'] as const) {
+      const { engine } = fakeEngine({ engine: id });
+      for (const vendorStoresConversation of [false, true]) {
+        const call = await incoming(engine);
+        const plan = contractSessionPlan({ vendorStoresConversation });
+        const result = await engine.answer(call, plan);
+        if (!result.ok) throw new Error(`answer failed: ${result.detail}`);
+        expect(engine.receivedPlan(call.engineCallId, result.webhookResponse)?.store).toBe(vendorStoresConversation);
+      }
+      const defaultCall = await incoming(engine);
+      const answeredByDefault = await engine.answer(defaultCall, contractSessionPlan());
+      if (!answeredByDefault.ok) throw new Error(`answer failed: ${answeredByDefault.detail}`);
+      expect(engine.receivedPlan(defaultCall.engineCallId, answeredByDefault.webhookResponse)?.store).toBe(false);
+    }
   });
 });

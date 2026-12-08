@@ -59,6 +59,7 @@ class CallbackTaskStub implements TaskService {
   readonly #refusals = new Map<OrgId, Map<E164, MayCallStandingReason>>();
   readonly #requests = new Map<OrgId, MessageCallbackRequest[]>();
   readonly #failures: Error[] = [];
+  readonly #failing = new Set<OrgId>();
 
   constructor(now: () => Date) {
     this.#now = now;
@@ -86,9 +87,15 @@ class CallbackTaskStub implements TaskService {
     this.#failures.push(error);
   }
 
+  /** The organization's next createCallback throws, once (MessageServiceDriver.failNextCallback). */
+  failNextIn(orgId: OrgId): void {
+    this.#failing.add(orgId);
+  }
+
   async createCallback(tx: OrgTransaction, input: CallbackTaskInput): Promise<CallbackTaskResult> {
     const failure = this.#failures.shift();
     if (failure !== undefined) throw failure;
+    if (this.#failing.delete(tx.orgId)) throw new Error('the call_tasks table could not be read');
     if (this.messages !== null && (await this.messages.get(tx, input.messageId)) === null) {
       throw new DomainError('not_found', 'There is no such message.');
     }
@@ -110,6 +117,7 @@ class CallbackTaskStub implements TaskService {
       allowTransfer: false,
       status: automatic ? 'scheduled' : 'held',
       attempts: 0,
+      routeFailures: 0,
       nextAttemptAt: automatic ? notBefore : null,
       lastAttemptAt: null,
       lastAttemptOutcome: null,
@@ -172,6 +180,8 @@ messageServiceContract('FakeMessageService', {
       setAutoCallback: async (orgId, on) => tasks.setAutoCallback(orgId, on),
       refuseCallsTo: async (orgId, phone, reason) => tasks.refuseCallsTo(orgId, phone, reason),
       callbackRequests: async (orgId) => tasks.requests(orgId),
+      failNextCallback: async (orgId) => tasks.failNextIn(orgId),
+      reportedCallbackFailures: async (orgId) => service.callbackFailures(orgId).map((failure) => failure.error),
     };
     return { subject: service, driver };
   },
@@ -209,15 +219,41 @@ describe('FakeMessageService', () => {
     expect(request?.input.goal).toContain('Is my order ready?');
   });
 
-  it("leaves no message when the callback task can't be made, as the transaction's rollback would (W1-APPT)", async () => {
+  it("keeps the message when the callback task can't be made, whatever createCallback throws (QUESTIONS.md Q234)", async () => {
     const { service, tasks } = messageService();
-    tasks.failNext(new Error('connection lost'));
-    const taking = service.takeMessage(fakeOrgTransaction(ORG), inboundCall(ORG), {
-      body: 'Please call me back.',
-      wants_callback: true,
-    });
-    await expect(taking).rejects.toThrow('connection lost');
-    expect(service.messagesOf(ORG)).toEqual([]);
+    for (const error of [new Error('connection lost'), new DomainError('not_found', 'There is no such message.')]) {
+      tasks.failNext(error);
+      const output = await service.takeMessage(fakeOrgTransaction(ORG), inboundCall(ORG), {
+        body: 'Please call me back.',
+        wants_callback: true,
+      });
+      expect(output).toMatchObject({ callback: 'not_arranged', callback_task_id: null });
+    }
+    expect(service.messagesOf(ORG).map((message) => [message.body, message.callback, message.callbackTaskId])).toEqual([
+      ['Please call me back.', 'not_arranged', null],
+      ['Please call me back.', 'not_arranged', null],
+    ]);
+    expect(tasks.requests(ORG)).toEqual([]);
+  });
+
+  it('reports every error its catch-all caught, as thrown and with the message kept, and none when callbacks are made (QUESTIONS.md Q234)', async () => {
+    const { service, tasks } = messageService();
+    const input = { body: 'Please call me back.', wants_callback: true };
+    const made = await service.takeMessage(fakeOrgTransaction(ORG), inboundCall(ORG), input);
+    expect(made.callback).toBe('automatic');
+    expect(service.callbackFailures(ORG)).toEqual([]);
+    // A programmer's error, such as a stub wired wrongly, is caught like any other, so it must show here.
+    const errors = [new Error('connection lost'), new TypeError('tasks.createCallback is not a function')];
+    const kept: string[] = [];
+    for (const error of errors) {
+      tasks.failNext(error);
+      kept.push((await service.takeMessage(fakeOrgTransaction(ORG), inboundCall(ORG), input)).message_id);
+    }
+    const failures = service.callbackFailures(ORG);
+    expect(failures.map((failure) => failure.messageId)).toEqual(kept);
+    expect(failures[0]?.error).toBe(errors[0]);
+    expect(failures[1]?.error).toBe(errors[1]);
+    expect(service.callbackFailures('org_b')).toEqual([]);
   });
 
   it('gives message IDs from a counter and stamps each message with its clock', async () => {

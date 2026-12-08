@@ -7,6 +7,7 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { AgentId, CallContext, CallId, E164, OrgId } from '../common.ts';
+import { type AllowanceUseRefusal, AllowanceUseRefusalSchema } from '../domains/billing-limits.ts';
 import {
   type CallCommand,
   CallCommandPayloadSchema,
@@ -33,6 +34,12 @@ export interface CallCommandsDriver extends TransactionDriver {
    * is sent to the engine, then `done` or `failed`.
    */
   settle(orgId: OrgId, commandId: string, status: Exclude<CallCommandStatus, 'queued'>): Promise<void>;
+  /**
+   * From now on, the BillingLimits the writer was given answers `refusal` when asked whether the
+   * organization may use one more transfer (BillingLimits.checkUse; 14.3; BL-8), and allows it again
+   * with null. Until it is called, every transfer is allowed.
+   */
+  refuseTransfers(orgId: OrgId, refusal: AllowanceUseRefusal | null): Promise<void>;
   /**
    * Makes the call in `ctx` exist, live, for its organization and agent (8 `calls`), for an
    * implementation whose tables need the call before a command can name it. The suite calls it before
@@ -117,6 +124,28 @@ export function callCommandsContract(subject: string, options: CallCommandsContr
       const first = only(await commandsOf(instance, ORG_A, 'call_a1'), 'command');
       await instance.driver.settle(ORG_A, first.id, 'running');
       expect((await refusal(transfer(instance, ctx, { target: 'Billing' }))).code).toBe('conflict');
+      expect(await commandsOf(instance, ORG_A, 'call_a1')).toHaveLength(1);
+    });
+
+    test('a transfer the organization\'s limits refuse is refused with unavailable, whatever the reason, and nothing is queued; once allowed again it is queued (14.3 Free "Refused"; BL-8; BillingLimits.checkUse; QUESTIONS.md Q237)', async (instance) => {
+      await instance.driver.setTransferTargets(ORG_A, 'agt_1', [FRONT_DESK]);
+      const ctx = inbound(ORG_A, 'agt_1', 'call_a1');
+      for (const reason of AllowanceUseRefusalSchema.options) {
+        await instance.driver.refuseTransfers(ORG_A, reason);
+        const error = await refusal(transfer(instance, ctx, { target: 'Front desk' }));
+        expect([reason, error.code]).toEqual([reason, 'unavailable']);
+        expect(error.message.toLowerCase()).toContain('message');
+        expect(await commandsOf(instance, ORG_A, 'call_a1')).toEqual([]);
+      }
+      // An unknown target is still not_found: the limits are asked only about a transfer that could be made.
+      expect((await refusal(transfer(instance, ctx, { target: 'Sales' }))).code).toBe('not_found');
+      // The call can still be ended, and another organization still transfers.
+      await instance.driver.setTransferTargets(ORG_B, 'agt_9', [BILLING]);
+      expect(await transfer(instance, inbound(ORG_B, 'agt_9', 'call_b1'), { target: 'Billing' })).toEqual({
+        status: 'queued',
+      });
+      await instance.driver.refuseTransfers(ORG_A, null);
+      expect(await transfer(instance, ctx, { target: 'Front desk' })).toEqual({ status: 'queued' });
       expect(await commandsOf(instance, ORG_A, 'call_a1')).toHaveLength(1);
     });
 

@@ -502,7 +502,8 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
   /**
    * Puts the text in the outbox and returns its segments at once (14.4: GSM-7, 160 a segment or 153
    * when split; otherwise UCS-2, 70 or 67). Numbers must be E.164, the body not empty and statusUrl a
-   * URL; any `from` is accepted.
+   * URL. `from` must be a number the bound credential's account holds (buyNumber): any other sender is
+   * refused as `invalid_request`, as real carriers refuse it (Carrier.sendText; QUESTIONS.md Q199).
    */
   async sendText(message: { from: E164; to: E164; body: string; statusUrl?: string }): Promise<{
     id: string;
@@ -511,6 +512,12 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     const credential = await this.#request('sendText');
     for (const number of [message.from, message.to]) {
       if (!E164Schema.safeParse(number).success) throw this.#error('invalid_request', `${number} is not E.164`);
+    }
+    if (!this.#holds(credential.id, message.from)) {
+      throw this.#error(
+        'invalid_request',
+        `the account of ${credential.id} holds no number ${message.from} to text from`,
+      );
     }
     if (message.body.trim().length === 0) throw this.#error('invalid_request', 'a text needs a body');
     if (message.statusUrl !== undefined && !URL.canParse(message.statusUrl)) {
@@ -534,12 +541,20 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
    * Dials with AMD, in the bound credential's account, with the next scripted outcome
    * (scriptDialOutcome; default: a human answers). The carrier sends the call's statuses to the
    * status URL as given, query included (QUESTIONS.md Q174). The AMD URL the carrier calls back
-   * carries the bridge's SIP address, headers and voicemail in its query.
+   * carries the bridge's SIP address, headers and voicemail in its query. `from` must be a number the
+   * account holds or has verified as caller ID (verifyCallerId, setCallerIdStatus): any other is
+   * refused as `invalid_request` (Carrier.dialAndBridge; 11.3; QUESTIONS.md Q199).
    */
   async dialAndBridge(input: DialAndBridgeInput): Promise<{ carrierCallId: string }> {
     const credential = await this.#request('dialAndBridge');
     for (const number of [input.to, input.from]) {
       if (!E164Schema.safeParse(number).success) throw this.#error('invalid_request', `${number} is not E.164`);
+    }
+    if (!this.#mayShow(credential.id, input.from)) {
+      throw this.#error(
+        'invalid_request',
+        `the account of ${credential.id} neither holds nor has verified ${input.from} as caller ID`,
+      );
     }
     if (!isSipUri(input.sipUri)) throw this.#error('invalid_request', `${input.sipUri} is not a SIP URI`);
     if (input.amd !== true) throw this.#error('invalid_request', 'Out-B always asks for answering-machine detection');
@@ -689,6 +704,26 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
         [...this.#vendor.held.values()].some((held) => held.e164 === offer.e164);
       if (!known) this.#vendor.available.push({ e164: offer.e164, country: offer.country });
     }
+  }
+
+  /**
+   * Test control: the account of the credential this instance is bound to holds the number from now
+   * on, as after buyNumber but with no vendor request and on no trunk (`carrierTrunkId` is empty), so
+   * the account can text from it and show it as caller ID (sendText, dialAndBridge; QUESTIONS.md Q199).
+   * `smsUrl` is where its incoming texts go; default: none, an empty string. A number on sale is
+   * taken off sale. Returns the number's ID; a number the account holds already keeps its ID.
+   */
+  async holdNumber(e164: E164, smsUrl = ''): Promise<string> {
+    if (!E164Schema.safeParse(e164).success) throw new Error(`FakeCarrier: ${e164} is not E.164`);
+    const credential = await this.#bound();
+    const already = [...this.#vendor.held.values()].find(
+      (held) => held.account === credential.id && held.e164 === e164,
+    );
+    if (already !== undefined) return already.numberId;
+    this.#vendor.available = this.#vendor.available.filter((offer) => offer.e164 !== e164);
+    const numberId = `${this.id}-number-${++this.#vendor.counts.numbers}`;
+    this.#vendor.held.set(numberId, { numberId, account: credential.id, e164, carrierTrunkId: '', smsUrl });
+    return numberId;
   }
 
   /** Test control: what verifyCallerId answers for the number in any account (11.3). */
@@ -912,6 +947,15 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
 
   #holds(account: Credential['id'], e164: E164): boolean {
     return [...this.#vendor.held.values()].some((held) => held.account === account && held.e164 === e164);
+  }
+
+  /** Whether the account may show the number as caller ID: it holds it, or has verified it (11.3). */
+  #mayShow(account: Credential['id'], e164: E164): boolean {
+    return (
+      this.#holds(account, e164) ||
+      this.#vendor.verified.has(accountKey(account, e164)) ||
+      this.#vendor.dispositions.get(e164) === 'verified'
+    );
   }
 
   #dial(carrierCallId: string): FakeCarrierDial {

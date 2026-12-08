@@ -3,8 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "CI scripts: the role smoke test and the merge bot's regeneration step.",
+  "description": "CI scripts: the role smoke test, the image check, the pinned time zone data and the merge bot's regeneration step.",
   "devDependencies": {
-    "@devresponse/voice-testing": "workspace:*"
+    "@devresponse/voice-testing": "workspace:*",
+    "typescript": "5.9.3"
   }
 }

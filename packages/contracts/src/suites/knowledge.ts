@@ -281,6 +281,15 @@ export function knowledgeServiceContract(subject: string, options: KnowledgeServ
       });
     });
 
+    for (const clockChange of CLOCK_CHANGE_OPENING_CASES) {
+      test(`open_now on a day the ${clockChange.what} (OrgOpeningInterval; QUESTIONS.md Q153)`, async (instance) => {
+        await instance.driver.setHours(ORG_A, clockChange.hours);
+        await instance.driver.setNow(new Date(clockChange.at));
+        const hours = await orgHours(instance, ORG_A);
+        expect([hours.today_weekday, hours.open_now]).toEqual(['sun', clockChange.open]);
+      });
+    }
+
     test("hours past midnight continue in the next day's entry from 00:00 (QUESTIONS.md Q22)", async (instance) => {
       await instance.driver.setHours(
         ORG_A,
@@ -716,6 +725,79 @@ export function knowledgeServiceContract(subject: string, options: KnowledgeServ
       expect((await orgHours(instance, ORG_A)).open_now).toBe(true);
     });
   });
+}
+
+/** One instant on a day the clocks change, and whether an organization with these hours is open then. */
+export interface ClockChangeOpeningCase {
+  what: string;
+  hours: OrgOpeningHours;
+  /** ISO 8601, in UTC. */
+  at: string;
+  open: boolean;
+}
+
+/**
+ * Opening hours on the two days a year the clocks change (OrgOpeningInterval; QUESTIONS.md Q153),
+ * shared by knowledgeServiceContract (getOrgHours' `open_now`) and mayCallContract (step 5), so the
+ * two always agree. The organization is in Sydney because its clocks change at 16:00 UTC on a
+ * Saturday, which is midday in Toronto and inside a callee's calling hours there, so mayCall's
+ * answer shows the opening hours alone. In 2026 Sydney's clocks go back on 5 April, from 03:00 to
+ * 02:00, and forward on 4 October, from 02:00 to 03:00. Each interval is a Sunday's, and each
+ * instant is one where comparing wall-clock times would give the other answer.
+ */
+export const CLOCK_CHANGE_OPENING_CASES: readonly ClockChangeOpeningCase[] = [
+  {
+    what: 'clocks go back: an interval that ends at a repeated time (02:30) closes at its first pass, so the first 02:15 is open',
+    hours: sydneySunday('00:00', '02:30'),
+    at: '2026-04-04T15:15:00Z',
+    open: true,
+  },
+  {
+    what: 'clocks go back: an interval that ends at a repeated time (02:30) stays closed in the second pass, at the second 02:15',
+    hours: sydneySunday('00:00', '02:30'),
+    at: '2026-04-04T16:15:00Z',
+    open: false,
+  },
+  {
+    what: 'clocks go back: an interval that starts at a repeated time (02:30) is not yet open at the first 02:15',
+    hours: sydneySunday('02:30', '05:00'),
+    at: '2026-04-04T15:15:00Z',
+    open: false,
+  },
+  {
+    what: 'clocks go back: an interval that starts at a repeated time (02:30) opens at its first pass and stays open through the second 02:15',
+    hours: sydneySunday('02:30', '05:00'),
+    at: '2026-04-04T16:15:00Z',
+    open: true,
+  },
+  {
+    what: 'clocks go forward: an interval that ends at a skipped time (02:30) closes an hour later on the clock, so 03:15 is open',
+    hours: sydneySunday('00:00', '02:30'),
+    at: '2026-10-03T16:15:00Z',
+    open: true,
+  },
+  {
+    what: 'clocks go forward: an interval that ends at a skipped time (02:30) is closed from 03:30',
+    hours: sydneySunday('00:00', '02:30'),
+    at: '2026-10-03T16:30:00Z',
+    open: false,
+  },
+  {
+    what: 'clocks go forward: an interval that starts at a skipped time (02:30) is not yet open at 03:15',
+    hours: sydneySunday('02:30', '05:00'),
+    at: '2026-10-03T16:15:00Z',
+    open: false,
+  },
+  {
+    what: 'clocks go forward: an interval that starts at a skipped time (02:30) opens at 03:30',
+    hours: sydneySunday('02:30', '05:00'),
+    at: '2026-10-03T16:30:00Z',
+    open: true,
+  },
+];
+
+function sydneySunday(opens: string, closes: string): OrgOpeningHours {
+  return { timeZone: 'Australia/Sydney', weekly: [{ day: 'sun', opens, closes }], closures: [] };
 }
 
 function hoursIn(timeZone: TimeZone, weekly: OrgOpeningInterval[] = [], closures: OrgClosure[] = []): OrgOpeningHours {

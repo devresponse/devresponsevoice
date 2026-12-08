@@ -1,6 +1,7 @@
 // Messages the agent takes for the organization (W1-APPT; 10.3 takeMessage; IN-3), with callback
 // requests (OUT-8; QUESTIONS.md Q18). A callback request becomes a call task through the TaskService
-// interface (20.5 W1-APPT), in the same transaction as the message.
+// interface (20.5 W1-APPT), in the same transaction as the message. A callback that can't be made
+// never costs the caller their message (QUESTIONS.md Q234).
 
 import type { CallContext, CallId, CallTaskId, E164, MessageId, OrgTransaction } from '../common.ts';
 import type { MessageCallback, TakeMessageInput, TakeMessageOutput } from '../tools.ts';
@@ -43,6 +44,15 @@ export interface MessageService {
    * - with it but no number to call back (withheld, and none given): `not_possible`, and no task;
    * - with it and a number: TaskService.createCallback makes the task, and its answer says
    *   `automatic` or `staff_will_call`; `callback_task_id` is the task's ID.
+   * - with it and a number, when createCallback fails, whatever it throws: `not_arranged`, and no
+   *   task. The message is kept, with the number to call back, and the answer is returned, not
+   *   thrown: the agent tells the caller the message is passed on and promises no call. The service
+   *   runs createCallback so that its failure undoes only the callback's own writes, such as inside a
+   *   savepoint of the organization's transaction, because a failed statement would otherwise undo
+   *   the message with it (10.3 "one transaction per tool"; QUESTIONS.md Q234). The service never
+   *   swallows what it caught: it reports the error, with the organization and the message's ID, as
+   *   an error to the log and the error tracker (15), so a broken task service, or a bug in the
+   *   service's own wiring, leaves a trace and is not taken for callbacks nobody could arrange.
    * Refuses nothing. Called by W1-TOOLS, on inbound and outbound calls.
    */
   takeMessage(tx: OrgTransaction, ctx: CallContext, input: TakeMessageInput): Promise<TakeMessageOutput>;

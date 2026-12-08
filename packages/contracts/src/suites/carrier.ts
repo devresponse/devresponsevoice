@@ -376,10 +376,14 @@ function termination(username: string, password: string): NonNullable<TrunkSpec[
   return { credentialRef: 'contract-termination', username, password: new Secret(password), geo: ['US', 'CA'] };
 }
 
-function bridge(carrier: Carrier, routeToken: string): DialAndBridgeInput {
+/**
+ * An Out-B dial from a number the dialling account holds (`sender`), with its webhooks on the route of
+ * `routeToken`, the dialling account's credential.
+ */
+async function bridge(driver: CarrierDriver, carrier: Carrier, routeToken: string): Promise<DialAndBridgeInput> {
   return {
     to: CALLER,
-    from: ORG_NUMBER,
+    from: await sender(driver, routeToken),
     sipUri: BRIDGE_SIP,
     headers: { 'X-DR-Task': TASK_ID },
     amd: true,
@@ -515,6 +519,31 @@ async function holdNumber(carrier: Carrier, driver: CarrierDriver, e164: E164, r
   return (await carrier.buyNumber(e164, trunk, hookUrl(carrier, routeToken, 'sms'))).numberId;
 }
 
+/** The numbers `sender` buys, one per account: 555-0100 to 555-0199 are reserved for fiction. */
+const SENDER_NUMBERS: readonly E164[] = [ORG_NUMBER, '+15145550101', '+15145550102'];
+const heldSenders = new WeakMap<CarrierDriver, Map<string, E164>>();
+
+/**
+ * A number held by the account of the credential this route token names, bought once for each
+ * instance: a carrier texts and shows caller ID only from numbers its own account holds (7.1, 11.3;
+ * Carrier.sendText, Carrier.dialAndBridge; QUESTIONS.md Q199).
+ */
+async function sender(driver: CarrierDriver, routeToken: string): Promise<E164> {
+  const held = heldSenders.get(driver) ?? new Map<string, E164>();
+  heldSenders.set(driver, held);
+  const known = held.get(routeToken);
+  if (known !== undefined) return known;
+  const credentials = await driver.credentials();
+  const credential = present(
+    [credentials.default, credentials.org].find((candidate) => candidate.routeToken === routeToken),
+    'the credential the route token names',
+  );
+  const number = present(SENDER_NUMBERS[held.size], 'a sender number for the account');
+  await holdNumber(await driver.bound({ credential }), driver, number, routeToken);
+  held.set(routeToken, number);
+  return number;
+}
+
 /** Sets up what a failure point needs and returns the call that should fail. */
 async function attemptAt(
   carrier: Carrier,
@@ -552,16 +581,20 @@ async function attemptAt(
       await holdNumber(carrier, driver, number, credential.routeToken);
       return () => register(number, CALLER_NAME);
     }
-    case 'sendText':
-      return () => carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' });
-    case 'dialAndBridge':
-      return () => carrier.dialAndBridge(bridge(carrier, credential.routeToken));
+    case 'sendText': {
+      const from = await sender(driver, credential.routeToken);
+      return () => carrier.sendText({ from, to: CALLER, body: 'Your code is 4321.' });
+    }
+    case 'dialAndBridge': {
+      const input = await bridge(driver, carrier, credential.routeToken);
+      return () => carrier.dialAndBridge(input);
+    }
     case 'hangUp': {
-      const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, credential.routeToken));
+      const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, credential.routeToken));
       return () => carrier.hangUp(carrierCallId);
     }
     case 'handleWebhook': {
-      const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, credential.routeToken));
+      const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, credential.routeToken));
       const request = await driver.signedAmd({ carrierCallId, result: 'human' });
       const hook = present(await carrier.verifyWebhook(request, credential.routeToken), 'a verified webhook');
       return () => carrier.handleWebhook(hook);
@@ -1039,8 +1072,9 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         subject: carrier,
         driver,
       }) => {
-        const first = await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' });
-        const second = await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'See you at 10:30.' });
+        const from = await sender(driver, (await driver.credentials()).default.routeToken);
+        const first = await carrier.sendText({ from, to: CALLER, body: 'Your code is 4321.' });
+        const second = await carrier.sendText({ from, to: CALLER, body: 'See you at 10:30.' });
         expect(first.id.length).toBeGreaterThan(0);
         expect(second.id).not.toBe(first.id);
         const outbox = await driver.outbox();
@@ -1052,7 +1086,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
             outbox.find((candidate) => candidate.id === sent.id),
             'the text at the carrier',
           );
-          expect({ from: text.from, to: text.to, body: text.body }).toEqual({ from: ORG_NUMBER, to: CALLER, body });
+          expect({ from: text.from, to: text.to, body: text.body }).toEqual({ from, to: CALLER, body });
           expect(text.segments).toBe(1);
           expect(sent.segments === null || sent.segments === text.segments).toBe(true);
         }
@@ -1063,7 +1097,8 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const body = 'Your cleaning at Contract Dental is booked for Friday 11 December at 10:30. '.repeat(3);
-        const sent = await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body });
+        const from = await sender(driver, (await driver.credentials()).default.routeToken);
+        const sent = await carrier.sendText({ from, to: CALLER, body });
         const text = present(
           (await driver.outbox()).find((candidate) => candidate.id === sent.id),
           'the text at the carrier',
@@ -1078,7 +1113,8 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       }) => {
         const { routeToken } = (await driver.credentials()).default;
         const statusUrl = hookUrl(carrier, routeToken, 'sms');
-        const sent = await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Booked.', statusUrl });
+        const from = await sender(driver, routeToken);
+        const sent = await carrier.sendText({ from, to: CALLER, body: 'Booked.', statusUrl });
         const text = present(
           (await driver.outbox()).find((candidate) => candidate.id === sent.id),
           'the text at the carrier',
@@ -1112,22 +1148,79 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         if (event.type === 'sms.received') expect(event.messageId.length).toBeGreaterThan(0);
         expectWebhookResponse(webhook.response);
       });
+
+      test('sendText refuses a sender the account does not hold, and sends nothing: a text goes out only through the account that holds its number (7.1, 11.3; Q199)', async ({
+        driver,
+      }) => {
+        const credentials = await contractCredentials(driver);
+        const ofOrg = await sender(driver, credentials.org.routeToken);
+        const ofDefault = await sender(driver, credentials.default.routeToken);
+        const cases: Array<{ through: Credential; from: E164 }> = [
+          // The operator's account, as `credentialFor` answers when the organization's own credential fails (7.5).
+          { through: credentials.default, from: ofOrg },
+          { through: credentials.org, from: ofDefault },
+          // A number no account holds.
+          { through: credentials.default, from: '+15145550109' },
+        ];
+        for (const { through, from } of cases) {
+          const carrier = await driver.bound({ credential: through });
+          const refused = await vendorError(() => carrier.sendText({ from, to: CALLER, body: 'Your code is 4321.' }));
+          expect({ from, kind: refused.kind }).toEqual({ from, kind: 'invalid_request' });
+          expect(refused.adapter).toBe(carrier.id);
+        }
+        expect(await driver.outbox()).toEqual([]);
+        const holder = await driver.bound({ credential: credentials.org });
+        const sent = await holder.sendText({ from: ofOrg, to: CALLER, body: 'Your code is 4321.' });
+        expect((await driver.outbox()).map((text) => text.id)).toEqual([sent.id]);
+      });
     });
 
     describe('Out-B: the carrier dials (9.2)', () => {
+      test('dialAndBridge refuses a caller ID the account neither holds nor has verified, and dials nothing (11.3; Q199)', async ({
+        subject,
+        driver,
+      }) => {
+        const credentials = await contractCredentials(driver);
+        const ofOrg = await sender(driver, credentials.org.routeToken);
+        const input = await bridge(driver, subject, credentials.default.routeToken);
+        for (const from of [ofOrg, '+15145550109'] as const) {
+          const refused = await vendorError(() => subject.dialAndBridge({ ...input, from }));
+          expect({ from, kind: refused.kind }).toEqual({ from, kind: 'invalid_request' });
+          expect(refused.adapter).toBe(subject.id);
+        }
+        expect(await driver.dials()).toEqual([]);
+      });
+
+      test('dialAndBridge shows a caller ID the account has verified, though another carrier holds the number (11.3)', async ({
+        subject: carrier,
+        driver,
+      }) => {
+        const { routeToken } = (await driver.credentials()).default;
+        const input = await bridge(driver, carrier, routeToken);
+        const elsewhere: E164 = '+15145550108';
+        await driver.setCallerIdStatus(elsewhere, 'verified');
+        expect(await carrier.verifyCallerId(elsewhere)).toEqual({ status: 'verified' });
+        const { carrierCallId } = await carrier.dialAndBridge({ ...input, from: elsewhere });
+        const dial = present(
+          (await driver.dials()).find((candidate) => candidate.carrierCallId === carrierCallId),
+          'the dial at the carrier',
+        );
+        expect(dial.from).toBe(elsewhere);
+      });
+
       test("dialAndBridge dials the callee from the caller ID with answering-machine detection, status and AMD webhooks, and keeps the status URL's query (9.2; Q174)", async ({
         subject: carrier,
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const input = bridge(carrier, routeToken);
+        const input = await bridge(driver, carrier, routeToken);
         const { carrierCallId } = await carrier.dialAndBridge(input);
         expect(carrierCallId.length).toBeGreaterThan(0);
         const dial = present(
           (await driver.dials()).find((candidate) => candidate.carrierCallId === carrierCallId),
           'the dial at the carrier',
         );
-        expect({ to: dial.to, from: dial.from, amd: dial.amd }).toEqual({ to: CALLER, from: ORG_NUMBER, amd: true });
+        expect({ to: dial.to, from: dial.from, amd: dial.amd }).toEqual({ to: CALLER, from: input.from, amd: true });
         // The route's call-status URL, with the dialer's `call` kept: the adapter may add a query of its own (Q174).
         const route = new URL(hookUrl(carrier, routeToken, 'call-status'));
         const statusUrl = new URL(dial.statusUrl);
@@ -1142,7 +1235,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         const request = await driver.signedAmd({ carrierCallId, result: 'human' });
         const { webhook } = await handled(carrier, request, routeToken);
         expect(webhook.event).toEqual({ type: 'amd', carrierCallId, result: 'human' });
@@ -1157,7 +1250,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         const request = await driver.signedAmd({ carrierCallId, result: 'machine' });
         const { webhook } = await handled(carrier, request, routeToken);
         expect(webhook.event).toEqual({ type: 'amd', carrierCallId, result: 'machine' });
@@ -1170,7 +1263,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
 
       test('AMD unknown: the webhook reads as amd unknown (9.2)', async ({ subject: carrier, driver }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         const request = await driver.signedAmd({ carrierCallId, result: 'unknown' });
         const { webhook } = await handled(carrier, request, routeToken);
         expect(webhook.event).toEqual({ type: 'amd', carrierCallId, result: 'unknown' });
@@ -1182,7 +1275,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         const another = await driver.bound();
         const request = await driver.signedAmd({ carrierCallId, result: 'human' });
         const { webhook } = await handled(another, request, routeToken);
@@ -1210,17 +1303,17 @@ export function carrierContract(subject: string, options: CarrierContractOptions
           });
           expectWebhookResponse(webhook.response);
         };
-        const answered = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const answered = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         await expectStatus({ carrierCallId: answered.carrierCallId, status: 'ringing' });
         await expectStatus({ carrierCallId: answered.carrierCallId, status: 'answered' });
         await expectStatus({ carrierCallId: answered.carrierCallId, status: 'completed', durationSeconds: 37 });
-        const busy = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const busy = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         await expectStatus({ carrierCallId: busy.carrierCallId, status: 'busy', sipCode: 486 });
-        const unanswered = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const unanswered = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         await expectStatus({ carrierCallId: unanswered.carrierCallId, status: 'no_answer', sipCode: 480 });
-        const failed = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const failed = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         await expectStatus({ carrierCallId: failed.carrierCallId, status: 'failed', sipCode: 503 });
-        const canceled = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const canceled = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         await expectStatus({ carrierCallId: canceled.carrierCallId, status: 'canceled' });
       });
 
@@ -1229,7 +1322,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         const request = await driver.signedCallStatus({ carrierCallId, status: 'completed', durationSeconds: 12 });
         const once = await handled(carrier, request, routeToken);
         const another = await handled(await driver.bound(), request, routeToken);
@@ -1241,7 +1334,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         driver,
       }) => {
         const { routeToken } = (await driver.credentials()).default;
-        const { carrierCallId } = await carrier.dialAndBridge(bridge(carrier, routeToken));
+        const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, routeToken));
         expect(await driver.callIsUp(carrierCallId)).toBe(true);
         await carrier.hangUp(carrierCallId);
         expect(await driver.callIsUp(carrierCallId)).toBe(false);
@@ -1255,7 +1348,9 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       }) => {
         const credentials = await contractCredentials(driver);
         const dialler = await driver.bound({ credential: credentials.org });
-        const { carrierCallId } = await dialler.dialAndBridge(bridge(subject, credentials.org.routeToken));
+        const { carrierCallId } = await dialler.dialAndBridge(
+          await bridge(driver, subject, credentials.org.routeToken),
+        );
         const request = await driver.signedCallStatus({ carrierCallId, status: 'ringing' });
         expect(await subject.verifyWebhook(request, credentials.default.routeToken)).toBeNull();
         const hook = present(await subject.verifyWebhook(request, credentials.org.routeToken), 'a verified webhook');
@@ -1459,9 +1554,10 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         ];
         for (const { binding, through } of cases) {
           const carrier = await driver.bound(binding);
+          const from = await sender(driver, through.routeToken);
           const made = await requestsFromNow(driver);
           await carrier.searchNumbers({ country: 'CA' });
-          await carrier.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' });
+          await carrier.sendText({ from, to: CALLER, body: 'Your code is 4321.' });
           expectAllUsed(await made(), credentialRef(through), ['searchNumbers', 'sendText']);
         }
       });
@@ -1472,8 +1568,9 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       }) => {
         const credentials = await contractCredentials(driver);
         const dialler = await driver.bound({ orgId: credentials.orgId });
+        const input = await bridge(driver, subject, credentials.org.routeToken);
         const made = await requestsFromNow(driver);
-        const { carrierCallId } = await dialler.dialAndBridge(bridge(subject, credentials.org.routeToken));
+        const { carrierCallId } = await dialler.dialAndBridge(input);
         const saved = await driver.saveNewKey();
         expect(saved.id).toBe(credentials.org.id);
         expect(saved.version).toBeGreaterThan(credentials.org.version);
@@ -1483,7 +1580,7 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         expect(await driver.callIsUp(carrierCallId)).toBe(false);
         // New work for the organization takes the new key (7.5 "Cache").
         const madeNext = await requestsFromNow(driver);
-        await dialler.sendText({ from: ORG_NUMBER, to: CALLER, body: 'Your code is 4321.' });
+        await dialler.sendText({ from: input.from, to: CALLER, body: 'Your code is 4321.' });
         expectAllUsed(await madeNext(), credentialRef(saved), ['sendText']);
       });
 
@@ -1493,7 +1590,9 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       }) => {
         const credentials = await contractCredentials(driver);
         const dialler = await driver.bound({ credential: credentials.org });
-        const { carrierCallId } = await dialler.dialAndBridge(bridge(subject, credentials.org.routeToken));
+        const { carrierCallId } = await dialler.dialAndBridge(
+          await bridge(driver, subject, credentials.org.routeToken),
+        );
         const request = await driver.signedAmd({ carrierCallId, result: 'human' });
         const hook = present(await subject.verifyWebhook(request, credentials.org.routeToken), 'a verified webhook');
         const made = await requestsFromNow(driver);

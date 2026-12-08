@@ -32,7 +32,7 @@ Read only what your task needs:
    - the OpenAPI diff shows no breaking change
    - a `README.md` and a `runbook.md` exist in your package
    - no TODOs without an issue link
-8. **Small pull requests.** Work on a branch named `wp/<id>-<slug>`, made from `main`, and rebase on `main` at least daily. One work package can merge in several pull requests. Nobody pushes to `main` directly: the integrator merges in dependency order.
+8. **Small pull requests.** Work on a branch named `wp/<id>-<slug>`, made from `main`, and rebase on `main` at least daily. One work package can merge in several pull requests. Nobody pushes to `main` directly: the integrator merges in dependency order. CI reads the work package from the branch name and fails a pull request that changes files outside that package's folders (`toolchain/ci/src/ownership.ts`), so a branch with any other name fails. Besides `wp/<id>-<slug>` it accepts only the integrator's own branches, named `wp/integrator-<slug>`, `wp/review-<slug>` or `wp/int-<slug>`, and `wp/design-<slug>`, the integrator's branch for a design change that Yuri approved.
 9. **Ask, don't guess.** When the design doesn't answer something, add an entry to `QUESTIONS.md` in your package, take the most conservative reading, and flag it in the pull request.
 
 ## Rules that apply everywhere
@@ -62,7 +62,7 @@ Read only what your task needs:
 
 ## Toolchain
 
-Install Bun 1.4.4 and Node 24. Bun installs and runs everything; Node 24 runs the same TypeScript files directly, by type stripping. Set `ICU_TIMEZONE_FILES_DIR` to the full path of `toolchain/ci/tz`, so both runtimes read the same time zone data (`toolchain/ci/README.md`, "Time zone data"); CI and the image set it already.
+Install Bun 1.4.4 and Node 24.23.0 (`.node-version`; the image ships the same release). Bun installs and runs everything; Node 24 runs the same TypeScript files directly, by type stripping. Set `ICU_TIMEZONE_FILES_DIR` to the full path of `toolchain/ci/tz`, so both runtimes read the same time zone data (`toolchain/ci/README.md`, "Time zone data"); CI and the image set it already. Without it the server refuses to start on Bun and the time zone tests fail.
 
 | To | Run |
 | --- | --- |
@@ -81,7 +81,7 @@ CI (`.github/workflows/ci.yml`) runs all of this on every pull request, with tes
 
 Conventions:
 
-- **Tests** live in your package's `test/` folder as `*.test.ts`. They import `describe`, `it`, `expect` and the hooks from `@devresponse/voice-testing`, never from `bun:test` or `node:test`, so the same file runs on both runtimes.
+- **Tests** live in your package's `test/` folder as `*.test.ts`, and under no other name: the Node runner stops when it finds a file that only `bun test` would run (`*.spec.ts`, `*_test.ts`, `*.test.tsx` and the like). They import `describe`, `it`, `expect` and the hooks from `@devresponse/voice-testing`, never from `bun:test` or `node:test`, so the same file runs on both runtimes.
 - **Imports.** A relative import names the `.ts` file (`./thing.ts`). Use `import type` for types. Use only syntax Node can strip: no `enum`, `namespace` or constructor parameter properties.
 - **A package** has a `package.json` named as in `workspace-layout.json`, with `"type": "module"`, internal dependencies as `"workspace:*"` and exact versions for everything else; a `tsconfig.json` that extends `../../tsconfig.base.json` (adjust the depth); a `README.md`; and a `runbook.md`.
 - **Dependencies.** Add one to your `package.json` with an exact version and run `bun install`, but don't commit the `bun.lock` change (rule 6). CI installs from the `package.json` files.

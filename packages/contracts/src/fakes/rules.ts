@@ -33,6 +33,7 @@ import {
   type MayCallResult,
   MayCallStandingReasonSchema,
   type MayCallTask,
+  type NumberGuard,
 } from '../domains/rules.ts';
 import type { Weekday } from '../tools.ts';
 
@@ -279,7 +280,7 @@ export const referenceMayCall: MayCall = (task, contact, org, now, counters) => 
   if (contact.optedOut) return answer('opted_out', null);
 
   // 4. Consent (11.2 step 4; 11.1; L-1, L-6).
-  const consent = consentRefusal(task, contact, at);
+  const consent = consentRefusal(task, contact, number, at);
   if (consent !== null) return answer(consent, null);
 
   // 5. Window (11.2 step 5; L-3, L-7).
@@ -336,6 +337,12 @@ function featureRefusal(task: MayCallTask, org: MayCallOrg): MayCallReason | nul
   return null;
 }
 
+/** The number guard `referenceMayCall` applies in step 2, by itself (NumberGuard). */
+export const referenceNumberGuard: NumberGuard = (phone) => {
+  const number = checkNumber(phone);
+  return number.callable ? null : number.reason;
+};
+
 /** 11.2 step 2: NANP, then Canada or the US, then a dialable, non-premium number. */
 function checkNumber(phone: string): NumberCheck {
   const prefix = `+${NUMBER_GUARD.NANP_COUNTRY_CODE}`;
@@ -366,7 +373,12 @@ function isN11(code: string): boolean {
  * 11.2 step 4, on ConsentService.taskConsent's answer as given (MayCallContact.consent): it already
  * read the task's consent basis (CONSENT_BASIS), so every purpose is decided the same way here.
  */
-function consentRefusal(task: MayCallTask, contact: MayCallContact, at: number): MayCallReason | null {
+function consentRefusal(
+  task: MayCallTask,
+  contact: MayCallContact,
+  number: CallableNumber,
+  at: number,
+): MayCallReason | null {
   if (contact.consent === 'withdrawn') return 'consent_withdrawn';
   if (contact.consent === null) {
     // 11.1: a callback's consent basis is the person's request, stored as the task's subject. It
@@ -374,6 +386,8 @@ function consentRefusal(task: MayCallTask, contact: MayCallContact, at: number):
     const requested = task.purpose === 'callback' && task.subject?.kind === 'message' && !task.selling;
     if (!requested) return 'no_consent';
   }
+  // L-6: selling to a US number needs prior express written consent, so a spoken grant isn't enough.
+  if (task.selling && number.country === 'US' && !contact.consentInWriting) return 'no_consent';
   if (task.selling) {
     const scrub = contact.dnclScrub;
     if (scrub === null || at - scrub.checkedAt.getTime() > OUTBOUND_CONSENT.DNCL_SCRUB_MAX_AGE_DAYS * DAY_MS) {
@@ -567,6 +581,17 @@ function openingConstraint(hours: OrgOpeningHours): Constraint {
       .filter((interval) => interval.day === day)
       .map((interval) => [interval.opens, interval.closes] as const);
   });
+}
+
+/**
+ * Whether the organization is open at the instant, by OrgOpeningInterval's and OrgClosure's rules
+ * (domains/knowledge.ts; QUESTIONS.md Q153): the reading `referenceMayCall` applies in step 5, a day
+ * the clocks skip or repeat a time included. FakeKnowledgeService answers getOrgHours' `open_now`
+ * with it, so the two reference implementations can't disagree.
+ */
+export function referenceOpenAt(hours: OrgOpeningHours, at: Date): boolean {
+  const instant = at.getTime();
+  return openingConstraint(hours)(instant, instant + 1).length > 0;
 }
 
 /** The spans every constraint allows within [from, to). Stops early once nothing is left. */

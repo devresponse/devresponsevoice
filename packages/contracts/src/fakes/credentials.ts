@@ -64,7 +64,8 @@ const UNVERIFIED_UNTIL_WEBHOOK_SECRET =
  * - `reportFailure` (7.5 "On failure"; Q6): `auth` marks the credential `invalid` and raises one alert
  *   for its owners and the operator when it turns invalid; `quota` leaves its status as it is and
  *   raises an alert each time, because the account's breaker, not the status, moves work to the
- *   default meanwhile. Unknown IDs and the defaults are ignored.
+ *   default meanwhile. Unknown IDs and the defaults are ignored. The owners are the kit's
+ *   (KitOrganizationSchema.owners; Q209); the fake keeps the alert and names no person.
  *
  * Secrets are held in Secret, so a credential never prints them. Results are copies.
  *

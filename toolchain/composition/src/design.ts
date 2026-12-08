@@ -28,7 +28,7 @@ function section(markdown: string, heading: string, next: RegExp): string {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-/** Folders in the 20.2 tree under apps/, packages/ and phase0/, with the owner written beside each. */
+/** Folders in the 20.2 tree under apps/, packages/, infra/ and phase0/, with the owner written beside each. */
 export function treeFolders(markdown: string): DesignFolder[] {
   const block = /```\n([\s\S]*?)```/.exec(section(markdown, '### 20.2', /\n### /))?.[1];
   if (!block) throw new Error('the 20.2 tree code block was not found');
@@ -45,7 +45,9 @@ export function treeFolders(markdown: string): DesignFolder[] {
     parents[depth - 1] = name.slice(0, -1);
     if (depth === 0) continue;
     const ownerToken = (match[3] ?? '').replace(/,$/, '');
-    const isCode = path.startsWith('apps/') || path.startsWith('packages/') || path === 'phase0';
+    // infra/ holds code too (the restore script and the deletion replay, card W1-INFRA). The tree
+    // names two owners for it; the first owns the folder and the 20.5 cards give the other its subfolders.
+    const isCode = path.startsWith('apps/') || path.startsWith('packages/') || path === 'phase0' || path === 'infra';
     if (!isCode || path === 'packages' || path.includes('<')) continue;
     let owner: string | null = OWNER.test(ownerToken) ? ownerToken : null;
     if (path === 'packages/api-client') owner = 'CI';
@@ -83,9 +85,11 @@ export function cardFolders(markdown: string): DesignFolder[] {
     let adapterContext = false;
     for (const token of (row[ownsColumn] ?? '').match(/`[^`]+`/g) ?? []) {
       const raw = token.slice(1, -1).replace(/\/$/, '');
-      if (/^(AGENTS\.md|docs|infra|devresponse|app-voice)/.test(raw) || raw.includes('.')) continue;
+      if (/^(AGENTS\.md|docs|devresponse|app-voice)/.test(raw) || raw.includes('.')) continue;
       let path: string;
-      if (raw.startsWith('adapters/')) {
+      if (raw === 'infra' || raw.startsWith('infra/')) {
+        path = raw;
+      } else if (raw.startsWith('adapters/')) {
         adapterContext = true;
         path = `packages/${raw}`;
       } else if (adapterContext && !raw.includes('/')) {

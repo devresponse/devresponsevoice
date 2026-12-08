@@ -1,0 +1,53 @@
+name: Time zone watch
+
+# Once a week, fail and open an issue when the IANA time zone database has a release newer than
+# the one pinned in toolchain/ci/tz (toolchain/ci/README.md "Time zone data"). Calling hours depend
+# on that data, and nothing else notices when a government changes its clock rules.
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Is the pinned time zone release still the newest?
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # The folder the pinned files came from: one subfolder per tz release that has ICU files.
+      - name: Compare the pinned release with the published ones
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          gh api repos/unicode-org/icu-data/contents/tzdata/icunew --jq '.[].name' > "$RUNNER_TEMP/releases.txt"
+          bun toolchain/ci/src/tz-watch.ts < "$RUNNER_TEMP/releases.txt"
+
+      - name: Open an issue, or add to the open one
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Newer time zone data may be available
+        run: |
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          body="The weekly time zone watch failed: ${run_url}. Either a newer tz release exists or the list of releases could not be read. See toolchain/ci/runbook.md, \"Updating the time zone data\"."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"
+          fi

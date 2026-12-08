@@ -27,7 +27,7 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallTaskId, E164, OrgId } from '../common.ts';
-import { INBOUND_WEBHOOKS, SIP_REJECT_STATUS } from '../constants.ts';
+import { INBOUND_WEBHOOKS, PLAN_CALL_LIMIT_SECONDS, SIP_REJECT_STATUS } from '../constants.ts';
 import type { Credential, CredentialRef } from '../vendors/credentials.ts';
 import { CREDENTIAL_VENDORS, credentialRef, Secret } from '../vendors/credentials.ts';
 import type { CredentialBinding } from '../vendors/dependency.ts';
@@ -47,7 +47,13 @@ import type {
   VoiceEvent,
   WebhookVoiceEvents,
 } from '../vendors/voice-engine.ts';
-import { FixtureFormatSchema, VoiceEventSchema, WebhookVoiceEventsSchema } from '../vendors/voice-engine.ts';
+import {
+  FixtureFormatSchema,
+  inboundNotice,
+  VENDOR_STORES_CONVERSATION_DEFAULT,
+  VoiceEventSchema,
+  WebhookVoiceEventsSchema,
+} from '../vendors/voice-engine.ts';
 import { type CreateInstance, driverMethod, type SkipOption, type SuiteInstance, testOrSkip } from './instance.ts';
 
 // The driver ---------------------------------------------------------------------------------------
@@ -73,8 +79,17 @@ export type VoiceEngineSessionInput =
 /** What the engine received of a SessionPlan, read back from the vendor side (9.1 steps 4 and 3b; 10.2). */
 export interface VoiceEngineReceivedPlan {
   instructions: string;
-  /** The greeting or first message as sent. On GPT-Live it is inside the "Start the conversation now" input (10.2). */
+  /**
+   * What the engine was told to say first, as sent: the platform's notice where the plan has one, then
+   * the greeting or first message (IN-1; GreetingPlan). On GPT-Live it is inside the "Start the
+   * conversation now" input (10.2).
+   */
   greeting: string;
+  /**
+   * Whether the vendor was told it may keep a copy of the conversation: `store` on GPT-Live (10.2), or
+   * the vendor's equivalent (SessionPlan.vendorStoresConversation; 12, 18).
+   */
+  store: boolean;
   voice: string;
   /** The call token the engine's tool calls carry (6.3, 10.3). */
   callToken: string;
@@ -380,7 +395,10 @@ const EVENTS: readonly VoiceEventInput[] = [
 ];
 /** Keypad keys, one per `key` event (IN-5). */
 const KEYS: readonly string[] = ['4', '2', '*', '#'];
-/** The outbound opening (9.2 "Opening"), as a clip to render. */
+const ORGANIZATION_NAME = 'Contract Dental';
+/** An organization's own inbound greeting, which says neither that it is an AI nor that the call is recorded (10.4). */
+const INBOUND_GREETING = 'Thanks for calling Contract Dental. How can I help?';
+/** The outbound opening (9.2 "Opening"): a plan's greeting on outbound calls, and a clip to render. */
 const OPENING =
   'Hello, this is the automated assistant for Contract Dental. This call is recorded. Am I speaking with Jane?';
 /** Friday 4 December 2026, 14:00 in Toronto: a whole second, as vendors sign in seconds. */
@@ -424,15 +442,20 @@ const FAILURES: readonly FailedInput[] = [
  * organization (10.3; Q22). Exported for the other telephony suites and for tests.
  */
 export function contractSessionPlan(overrides: Partial<SessionPlan> = {}): SessionPlan {
+  const direction = overrides.direction ?? 'inbound';
   return {
     orgId: 'org_contract',
     agentId: 'agt_contract',
     callId: 'call_contract',
-    direction: 'inbound',
+    direction,
     instructions:
       'You are the agent of Contract Dental. It is Friday 4 December 2026, 14:00, in America/Toronto. ' +
       'Answer from the facts below, and book appointments.',
-    greeting: { text: 'Hello, you have reached Contract Dental. How can I help?', fixtureUrl: null },
+    greeting: {
+      notice: direction === 'inbound' ? inboundNotice(ORGANIZATION_NAME, 'en') : null,
+      text: direction === 'inbound' ? INBOUND_GREETING : OPENING,
+      fixtureUrl: null,
+    },
     voice: 'contract-voice',
     language: 'en',
     tools: {
@@ -441,7 +464,8 @@ export function contractSessionPlan(overrides: Partial<SessionPlan> = {}): Sessi
       allowedTools: ['getOrgHours', 'takeMessage', 'endCall'],
     },
     delegation: 'responses',
-    maxDurationSeconds: 600,
+    vendorStoresConversation: VENDOR_STORES_CONVERSATION_DEFAULT,
+    maxDurationSeconds: PLAN_CALL_LIMIT_SECONDS,
     ...overrides,
   };
 }
@@ -657,6 +681,13 @@ function declaredAudioFormat(bytes: Uint8Array): AudioFormat | null {
 function expectPlan(received: VoiceEngineReceivedPlan, plan: SessionPlan): void {
   expect(received.instructions).toContain(plan.instructions);
   expect(received.greeting).toContain(plan.greeting.text);
+  if (plan.greeting.notice !== null) {
+    // The notice comes first, so the caller hears it before the organization's own words (IN-1).
+    const noticeAt = received.greeting.indexOf(plan.greeting.notice);
+    expect(noticeAt).toBeGreaterThanOrEqual(0);
+    expect(noticeAt).toBeLessThan(received.greeting.lastIndexOf(plan.greeting.text));
+  }
+  expect(received.store).toBe(plan.vendorStoresConversation);
   expect(received.voice).toBe(plan.voice);
   expect(received.callToken).toBe(plan.tools.callToken);
   expect([...received.allowedTools].sort()).toEqual([...plan.tools.allowedTools].sort());
@@ -721,7 +752,11 @@ function mayLack(point: VoiceEngineFailurePoint, can: EngineCapabilities): boole
 
 /**
  * Verifies a webhook the driver signed, whatever it is about: never null, and with the time the vendor
- * signed, which every engine's vendor signs (VoiceEngine.verifyWebhook; QUESTIONS.md Q2).
+ * signed, which the contract requires of every engine's vendor (VoiceEngine.verifyWebhook; QUESTIONS.md
+ * Q2). Only GPT-Live is known to sign one. For Ultravox and ElevenLabs it is an assumption, like
+ * `instruct`, `hangUp`, `transfer` and `recording`, which `mayLack` lets no engine lack: their smoke
+ * tests decide, and a change request to the interface, this suite and the fake follows what they
+ * find (QUESTIONS.md Q200).
  */
 async function verifiedHook(
   engine: VoiceEngine,
@@ -1342,6 +1377,81 @@ export function voiceEngineContract(subject: string, options: VoiceEngineContrac
       );
 
       it(
+        'answer has the engine say the notice that it is an AI and that the call is recorded before the greeting, in English and in French (IN-1)',
+        run(async ({ subject: engine, driver }) => {
+          const { routeToken } = (await driver.credentials()).default;
+          for (const language of ['en', 'fr-CA'] as const) {
+            const notice = inboundNotice(ORGANIZATION_NAME, language);
+            const plan = contractSessionPlan({
+              language,
+              greeting: { notice, text: INBOUND_GREETING, fixtureUrl: null },
+            });
+            const { call } = await incomingCall(engine, driver, { routeToken, from: CALLER, to: ORG_NUMBER });
+            const response = await answer(engine, call, plan);
+            const received = present(await driver.receivedPlan(call.engineCallId, response), 'the received plan');
+            const noticeAt = received.greeting.indexOf(notice);
+            expect(noticeAt).toBeGreaterThanOrEqual(0);
+            expect(noticeAt).toBeLessThan(received.greeting.lastIndexOf(INBOUND_GREETING));
+          }
+        }),
+        TEST_OPTIONS,
+      );
+
+      it(
+        'answer keeps the notice when the greeting is a recorded clip: the engine still says it first (IN-1, 10.4)',
+        run(async ({ subject: engine, driver }) => {
+          const { routeToken } = (await driver.credentials()).default;
+          const notice = inboundNotice(ORGANIZATION_NAME, 'en');
+          const plan = contractSessionPlan({ greeting: { notice, text: INBOUND_GREETING, fixtureUrl: FIXTURE_URL } });
+          const { call } = await incomingCall(engine, driver, { routeToken, from: CALLER, to: ORG_NUMBER });
+          const response = await answer(engine, call, plan);
+          const received = present(await driver.receivedPlan(call.engineCallId, response), 'the received plan');
+          expect(received.greeting).toContain(notice);
+        }),
+        TEST_OPTIONS,
+      );
+
+      it(
+        'answer refuses an inbound plan without the notice, or a greeting without a text, before any vendor request, and leaves the call to be answered (IN-1, 10.4)',
+        run(async ({ subject: engine, driver }) => {
+          const { routeToken } = (await driver.credentials()).default;
+          const { call } = await incomingCall(engine, driver, { routeToken, from: CALLER, to: ORG_NUMBER });
+          const since = await requestsFromNow(driver);
+          const greeting = contractSessionPlan().greeting;
+          for (const broken of [
+            { ...greeting, notice: null },
+            { ...greeting, notice: ' ' },
+            { ...greeting, text: '' },
+            { ...greeting, text: ' ', fixtureUrl: FIXTURE_URL },
+          ]) {
+            const outcome = await outcomeOf(async () => engine.answer(call, contractSessionPlan({ greeting: broken })));
+            expect(outcome).toMatchObject({ ok: false });
+            if (!outcome.ok) expect(outcome.error).toBeInstanceOf(TypeError);
+          }
+          expect(await since()).toEqual([]);
+          await answer(engine, call);
+        }),
+        TEST_OPTIONS,
+      );
+
+      it(
+        "answer tells the vendor to keep no copy of the conversation by default, and passes the plan's setting on (10.2 store: false; 12, 18; 20.1 row 10)",
+        run(async ({ subject: engine, driver }) => {
+          const { routeToken } = (await driver.credentials()).default;
+          expect(VENDOR_STORES_CONVERSATION_DEFAULT).toBe(false);
+          expect(contractSessionPlan().vendorStoresConversation).toBe(false);
+          for (const vendorStoresConversation of [false, true]) {
+            const plan = contractSessionPlan({ vendorStoresConversation });
+            const { call } = await incomingCall(engine, driver, { routeToken, from: CALLER, to: ORG_NUMBER });
+            const response = await answer(engine, call, plan);
+            const received = present(await driver.receivedPlan(call.engineCallId, response), 'the received plan');
+            expect(received.store).toBe(vendorStoresConversation);
+          }
+        }),
+        TEST_OPTIONS,
+      );
+
+      it(
         'answer points the engine at our tool server: {edgeUrl}/mcp, or {edgeUrl}/tools/{name} for each allowed tool (4.3, 10.3)',
         run(async ({ subject: engine, driver }) => {
           const { routeToken } = (await driver.credentials()).default;
@@ -1896,6 +2006,24 @@ export function voiceEngineContract(subject: string, options: VoiceEngineContrac
             auth: { username: TRUNK.auth.username, password: TRUNK.auth.password.reveal() },
           });
           expectPlan(present(await driver.receivedPlan(engineCallId, null), 'the plan the engine received'), plan);
+        }),
+        TEST_OPTIONS,
+      );
+
+      it(
+        'placeCall, where can.outboundSip, refuses a plan whose greeting has no text, before any vendor request (10.4; checkSessionPlan)',
+        run(async ({ subject: engine, driver }) => {
+          const placeCall = outA(engine);
+          if (placeCall === null) return;
+          const since = await requestsFromNow(driver);
+          const plan = contractSessionPlan({
+            direction: 'outbound',
+            greeting: { notice: null, text: '', fixtureUrl: FIXTURE_URL },
+          });
+          const outcome = await outcomeOf(async () => placeCall({ to: CALLEE, from: ORG_NUMBER, trunk: TRUNK, plan }));
+          expect(outcome).toMatchObject({ ok: false });
+          if (!outcome.ok) expect(outcome.error).toBeInstanceOf(TypeError);
+          expect(await since()).toEqual([]);
         }),
         TEST_OPTIONS,
       );

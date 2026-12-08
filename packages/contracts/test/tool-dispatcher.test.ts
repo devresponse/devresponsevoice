@@ -303,6 +303,22 @@ describe('toolGate (10.3 availability; TOOLS)', () => {
     expect(change(facts({ verified: ['confirm_subject', 'pin'] }))).toBeNull();
   });
 
+  it("the identity refusal never forbids the opening's required notices: AI, recording, name, callback number and address (L-4; 9.2 Opening)", () => {
+    const text = TOOL_GATE_MESSAGES.identityNotConfirmed;
+    expect(text).not.toContain('say only');
+    for (const notice of [
+      'AI agent',
+      'recorded',
+      "organization's name",
+      'callback number',
+      'email or mailing address',
+    ]) {
+      expect([notice, text.includes(notice)]).toEqual([notice, true]);
+    }
+    expect(text).toContain('verifyCaller (confirm_subject)');
+    expect(text).toContain('say nothing about why you are calling');
+  });
+
   it('4. outbound, refuses the tools that need a confirmed identity until verifyCaller(confirm_subject) succeeded (OUT-6, 11.3; QUESTIONS.md Q21)', () => {
     const open = { purpose: 'reschedule', allowTransfer: true } as const;
     const gated = TOOL_NAMES.filter((name) => TOOLS[name].outboundNeedsIdentity);

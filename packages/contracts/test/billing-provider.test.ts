@@ -138,6 +138,7 @@ function accountOf(
     currency: 'CAD',
     cycleStart: new Date('2026-12-01T00:00:00Z'),
     cycleEnd: new Date('2027-01-01T00:00:00Z'),
+    paidUntil: null,
     cap: null,
   };
 }
@@ -427,6 +428,37 @@ describe('FakeBillingProvider test controls', () => {
     provider.renew(subscription);
     expect(provider.subscription(subscription)?.status).toBe('active');
     expect((await eventsOf(provider)).map((event) => event.type)).toEqual(['subscription.updated', 'invoice.paid']);
+  });
+
+  it('keeps a pending cancellation when a change is only scheduled for the cycle end, and withdraws it when a plan is picked now (14.5; Q203)', async () => {
+    const provider = new FakeBillingProvider();
+    const account = await subscribed(provider, 'org_a');
+    const subscription = account.providerSubscriptionId ?? 'missing';
+    // A second price of the plan, to move to: the yearly one.
+    const base = catalog();
+    const monthly = base.plans[0]?.prices[0];
+    if (monthly === undefined) throw new Error('the catalog has a monthly price');
+    const yearly = { ...monthly, key: 'starter-year-cad', interval: 'year' as const, amount_minor: 37000 };
+    await provider.syncCatalog(
+      CatalogSchema.parse({ ...base, plans: base.plans.map((plan) => ({ ...plan, prices: [monthly, yearly] })) }),
+      { dryRun: false },
+    );
+    const other = provider.price('starter-year-cad', 1)?.providerId ?? 'missing';
+    await provider.cancel(account, 'cycle_end');
+    await eventsOf(provider);
+    await provider.changePlan(account, other, 'cycle_end');
+    expect(provider.subscription(subscription)).toMatchObject({ cancelAtPeriodEnd: true, scheduledPriceId: other });
+    expect(await eventsOf(provider)).toEqual([]);
+    await provider.changePlan(account, other, 'now');
+    expect(provider.subscription(subscription)).toMatchObject({
+      status: 'active',
+      priceId: other,
+      cancelAtPeriodEnd: false,
+      scheduledPriceId: null,
+    });
+    expect((await eventsOf(provider)).map((event) => event.type)).toEqual(['subscription.updated']);
+    provider.renew(subscription);
+    expect(provider.subscription(subscription)?.status).toBe('active');
   });
 
   it('fails only the method named, as many times as asked, and counts checks (7.3, 13.4)', async () => {
