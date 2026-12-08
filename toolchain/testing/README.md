@@ -26,6 +26,8 @@ Bun 1.4.4's `toMatchObject` treats any two `Date`s as equal, at the top level, n
 
 `expect.assertions(n)` is only recorded by Jest's `expect`; a test runner has to check it, and `node:test` doesn't. `src/node.ts` wraps every test to clear the record before it and check it after it, as `bun:test` does. `test/testing.test.ts` runs `test/fixtures/assertions.fixture.ts` in a child process on the current runtime, once per case, and expects the same result on both.
 
+Node 24's `node:test` starts a `before` hook registered at a file's top level as soon as it is registered, so two top-level `beforeAll` hooks run at the same time. Bun, and `node:test` inside a `describe`, run each one after the one before it has finished. `src/node.ts` chains the top-level ones, so on both runtimes they run in the order they were registered and a hook can use what an earlier one made, such as a test database. After one fails, the later ones and the file's tests don't run and `afterAll` still does, as on Bun. `test/hook-order.test.ts` holds the cases.
+
 Time zone data differs too, outside the test API: `toolchain/ci` pins one release for both runtimes (`toolchain/ci/README.md`, "Time zone data").
 
 ## Adding a matcher

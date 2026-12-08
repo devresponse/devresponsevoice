@@ -308,6 +308,17 @@ describe('workflows', () => {
       expect(checks.indexOf('generated.ts HEAD^1')).toBeLessThan(checks.indexOf(step));
     });
 
+    it('checks the order of new migrations on pull requests, after ownership', () => {
+      const checks = code(ci.checks);
+      const step = [
+        '      - name: "Migration order: new migrations sort after main\'s, and none on main changes (AGENTS.md rule 5)"',
+        "        if: github.event_name == 'pull_request'",
+        '        run: bun toolchain/ci/src/migration-order.ts HEAD^1',
+      ].join('\n');
+      expect(checks).toContain(step);
+      expect(checks.indexOf('ownership.ts HEAD^1')).toBeLessThan(checks.indexOf(step));
+    });
+
     it('opens an issue when main fails, and only then holds a right to write', () => {
       expect(whole).toMatch(/^permissions:\n {2}contents: read$/m);
       for (const job of ['checks', 'test', 'image']) expect(code(ci[job])).not.toMatch(/: write/);

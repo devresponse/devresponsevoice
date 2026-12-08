@@ -11,6 +11,7 @@
 | `src/tz-watch.ts` | Reads release names on standard input and fails when one is newer than the pinned release | `.github/workflows/tz-watch.yml`, weekly |
 | `src/generated.ts [base]` | Fails if the branch changes `bun.lock`, an `openapi.json` or `packages/api-client/` (AGENTS.md rule 6) | CI, on pull requests |
 | `src/ownership.ts [base]` | Fails if the pull request changes a file its branch's work package doesn't own (AGENTS.md rules 1, 2 and 8). The branch comes from `PR_HEAD_REF` (below) | CI, on pull requests |
+| `src/migration-order.ts [base]` | Fails if the pull request adds a migration that sorts before or with the latest migration on the base, or changes or removes a migration that is on the base (AGENTS.md rule 5). The runner in `packages/db` refuses to start where a later migration is applied, or where an applied one changed, so such a pull request would stop staging (below) | CI, on pull requests |
 | `src/generated.ts --staged` | Fails unless something is staged and every staged path is a generated file | The merge bot, before it commits |
 | `src/app-token.ts` | Mints the merge bot's GitHub App token: signs a JSON Web Token with the app's private key, finds the app's installation on this repository, and asks for a token that can only write this repository's contents, for an hour. Masks it, and hands it on with the app's bot identity as step outputs (below, "Protecting main") | The merge bot, before it commits |
 | `src/each.ts <script>` | Runs a package script in every package that defines it, in layout order. Fails when the script is required and no package defines it (below) | CI, for `openapi:check` |
@@ -55,9 +56,23 @@ What it does not do:
 - **It trusts the branch name.** Anybody who can push a branch can name it `wp/integrator-x` or `wp/design-x`. The check stops mistakes, not a person or an agent that means to get around it.
 - **It runs from the pull request's own tree,** so a pull request that changes `src/ownership.ts` is judged by its own copy.
 - **It does not judge a contract change request.** A pull request that changes only `packages/contracts/` passes from any work package's branch; whether the change is right is the integrator's review.
-- **It does not see Yuri's approval.** A branch named `wp/design-<slug>` may change the design; that he approved the change is for the person who merges to know.
+- **It does not see Yuri's approval.** A branch named `wp/design-<slug>` may change the design; that Yuri approved the change is for the person who merges to know.
 
 So the check counts only with the rule on `main` (below, "Protecting main"): a required check, and nobody pushing to `main` directly. No review is required (Yuri, 8 December 2026), so a branch named to get around the check is caught only by whoever merges it. Until the owner turns the rule on, rules 1 and 2 still depend on everybody behaving (QUESTIONS.md, Q2).
+
+## The migration order check
+
+`src/migration-order.ts` holds a pull request to the order of AGENTS.md rule 5. Every package's migrations run in the order of the UTC time that starts their names, and the runner in `packages/db` refuses to start when a file it applied changed or disappeared, or when a new file sorts before one it already applied. Staging applies `main` on every merge, so a pull request that broke the order would merge cleanly and then stop staging. CI runs the check on pull requests only, after the ownership step:
+
+```
+bun toolchain/ci/src/migration-order.ts [base]
+```
+
+- **A migration** is a `.sql` file whose name starts with a 14-digit UTC time and an underscore, in a folder named `migrations` of a package under `apps/` or `packages/`. The runner checks the rest of the name.
+- **The base** defaults to `HEAD^1`, as for the ownership check. The pull request's changes are those of `git diff <base>...HEAD`, without rename detection, so a renamed migration counts as one removed and one added.
+- **It fails** for each added migration whose time isn't later than that of the latest migration on the base, and for each migration on the base that the pull request changes or removes. The fix is to rename the new file to the current UTC time, or to add a new migration instead of changing an old one.
+
+The script exits 0 when the order holds, 1 with one line per refused file, and 2 when git can't compare with the base, such as a base that isn't fetched.
 
 ## Repository settings the workflows rely on
 
