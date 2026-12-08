@@ -1,0 +1,24 @@
+{
+  "name": "@devresponse/voice-jobs",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Jobs on pg-boss (retries, backoff, cron, singleton jobs, dead letters, metrics), job discovery and the adapter lookup `adapterFor` with its 5-second binding cache (F5, design 4.4, 6.2, 7.2).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "kysely": "0.29.9",
+    "pg": "8.23.1",
+    "pg-boss": "12.41.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "@types/pg": "8.23.1"
+  }
+}
