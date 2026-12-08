@@ -23,6 +23,7 @@ export * from './mailer.ts';
 export * from './messages.ts';
 export * from './org-transaction.ts';
 export * from './outbound-route.ts';
+export * from './people.ts';
 export * from './rules.ts';
 export * from './search-index.ts';
 export * from './tasks.ts';

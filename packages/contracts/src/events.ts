@@ -672,7 +672,8 @@ export const EVENT_CATALOG = {
     payload: BillingPlanChangedData,
   }),
   // The billing managers the next three events' emails go to are the kit's `billing_managers`
-  // (KitOrganizationSchema in tokens.ts; QUESTIONS.md Q209), with addresses from the people lookup.
+  // (KitOrganizationSchema in tokens.ts; QUESTIONS.md Q209), with addresses from the people lookup
+  // (PeopleDirectory, Q243).
   // The list may be empty: W1-LIM then alerts the operator instead.
   'billing.allowance_80': defineEvent({
     audience: 'org',
