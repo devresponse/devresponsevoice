@@ -181,6 +181,42 @@ function noPlatformTrunk(s: Services, carrierId: string): DomainError {
   );
 }
 
+/** One origination address of a trunk, as `TrunkSpec.origination` and `trunks.origination` hold it. */
+export interface OriginationAddress {
+  uri: string;
+  priority: number;
+}
+
+/** Where an organization's own trunk sends its calls now (`orgOrigination`). */
+export interface OrgOrigination {
+  /** Every voice.inbound engine in the binding's order, at the SIP address of its credential. */
+  origination: OriginationAddress[];
+  /** The engines, by adapter ID, at the organization's own project or account (credential `source` `org`). */
+  own: string[];
+  /** The other engines, at the operator's. */
+  operator: string[];
+}
+
+/**
+ * Where an organization's own trunk sends its calls now (7.5 "Trunks"; briefs Q13; QUESTIONS.md Q34):
+ * every voice.inbound engine in the binding's order, each at the SIP address of the credential that
+ * `credentialFor` answers for the organization, which is its own project while its key is `valid` and
+ * the breaker on its account is closed, and the operator's otherwise. chooseTrunk makes a trunk with
+ * it when a number is bought, and the keeper (org-trunks.ts) points every trunk at it each minute.
+ */
+export async function orgOrigination(s: Services, orgId: string): Promise<OrgOrigination> {
+  const credentials = domain(s, 'credentials');
+  const engines = s.adapters.adapters('voice.inbound');
+  const answers = await Promise.all(engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor)));
+  const result: OrgOrigination = { origination: [], own: [], operator: [] };
+  for (const [index, { id, adapter }] of engines.entries()) {
+    const credential = answers[index] as Credential;
+    result.origination.push({ uri: await adapter.sipUri(credential), priority: index });
+    (credential.source === 'org' ? result.own : result.operator).push(id);
+  }
+  return result;
+}
+
 /**
  * Chooses, or makes, the trunk a number bought for `orgId` at `carrier` goes on (briefs Q13): the
  * operator's trunk while the organization uses the operator's carrier account and OpenAI project;
@@ -193,24 +229,14 @@ export async function chooseTrunk(
   carrier: Carrier,
   carrierCredential: Credential,
 ): Promise<TrunkChoice> {
-  const credentials = domain(s, 'credentials');
-  const engines = s.adapters.adapters('voice.inbound');
-  const engineCredentials = await Promise.all(
-    engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor)),
-  );
-  const own = carrierCredential.source === 'org' || engineCredentials.some((credential) => credential.source === 'org');
+  const { origination, own: ownEngines } = await orgOrigination(s, orgId);
+  const own = carrierCredential.source === 'org' || ownEngines.length > 0;
   const platform = await platformTrunk(s, carrier.id, `env:${carrier.vendor}`);
   if (!own) {
     if (platform === undefined || platform.credential_id !== carrierCredential.id) throw noPlatformTrunk(s, carrier.id);
     return { id: platform.id, ref: trunkRef(platform) };
   }
   if (platform === undefined) throw noPlatformTrunk(s, carrier.id);
-  const origination = await Promise.all(
-    engines.map(async ({ adapter }, index) => ({
-      uri: await adapter.sipUri(engineCredentials[index] as Credential),
-      priority: index,
-    })),
-  );
   const name = orgTrunkName(orgId);
   const ref = await carrier.ensureTrunk({ name, origination, disasterRecoveryUrl: platform.disaster_recovery_url });
   const row = await withOrg(s.db, orgId, async (tx) => {

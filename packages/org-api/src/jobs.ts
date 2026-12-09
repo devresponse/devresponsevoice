@@ -1,6 +1,7 @@
 // W1-API's jobs (AGENTS.md rule 4; packages/jobs README): the kit organization sync every 5 minutes
 // (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS), the conversion of an agent's recorded greeting (10.9 step 5), the
-// deletion of a deleted call's recording (10.4; QUESTIONS.md Q25) and the nightly retention purge (12).
+// deletion of a deleted call's recording (10.4; QUESTIONS.md Q25), the nightly retention purge (12), the
+// organization purge (7.7) and the keeper of the organizations' trunks, every minute (7.5 "Trunks").
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { KIT_SYNC } from '@devresponse/voice-contracts';
@@ -11,6 +12,7 @@ import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
 import { duePurges, purgeOrg, runningPurges, startPurge } from './org-purge.ts';
 import { syncOrganizations } from './org-sync.ts';
+import { keepOrgTrunks } from './org-trunks.ts';
 import { purgeExpired } from './retention.ts';
 
 /** KIT_SYNC.ORG_SYNC_INTERVAL_MS as a cron step, in minutes. */
@@ -141,6 +143,30 @@ export const sweepPurgesJob = defineJob({
   },
 });
 
+/**
+ * The keeper of the organizations' trunks (org-trunks.ts; 7.5 "Trunks"; QUESTIONS.md Q34): every
+ * minute, one pass at a time and at most one waiting, as the server keeps the operator's trunk
+ * (`server.platform_trunk`), so passes never pile up while a carrier is slow to answer. A failed pass
+ * isn't retried: the next minute's compares every trunk again.
+ */
+export const keepOrgTrunksJob = defineJob({
+  name: 'orgs.keep_trunks',
+  data: z.strictObject({}),
+  policy: 'stately',
+  retry: { limit: 0 },
+  timeoutSeconds: 120,
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const pass = await keepOrgTrunks(jobServices(job));
+    if (pass.changed.length === 0 && pass.failed.length === 0) return;
+    job.logger.info('organization trunk pass done', {
+      changed: pass.changed.length,
+      unchanged: pass.unchanged.length,
+      failed: pass.failed.length,
+    });
+  },
+});
+
 export const jobs = [
   syncOrgsJob,
   convertGreetingJob,
@@ -148,4 +174,5 @@ export const jobs = [
   purgeRetentionJob,
   sweepPurgesJob,
   purgeOrgJob,
+  keepOrgTrunksJob,
 ];
