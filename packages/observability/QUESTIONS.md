@@ -69,3 +69,9 @@ What the design and the brief leave open, and the reading taken (AGENTS.md rule 
 **Design.** 13.4: pages only when callers are affected. W2-CONS's nightly purge logs one error line when do-not-call rows sit under a key no longer configured (packages/outbound/consent `UNKNOWN_KEY_ALERT`), which the integrator asked to page.
 
 **Reading.** Each paged log line has its own window (`windowMs` in `PAGED_LOG_LINES`). Lines logged as things happen keep 10 minutes. A nightly job's line keeps 25 hours, so the alert stays firing until a night's run no longer logs it, rather than resolving 15 minutes after a single line while the cause remains.
+
+### Q12. How does the database volume page, and is it on /v1/ops/health?
+
+**Design.** 13.4 "Detection"; docs/briefs/QUESTIONS.md Q44 (Yuri, 9 December 2026); contracts `DATABASE_VOLUME`; packages/db `volume_reports`.
+
+**Reading.** One alert, `volume:postgres`, firing while the newest report of `DATABASE_VOLUME.volume` has a size, is no older than `staleAfterMs` by the database's clock, and holds `pageAtShare` of it or more; it resolves as every page does. Other volumes' rows are ignored. With no size, no report or a stale one, nothing pages, and the daily digest's first line says which (and the share otherwise). The runbook is W1-INFRA's "The database is full" in infra/runbook.md. `GET /v1/ops/health` is W1-API's route (packages/org-api), so the newest report isn't shown there from this package; that would be a change request to W1-API.

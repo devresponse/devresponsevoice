@@ -11,11 +11,12 @@ import {
   type DeadMansSwitchName,
   SYNTHETIC_PROBES,
 } from '@devresponse/voice-contracts';
-import type { DeadMansSwitchReport } from '@devresponse/voice-db';
+import type { DeadMansSwitchReport, VolumeReport } from '@devresponse/voice-db';
 import { fastBurnRule } from './burn.ts';
 import type { ProbeResult } from './probes.ts';
 import { breakerCouldNotMoveRule, doNotCallUnknownKeyRule, safetyNetRule } from './signals.ts';
 import type { StoredSeries } from './store.ts';
+import { volumeRule } from './volume.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -30,6 +31,8 @@ export interface EvaluationContext {
   switchesOff: ReadonlySet<DeadMansSwitchName>;
   /** The probe calls of the last 24 hours, newest first. */
   probes: readonly ProbeResult[];
+  /** Every volume's newest report (packages/db volume_reports), timed by the database's clock. */
+  volumes: readonly VolumeReport[];
   /**
    * The metric store's series of these metrics over the last `windowMs` (to the current minute
    * included), read once per window and metric list on one run.
@@ -176,4 +179,5 @@ export const PAGE_RULES: readonly AlertRule[] = [
   safetyNetRule,
   breakerCouldNotMoveRule,
   doNotCallUnknownKeyRule,
+  volumeRule,
 ];
