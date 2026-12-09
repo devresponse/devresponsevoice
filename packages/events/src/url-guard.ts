@@ -54,10 +54,12 @@ function v4Blocked(address: string): boolean {
 function v6ToBigInt(address: string): bigint {
   let text = address.split('%', 1)[0] ?? '';
   // A trailing dotted IPv4 part, as in ::ffff:10.0.0.1.
-  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(text);
-  if (v4 !== null) {
-    const value = v4ToInt(v4[1] ?? '0.0.0.0');
-    text = `${text.slice(0, -(v4[1] ?? '').length)}${(value >>> 16).toString(16)}:${(value & 0xffff).toString(16)}`;
+  // Scanned by hand, not with a regular expression, so a crafted string can't make it slow.
+  const lastColon = text.lastIndexOf(':');
+  const dotted = text.slice(lastColon + 1);
+  if (dotted.includes('.')) {
+    const value = isIP(dotted) === 4 ? v4ToInt(dotted) : 0;
+    text = `${text.slice(0, lastColon + 1)}${(value >>> 16).toString(16)}:${(value & 0xffff).toString(16)}`;
   }
   const [head = '', tail] = text.split('::');
   const headParts = head === '' ? [] : head.split(':');
