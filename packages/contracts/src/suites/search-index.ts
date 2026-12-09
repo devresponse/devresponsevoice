@@ -473,6 +473,23 @@ export function searchIndexContract(name: string, options: SearchIndexContractOp
       expect(ids(await index.search(space, keyword('cleaning')))).toEqual([chunks.price.id]);
     });
 
+    test('a space dropped, or never made, takes a remove and counts 0 (7.7 deletion step 2, Q267)', async (setup) => {
+      const { index, space, chunks, write, remove, drop, newSpace } = await setup();
+      const other = await newSpace();
+      const theirs = library();
+      await write(space, all(chunks));
+      await write(other, [theirs.price]);
+      await drop(space);
+      const neverMade = { ...space, generation: space.generation + 1 };
+      for (const gone of [space, neverMade]) {
+        await remove(gone, { docId: chunks.price.docId });
+        await remove(gone, { chunkIds: [chunks.hours.id] });
+        expect(await index.count(gone, { docId: chunks.price.docId })).toBe(0);
+        expect(await index.count(gone)).toBe(0);
+      }
+      expect(ids(await index.search(other, keyword('cleaning')))).toEqual([theirs.price.id]);
+    });
+
     test(
       'fails a search slower than its timeoutMs as a VendorError timeout (7.6, "Failover")',
       async (setup) => {

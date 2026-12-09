@@ -1817,6 +1817,14 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** `MessageService.recordVoicemail(tx, { from, receivedAt, durationSeconds })` stores the voicemail as a message with `source` `voicemail` and no call: `from` is also the number to call back; there is no name; it isn't urgent; its callback is `not_requested` with no task; `createdAt` is the time the carrier recorded it; and the body is `voicemailMessageBody(durationSeconds)`, such as "The caller left a voicemail of 42 seconds while the agent could not take the call.", in English like the staff emails, since what the caller said is in the recording. It emits `message.created` with `call_id` null and sends the voicemail's own staff email, both in the caller's transaction. W1-SAFE's import job calls it once per voicemail, in the transaction that writes its `safety_net_voicemails` row, whose unique key stops a second import; the method itself stores a new message each time. A number that isn't E.164 or a time that isn't one throws a TypeError, and a bad length a RangeError, before anything is written: the import job turns a withheld or odd caller ID into null. `source` (`MessageSourceSchema`; the column `messages.source`, default `call`; `source` on the API's `Message`) tells a voicemail from a call's message whose call was deleted, which `call_id` alone can't, so the Voice UI can show it as a voicemail. A transcript or a link to play the recording would come beside this, if Yuri asks for them. The integrator's reading.
 
+## Knowledge: removing a document from a dropped index space
+
+### Q267. What do `remove` and `count` do on an index space that was dropped, or never made?
+
+**Design.** 7.7 deletion step 2 removes the document from the external search index "and checks for a count of zero with a consistent read". 7.6 "Generations" drops generation n once an organization flips to n+1, and 8 gives its `kb_index_state` row the status `retired`. W1-KNOW's deletion (#118) removes and counts in every space `kb_index_state` lists for an external index, retired generations included, so a removal can reach a space the index has already dropped. The interface didn't say what happens then.
+
+**Reading.** `SearchIndex.remove` on a space that was dropped, or never made, does nothing and doesn't fail, and `count` there answers 0, as FakeSearchIndex already does. The search index suite tests both, so the turbopuffer and Kosha adapters (W3-TPUF, W3-KOSHA) treat a namespace their vendor reports missing as empty, instead of failing the deletion until it's overdue.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
