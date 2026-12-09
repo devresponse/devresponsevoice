@@ -3,9 +3,12 @@
 // fakes and the real catalog, the store counts kept across a retried attempt, and the other
 // organization left alone.
 
+import type { Credential } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeBlobStore,
+  FakeCarrier,
+  FakeCredentialResolver,
   FakeDeletionLog,
   FakeKnowledgePurge,
   fakeBinding,
@@ -25,7 +28,7 @@ import {
   runningPurges,
   startPurge,
 } from '../src/org-purge.ts';
-import { ManualClock, servicesFor } from './helpers.ts';
+import { ManualClock, madeUp, servicesFor } from './helpers.ts';
 
 const database = useTestDatabase();
 const clock = new ManualClock();
@@ -40,6 +43,8 @@ let r2: FakeBlobStore;
 let s3: FakeBlobStore;
 let log: FakeDeletionLog;
 let knowledge: FakeKnowledgePurge;
+let credentials: FakeCredentialResolver;
+let carrier: FakeCarrier;
 let sent: Array<{ name: string; data: unknown; inTx: boolean; key: string | undefined }>;
 
 function services() {
@@ -48,20 +53,17 @@ function services() {
     return 'job_1';
   };
   const adapters = new FakeAdapterLookup({
-    bindings: [fakeBinding('storage', ['r2', 's3']), fakeBinding('search.index', ['postgres', 'turbopuffer'])],
+    bindings: [fakeBinding('storage', ['r2', 's3']), fakeBinding('carrier.numbers', ['twilio'])],
     adapters: {
       storage: { r2: () => r2, s3: () => s3 },
-      'search.index': {
-        postgres: () => ({ id: 'postgres' }) as never,
-        turbopuffer: () => ({ id: 'turbopuffer' }) as never,
-      },
+      'carrier.numbers': { twilio: (bind) => carrier.bound(bind) },
     },
   });
   return servicesFor(database, {
     now: clock.now,
     send,
     adapters,
-    domains: { deletionLog: log, knowledgePurge: knowledge },
+    domains: { deletionLog: log, knowledgePurge: knowledge, credentials },
   });
 }
 
@@ -150,6 +152,7 @@ beforeEach(async () => {
         .where('org_id', 'like', 'org_purge_%')
         .execute();
     }
+    await db.deleteFrom('phone_numbers').where('org_id', 'like', 'org_purge_%').execute();
     await db.deleteFrom('orgs').where('id', 'like', 'org_purge_%').execute();
   });
   for (const id of [ORG, OTHER, RECENT, SHORT, ACTIVE]) await database.seedOrg(id, { name: `Name of ${id}` });
@@ -166,6 +169,8 @@ beforeEach(async () => {
   r2 = new FakeBlobStore({ id: 'r2' });
   s3 = new FakeBlobStore({ id: 's3' });
   log = new FakeDeletionLog({ now: clock.now });
+  credentials = new FakeCredentialResolver();
+  carrier = new FakeCarrier({ credentials });
   knowledge = new FakeKnowledgePurge({ now: clock.now });
   await knowledge.addSpace('turbopuffer', { orgId: ORG, generation: 1, fingerprint: 'fp1' }, 2);
   await knowledge.addSpace('turbopuffer', { orgId: OTHER, generation: 1, fingerprint: 'fp1' }, 2);
@@ -328,6 +333,93 @@ describe('purging an organization (7.7)', () => {
     expect(knowledge.afterPurgeCalls).toEqual([]);
     expect(await count('calls', ORG)).toBe(1);
     expect(r2.keys().filter((k) => k.startsWith(`orgs/${ORG}/`))).toHaveLength(2);
+  });
+
+  it('releases numbers in the operator’s account, and leaves those in the organization’s own account (Q31)', async () => {
+    const own = await credentials.save(
+      {
+        orgId: ORG,
+        vendor: 'twilio',
+        accountSid: madeUp('account'),
+        apiKeySid: madeUp('key'),
+        apiKeySecret: madeUp('key-secret'),
+        authToken: madeUp('token'),
+      },
+      { status: 'valid' },
+    );
+    const buy = async (credential: Credential, phone: string) => {
+      const bound = carrier.bound({ credential });
+      const trunk = await bound.ensureTrunk({
+        name: `t-${credential.id}`,
+        origination: [{ uri: 'sip:o@sip.example.com', priority: 0 }],
+        disasterRecoveryUrl: null,
+      });
+      const { numberId } = await bound.buyNumber(phone as never, trunk, 'https://voice.example.com/hooks/x/sms');
+      await withPlatform(database.db, (tx) =>
+        platformDb(tx)
+          .insertInto('phone_numbers')
+          .values({
+            id: `pn_${numberId}`,
+            org_id: ORG,
+            e164: phone,
+            carrier: carrier.id,
+            carrier_number_id: numberId,
+            credential_id: credential.id,
+            trunk_id: null,
+          })
+          .execute(),
+      );
+    };
+    await buy(credentials.defaultCredential('twilio'), '+15145550101');
+    await buy(own, '+15145550102');
+    const deletionId = await started();
+    expect(await purgeOrg(services(), { orgId: ORG, deletionId })).toBe('verified');
+    expect(carrier.numbers.map((n) => n.e164)).toEqual(['+15145550102']);
+    expect(await count('phone_numbers', ORG)).toBe(0);
+  });
+
+  it('keeps the counts of tables done before a failure, and passes afterPurge the totals', async () => {
+    await seedContent(ORG);
+    const deletionId = await started();
+    const s = services();
+    // An attempt that stops after its first table: the log refuses the entry that table's count makes,
+    // once the count is committed (the index's and the two object stores' entries come first).
+    const append = log.append.bind(log);
+    let appends = 0;
+    const stopping = {
+      ...s,
+      domains: {
+        ...s.domains,
+        deletionLog: {
+          append: async (record: Parameters<FakeDeletionLog['append']>[0]) => {
+            appends += 1;
+            if (appends === 4) throw new Error('stopped by the test');
+            return append(record);
+          },
+        },
+      },
+    };
+    await expect(purgeOrg(stopping, { orgId: ORG, deletionId })).rejects.toThrow('stopped by the test');
+    const midway = await deletionOf(ORG);
+    const saved = (midway?.stores ?? []) as Array<{
+      store: string;
+      counts: Record<string, number>;
+      verified_at: string | null;
+    }>;
+    const first = saved.find((store) => store.store === 'database');
+    expect(Object.values(first?.counts ?? {})).toEqual([1]);
+    expect(first?.verified_at).toBeNull();
+    expect(await count('calls', ORG)).toBe(1);
+
+    expect(await purgeOrg(s, { orgId: ORG, deletionId })).toBe('verified');
+    const row = await deletionOf(ORG);
+    const totals = ((row?.stores ?? []) as Array<{ store: string; counts: Record<string, number> }>).find(
+      (store) => store.store === 'database',
+    );
+    expect(totals?.counts).toEqual({ agents: 1, call_turns: 1, calls: 1, contacts: 1 });
+    expect(knowledge.afterPurgeCalls).toEqual([
+      { orgId: ORG, deleted: { agents: 1, call_turns: 1, calls: 1, contacts: 1 } },
+    ]);
   });
 
   it('logs the verified record again when a run finds it verified, and leaves any other deletion alone', async () => {

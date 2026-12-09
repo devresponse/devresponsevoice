@@ -65,3 +65,4 @@ An organization the kit deleted is purged once it has been deleted for its trans
 - The job retries for about a day, then becomes a dead letter (`job.dead`). The next night's sweep queues every `running` purge again, so fixing the cause is enough; to run it sooner, retry it in `/v1/ops/jobs`.
 - After a restore, the replay writes logged purges back as `running`; the next sweep finishes them (infra QUESTIONS.md Q2). To finish sooner, send `orgs.purge_sweep` from `drv`.
 - The organization's `orgs` row, its usage and its `deletions` record stay (QUESTIONS.md Q32).
+- `organization purge left a number in the organization's own carrier account`: the number is theirs and stays in their carrier account; only its row is gone (Q31). Numbers in the operator's account are released.

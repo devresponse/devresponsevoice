@@ -23,6 +23,7 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import {
+  type Credential,
   type DeletionRecord,
   DeletionRecordSchema,
   type DeletionStoreRecord,
@@ -151,7 +152,12 @@ export class OrgPurgeIncompleteError extends Error {
  * Adds a store's evidence to the row, summing with what an earlier attempt saved (or, with `replace`,
  * putting it in place of it), and logs the change.
  */
-async function saveStore(s: Services, deletionId: string, store: DeletionStoreRecord, replace = false): Promise<void> {
+async function saveStore(
+  s: Services,
+  deletionId: string,
+  store: DeletionStoreRecord,
+  replace = false,
+): Promise<DeletionStoreRecord[]> {
   const row = await withPlatform(s.db, async (tx) => {
     const db = platformDb(tx);
     const current = await db
@@ -176,15 +182,40 @@ async function saveStore(s: Services, deletionId: string, store: DeletionStoreRe
       .executeTakeFirstOrThrow();
   });
   await domain(s, 'deletionLog').append(deletionRecord(row));
+  return row.stores as DeletionStoreRecord[];
 }
 
-/** Step 1: every number the organization still holds, released where it is held (QUESTIONS.md Q31). */
-async function releaseNumbers(s: Services, orgId: string): Promise<number> {
+/**
+ * Step 1 (QUESTIONS.md Q31): every number the organization still holds in the operator's carrier
+ * account is released there; one in the organization's own account is theirs, possibly ported in, so
+ * only its row goes (with the rows of step 4) and a log line says so.
+ */
+async function releaseNumbers(s: Services, orgId: string): Promise<{ released: number; kept: number }> {
   const numbers = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('phone_numbers').select('id').where('org_id', '=', orgId).orderBy('id').execute(),
+    platformDb(tx)
+      .selectFrom('phone_numbers')
+      .select(['id', 'credential_id'])
+      .where('org_id', '=', orgId)
+      .orderBy('id')
+      .execute(),
   );
-  for (const { id } of numbers) await releaseNumber(s, orgId, id);
-  return numbers.length;
+  const credentials = domain(s, 'credentials');
+  let released = 0;
+  let kept = 0;
+  for (const number of numbers) {
+    const credential = await credentials.byId(number.credential_id as Credential['id']);
+    if (credential?.source === 'default') {
+      await releaseNumber(s, orgId, number.id);
+      released += 1;
+    } else {
+      s.logger.info("organization purge left a number in the organization's own carrier account", {
+        org: orgId,
+        number: number.id,
+      });
+      kept += 1;
+    }
+  }
+  return { released, kept };
 }
 
 /** Step 3: `orgs/{org}/` in every store, until a pass deletes nothing and a listing finds nothing. */
@@ -271,9 +302,13 @@ async function countRows(s: Services, table: string, orgId: string): Promise<num
   return Number(result.rows[0]?.n ?? 0);
 }
 
-/** Step 4: the rows of every table, in batches, each table counted first and checked empty after. */
+/**
+ * Step 4: the rows of every table, in batches, each table counted first and checked empty after. Each
+ * table's count is saved on the record as soon as it is done (summed with an earlier attempt's), and
+ * the store verified once the last is; answers the record's totals, every attempt included.
+ */
 async function purgeRows(s: Services, deletionId: string, orgId: string): Promise<Record<string, number>> {
-  const counts: Record<string, number> = {};
+  const database = { store: 'database' as const, adapter: 'postgres' };
   for (const table of await purgeTables(s)) {
     const counted = await countRows(s, table, orgId);
     let deleted = 0;
@@ -288,20 +323,16 @@ async function purgeRows(s: Services, deletionId: string, orgId: string): Promis
       deleted += n;
       if (n === 0) break;
     }
+    if (deleted > 0) await saveStore(s, deletionId, { ...database, counts: { [table]: deleted }, verified_at: null });
     // A delete that row-level security filtered away reports fewer rows than were counted (7.7 step 3).
     const left = await countRows(s, table, orgId);
     if (deleted < counted || left > 0) {
       throw new OrgPurgeIncompleteError(`${table}: counted ${counted}, deleted ${deleted}, ${left} left`);
     }
-    if (deleted > 0) counts[table] = deleted;
   }
-  await saveStore(s, deletionId, {
-    store: 'database',
-    adapter: 'postgres',
-    counts,
-    verified_at: s.now().toISOString(),
-  });
-  return counts;
+  const stores = await saveStore(s, deletionId, { ...database, counts: {}, verified_at: s.now().toISOString() });
+  const saved = stores.find((entry) => entry.store === 'database' && entry.adapter === 'postgres');
+  return { ...(saved?.counts ?? {}) };
 }
 
 /** The `orgs` row kept for its usage, without what it says about the organization (QUESTIONS.md Q32). */
@@ -337,8 +368,9 @@ export async function purgeOrg(s: Services, task: OrgPurgeTask): Promise<OrgPurg
   }
   if (row.status !== 'running') return 'not_running';
 
-  const released = await releaseNumbers(s, orgId);
-  if (released > 0) s.logger.info('organization purge released its numbers', { org: orgId, numbers: released });
+  const numbers = await releaseNumbers(s, orgId);
+  if (numbers.released + numbers.kept > 0)
+    s.logger.info('organization purge released its numbers', { org: orgId, ...numbers });
 
   const knowledge = domain(s, 'knowledgePurge');
   // Every call answers for every index, so the answer of the call that finishes replaces the last one.
