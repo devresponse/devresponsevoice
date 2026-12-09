@@ -471,7 +471,7 @@ export class PostgresCallerVerification implements CallerVerification {
 }
 
 /**
- * Sets the contact's keypad PIN, as staff do (the route waits for Yuri: briefs QUESTIONS.md Q17),
+ * Sets the contact's keypad PIN, as staff do (`PUT /v1/contacts/{id}/pin`; briefs QUESTIONS.md Q17),
  * which also clears its wrong entries and unlocks it (contracts Q239). Refuses a PIN that isn't 4 to 8
  * digits (CallerPinSchema) and a contact that doesn't exist with `not_found`.
  */
@@ -486,13 +486,7 @@ export async function setContactPin(
     );
   }
   const db = orgDb<Db>(tx);
-  const contact = await db
-    .selectFrom('contacts')
-    .select('id')
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', input.contactId)
-    .executeTakeFirst();
-  if (contact === undefined) throw new DomainError('not_found', 'There is no such contact.');
+  await requireContact(tx, input.contactId);
   const pinHash = await hashPin(input.pin, input.log2N);
   await db
     .insertInto('contact_pins')
@@ -503,6 +497,17 @@ export async function setContactPin(
         .doUpdateSet({ pin_hash: pinHash, wrong_entries: 0, locked_at: null, set_by: input.setBy }),
     )
     .execute();
+}
+
+/** `not_found` unless the contact is this organization's. */
+export async function requireContact(tx: OrgTransaction, contactId: ContactId): Promise<void> {
+  const contact = await orgDb<Db>(tx)
+    .selectFrom('contacts')
+    .select('id')
+    .where('org_id', '=', tx.orgId)
+    .where('id', '=', contactId)
+    .executeTakeFirst();
+  if (contact === undefined) throw new DomainError('not_found', 'There is no such contact.');
 }
 
 /** Removes the contact's PIN, so `pin` is refused for them until one is set again. */

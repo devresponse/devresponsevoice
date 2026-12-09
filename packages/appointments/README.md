@@ -1,6 +1,6 @@
 # packages/appointments
 
-`@devresponse/voice-appointments` (W1-APPT; design 2.1, 7.5, 10.3 to 10.5): appointments, messages and caller verification. It implements the contracts' `AppointmentService` and the `/v1/appointments` routes; `MessageService`, `CallerVerification`, the message routes and the staff emails follow in later pull requests.
+`@devresponse/voice-appointments` (W1-APPT; design 2.1, 7.5, 10.3 to 10.5): appointments, messages and caller verification. It implements the contracts' `AppointmentService`, `MessageService` and `CallerVerification`, the staff emails, and the routes `/v1/appointments`, `/v1/messages`, `/v1/staff`, `/v1/availability-rules` and `/v1/contacts/{id}/pin`.
 
 ## What's here
 
@@ -9,6 +9,7 @@
 | `src/appointments.ts` | `PostgresAppointmentService`: findOpenings, bookAppointment, findMyAppointment, changeAppointment, `get`, `changeRequests`, with the `appointment.*` events |
 | `src/routes.ts`, `src/appointment-api.ts` | `GET`, `POST /v1/appointments`, `GET`, `PATCH`, `DELETE /v1/appointments/{id}` (with `change_requests`; `reminder_call: true` needs `voice.outbound.manage` and is refused under `DR-Act-As`) |
 | `src/messages.ts` | `PostgresMessageService`: takeMessage, with the callback made through `tasks.createCallback` in a savepoint, and `message.created`; `get` |
+| `src/routes.ts` (PINs) | `PUT`, `DELETE /v1/contacts/{id}/pin` (Contacts group; answers 204 and never the PIN; `DELETE` answers 204 when there was none) |
 | `src/message-api.ts` | `GET /v1/messages` (newest first, `status` and `urgent` filters) and `PATCH /v1/messages/{id}` (handled or new again) |
 | `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin` until the PIN routes exist |
 | `src/secrets.ts` | The slow hash of PINs (scrypt) and the hash of texted codes (QUESTIONS.md Q15) |
@@ -16,7 +17,8 @@
 | `src/retention.ts` | Messages and proof words go with the organization's transcripts (QUESTIONS.md Q14) |
 | `src/slots.ts` | Slots from availability rules, and the opaque slot IDs |
 | `src/time.ts` | Wall-clock time in the organization's zone: the one place local times become instants (contracts Q22) |
-| `src/availability.ts` | Staff and availability rules, written by these functions until routes exist (briefs QUESTIONS.md Q17) |
+| `src/availability.ts` | Staff and availability rules: adding, changing and removing them |
+| `src/staff-api.ts` | `GET`, `POST /v1/staff` and `/v1/availability-rules`, and `GET`, `PATCH`, `DELETE` on one (Facts group, `voice.agents.manage`; creation order; a rule's `ends` of 00:00 is midnight at the end of `day`; QUESTIONS.md Q20) |
 | `src/deps.ts` | The other packages' services this one reads, resolved from `Services` when a method runs |
 | `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages`, `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts`, `call_staff_emails` |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |

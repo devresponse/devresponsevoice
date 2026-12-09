@@ -1,7 +1,6 @@
 // Staff and availability rules (8 `availability_rules`; IN-3): what findOpenings builds slots from.
-// The design lists no routes for them yet (docs/briefs QUESTIONS.md Q17), so these functions are how
-// they are written until it does: the routes, once declared, call them, and tests seed through them.
-// Each runs in the organization's transaction it is given.
+// `/v1/staff` and `/v1/availability-rules` (staff-api.ts; briefs QUESTIONS.md Q17) call these, and
+// tests seed through them. Each runs in the organization's transaction it is given.
 
 import {
   DomainError,
@@ -30,9 +29,7 @@ export async function addStaff(
   input: { name: string },
   now: Date = new Date(),
 ): Promise<StaffMember> {
-  const name = input.name.trim();
-  if (name.length === 0 || name.length > 120)
-    throw new DomainError('invalid_input', 'A staff name has 1 to 120 characters.');
+  const name = checkedStaffName(input.name);
   const id = newPrefixedId('stf', now.getTime());
   await orgDb<AppointmentTables>(tx).insertInto('staff').values({ id, org_id: tx.orgId, name }).execute();
   return { id, name };
@@ -84,6 +81,42 @@ export async function addAvailabilityRule(
   input: AvailabilityRuleInput,
   now: Date = new Date(),
 ): Promise<string> {
+  const id = newId('availabilityRule', now.getTime());
+  await orgDb<AppointmentTables>(tx)
+    .insertInto('availability_rules')
+    .values({ id, org_id: tx.orgId, ...checkedRule(input) })
+    .execute();
+  return id;
+}
+
+/** Replaces a rule's fields with the input, checked as `addAvailabilityRule` checks. False when unknown. */
+export async function updateAvailabilityRule(
+  tx: OrgTransaction,
+  id: string,
+  input: AvailabilityRuleInput,
+): Promise<boolean> {
+  const updated = await orgDb<AppointmentTables>(tx)
+    .updateTable('availability_rules')
+    .set(checkedRule(input))
+    .where('org_id', '=', tx.orgId)
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return Number(updated.numUpdatedRows) > 0;
+}
+
+/** Renames a staff member. False when unknown. */
+export async function renameStaff(tx: OrgTransaction, id: StaffId, name: string): Promise<boolean> {
+  const updated = await orgDb<AppointmentTables>(tx)
+    .updateTable('staff')
+    .set({ name: checkedStaffName(name) })
+    .where('org_id', '=', tx.orgId)
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return Number(updated.numUpdatedRows) > 0;
+}
+
+/** The row values of a rule, or `invalid_input`. */
+function checkedRule(input: AvailabilityRuleInput) {
   const start = checkedMinutes(input.start, 'start');
   const end = checkedMinutes(input.end, 'end');
   if (!Number.isInteger(input.weekday) || input.weekday < 0 || input.weekday > 6) {
@@ -105,23 +138,16 @@ export async function addAvailabilityRule(
   if (slotMinutes !== null && (!Number.isInteger(slotMinutes) || slotMinutes < 1)) {
     throw new DomainError('invalid_input', 'slotMinutes is a whole number of minutes, at least 1.');
   }
-  const id = newId('availabilityRule', now.getTime());
-  await orgDb<AppointmentTables>(tx)
-    .insertInto('availability_rules')
-    .values({
-      id,
-      org_id: tx.orgId,
-      service_id: input.serviceId ?? null,
-      staff_id: input.staffId ?? null,
-      weekday: input.weekday,
-      start_time: `${formatMinutes(start)}:00`,
-      end_time: `${formatMinutes(end)}:00`,
-      valid_from: input.validFrom ?? null,
-      valid_to: input.validTo ?? null,
-      slot_minutes: slotMinutes,
-    })
-    .execute();
-  return id;
+  return {
+    service_id: input.serviceId ?? null,
+    staff_id: input.staffId ?? null,
+    weekday: input.weekday,
+    start_time: `${formatMinutes(start)}:00`,
+    end_time: `${formatMinutes(end)}:00`,
+    valid_from: input.validFrom ?? null,
+    valid_to: input.validTo ?? null,
+    slot_minutes: slotMinutes,
+  };
 }
 
 /** Removes a rule; appointments already booked stay. False when unknown. */
@@ -144,4 +170,11 @@ function checkedMinutes(time: string, field: string): number {
   if (minutes > END_OF_DAY || Number(time.slice(3, 5)) > 59)
     throw new DomainError('invalid_input', `${field} is a time, HH:MM.`);
   return minutes;
+}
+
+function checkedStaffName(raw: string): string {
+  const name = raw.trim();
+  if (name.length === 0 || name.length > 120)
+    throw new DomainError('invalid_input', 'A staff name has 1 to 120 characters.');
+  return name;
 }
