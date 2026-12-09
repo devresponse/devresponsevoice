@@ -11,6 +11,7 @@ Started with Wave 1 for the pilot (design 20.5): a caller can say "stop calling 
 | `src/service.ts` | `PostgresConsentService`: recordFromCall (recordPreference), record, status, taskConsent, taskConsentInWriting, optedOut, history, addDoNotCall, doNotCall, dnclScrub, with `consent.changed` |
 | `src/keys.ts` | `DO_NOT_CALL_HMAC_KEYS`: `parseDoNotCallKeys`, and the number's HMAC under every key (`digestsOf`) |
 | `src/env.ts` | `DO_NOT_CALL_HMAC_KEYS`, required on the edge and the runner |
+| `src/routes.ts`, `src/api.ts` | `GET /v1/contacts/{id}/consents`, `POST /v1/consents`, `GET`, `POST`, `DELETE /v1/do-not-call` (below) |
 | `src/deps.ts` | What the service reads from other packages (`verification`, `contacts`, `events`), resolved when a method runs |
 | `src/factories.ts` | `createConsentService(services)`, which the server wires as `consent` |
 | `migrations/` | `consents` (append-only), `do_not_call`, `dncl_scrubs` |
@@ -36,6 +37,20 @@ The service reads `verification` (W1-APPT), `contacts` (W1-API) and `events` (W1
 - **Events.** Every record appended sends `consent.changed` in the same transaction, with the organization's contact for the number as `contact_id` (null when there is none). A refusal sends nothing, and so does a do-not-call entry.
 - **Times** come from `services.now`, never the database's clock.
 
+## Endpoints
+
+Each uses the catalog's own route object (`packages/api-kit/src/catalog/v1/outbound.ts`); the scope check enforces what staff acting for an organization may do from the path (contracts Q242): read everything, add a do-not-call entry, never record consent or remove an entry. The handlers don't check it again.
+
+| Route | What |
+| --- | --- |
+| `GET /v1/contacts/{id}/consents` | The records for the contact's number, newest first by `at` (the last appended first at the same `at`), with cursor paging. `contact_id` is the contact asked about. 404 when the contact doesn't exist. |
+| `POST /v1/consents` | Records for the contact's number with source `{ kind: 'api', ref: source_ref }`, the organization's own reference (contracts Q271), `in_writing` as attested and `at` (now when absent). 201 with the record; 404 for an unknown contact; 422 when `record` refuses (a grant for `any`, a blank wording, a time in the future). "Stop calling me" also lists the number. |
+| `GET /v1/do-not-call?phone=` | `{ listed, entry }`: the entry while it counts, never the number. |
+| `POST /v1/do-not-call` | Adds the number with source `{ kind: 'api', ref: <the caller's kit user ID> }` (contracts Q271) for a calendar year; 201 with the entry. Adding it again restarts its year. |
+| `DELETE /v1/do-not-call?phone=` | Removes the number's entry under any key; 204 whether or not it was listed. **The consent records stay**, since they are append-only: a "stop calling me" record still makes `optedOut` true, so mayCall keeps refusing the number until a later grant on that channel. |
+
+Removing an entry reads the keys of the service the server wired (`createConsentService`); a stand-in that isn't one answers 500.
+
 ## Configuration
 
 | Variable | Roles | What |
@@ -44,4 +59,4 @@ The service reads `verification` (W1-APPT), `contacts` (W1-API) and `events` (W1
 
 ## Testing
 
-`bun test packages/outbound/consent` and `node toolchain/testing/src/run-node.ts packages/outbound/consent`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `consentServiceContract` with every feature (`contacts`, `stored-rows`, `key-rotation`); `test/service.test.ts` covers the event, the shared transaction, the stored HMAC and its move to a new key, additions at the same time and row-level security.
+`bun test packages/outbound/consent` and `node toolchain/testing/src/run-node.ts packages/outbound/consent`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `consentServiceContract` with every feature (`contacts`, `stored-rows`, `key-rotation`); `test/service.test.ts` covers the event, the shared transaction, the stored HMAC and its move to a new key, additions at the same time and row-level security; `test/api.test.ts` covers every route, paging, the sources kept, `DR-Act-As` and one organization never reaching another's records.
