@@ -1,0 +1,17 @@
+{
+  "name": "@devresponse/voice-adapter-engine-gptlive",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "OpenAI GPT-Live, the live voice engine, as a VoiceEngine: webhooks, accept, reject, hang up, refer, recording, the sideband, Out-A and clips, on the organization's own key or the operator's default (W1-OA, design 4.1, 9.1, 9.3, 10.2).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
