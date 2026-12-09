@@ -15,6 +15,7 @@ import {
   clearAppointments,
   type Harness,
   harness,
+  memoryLogger,
   orgNumber,
   seedContact,
   startCall,
@@ -96,6 +97,35 @@ describe('texting a code', () => {
     expect(h.texting.lookups).toEqual([{ dependency: 'carrier', id: 'telnyx', credentialId: 'cred_org_telnyx' }]);
     // The organization's own account pays for its segments (7.5; BL-7).
     expect(h.texting.counted).toEqual([{ orgId: ORG, segments: 1, paidBy: 'org' }]);
+  });
+
+  it("gives each text a status URL with the sending credential's route token and the sending number (Q265)", async () => {
+    await setNumber({ carrier: 'telnyx', credential_id: 'cred_org_telnyx' });
+    const withOrigin = new PostgresCallerVerification({
+      deps: h.deps,
+      numberGuard: referenceNumberGuard,
+      pinHashLog2N: TEST_PIN_LOG2_N,
+      publicOrigin: 'https://voice.example.test/',
+    });
+    await inOrg(async (tx) => withOrigin.verify(tx, await call(), { method: 'text_code' }));
+    expect(h.texting.outbox[0]?.statusUrl).toBe(
+      `https://voice.example.test/hooks/telnyx/rt_cred_org_telnyx/sms?number=${encodeURIComponent(orgNumber(ORG))}`,
+    );
+
+    // Without an origin the code still goes out, with no status URL, and one warning for the process.
+    const logged = memoryLogger();
+    const noOrigin = new PostgresCallerVerification({
+      deps: { ...h.deps, logger: () => logged.logger },
+      numberGuard: referenceNumberGuard,
+      pinHashLog2N: TEST_PIN_LOG2_N,
+    });
+    for (let i = 0; i < 2; i += 1) {
+      expect((await inOrg(async (tx) => noOrigin.verify(tx, await call(), { method: 'text_code' }))).status).toBe(
+        'code_sent',
+      );
+    }
+    expect(h.texting.outbox.slice(1).map((text) => text.statusUrl)).toEqual([undefined, undefined]);
+    expect(logged.lines.filter((line) => JSON.stringify(line).includes('VOICE_PUBLIC_ORIGIN'))).toHaveLength(1);
   });
 
   const cases: Array<[string, () => void | Promise<void>]> = [

@@ -12,6 +12,7 @@
 
 import {
   CALLER_VERIFICATION,
+  CARRIER_STATUS_URL_PARAMS,
   type CallContext,
   CallerPinSchema,
   type CallerVerification,
@@ -46,10 +47,15 @@ export const ATTEMPTS_PER_CALL = 3;
 export interface VerificationOptions {
   deps: AppointmentDeps;
   /**
-   * The outbound number guard (W2-RULES; 11.2 step 2). Required: the reference guard lives in the
-   * contracts' fakes, which code outside tests may not import (QUESTIONS.md Q16).
+   * The outbound number guard (W2-RULES; 11.2 step 2). The server passes the contracts'
+   * `referenceNumberGuard` until W2-RULES's guard replaces it (QUESTIONS.md Q16).
    */
   numberGuard: NumberGuard;
+  /**
+   * The platform's public origin (`VOICE_PUBLIC_ORIGIN`), for each code text's status webhook
+   * (contracts Q265). Without it codes still go out, with no status URL, and a warning is logged once.
+   */
+  publicOrigin?: string | undefined;
   /** Checks one call may start (CallerVerificationOptions; contracts Q131). Default ATTEMPTS_PER_CALL. */
   attemptsPerCall?: number;
   /** scrypt's cost for new PINs, as log2 N (secrets.ts). Default PIN_HASH_LOG2_N. */
@@ -77,6 +83,8 @@ export class PostgresCallerVerification implements CallerVerification {
   readonly #numberGuard: NumberGuard;
   readonly #attemptsPerCall: number;
   readonly #codes: () => string;
+  readonly #publicOrigin: string | undefined;
+  #warnedNoOrigin = false;
 
   constructor(options: VerificationOptions) {
     const attempts = options.attemptsPerCall ?? ATTEMPTS_PER_CALL;
@@ -86,6 +94,7 @@ export class PostgresCallerVerification implements CallerVerification {
     this.#numberGuard = options.numberGuard;
     this.#attemptsPerCall = attempts;
     this.#codes = options.codes ?? newTextCode;
+    this.#publicOrigin = options.publicOrigin === undefined ? undefined : withoutTrailingSlashes(options.publicOrigin);
     this.pinHashLog2N = options.pinHashLog2N ?? PIN_HASH_LOG2_N;
   }
 
@@ -300,7 +309,13 @@ export class PostgresCallerVerification implements CallerVerification {
     const code = this.#codes();
     let sent: { id: string; segments: number | null };
     try {
-      sent = await sender.carrier.sendText({ from: sender.from, to: whom.phone, body: codeText(code) });
+      const statusUrl = this.#statusUrl(tx, sender);
+      sent = await sender.carrier.sendText({
+        from: sender.from,
+        to: whom.phone,
+        body: codeText(code),
+        ...(statusUrl === undefined ? {} : { statusUrl }),
+      });
     } catch (error) {
       this.#deps.logger().warn('a verification code could not be texted; the caller was told to use another way', {
         orgId: tx.orgId,
@@ -361,7 +376,32 @@ export class PostgresCallerVerification implements CallerVerification {
     if (credential === null) throw cantText();
     const carrier = this.#deps.adapters().adapter('carrier', number.carrier, { credential });
     if (carrier === null) throw cantText();
-    return { carrier, carrierId: number.carrier, from: from as E164, paidBy: paidBy(credential) };
+    return {
+      carrier,
+      carrierId: number.carrier,
+      from: from as E164,
+      paidBy: paidBy(credential),
+      routeToken: credential.routeToken,
+    };
+  }
+
+  /**
+   * The text's status webhook (Carrier.sendText; contracts Q265): `/hooks/{carrier}/{routeToken}/sms`
+   * with the route token of the credential that sends it, and the sending number as `number`, so call
+   * setup counts the text's segments for this organization. Undefined without a public origin.
+   */
+  #statusUrl(tx: OrgTransaction, sender: { carrierId: string; from: E164; routeToken: string }): string | undefined {
+    if (this.#publicOrigin === undefined) {
+      if (!this.#warnedNoOrigin) {
+        this.#warnedNoOrigin = true;
+        this.#deps.logger().warn('VOICE_PUBLIC_ORIGIN is not set, so code texts go out without a status URL', {
+          orgId: tx.orgId,
+        });
+      }
+      return undefined;
+    }
+    const path = `/hooks/${encodeURIComponent(sender.carrierId)}/${encodeURIComponent(sender.routeToken)}/sms`;
+    return `${this.#publicOrigin}${path}?${CARRIER_STATUS_URL_PARAMS.number}=${encodeURIComponent(sender.from)}`;
   }
 
   /** Whom the check is for (10.3; contracts Q21, Q136), with their number on file. */
@@ -547,4 +587,10 @@ function verifiedOn(
   return verified.some(
     (entry) => entry.contactId === contactId && VERIFY_CALLER_METHODS[direction].includes(entry.method),
   );
+}
+
+function withoutTrailingSlashes(origin: string): string {
+  let end = origin.length;
+  while (end > 0 && origin[end - 1] === '/') end -= 1;
+  return origin.slice(0, end);
 }

@@ -202,6 +202,7 @@ export interface StubText {
   from: E164;
   to: E164;
   body: string;
+  statusUrl?: string;
 }
 
 /**
@@ -236,7 +237,7 @@ export class TextingWorld
     this.lookups.push({ dependency, id, credentialId });
     if (dependency !== 'carrier' || !this.coded.has(id)) return null;
     return {
-      sendText: async (message: { from: E164; to: E164; body: string }) => {
+      sendText: async (message: { from: E164; to: E164; body: string; statusUrl?: string }) => {
         if (this.down.has(id)) throw new Error(`carrier ${id} is down`);
         this.outbox.push({ carrier: id, credentialId: credentialId ?? 'env:default', ...message });
         return { id: `SM${this.outbox.length}`, segments: 1 };
@@ -258,7 +259,7 @@ export class TextingWorld
       id,
       source: id.startsWith('env:') ? 'default' : 'org',
       orgId: null,
-      routeToken: 'rt',
+      routeToken: `rt_${id}`,
       version: 1,
       vendor: 'twilio',
       accountSid: 'AC0',
