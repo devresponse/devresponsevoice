@@ -68,6 +68,14 @@ export interface TrunkRef {
   credentialId: CredentialId | DefaultCredentialId;
 }
 
+/**
+ * The query parameters a sender adds to a carrier status URL, which the carrier's signature covers
+ * (10.1), so call setup can tell whose status it is: `call`, the call's ID, on an Out-B leg's
+ * (DialAndBridgeInput.statusUrl; QUESTIONS.md Q174), and `number`, the sending number, on a text's
+ * (Carrier.sendText; Q265).
+ */
+export const CARRIER_STATUS_URL_PARAMS = { call: 'call', number: 'number' } as const;
+
 export interface DialAndBridgeInput {
   to: E164;
   from: E164;
@@ -79,9 +87,9 @@ export interface DialAndBridgeInput {
   amd: true;
   /**
    * Call-status webhooks: `/hooks/{carrier}/{routeToken}/call-status` (10.1), with the token of the
-   * credential the carrier is bound to. The dialer adds the call's ID as the `call` query parameter,
-   * so call setup can report a status that arrives before `place` answers (DialerProgress.report;
-   * QUESTIONS.md Q174). The adapter keeps the URL's query and may add its own.
+   * credential the carrier is bound to. The dialer adds the call's ID as the `call` query parameter
+   * (CARRIER_STATUS_URL_PARAMS.call), so call setup can report a status that arrives before `place`
+   * answers (DialerProgress.report; QUESTIONS.md Q174). The adapter keeps the URL's query and may add its own.
    *
    * The `call` parameter alone proves nothing: an organization with its own carrier account can sign
    * a status that names another organization's call. Call setup reports a status only when the
@@ -200,6 +208,13 @@ export interface Carrier {
    * settle it (14.4). `from` is a number the bound credential's account holds at this carrier: for any
    * other sender it throws a VendorError `invalid_request` and sends nothing, as carriers refuse it
    * (7.1 "Existing numbers stay with their carrier"; Q199).
+   *
+   * `statusUrl` is the text's status webhook, `/hooks/{carrier}/{routeToken}/sms` (10.1), with the
+   * route token of the credential that sends it, and the sender adds `from` as the `number` query
+   * parameter (CARRIER_STATUS_URL_PARAMS.number). `sms.status` names only the carrier's message ID, and
+   * the operator's default account holds every organization's numbers, so call setup counts a status's
+   * segments (14.4) only when that number is in `phone_numbers` with the webhook's credential, and drops
+   * any other (Q265). The adapter keeps the URL's query and may add its own.
    */
   sendText(message: { from: E164; to: E164; body: string; statusUrl?: string }): Promise<{
     id: string;

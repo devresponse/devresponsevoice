@@ -24,6 +24,7 @@ export * from './domains/termination-secrets.ts';
 export * from './domains/tool-dispatcher.ts';
 export * from './domains/uploads.ts';
 export * from './events.ts';
+export * from './hours.ts';
 export * from './permissions.ts';
 export * from './tokens.ts';
 export * from './tools.ts';

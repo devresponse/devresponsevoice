@@ -28,6 +28,7 @@ import type {
   OrgOpeningHours,
   OrgOpeningInterval,
 } from '../domains/knowledge.ts';
+import { referenceOpenAt } from '../hours.ts';
 import {
   type GetOrgHoursOutput,
   type GetServicesOutput,
@@ -47,7 +48,6 @@ import {
   weekdayOf,
 } from '../tools.ts';
 import { VendorError } from '../vendors/errors.ts';
-import { referenceOpenAt } from './rules.ts';
 
 /** Where the service's default clock stands still: 2026-01-01T00:00:00Z, a Thursday. */
 const FAKE_KNOWLEDGE_EPOCH_MS = Date.UTC(2026, 0, 1);

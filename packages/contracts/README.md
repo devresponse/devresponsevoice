@@ -17,7 +17,7 @@ Not the whole package: it is large, and most of it is other interfaces' fakes an
 
 - **To implement an interface** (an adapter or a domain service): its file in `src/vendors/` or `src/domains/`, the files it imports, its suite in `src/suites/` with `src/suites/instance.ts`, the fakes of the interfaces it calls, and the QUESTIONS.md section for its area. The interface's JSDoc states every rule its suite tests.
 - **To call an interface**: its file and its fake.
-- **For tools, events, permissions, tokens or numbers**: `src/tools.ts`, `src/events.ts`, `src/permissions.ts`, `src/tokens.ts` or `src/constants.ts`.
+- **For tools, events, permissions, tokens, numbers or opening hours**: `src/tools.ts`, `src/events.ts`, `src/permissions.ts`, `src/tokens.ts`, `src/constants.ts` or `src/hours.ts`.
 - Other interfaces' fakes, suites and tests need not be read.
 
 ## What's where
@@ -28,6 +28,7 @@ Not the whole package: it is large, and most of it is other interfaces' fakes an
 | `src/domains/` | One file per domain service the tool server and other domains call (20.1 row 7), the `ToolDispatcher` every tool call goes through (10.3), `DialerProgress`, where the legs the dialer placed report their progress (9.2), `UploadService` (W1-UPL), through which W1-KNOW and W1-API attach and release uploads by `upload_id` and W1-KNOW's drift job reads the live staging keys and folders, with the upload key helpers (10.9 "Signed uploads"; 7.7 "Orphans"), `PeopleDirectory` (W1-API), through which W1-CRED, W1-LIM and W1-APPT find the people to email (6.4 "People details"; QUESTIONS.md Q243), `TerminationSecrets` (W1-CRED), where `drv ops prepare` and the rotation job store a trunk's termination password and the dialer reads it (7.3; QUESTIONS.md Q244), `DeletionLog` (the integrator, in apps/server), through which W1-KNOW and W1-API log every change of a deletion outside the database (7.7 "Restores"; QUESTIONS.md Q254), `KnowledgePurge` (W1-KNOW), through which W1-API's organization purge drops the organization's spaces in external search indexes and has the vector indexes looked after once the rows are gone (7.7 "Organization purge"; QUESTIONS.md Q257), and `CallHandoff` (W1-RUN), through which call setup hands an accepted call, and the call events an engine sends by webhook, to the runners in its own transaction (9.1 step 5, 4b; QUESTIONS.md Q258, Q260) |
 | `src/tools.ts` | The 14 tools: input and output schemas, and when each is offered (10.3) |
 | `src/events.ts` | The event catalog: every name, its payload, its scope, stream and webhook (10.5, 10.9, 14.6) |
+| `src/hours.ts` | Opening hours: whether an organization is open at an instant, when it next opens, and the wall-clock helpers they rest on, the one reading getOrgHours, mayCall's window, call setup and the dialer apply (6.2, 10.3, 11.2; QUESTIONS.md Q153, Q263) |
 | `src/documents.ts` | Knowledge document statuses, stages and error codes (7.7); the upload kinds and statuses (8 `uploads`; 10.9 "Signed uploads"); the deletion record `GET /v1/deletions/{id}` returns (8 `deletions`; 7.7 "Deletion"), and the deletion log's key and body (7.7 "Restores"; QUESTIONS.md Q245) |
 | `src/permissions.ts` | The `voice.*` permissions and the scope each route group needs (10.4, 10.9, 14.6) |
 | `src/tokens.ts` | The kit token and the call token (10.4, 10.9, 6.3) |

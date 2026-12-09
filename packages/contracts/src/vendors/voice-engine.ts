@@ -107,6 +107,38 @@ function isFrench(language: LanguageTag): boolean {
 }
 
 /**
+ * The question that ends the outbound opening when the callee's name is known (9.2 "Opening": "Am I
+ * speaking with {first name}?"). The English wording is the design's; the French one is a draft that
+ * comes to Yuri with the other fixed texts (review item 104; QUESTIONS.md Q264).
+ */
+export const OUTBOUND_NAME_QUESTION_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
+  en: 'Am I speaking with {first name}?',
+  fr: 'Est-ce que je parle à {first name}?',
+};
+
+/**
+ * The fixed outbound opening (9.2 "Opening"; L-4): the inbound notice's words for the organization
+ * (INBOUND_NOTICE_TEMPLATES), then the question that asks for the callee by the first word of the
+ * contact's name (OUTBOUND_NAME_QUESTION_TEMPLATES), which is left out when the contact has no name.
+ * French for `fr` and its regions, in any letter case, and English for every other language, as for
+ * the notice: the language the callee prefers, else the agent's first. Call setup's Out-B bridge and
+ * the dialer's Out-A plan both open with it, as GreetingPlan.text with no `notice` (QUESTIONS.md Q264).
+ */
+export function outboundOpening(organizationName: string, contactName: string | null, language: LanguageTag): string {
+  const name = organizationName.trim();
+  if (name === '') throw new TypeError('the outbound opening names the organization (9.2)');
+  const french = isFrench(language);
+  const opening = (french ? INBOUND_NOTICE_TEMPLATES.fr : INBOUND_NOTICE_TEMPLATES.en).replace(
+    '{organization}',
+    () => name,
+  );
+  const first = contactName?.trim().split(/\s+/)[0] ?? '';
+  if (first === '') return opening;
+  const question = french ? OUTBOUND_NAME_QUESTION_TEMPLATES.fr : OUTBOUND_NAME_QUESTION_TEMPLATES.en;
+  return `${opening} ${question.replace('{first name}', () => first)}`;
+}
+
+/**
  * What an inbound agent says after the notice when its organization set no greeting: `agents.greeting`
  * is optional (8; 10.4), and GreetingPlan.text is never empty. The English wording is the integrator's
  * and the French one a draft; both come to Yuri with the other fixed texts (review item 104;
@@ -150,6 +182,7 @@ export interface GreetingPlan {
    * can remove or reword (IN-1; `inboundNotice`). Set on every inbound call. Null only on an outbound
    * call, whose fixed opening already says both statements (9.2 "Opening"; L-4). An engine refuses an
    * inbound plan without it (`checkSessionPlan`), so a caller is never recorded without being told.
+   * An outbound plan's `text` is that opening (`outboundOpening`).
    */
   notice: string | null;
   /**
