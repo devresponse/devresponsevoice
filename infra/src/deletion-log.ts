@@ -1,65 +1,24 @@
-// The deletion log (design 7.7 "Restores"): every deletion record is also written, IDs only, as an
-// append-only object in a bucket of its own, outside the database, so that a point-in-time restore,
-// which rewinds the `deletions` table too, can replay the deletions logged after its restore point.
-//
-// W1-INFRA provides the bucket (infra/r2/), its retention and the replay (replay.ts). The writers are
-// W1-KNOW and W1-API, whenever they insert or update a `deletions` row: they write one object per
-// change with `deletionLogKey` and `deletionLogEntry`, and never overwrite or delete one. The bucket's
-// lock refuses both for BACKUP_RETENTION_DAYS, so the log stays append-only (infra/QUESTIONS.md Q1).
-//
-// Key layout: `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{deletion id}.{status}.json`, with `logged_at`
-// in UTC to the millisecond, so a listing sorts by the time each entry was logged and a replay can
-// start at the restore point's day.
+// Reading the deletion log after a restore (design 7.7 "Restores"). The log's key layout and entry
+// are contracts (`deletionLogKey`, `deletionLogEntry`, `loggedAtOfKey`, `DeletionLogEntrySchema` in
+// documents.ts; contracts Q245): W1-KNOW and W1-API write one object per change of a `deletions`
+// row, never overwriting one, and the bucket's lock (infra/r2/) refuses overwrites and deletes for
+// BACKUP_RETENTION_DAYS. W1-INFRA provides the bucket, its retention and the replay (replay.ts).
 
-import { type DeletionRecord, DeletionRecordSchema } from '@devresponse/voice-contracts';
-import { z } from 'zod';
-
-export const DELETION_LOG_PREFIX = 'deletions/';
-
-/** One object of the log: the record as it stood when it was logged. */
-export const DeletionLogEntrySchema = z.strictObject({
-  /** When the writer logged this entry; the replay compares it with the restore point. */
-  logged_at: z.iso.datetime({ offset: false }),
-  record: DeletionRecordSchema,
-});
-export type DeletionLogEntry = z.infer<typeof DeletionLogEntrySchema>;
-
-const KEY = /^deletions\/(\d{4})\/(\d{2})\/(\d{2})\/(\d{8}T\d{9}Z)\.([A-Za-z0-9_-]+)\.(running|verified|failed)\.json$/;
-
-function compact(at: Date): string {
-  return at.toISOString().replace(/[-:.]/g, '');
-}
-
-/** Where the entry for `record`, logged at `loggedAt`, is written. */
-export function deletionLogKey(record: Pick<DeletionRecord, 'id' | 'status'>, loggedAt: Date): string {
-  if (!/^[A-Za-z0-9_-]+$/.test(record.id)) {
-    throw new Error(`a deletion ID for the log holds letters, digits, _ and - only: ${record.id}`);
-  }
-  const iso = loggedAt.toISOString();
-  return `${DELETION_LOG_PREFIX}${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.slice(8, 10)}/${compact(loggedAt)}.${record.id}.${record.status}.json`;
-}
-
-/** The body written at that key: validated, so a record with a title or a file name can't be logged. */
-export function deletionLogEntry(record: DeletionRecord, loggedAt: Date): string {
-  return JSON.stringify(DeletionLogEntrySchema.parse({ logged_at: loggedAt.toISOString(), record }));
-}
-
-/** When the entry at `key` was logged, or null for a key that isn't the log's. */
-export function loggedAtOfKey(key: string): Date | null {
-  const match = KEY.exec(key);
-  if (!match?.[4]) return null;
-  const c = match[4];
-  const at = new Date(
-    `${c.slice(0, 4)}-${c.slice(4, 6)}-${c.slice(6, 8)}T${c.slice(9, 11)}:${c.slice(11, 13)}:${c.slice(13, 15)}.${c.slice(15, 18)}Z`,
-  );
-  return Number.isNaN(at.getTime()) ? null : at;
-}
+import {
+  DELETION_LOG_PREFIX,
+  type DeletionLogEntry,
+  DeletionLogEntrySchema,
+  deletionLogKey,
+  loggedAtOfKey,
+} from '@devresponse/voice-contracts';
 
 /**
- * How far before the restore point a replay starts reading (7.7 "Restores"). An entry is logged after
- * its row commits, so the two can fall on either side of the restore point, and the clocks of the
- * writer, the database and R2 differ. Replaying a deletion twice is harmless (replay.ts), so the
- * replay reads from this much earlier.
+ * How far before the restore point a replay starts reading (7.7 "Restores"). A new deletion's
+ * `running` entry is logged before the transaction that inserts its row commits, so no accepted
+ * deletion is lost to a restore (contracts Q245), and a deletion committed just after the restore
+ * point can carry an entry logged just before it; the clocks of the writer, the database and R2
+ * differ too. Replaying a deletion twice is harmless (replay.ts), so the replay reads from this much
+ * earlier, and the margin is required, not only prudent.
  */
 export const REPLAY_MARGIN_MS = 10 * 60_000;
 

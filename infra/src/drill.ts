@@ -16,10 +16,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DeletionRecord } from '@devresponse/voice-contracts';
+import { type DeletionRecord, deletionLogEntry, deletionLogKey } from '@devresponse/voice-contracts';
 import { createDatabase, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
-import { deletionLogEntry, deletionLogKey, readDeletionLog, replayFrom } from './deletion-log.ts';
+import { readDeletionLog, replayFrom } from './deletion-log.ts';
 import { directoryLogSource } from './dir-store.ts';
 import { replayDeletions } from './replay.ts';
 
