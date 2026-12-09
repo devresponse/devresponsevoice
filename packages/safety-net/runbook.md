@@ -21,6 +21,8 @@ Every pass of the import logs, per organization, `safety net took calls` (an err
 
 Stored at `orgs/{org}/voicemails/{vm}/recording.mp3` and deleted nightly (03:37 UTC) after the organization's `recording_retention_days` (90 by default) from every store that may hold them. `voicemail purge left recordings a store could not delete` means a store failed: the key stays and the next night tries again. The message stays.
 
+Staff play one from its message: `GET /v1/messages/{id}/recording` redirects to a signed URL valid 5 minutes. It answers 404 for a message the agent took on a call, and for a voicemail whose recording is purged or missing. `a voicemail names a recording that is in no store` (with the voicemail's ID) means `recording_key` names an object no store holds: check the stores for the key, and whether the storage binding switched without copying it.
+
 ## Checking the Function by hand
 
 In the Twilio console of the account, under Functions and Assets, the service holds one protected Function, `/safety-net`. Its environment names the Sync service, the map (`numbers`) and the list (`events`). In Sync, the map has one item per number of the account, keyed by its E.164: `{ "mode", "backup", "language" }`. A number missing from it still gets the bilingual message and a voicemail.

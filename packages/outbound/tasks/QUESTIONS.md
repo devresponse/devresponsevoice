@@ -30,7 +30,7 @@ Questions the design and the contracts didn't answer, with the reading this pack
 
 **Reading.** As declared: only people with `voice.outbound.manage` list or cancel held callbacks. Staff who read messages (`voice.calls.read`) see the callback on the message (`callback: staff_will_call`, `callback_task_id`) but can't list or close the task. **For Yuri, through the integrator:** whether reading tasks should also be allowed with `voice.calls.read`, which would be a contracts change.
 
-**Decided** (Yuri, 9 December 2026, item 9 of the open decisions after Wave 1): `voice.calls.read` lists and reads call tasks; cancelling one stays with `voice.outbound.manage`. The integrator changes the `call_tasks` group's read permission in the contracts and the design; the routes need no change of their own.
+**Decided** (Yuri, 9 December 2026, item 9 of the open decisions after Wave 1): `voice.calls.read` lists and reads call tasks; cancelling one stays with `voice.outbound.manage`. The integrator changes the `call_tasks` group's read permission in the contracts and the design; the routes need no change of their own. Built as contracts `CALL_TASKS_READ`: `voice.outbound.manage`, `voice.calls.read` or `voice.calls.manage`, the last because it reads messages too (contracts Q42); `test/api.test.ts` checks that a reader lists and reads tasks and is refused a cancel.
 
 ### Q6. What does `POST /v1/call-tasks` answer before `tasks` is wired?
 

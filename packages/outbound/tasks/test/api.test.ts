@@ -216,6 +216,16 @@ describe('GET /v1/call-tasks', () => {
     expect([res.status, res.body.items]).toEqual([200, []]);
   });
 
+  it('voice.calls.read lists and reads tasks, and may not cancel one (QUESTIONS.md Q5)', async () => {
+    const id = await heldCallback(JANE);
+    const list = await call('GET', '/v1/call-tasks?status=held', 'reader');
+    expect([list.status, list.body.items.map((t: { id: string }) => t.id)]).toEqual([200, [id]]);
+    const one = await call('GET', `/v1/call-tasks/${id}`, 'reader');
+    expect([one.status, one.body.status]).toEqual([200, 'held']);
+    expect((await call('POST', `/v1/call-tasks/${id}/cancel`, 'reader')).status).toBe(403);
+    expect((await call('GET', `/v1/call-tasks/${id}`, 'owner')).body.status).toBe('held');
+  });
+
   it('staff acting for the organization read its tasks', async () => {
     const id = await heldCallback(JANE);
     const res = await call('GET', '/v1/call-tasks', 'operator', undefined, { 'dr-act-as': ORG });

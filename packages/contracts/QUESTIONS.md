@@ -399,7 +399,7 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 - agents and facts (`/v1/hours`, `/v1/closures`, `/v1/services`, `/v1/faqs`): `voice.agents.manage`, because facts are what agents answer from (IN-2);
 - `/v1/knowledge`, search included, and `GET /v1/deletions/{id}`: `voice.knowledge.manage`;
-- contacts, consents (`/v1/contacts/{id}/consents` included), do-not-call, call tasks and campaigns: `voice.outbound.manage`;
+- contacts, consents (`/v1/contacts/{id}/consents` included), do-not-call, call tasks and campaigns: `voice.outbound.manage`; call tasks are read with `voice.calls.read` or `voice.calls.manage` too, so the staff who read messages see the callbacks held for them, and the events stream sends `call_task.*` to them (Yuri, 9 December 2026; packages/outbound/tasks QUESTIONS.md Q5);
 - usage and billing reads: `voice.billing.read` or `voice.billing.manage`; checkout, change-plan, cancel, cap and the portal: `voice.billing.manage`, because the portal changes cards and cancels plans;
 - webhooks and the audit log: `voice.credentials.manage`, because endpoints hold signing secrets and receive every event, and the log records credential changes and operator access;
 - `/v1/openapi.json`: a valid token and no key, like `/v1/me`.
@@ -1827,7 +1827,7 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** `MessageService.recordVoicemail(tx, { from, receivedAt, durationSeconds })` stores the voicemail as a message with `source` `voicemail` and no call: `from` is also the number to call back; there is no name; it isn't urgent; its callback is `not_requested` with no task; `createdAt` is the time the carrier recorded it; and the body is `voicemailMessageBody(durationSeconds)`, such as "The caller left a voicemail of 42 seconds while the agent could not take the call.", in English like the staff emails, since what the caller said is in the recording. It emits `message.created` with `call_id` null and sends the voicemail's own staff email, both in the caller's transaction. W1-SAFE's import job calls it once per voicemail, in the transaction that writes its `safety_net_voicemails` row, whose unique key stops a second import; the method itself stores a new message each time. A number that isn't E.164 or a time that isn't one throws a TypeError, and a bad length a RangeError, before anything is written: the import job turns a withheld or odd caller ID into null. `source` (`MessageSourceSchema`; the column `messages.source`, default `call`; `source` on the API's `Message`) tells a voicemail from a call's message whose call was deleted, which `call_id` alone can't, so the Voice UI can show it as a voicemail. A transcript or a link to play the recording would come beside this, if Yuri asks for them. The integrator's reading.
 
-**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): the body's wording as written, in English only like every staff email. Yuri also decided that staff can play the recording (the card on the voicemail playback link, 9 December 2026): `GET /v1/messages/{id}/recording` answers a redirect to a signed URL valid 5 minutes, as a call's recording does. The design and the catalog gain the route, and W1-SAFE implements it from `safety_net_voicemails.recording_key`.
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): the body's wording as written, in English only like every staff email. Yuri also decided that staff can play the recording (the card on the voicemail playback link, 9 December 2026): `GET /v1/messages/{id}/recording` answers a redirect to a signed URL valid 5 minutes, as a call's recording does. The design and the catalog gain the route, and W1-SAFE implements it from `safety_net_voicemails.recording_key`. Built by the integrator as the catalog's `getMessageRecording` (group `messages`, so reading messages is the scope) and W1-SAFE's `src/routes.ts`, which finds the voicemail by `message_id`: a message the agent took on a call, a purged recording and one in no store answer 404.
 
 ## Knowledge: removing a document from a dropped index space
 
@@ -1895,7 +1895,6 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q172: whether a caller name over a carrier's CNAM limit is cut or refused: W2-CID and the carrier adapters, after phase 0.
 - Q74: whether quota alerts are throttled, and through which channel they go: W1-CRED.
 - Q270: `placeProbeCall` and `probeCallStatus` in the Twilio adapter: W1-TW. In the Telnyx adapter: W3-TX.
-- Q266: `GET /v1/messages/{id}/recording`, which plays a voicemail: the integrator, in the design and the catalog, then W1-SAFE.
 - Q48, Q242: `voice.calls.manage` in the kit's permission catalog and on its organization lookup's `call_readers`: W1-KIT. Refusing outbound-setting changes on `PATCH /v1/org` under `DR-Act-As`: W1-API.
 - Q56: whether the kit's user IDs match Voice's: W1-KIT.
 - Q67: whether `ORG_CREDENTIALS.TWILIO_TRUNKS_PER_ACCOUNT` moves into the Twilio adapter: the integrator.
