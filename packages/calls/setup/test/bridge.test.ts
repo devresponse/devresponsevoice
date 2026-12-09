@@ -188,4 +188,23 @@ describe('an Out-B bridge', () => {
     expect(row?.ended_at).toBeNull();
     expect(setup.handoff.fake.handOffCalls).toEqual([]);
   });
+
+  it("marks an organization's own engine key invalid when the engine refuses the bridge's answer (7.5)", async () => {
+    const own = setup.credentials.save({
+      orgId: ORG_A,
+      vendor: 'openai',
+      projectId: 'proj_a',
+      apiKey: ['k', 'a'].join('-'),
+      webhookSecret: ['w', 'a', 'secret'].join('-'),
+    });
+    await withOrg(database.db, ORG_A, (tx) =>
+      orgDb(tx).updateTable('calls').set({ credential_id: own.id }).where('id', '=', CALL).execute(),
+    );
+    setup.engine.refuseCredential(own);
+    const { res } = await bridge({ routeToken: own.routeToken });
+    expect(res.status).toBe(200);
+    expect(setup.credentials.status(own.id)).toBe('invalid');
+    expect(setup.credentials.alerts()).toHaveLength(1);
+    expect(setup.handoff.fake.handOffCalls).toEqual([]);
+  });
 });

@@ -1,7 +1,7 @@
 // What every webhook handler shares (10.1): the raw request a signature is checked over, the public
 // origin vendors call, the answer, the health samples and the vendors' adapters by route.
 
-import { env as apiKitEnv, type Services } from '@devresponse/voice-api-kit';
+import { env as apiKitEnv, domain, type Services } from '@devresponse/voice-api-kit';
 import {
   type Credential,
   type CredentialBinding,
@@ -13,6 +13,7 @@ import {
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import type { Context } from 'hono';
+import { errorFields } from './errors.ts';
 
 const origins = new WeakMap<Services, string | undefined>();
 
@@ -99,6 +100,37 @@ export async function recordHealth(
   } catch (error) {
     // A sample that can't be written must not cost the caller the call.
     services.logger.error('call_setup.health_record_failed', { adapter: sample.adapter, error: String(error) });
+  }
+  await reportRefusedCredential(services, sample.adapter, sample.credential, sample.failure);
+}
+
+/**
+ * Tells the credentials that a vendor refused an organization's own key (`auth`) or that its quota ran
+ * out (`quota`), so it turns `invalid` and its owners and the operator hear of it at once (7.5 "On
+ * failure"), as failover does for the work it runs. The operator's own credential is never reported.
+ * A report that fails is logged and never costs the caller the call (QUESTIONS.md Q15).
+ */
+export async function reportRefusedCredential(
+  services: Services,
+  adapter: string,
+  credential: Credential,
+  failure: VendorFailureKind | null,
+): Promise<void> {
+  if (credential.source !== 'org' || (failure !== 'auth' && failure !== 'quota')) return;
+  try {
+    await domain(services, 'credentials').reportFailure(
+      credential.id,
+      failure,
+      `the ${adapter} adapter reported ${failure}`,
+      credential.version,
+    );
+    services.logger.warn('call_setup.credential_refused', { credential_id: credential.id, adapter, code: failure });
+  } catch (error) {
+    services.logger.error('call_setup.credential_report_failed', {
+      credential_id: credential.id,
+      adapter,
+      ...errorFields(error),
+    });
   }
 }
 

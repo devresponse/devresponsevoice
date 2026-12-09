@@ -38,3 +38,7 @@ The signature didn't match the route token's credential. Check that the organiza
 ## The call-setup SLO burns
 
 `voice.call_setup.duration` with `outcome=accepted` feeds the SLO "call-setup webhook accepted: p95 under 300 ms" (13.4). A slow p95 usually means Postgres (the number read and the organization's transaction) or a slow domain call: limits, contacts or knowledge. Run the local benchmark (README, "Benchmark") to compare call setup without the network. A rise in `failed` comes with `call_setup.failed`, `call_setup.plan_failed` or `call_setup.answer_failed` lines: see "Every call goes to the safety net" above.
+
+## An organization's own key was refused
+
+`call_setup.credential_refused` names the credential and `auth` or `quota`: the engine refused the organization's own key during call setup, so the credential is now `invalid` (on `auth`) and its owners and the operator were alerted (7.5 "On failure"). Its calls go to the safety net until the owner saves a working key. `call_setup.credential_report_failed` means the report itself failed: check the credentials service, and mark the credential by hand if needed.
