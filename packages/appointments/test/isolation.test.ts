@@ -26,6 +26,7 @@ const TABLES = [
   'contact_text_codes',
   'call_verifications',
   'call_verified_contacts',
+  'call_staff_emails',
 ] as const;
 const APPEND_ONLY = new Set<string>(['appointment_change_requests', 'contact_text_codes']);
 
@@ -116,6 +117,10 @@ beforeAll(async () => {
         method: 'pin',
         verified_at: new Date('2026-12-07T14:00:00Z'),
       })
+      .execute();
+    await db
+      .insertInto('call_staff_emails')
+      .values({ org_id: ORG_A, call_id: 'call_iso_tables_a', messages: 1, outcome: 'sent', sent_at: new Date() })
       .execute();
   });
 });

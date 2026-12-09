@@ -18,6 +18,7 @@ import type {
   TaskService,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
+import type { JobSender } from '@devresponse/voice-jobs';
 
 export interface AppointmentDeps {
   /** The clock (`Services.now`). */
@@ -41,6 +42,8 @@ export interface AppointmentDeps {
   consent(): Pick<ConsentService, 'optedOut'>;
   /** W1-LIM: whether the organization may send one more text, and the segments it sent. */
   limits(): Pick<BillingLimits, 'checkUse' | 'countTextSegments'>;
+  /** The jobs (`Services.jobs`): the staff email is queued in the change's own transaction. */
+  jobs(): { send: JobSender };
 }
 
 /** The dependencies as the server wires them: every one read from `services` when it is used. */
@@ -57,5 +60,6 @@ export function depsFromServices(services: Services): AppointmentDeps {
     credentials: () => domain(services, 'credentials'),
     consent: () => domain(services, 'consent'),
     limits: () => domain(services, 'limits'),
+    jobs: () => services.jobs,
   };
 }

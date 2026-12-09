@@ -41,3 +41,11 @@ The tool answers `unavailable` when the cap of codes per contact was reached (5 
 ## A caller's PIN is locked
 
 After 5 wrong entries in a row, over all calls, the PIN is locked (`contact_pins.locked_at`). Only staff setting a new PIN unlock it; time doesn't. The digits are never stored, only a slow hash.
+
+## Staff say they got no email about a call
+
+Look at the job `appointments.staff_email` for the call (`/v1/ops/jobs`). Its log line `staff email` gives the outcome: `waiting_for_call` (the call hasn't ended; it looks again each minute, and gives up waiting 6 hours after the call started), `nothing_new`, `sent`, or `no_recipients`. `no_recipients` also logs the error "no call readers to tell that a call left something waiting": the organization has nobody with the call-reader role in the kit. A failed send retries with backoff. `call_staff_emails` shows what each call's email has told so far.
+
+## The nightly purge
+
+`appointments.retention` runs at 03:27 UTC. It deletes messages, and clears the proof words of `confirm_subject`, older than each organization's transcript retention (1 calendar year by default). It is safe to run again.

@@ -140,6 +140,19 @@ export interface CallVerifiedContactsTable {
   verified_at: Timestamp;
 }
 
+/** What a call's staff email already told (migrations/20261209210000_appointments_staff_emails.sql). */
+export interface CallStaffEmailsTable {
+  org_id: string;
+  call_id: string;
+  messages: ColumnType<number, number | undefined, number>;
+  bookings: ColumnType<number, number | undefined, number>;
+  changes: ColumnType<number, number | undefined, number>;
+  outcome: 'sent' | 'no_recipients';
+  sent_at: Timestamp;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
 export interface AppointmentTables {
   staff: StaffTable;
   availability_rules: AvailabilityRulesTable;
@@ -151,4 +164,5 @@ export interface AppointmentTables {
   contact_text_codes: ContactTextCodesTable;
   call_verifications: CallVerificationsTable;
   call_verified_contacts: CallVerifiedContactsTable;
+  call_staff_emails: CallStaffEmailsTable;
 }

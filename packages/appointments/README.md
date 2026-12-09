@@ -12,11 +12,13 @@
 | `src/message-api.ts` | `GET /v1/messages` (newest first, `status` and `urgent` filters) and `PATCH /v1/messages/{id}` (handled or new again) |
 | `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin` until the PIN routes exist |
 | `src/secrets.ts` | The slow hash of PINs (scrypt) and the hash of texted codes (QUESTIONS.md Q15) |
+| `src/staff-emails.ts`, `src/jobs.ts` | The staff email after a call (`appointments.staff_email`), and the nightly retention purge (`appointments.retention`, 03:27 UTC) |
+| `src/retention.ts` | Messages and proof words go with the organization's transcripts (QUESTIONS.md Q14) |
 | `src/slots.ts` | Slots from availability rules, and the opaque slot IDs |
 | `src/time.ts` | Wall-clock time in the organization's zone: the one place local times become instants (contracts Q22) |
 | `src/availability.ts` | Staff and availability rules, written by these functions until routes exist (briefs QUESTIONS.md Q17) |
 | `src/deps.ts` | The other packages' services this one reads, resolved from `Services` when a method runs |
-| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages`, `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts` |
+| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages`, `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts`, `call_staff_emails` |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |
 
 ## Wiring
@@ -48,6 +50,7 @@ The service reads `knowledge`, `contacts`, `verification`, `tasks` and `events` 
 - **Changes that wait for the staff** are stored in `appointment_change_requests`, raise `appointment.change_requested`, and leave the appointment as it was (Q241).
 - **A message is never lost to its callback** (contracts Q234). The message is written first; createCallback runs in the savepoint `messages_callback`, and any failure answers `not_arranged`, is logged as an error with the organization and the message, and goes to `onCallbackFailure` (QUESTIONS.md Q11).
 - **Verification** (contracts Q21, Q131, Q239). Attempts are per call; the PIN lock and the cap of texted codes count over all calls. A code goes out only from the organization's number on the call, through the carrier and account that hold it (`phone_numbers.carrier`, `credential_id` read with `byId`); when either can't be used the answer is `unavailable`, and nothing moves to another carrier or account (QUESTIONS.md Q17). PINs and codes are kept only as hashes.
+- **Staff emails** (10.4; QUESTIONS.md Q18). Each change a call makes queues `appointments.staff_email` in its own transaction; the job waits for the call to end and emails the call readers what is new, with a link and none of the caller's details. Jobs carry IDs only.
 - **Retries.** Booking the same slot again on the same call answers the same appointment; repeating a change on the same call answers the first result (`appointment_tool_changes`).
 
 ## Tests

@@ -117,3 +117,21 @@ Readings:
 - The allowance is asked with `paidBy` from the credential (`org` for the organization's own account). The sender is read before the allowance, so the `unavailable` of a sender that can't be used comes before an allowance refusal; both are `unavailable`.
 - The text's segments are counted (`countTextSegments`) when the carrier gives the count at once; `sms.status` settles the rest (W1-TW).
 - The text reads "Your verification code is NNNNNN. Read it back to the assistant on the call." The design gives no wording.
+
+## Q18. The staff emails
+
+Design 10.4 "Staff emails" and the brief set what the email says and to whom; a few details are left over.
+
+Readings:
+- **What triggers it.** A message taken on a call, a booking, and a move, cancellation or change request made on a call (changeAppointment answering `rescheduled`, `cancelled` or `requested`). A confirmation leaves nothing for the staff and queues nothing. Changes staff make through the API queue nothing (Q10).
+- **One email per call, told once.** The job counts what the call left (messages, bookings, changes) and emails only what no earlier email for the call told (`call_staff_emails`, deleted with the call; **the integrator adds it to SCHEMA.md**). The idempotency key is the call and the counts, so a retried run never sends twice where the adapter supports keys. Policy `stately`, keyed by the call.
+- **Waiting for the call.** While `calls.ended_at` is null the job sends itself again a minute later. After 6 hours from the call's start (`STAFF_EMAIL_WAIT_LIMIT_MS`) it emails anyway and logs a warning, so a call that never got its end doesn't hold the email for ever.
+- **Wording and links.** The subject is "A caller left a message", with "Urgent: " in front when a message was marked urgent, or "A call changed your appointments". Messages link to `VOICE_UI_ORIGIN/messages` and bookings or changes to `VOICE_UI_ORIGIN/calls/{id}`. **These paths are W1-UI's to honour.** Without `VOICE_UI_ORIGIN` the email goes out with no links, and a warning is logged. The email carries no name, number or words.
+- **Nobody to email.** An empty `call_readers` list logs an error line (the operator's alert, as W1-LIM does), and the call is recorded as told, so it isn't tried again. A lookup error, or an email that fails, throws, so the job is retried.
+- **Env.** No new variable: `VOICE_UI_ORIGIN` is the API kit's, read by the edge and runner roles.
+
+## Q19. The voicemail email waits for W1-SAFE
+
+10.4 also emails the call readers for each voicemail the safety net records (IN-10). W1-SAFE imports the voicemail as a message with no call, and there is no contract for that yet.
+
+Reading: nothing is built for it here yet. **What W1-SAFE will call:** a W1-APPT function that stores the imported voicemail as a `messages` row (`call_id` null, `from`, `callback_number`, the transcribed body, `callback` `not_requested`), emits `message.created`, and queues a job `appointments.voicemail_email` with `{ orgId, messageId }` in the same transaction. That job emails the call readers a link to `VOICE_UI_ORIGIN/messages` with none of the caller's details, through failover with the key `appointments.voicemail_email:{messageId}`, as Q18 does. The integrator adds the function to the contracts when W1-SAFE's brief is written; W1-APPT builds it then.

@@ -3,7 +3,8 @@
 // TaskService.createCallback (20.5 W1-APPT; OUT-8). The message is written first, because the task's
 // subject is the message, then the callback runs inside a savepoint of the same transaction: when it
 // fails, whatever it throws, only its own writes are undone, the message stays with `not_arranged`, and
-// the error is reported (QUESTIONS.md Q11). `message.created` is emitted in the same transaction.
+// the error is reported (QUESTIONS.md Q11). `message.created` is emitted, and the call's staff email
+// queued, in the same transaction.
 
 import type {
   CallContext,
@@ -21,6 +22,7 @@ import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
 import { requireSameOrg } from './appointments.ts';
 import type { AppointmentDeps } from './deps.ts';
+import { queueStaffEmail } from './staff-emails.ts';
 import type { AppointmentTables, MessagesTable } from './tables.ts';
 
 type Db = AppointmentTables & VoiceDatabase;
@@ -101,6 +103,7 @@ export class PostgresMessageService implements MessageService {
       type: 'message.created',
       data: { message_id: id, call_id: ctx.callId, urgent: input.urgent ?? false, callback_task_id: taskId },
     });
+    await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { message_id: id, callback, callback_task_id: taskId };
   }
 
