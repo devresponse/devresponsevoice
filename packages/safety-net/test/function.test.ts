@@ -195,7 +195,11 @@ describe('the safety-net Function', () => {
         RecordingSid: 'RE0005',
         RecordingStatus: 'completed',
       });
-      expect(listItems().filter((i) => i.kind === 'recording').map((i) => i.recordingSid)).toEqual(['RE0005']);
+      expect(
+        listItems()
+          .filter((i) => i.kind === 'recording')
+          .map((i) => i.recordingSid),
+      ).toEqual(['RE0005']);
     });
 
     it('fails the status callback when the list cannot be written, so Twilio reports it', async () => {

@@ -24,6 +24,10 @@ In the Twilio console of the account, under Functions and Assets, the service ho
 
 The map sync points every trunk of an account whose `trunks.disaster_recovery_url` differs from the account's URL, each minute. If the carrier refuses the patch, the error line names the account; the trunk keeps its old URL until it works.
 
+## Twilio refuses the build
+
+`safety_net.deploy` fails at `createBuild` or the build ends `failed` when Twilio no longer offers the runtime or a dependency version in `FUNCTION_BUILD` (`src/accounts.ts`: `node22`, `twilio`, `@twilio/runtime-handler`). The account keeps its last deployment, so calls are still answered. Check Twilio's Functions runtime and dependency notes for the current runtime and versions, change `FUNCTION_BUILD` in a pull request (the Function itself requires nothing, so only these change), and let the change redeploy every account. A refused runtime does not change `function_hash`; force the redeploy by setting `function_hash` to null.
+
 ## Redeploying
 
 A new build of Voice whose Function code changed redeploys every account on its own within a minute (the hash in `function_hash` differs). To force it, set `function_hash` to null for the account.

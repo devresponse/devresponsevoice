@@ -44,6 +44,8 @@ The Serverless build API takes a runtime and dependencies. The Function requires
 
 Reading: `safety_net.map_sync` runs every minute (`exclusive`, no retries: the next minute is the retry). For each account it sends `safety_net.deploy` (`stately`, one per account by `singletonKey`, retried with backoff) when the account has no deployment or runs older code, points the account's trunks whose `disaster_recovery_url` differs, and pushes the map. `map_checked_at` moves only when every item of the account is confirmed; an item that fails keeps its old hash and is tried again the next minute. W1-OPS reads `map_checked_at` once its contracts exist (briefs Q25).
 
+Scale: the daily rewrite writes every item of an account in one run (at most 300 s), one request per item. Sync limits writes per object (about 20 a second on a map, Twilio's Sync limits), so an account with more than about 3,000 numbers needs the rewrite spread over the day (a slice of the numbers each minute) instead. Wave 1's accounts are far below that.
+
 ## Q9. A recording item that can't be written
 
 Twilio doesn't call a failed recording status callback again. Reading: the Function tries the list write 3 times before answering an error (which shows in the account's debugger). The import's reconciliation of recordings with no item comes with the import (PR 3) and its runbook entry.
