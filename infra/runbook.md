@@ -78,6 +78,92 @@ psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FR
   - No `voice-backup:` line for a day: the loop isn't running. Redeploy `postgres`; the loop starts with the server. WAL archiving is watched apart from this, by the `wal_archive` switch.
 - **Age past 32 days.** The deletes run but keep a backup they shouldn't: `wal-g backup-list --detail` shows which. If it is held on purpose, mark it permanent (above) and write down why. Otherwise read the delete's output in the log, and ask the integrator before deleting anything by hand: only `wal-g delete` may delete, and the bucket's lock refuses anything younger than 30 days.
 
+## The database is full (13.4)
+
+**Page:** none of its own, because nothing in Voice watches the volume's size. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
+
+Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/lib/postgresql` on `postgres`: the data with its WAL (`18/docker`, with `pg_wal` inside) and the backup loop's marker (`voice/`). The backups are in R2, not on the volume. `infra/railway/project.ts` gives the volume no size, so it has Railway's default (5 GB on Hobby, 50 GB on Pro) until someone grows it.
+
+**What fills it, and what stops first.** Checked by filling a volume under this image:
+
+- **WAL archiving fails**, the likeliest cause. Postgres keeps every WAL file until `wal-g wal-push` has archived it, and `archive_timeout` starts a new 16 MB file at least every minute while anything writes, which Voice does every minute. So `pg_wal` grows by at least 16 MB a minute: about 1 GB an hour and 23 GB a day, which fills a 5 GB volume in hours and a 50 GB one in two days or less. The `wal_archive` switch pages after 5 minutes ([dead-mans-switches.md, "WAL archive"](../docs/runbooks/dead-mans-switches.md#wal-archive)); fixed then, nothing fills.
+- **The data grows.** Archiving goes on while the volume fills, and nothing in Voice pages before writes fail.
+- **Then writes stop.** A statement that needs a new page fails with `could not extend file … No space left on device`, and as soon as Postgres can't make a new WAL file it stops: `PANIC: could not write to file "pg_wal/xlogtemp.…": No space left on device`. In the check it stopped with about 10 MB still free, because a WAL file takes 16 MB. Railway restarts it (its restart policy is `ALWAYS`), and every restart fails the same way (`FATAL: could not write to file "pg_wal/xlogtemp.…"`), because recovery itself needs room. Nothing committed is lost: in the check, every committed row was there once the volume was grown.
+- **While Postgres is down,** everything that needs it stops: the API, the jobs, WAL archiving and every switch's report.
+
+**What callers notice.** Nothing while the volume fills. Once writes fail, so does anything that writes, from API requests to calls. Once Postgres is down, new calls get the carrier's safety net instead of the agent ([safety-net-took-calls.md](../docs/runbooks/safety-net-took-calls.md)), and staff can't use the Voice screens.
+
+**First checks**, cheapest first:
+
+1. **The volume's use and growth** (in Railway: a human step, Yuri). The `postgres` service's **Metrics** tab shows its disk use over up to 30 days; from your computer, `railway metrics --service postgres --environment <env> --volume --since 7d`. The room left divided by the growth per day is the days left. Railway counts the blocks its storage has allocated, which can be more than `df` shows: writes fail when that count reaches the size, even while `df` shows room, and only a resize adds room ([Railway's answer](https://station.railway.com/questions/volume-almost-full-warning-despite-1-di-ab090afc)). Railway's own **Volume is almost full** warning follows the same count.
+2. **Where the room goes.** In `postgres`'s shell (`railway ssh --service postgres --environment <env>`), run `df -h /var/lib/postgresql`, then in `psql -U postgres -d voice`:
+   ```sql
+   SELECT pg_size_pretty(pg_database_size('voice')) AS database,
+          (SELECT pg_size_pretty(sum(size)) FROM pg_ls_waldir()) AS wal,
+          (SELECT count(*) FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready') AS wal_files_waiting,
+          (SELECT pg_size_pretty(coalesce(sum(size), 0)) FROM pg_ls_tmpdir()) AS temp_files;
+   SELECT last_archived_time, failed_count, last_failed_time FROM pg_stat_archiver;
+   ```
+   Normally WAL stays under about 1 GB (Postgres's default `max_wal_size`), with a file or two waiting. More than that, with `failed_count` rising, means archiving is the cause: WAL-G's error is in `postgres`'s log just before each `archive command failed` line. Large temp files belong to a query still running: `pg_stat_activity` shows it, and `SELECT pg_cancel_backend(<pid>)` stops it and removes its files.
+3. **The largest tables and indexes.** A table's size includes its TOAST data but not its indexes, which are listed apart:
+   ```sql
+   SELECT n.nspname || '.' || c.relname AS relation,
+          CASE c.relkind WHEN 'i' THEN 'index' ELSE 'table' END AS kind,
+          pg_size_pretty(CASE c.relkind WHEN 'i' THEN pg_relation_size(c.oid) ELSE pg_table_size(c.oid) END) AS size
+     FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE c.relkind IN ('r', 'm', 'i') AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+    ORDER BY CASE c.relkind WHEN 'i' THEN pg_relation_size(c.oid) ELSE pg_table_size(c.oid) END DESC
+    LIMIT 20;
+   ```
+   Run it again a day later to see which grow, and match them against the jobs under "What deleting frees".
+4. **Dead rows,** which a vacuum turns into room the table can reuse:
+   ```sql
+   SELECT schemaname || '.' || relname AS relation, n_live_tup, n_dead_tup, last_autovacuum, last_vacuum
+     FROM pg_stat_user_tables ORDER BY n_dead_tup DESC LIMIT 10;
+   ```
+
+**The fix.** Only a bigger volume adds room: purges and vacuums make room inside the tables, not on the volume (see "What deleting frees" below).
+
+- **Grow the volume** (in Railway: a human step, Yuri). Click the `postgres-data` volume, choose **Live Resize** and follow the prompts ([docs](https://docs.railway.com/volumes)). Railway grows it while `postgres` runs, with no restart; a volume that is already full is resized offline instead, which restarts `postgres` for a moment. A volume never shrinks, and Railway bills the storage used, not the size ([reference](https://docs.railway.com/volumes/reference)), so grow it generously: at least a month of growth, plus room for WAL to wait through an archive outage (about 1 GB an hour). Pro grows a volume up to 1 TB on its own; more needs Enterprise. `infra/railway/project.ts` names no size (`volume('postgres-data')`), so applying it has no size to put back. If a plan ever shows a change to the volume, stop ("Reading a plan").
+- **Archiving fails:** fix it as [dead-mans-switches.md, "WAL archive"](../docs/runbooks/dead-mans-switches.md#wal-archive) says, usually the R2 token, the bucket or the network, and grow the volume first if it is nearly full. The waiting WAL files are then archived oldest first and removed at the following checkpoints, and no minute is lost to restores.
+- **Postgres is down because the volume is full:**
+  1. Delete nothing and restore nothing: the data is whole, and Postgres only needs room to recover.
+  2. Grow the volume (above). If `postgres` isn't running again a few minutes after the resize, restart it: `railway restart --service postgres --environment <env>`.
+  3. Read its log (`railway logs --service postgres --environment <env>`): `redo starts at …`, `redo done at …`, then `database system is ready to accept connections`. After the failed starts, Postgres also logs `database system was interrupted while in recovery` with `HINT: This probably means that some data is corrupted and you will have to use the last backup for recovery.` That is its standard hint after an interrupted recovery, not a finding: in the check, every committed row was there. Restore ("Restore to a chosen minute") only if it still won't start with room to spare.
+  4. Archiving starts again on its own, oldest WAL first. If `GET /v1/ops/health` doesn't answer, or lacks a copy, within a few minutes, restart that service: `railway restart --service edge --environment <env>`, or `runner`. A copy can exit while the database is down, fails again at each start until the database is back ([apps/server runbook](../apps/server/runbook.md#the-edge-or-the-runner-exits-at-start-with-a-database-error)), and Railway restarts it only a limited number of times (`ON_FAILURE`, 10 by default).
+- **The data grew:** grow the volume, then check that the jobs below ran.
+
+**What deleting frees.** These jobs delete from the database. None can be started early: a run that failed shows in `GET /v1/ops/jobs?status=failed`, and `POST /v1/ops/jobs/{id}/retry` runs it again. Their lines in the runner's log, such as `retention purge done`, count what each deleted.
+
+| Job | When (UTC) | Deletes |
+| --- | --- | --- |
+| `retention.purge` | 03:17 daily | Each organization's call turns (`call_turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `usage` older than 7 years |
+| `appointments.retention` | 03:27 daily | Messages and proof words past each organization's transcript retention |
+| `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
+| `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
+| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
+| `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
+| `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
+| `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
+| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`observability_metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
+| `uploads.cleanup` | every 15 minutes | Uploads left unattached for 24 hours |
+| pg-boss's upkeep | in each runner | Finished jobs older than 7 days (schema `pgboss`; pg-boss's default) |
+
+Tables no job trims by age, such as the knowledge tables (`kb_*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
+
+Deleted rows don't give room back to the volume: once a vacuum has passed, Postgres reuses it for the same table's new rows. So purges slow the growth; they don't lower the use, and they can't help once the volume is full. Autovacuum runs on its own; after a large purge, `VACUUM (VERBOSE) <table>` makes the room reusable at once. `VACUUM FULL <table>` copies a table to give its room back to the file system, but it blocks the table's reads and writes while it runs, it needs room for the copy, and Railway's count may not go down: use it only for a table that is mostly dead rows, once the volume has room, and with the integrator. A `CHECKPOINT` frees next to nothing. Never delete files under `/var/lib/postgresql/18/docker` (the data, with `pg_wal`) or run `pg_resetwal`: recovery and restores need that WAL.
+
+**Afterwards.** Write down the size and the growth per day. On the Pro plan, a Railway monitor warns before the volume fills (a human step, Yuri, once per environment): in Railway's Observability dashboard, on a widget that shows `postgres`'s disk usage, open the three-dot menu, choose **Add monitor**, and set it at about 80% of the size. It notifies by email and in Railway ([docs](https://docs.railway.com/observability)).
+
+**How to confirm.**
+
+- `df -h /var/lib/postgresql` and Railway's count both show room: weeks of it at the growth per day.
+- `pg_stat_archiver` shows `last_archived_time` within the last minute and `failed_count` no longer rising; WAL is back under about 1 GB, with a file or two waiting.
+- `SELECT name, age_ms, reported_at FROM dead_mans_switches ORDER BY name` shows each switch reported within its stale time (5 minutes, or 26 hours for `storage_reconciler` and `backups`), and the pages resolve.
+- `GET /v1/ops/health` lists the copies and the queues drain (`queue_depth`), the paging tool hears the heartbeat again, and the safety net stops taking calls.
+
+**Who to tell.** If Postgres went down, callers got the safety net: follow the incident steps in [the runbook index](../docs/runbooks/README.md#incidents). If archiving was fixed before anything filled, nobody outside.
+
 ## Restore to a chosen minute (7.7 "Restores")
 
 1. **Stop the traffic.** In Railway set `edge` and `runner` to 0 replicas (this pauses the outbox, the jobs and webhook delivery). Leave the old `postgres` running if it still runs: it is the evidence.

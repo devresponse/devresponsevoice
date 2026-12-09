@@ -1,6 +1,6 @@
 # packages/observability
 
-`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The daily digest by email; the runbook index follows in the work package's last pull request.
+`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The daily digest by email, and the runbook template and index in `docs/runbooks/` ([index](../../docs/runbooks/README.md)).
 
 | Path | What |
 | --- | --- |
@@ -27,25 +27,14 @@
 
 ## What the server wires
 
-The integrator wires these in `apps/server` (`main.ts`, `compose.ts`); until then the tests start them.
+`apps/server` wires these (`main.ts`, `compose.ts`):
 
-```ts
-import { createLogTap, startTelemetry } from '@devresponse/voice-observability';
-
-// Each role, first thing: one tap, given to every logger the process makes.
-const tap = createLogTap();
-const logger = createLogger({ level, bindings: { role }, write: tap.write });
-
-// Edge and runner pass the database; the parser passes none (no store, QUESTIONS.md Q2).
-const telemetry = startTelemetry({ role, version: VOICE_VERSION, logger, db });
-// Runner only, after its services are built: every copy starts one; the lease keeps the work to one copy.
-const evaluator = startEvaluator({ services });
-
-// … on shutdown: the evaluator first, then, after the work has stopped, telemetry, so the last minute
-// reaches the store.
-await evaluator.stop();
-await telemetry.stop();
-```
+- **The log tap:** `main.ts` makes one `createLogTap()` and gives its `write` to the edge's and the runner's loggers.
+- **Telemetry:** `compose.ts` starts `startTelemetry({ role, version, logger, db })` first in `start()`, before any work, and stops it last, before the database closes, so the last minute reaches the store.
+- **The evaluator:** in the runner only, `startEvaluator({ services })` starts after the jobs and the heartbeat, and stops first. Every runner copy starts one; the lease keeps the work to one copy.
+- **The parser** gets neither the tap nor telemetry (apps/server QUESTIONS.md Q10; QUESTIONS.md Q2 here).
+- **Switching off:** the `ComposeOptions` flag `observability` (default true) turns telemetry and the evaluator off, for tests.
+- **Settings for checks:** `apps/server/check-env.json` sets `OBSERVABILITY_SWITCHES_OFF=wal_archive,backups` for the smoke and image checks.
 
 The evaluator needs `domain(services, 'failover')` for pages (W1-FAIL's `withFailover('email', …)`) and `services.jobs.metrics()` for `job_queue`. The jobs are discovered from `src/jobs.ts`; the API checks need `domain(services, 'health')` (W1-FAIL's HealthRecorder) and `domain(services, 'credentials')` (W1-CRED, for the platform's default credentials), and the probe calls `domain(services, 'health')`.
 
@@ -93,6 +82,7 @@ The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the f
 | `slo_fast_burn` | an SLO burns at 14.4x over 1 h and 5 min, or 6x over 6 h and 30 min, with 3 bad events or more | `docs/runbooks/slo-fast-burn.md` |
 | `safety_net_took_calls` | the safety net took a call in the last 10 minutes (not for limits), or W1-SAFE logged calls for numbers Voice doesn't hold | `docs/runbooks/safety-net-took-calls.md` |
 | `breaker_could_not_move` | W1-FAIL logged a breaker whose new work couldn't move, in the last 10 minutes | `docs/runbooks/breaker-could-not-move.md` |
+| `do_not_call_unknown_key` | W2-CONS's nightly purge logged do-not-call rows under a key no longer configured, in the last 25 hours | `docs/runbooks/do-not-call-key-dropped.md` |
 
 Each resolves after its condition has been false for 5 minutes in a row (QUESTIONS.md Q5, Q9).
 

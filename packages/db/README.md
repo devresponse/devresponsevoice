@@ -4,7 +4,7 @@
 
 | Path | What |
 | --- | --- |
-| `src/database.ts` | `createDatabase()`: Kysely on a `pg` pool, from `DATABASE_URL` and `DATABASE_POOL_MAX` (`src/env.ts`) |
+| `src/database.ts` | `createDatabase()`: Kysely on a `pg` pool, from `DATABASE_URL` and `DATABASE_POOL_MAX` (`src/env.ts`). A connection Postgres drops while idle in the pool (a restart, a crash, `pg_terminate_backend`) is logged at `warn` as `IDLE_CONNECTION_LOST` through the `logger` option, and the pool opens a new one when needed; without that listener Node exits on the pool's `error` event |
 | `src/transactions.ts` | `withOrg`, `withPlatform`, `orgDb`, `platformDb`, and `transactionOf` for code that takes either handle (packages/jobs, `SendOptions.tx`) |
 | `src/roles.ts` | `DB_ROLES`: `voice_app`, `voice_platform`, and `voice_none`, the role every pooled connection starts in |
 | `src/migrations.ts` | `discoverMigrations`, `migrate`, `plan` |

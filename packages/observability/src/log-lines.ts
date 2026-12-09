@@ -8,10 +8,19 @@
 /** The runbook of the safety net taking calls (both of its alerts). */
 export const SAFETY_NET_RUNBOOK = 'docs/runbooks/safety-net-took-calls.md';
 
+/** The runbook of do-not-call rows under a key no longer configured. */
+export const DO_NOT_CALL_KEY_RUNBOOK = 'docs/runbooks/do-not-call-key-dropped.md';
+
 /** The runbook of a breaker whose new work couldn't move. */
 export const BREAKER_STUCK_RUNBOOK = 'docs/runbooks/breaker-could-not-move.md';
 
-/** The operator alerts a log rule pages for, by their exact message and level. */
+const MINUTE_MS = 60_000;
+
+/**
+ * The operator alerts a log rule pages for, by their exact message and level. `windowMs`: how far back
+ * a line keeps its alert firing. Lines logged as they happen use 10 minutes; a nightly job's line uses
+ * 25 hours, so its alert stays firing until a night's run no longer logs it.
+ */
 export const PAGED_LOG_LINES = {
   /** packages/safety-net src/import.ts, ALERTS.tookUnknownCalls (briefs Q27). */
   safetyNetUnknownNumbers: {
@@ -20,6 +29,7 @@ export const PAGED_LOG_LINES = {
     message: 'safety net took calls for numbers Voice does not hold',
     owner: 'packages/safety-net',
     runbook: `${SAFETY_NET_RUNBOOK}#numbers-voice-does-not-hold`,
+    windowMs: 10 * MINUTE_MS,
   },
   /** packages/failover src/alerts.ts, a breaker decision other than `switched`. */
   breakerCouldNotMove: {
@@ -28,6 +38,16 @@ export const PAGED_LOG_LINES = {
     message: 'vendor breaker opened and new work could not move; paging the operator',
     owner: 'packages/failover',
     runbook: BREAKER_STUCK_RUNBOOK,
+    windowMs: 10 * MINUTE_MS,
+  },
+  /** packages/outbound/consent src/purge.ts, UNKNOWN_KEY_ALERT, logged by the nightly consent.do_not_call_purge (03:53 UTC). */
+  doNotCallUnknownKey: {
+    key: 'log:do_not_call_unknown_key',
+    level: 'error',
+    message: 'do-not-call rows are stored under a key no longer in DO_NOT_CALL_HMAC_KEYS',
+    owner: 'packages/outbound/consent',
+    runbook: DO_NOT_CALL_KEY_RUNBOOK,
+    windowMs: 25 * 60 * MINUTE_MS,
   },
 } as const;
 

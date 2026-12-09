@@ -6,7 +6,7 @@
 // The messages are in log-lines.ts.
 
 import { METRICS } from '@devresponse/voice-contracts';
-import { BREAKER_STUCK_RUNBOOK, PAGED_LOG_LINES, SAFETY_NET_RUNBOOK } from './log-lines.ts';
+import { BREAKER_STUCK_RUNBOOK, DO_NOT_CALL_KEY_RUNBOOK, PAGED_LOG_LINES, SAFETY_NET_RUNBOOK } from './log-lines.ts';
 import { OBSERVABILITY_METRICS } from './metrics.ts';
 import type { AlertCondition, AlertRule, EvaluationContext } from './rules.ts';
 
@@ -42,10 +42,14 @@ export async function safetyNetCondition(context: EvaluationContext): Promise<Al
   };
 }
 
-/** One operator alert's error lines in the last SIGNAL_WINDOW_MS. */
+function window(ms: number): string {
+  return ms >= 60 * MINUTE_MS ? `${ms / (60 * MINUTE_MS)} hours` : `${ms / MINUTE_MS} minutes`;
+}
+
+/** One operator alert's error lines in its window (`windowMs`). */
 export async function logLineCondition(context: EvaluationContext, line: PagedLogLine): Promise<AlertCondition> {
   const metric = OBSERVABILITY_METRICS.LOG_LINES.name;
-  const series = await context.series(SIGNAL_WINDOW_MS, [metric]);
+  const series = await context.series(line.windowMs, [metric]);
   const count = sum(
     series.filter(
       (one) => one.metric === metric && one.attributes.level === line.level && one.attributes.message === line.message,
@@ -57,8 +61,8 @@ export async function logLineCondition(context: EvaluationContext, line: PagedLo
     runbook: line.runbook,
     summary:
       count > 0
-        ? `${line.owner} logged "${line.message}" ${count} time(s) in the last ${SIGNAL_WINDOW_MS / MINUTE_MS} minutes. The lines, with their fields, are in the host's logs.`
-        : `No "${line.message}" line in the last ${SIGNAL_WINDOW_MS / MINUTE_MS} minutes.`,
+        ? `${line.owner} logged "${line.message}" ${count} time(s) in the last ${window(line.windowMs)}. The lines, with their fields, are in the host's logs.`
+        : `No "${line.message}" line in the last ${window(line.windowMs)}.`,
   };
 }
 
@@ -84,5 +88,16 @@ export const breakerCouldNotMoveRule: AlertRule = {
   runbook: BREAKER_STUCK_RUNBOOK,
   async evaluate(context) {
     return [await logLineCondition(context, PAGED_LOG_LINES.breakerCouldNotMove)];
+  },
+};
+
+/** Do-not-call rows sit under a key no longer configured (W2-CONS's nightly purge line). Pages. */
+export const doNotCallUnknownKeyRule: AlertRule = {
+  name: 'do_not_call_unknown_key',
+  source: `voice.log.lines ("${PAGED_LOG_LINES.doNotCallUnknownKey.message}"), over 25 hours`,
+  delivery: 'page',
+  runbook: DO_NOT_CALL_KEY_RUNBOOK,
+  async evaluate(context) {
+    return [await logLineCondition(context, PAGED_LOG_LINES.doNotCallUnknownKey)];
   },
 };

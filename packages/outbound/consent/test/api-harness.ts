@@ -1,0 +1,96 @@
+// An API for tests: the API kit with this package's router, made-up callers by token, the test
+// database, this package's service and the fakes of the other domains as `Services.domains`.
+
+import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
+import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { createLogger } from '@devresponse/voice-core';
+import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
+import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import type { Kysely } from 'kysely';
+import { routes } from '../src/routes.ts';
+import type { Harness } from './helpers.ts';
+
+export const OPERATOR = 'org_devresponse';
+const silentLogger = createLogger({ write: () => {} });
+
+export function caller(permissions: VoicePermission[], orgId: OrgId, now: Date): KitCaller {
+  return {
+    userId: orgId === OPERATOR ? 'usr_staff' : `usr_${orgId}`,
+    orgId,
+    permissions,
+    source: { kind: 'session', id: 'ses_1' },
+    tokenId: 'tok_1',
+    issuedAt: new Date(now.getTime() - 60_000),
+    expiresAt: new Date(now.getTime() + 600_000),
+  };
+}
+
+/** The server's `Services` for a test: this package's service and the harness's fakes. */
+export function servicesFor(database: TestDatabaseHandle, h: Harness, domains: Services['domains'] = {}): Services {
+  return {
+    db: database.db as Kysely<VoiceDatabase>,
+    notifications: new FakeNotifications(),
+    adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
+    jobs: {
+      send: async () => null,
+      retry: async () => false,
+      cancel: async () => false,
+      metrics: async () => [],
+      list: async () => ({ items: [], next: null }),
+      get: async () => null,
+    },
+    now: h.clock.now,
+    logger: silentLogger,
+    domains: {
+      contacts: h.contacts as unknown as NonNullable<Services['domains']['contacts']>,
+      verification: h.verification,
+      events: h.events,
+      consent: h.consent,
+      ...domains,
+    },
+  };
+}
+
+export interface TestApi {
+  call(
+    method: string,
+    path: string,
+    token: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+    // biome-ignore lint/suspicious/noExplicitAny: tests read the JSON answers field by field
+  ): Promise<{ status: number; body: any }>;
+}
+
+let keys = 0;
+
+export function testApi(services: Services, callers: Record<string, KitCaller>): TestApi {
+  const verifier: KitTokenVerifier = {
+    verify: async (token) => {
+      const found = callers[token];
+      if (found === undefined) throw new Error('unknown test token');
+      return found;
+    },
+  };
+  const { app } = createApiApp({ verifier, routers: [routes], logger: silentLogger, now: services.now, services });
+  return {
+    async call(method, path, token, body, headers = {}) {
+      keys += 1;
+      const res = await app.request(
+        new Request(`http://voice.test${path}`, {
+          method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+            ...(method === 'POST' ? { 'idempotency-key': `consent-key-${keys}` } : {}),
+            ...headers,
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+      );
+      const text = await res.text();
+      return { status: res.status, body: text === '' ? null : JSON.parse(text) };
+    },
+  };
+}

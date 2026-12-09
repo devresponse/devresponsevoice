@@ -1423,6 +1423,8 @@ An outbound call to make, with its retries; every outbound call runs for one (L-
 | `agent_outcome` | `text` | yes |  | What the agent set with setTaskOutcome during the attempt in progress (contracts Q20). |
 | `note` | `text` | yes |  | The agent's latest note from setTaskOutcome. |
 | `outcome` | `text` | yes |  | The final outcome (`TaskOutcomeSchema`). |
+| `claimed_at` | `timestamptz` | yes |  | When the attempt in progress was claimed (startAttempt); a retry's 4-hour gap counts from it. Set only while `in_progress` (tasks QUESTIONS.md Q1). |
+| `agent_call_id` | `text` | yes |  | The call that set `agent_outcome`, whose outcome counts only for that call's attempt. Set only while `in_progress` (tasks QUESTIONS.md Q1). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
@@ -1431,9 +1433,16 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
+- `CHECK (phone ~ '^\+[1-9][0-9]{1,14}$')`
 - `CHECK (attempts >= 0 AND route_failures >= 0)`
+- `CHECK (status IN ('held', 'scheduled', 'in_progress', 'done', 'expired', 'not_callable', 'cancelled'))`
+- `CHECK ((status = 'scheduled') = (next_attempt_at IS NOT NULL))`
+- `CHECK (status = 'in_progress' OR (claimed_at IS NULL AND agent_outcome IS NULL AND agent_call_id IS NULL))`
+- `CHECK (length(btrim(goal)) > 0)`
+- `CHECK (subject_ref IS NULL OR jsonb_typeof(subject_ref) = 'object')`
 - `INDEX (next_attempt_at) WHERE status = 'scheduled'`
 - `INDEX (org_id, status, created_at DESC)`
+- `INDEX (org_id, created_at DESC, id DESC)`
 - `INDEX (org_id, phone) WHERE status IN ('held', 'scheduled', 'in_progress')`
 
 ### `consents`
@@ -1455,12 +1464,19 @@ Every grant and withdrawal, append-only, as the proof of consent (L-1). Kept whi
 | `wording` | `text` | no |  | The question asked and the answer, or the consent text, word for word: the proof (L-1). |
 | `in_writing` | `bool` | no | `false` | Given in writing; never true for a call (contracts Q233). |
 | `at` | `timestamptz` | no |  | When it was given, from the service clock or the import; orders the records (contracts Q125). |
+| `seq` | `bigint` | no |  | Append order, generated, never written or returned: breaks ties between records with the same `at` (consent QUESTIONS.md Q1). |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `seq GENERATED ALWAYS AS IDENTITY`
+- `CHECK (channel IN ('voice', 'sms'))`
+- `CHECK (status IN ('granted', 'withdrawn'))`
+- `CHECK (source_kind IN ('call', 'message', 'api', 'import'))`
+- `CHECK (btrim(wording, E' \t\n\r') <> '')`
 - `CHECK (source_kind <> 'call' OR NOT in_writing)`
+- `CHECK (purpose <> 'any' OR status = 'withdrawn')`
 - `INDEX (org_id, e164, channel, at DESC)`
 
 ### `do_not_call`
@@ -1482,6 +1498,9 @@ Numbers never to call, by HMAC only, with no link to contacts so it survives the
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, e164_hmac)`
+- `CHECK (length(e164_hmac) = 32)`
+- `CHECK (source_kind IN ('call', 'message', 'api', 'import'))`
+- `CHECK (expires_at > at)`
 - `INDEX (expires_at)`
 
 ### `dncl_scrubs`
@@ -1501,6 +1520,7 @@ National do-not-call list checks, by HMAC, under the same keys as `do_not_call`.
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, e164_hmac, checked_at)`
+- `CHECK (length(e164_hmac) = 32)`
 
 ### `campaigns`
 
