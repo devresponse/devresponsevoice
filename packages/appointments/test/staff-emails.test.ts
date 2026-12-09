@@ -125,7 +125,7 @@ describe('the job', () => {
     expect(mail?.to).toEqual([READER]);
     expect(mail?.subject).toBe('Urgent: A caller left a message');
     expect(mail?.text).toContain(`${ORIGIN}/messages`);
-    expect(mail?.idempotencyKey).toBe(`appointments.staff_email:${ctx.callId}:1:0:0`);
+    expect(mail?.idempotencyKey).toBe(`appointments.staff_email:${ctx.callId}:1:0:0:usr_reader`);
     const everything = JSON.stringify(mail);
     for (const secret of ['Jane', 'Doe', CALLER, '5550191', 'card number']) expect(everything).not.toContain(secret);
   });
@@ -138,7 +138,20 @@ describe('the job', () => {
     await take('Second.');
     expect(await sendStaffEmail(deps(), { orgId: ORG, callId: ctx.callId })).toBe('sent');
     expect(mailer.sent).toHaveLength(2);
-    expect(mailer.sent[1]?.idempotencyKey).toBe(`appointments.staff_email:${ctx.callId}:2:0:0`);
+    expect(mailer.sent[1]?.idempotencyKey).toBe(`appointments.staff_email:${ctx.callId}:2:0:0:usr_reader`);
+  });
+
+  it('sends each reader a mail of their own, so no reader sees the others', async () => {
+    const other = 'other@example.test';
+    people.setPeople(ORG, 'call_readers', [
+      { userId: 'usr_reader', email: READER, name: 'Reader' },
+      { userId: 'usr_other', email: other, name: null },
+    ]);
+    await take('Hello.');
+    await endCall();
+    expect(await sendStaffEmail(deps(), { orgId: ORG, callId: ctx.callId })).toBe('sent');
+    expect(mailer.sent.map((mail) => mail.to)).toEqual([[READER], [other]]);
+    expect(new Set(mailer.sent.map((mail) => mail.idempotencyKey)).size).toBe(2);
   });
 
   it('a booking links to its call', async () => {

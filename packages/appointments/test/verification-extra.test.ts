@@ -150,6 +150,17 @@ describe('stored secrets', () => {
     expect(await pinMatches(PIN, stored)).toBe(true);
     expect(await pinMatches(`${PIN}0`, stored)).toBe(false);
     expect(await pinMatches(PIN, 'plain$whatever')).toBe(false);
+    // A stored cost it can't read, or one far above ours, answers false rather than throwing.
+    const parts = stored.split('$');
+    for (const cost of [
+      ['x', '8', '1'],
+      ['14', '0', '1'],
+      ['14', '8', '-1'],
+      ['64', '8', '1'],
+      ['14.5', '8', '1'],
+    ]) {
+      expect(await pinMatches(PIN, ['scrypt', ...cost, parts[4], parts[5]].join('$'))).toBe(false);
+    }
     const code = ['4', '2', '4', '2', '4', '2'].join('');
     expect(codeMatches(`${code.slice(0, 3)} ${code.slice(3)}`, hashCode(code))).toBe(true);
     expect(codeMatches(code, hashCode(`${code.slice(1)}0`))).toBe(false);
