@@ -1,4 +1,4 @@
-// Kysely types of W1-EVT's own tables (migrations/20261209030100_events_webhooks.sql), widened onto
+// Kysely types of W1-EVT's own tables (migrations/20261209050000_events_webhooks.sql), widened onto
 // the shared ones: `orgDb<EventsDatabase>(tx)`.
 
 import type { VoiceDatabase } from '@devresponse/voice-db';
