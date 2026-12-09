@@ -31,3 +31,7 @@ The server discovers `routes` (`src/routes.ts`). Call setup reads from `services
 ## Tests
 
 `bun test packages/calls/setup` and `node toolchain/testing/src/run-node.ts packages/calls/setup`, against Postgres 18 (`DATABASE_URL`; packages/db README, "Testing"), with the contracts' fakes for every vendor and domain. `test/inbound.test.ts` covers every reject path through the route, `test/bridge.test.ts` the Out-B bridge, `test/events.test.ts` call events, `test/carrier.test.ts` the carrier webhooks, and `test/isolation.test.ts` that a webhook touches only its own organization's rows and that an organization's own credential can't start a call on another's number.
+
+## Benchmark
+
+`bun run --cwd packages/calls/setup bench` (or `node packages/calls/setup/test/benchmark.ts [calls]` on Node 24), with `DATABASE_URL` set as for the tests. It creates a database of its own, times incoming calls through the route from the signed webhook to the engine's answer (number lookup, the organization's transaction, the call row, the call token, the plan, the answer and the hand-over), checks every call was accepted, and prints p50, p95, p99 and max. It exits 1 when p95 is 300 ms or more (W1-SETUP "Done when"). Vendors and domains are the contracts' fakes, so it measures call setup and Postgres, not the network. It is not a CI gate. On a cloud session with a local Postgres 18, 200 calls gave p95 about 13 ms on both Bun and Node 24.
