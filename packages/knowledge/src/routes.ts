@@ -2,7 +2,9 @@
 // each implemented with the catalog's own route object (packages/api-kit README, "Implementing a route").
 
 import { createRouter } from '@devresponse/voice-api-kit';
+import { registerDocumentRoutes } from './document-routes.ts';
 import { registerFactRoutes } from './fact-routes.ts';
 
 export const routes = createRouter();
 registerFactRoutes(routes);
+registerDocumentRoutes(routes);

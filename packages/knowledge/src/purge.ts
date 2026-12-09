@@ -12,10 +12,8 @@ import type {
 import type { Logger } from '@devresponse/voice-core';
 import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
+import { POSTGRES_INDEX } from './generations.ts';
 import type { KnowledgeDatabase } from './tables.ts';
-
-/** The index whose chunks are Voice's own rows: it keeps no spaces (7.6). */
-const POSTGRES_INDEX = 'postgres';
 
 export interface KnowledgePurgeOptions {
   db: Kysely<VoiceDatabase>;

@@ -90,7 +90,7 @@ async function refusedAs422<T>(prefix: ReadonlyArray<string | number>, work: () 
 
 const POSITION = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
-function pageAfter(cursor: string | undefined): { position: string; id: string } | undefined {
+export function pageAfter(cursor: string | undefined): { position: string; id: string } | undefined {
   if (cursor === undefined) return undefined;
   const decoded = decodeCursor(cursor);
   const at = decoded.at;
