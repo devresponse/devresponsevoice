@@ -156,6 +156,195 @@
           "code"
         ]
       },
+      "Credentials": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "Credential": {
+        "type": "object",
+        "properties": {
+          "vendor": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "twilio",
+              "ultravox",
+              "elevenlabs",
+              "telnyx"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "org",
+              "default"
+            ],
+            "description": "`org`: the organization's own key; `default`: the platform's."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "valid",
+              "invalid"
+            ]
+          },
+          "public": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "The non-secret fields, such as an account ID."
+          },
+          "secret_last4": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last 4 characters of the secret; never more."
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "vendor",
+          "source",
+          "status",
+          "public",
+          "secret_last4",
+          "checked_at",
+          "updated_at"
+        ]
+      },
+      "OpenAiCredentialPut": {
+        "type": "object",
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "project_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "api_key"
+        ]
+      },
+      "TwilioCredentialPut": {
+        "type": "object",
+        "properties": {
+          "account_sid": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "auth_token": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "account_sid",
+          "auth_token"
+        ]
+      },
+      "OpsCredentialPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpsCredential"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      },
+      "OpsCredential": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "vendor": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "twilio",
+              "ultravox",
+              "elevenlabs",
+              "telnyx"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "unverified",
+              "valid",
+              "invalid"
+            ]
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "vendor",
+          "status",
+          "checked_at"
+        ],
+        "description": "Status only, never secrets."
+      },
       "Org": {
         "type": "object",
         "properties": {
@@ -1777,125 +1966,6 @@
         },
         "required": [
           "phone"
-        ]
-      },
-      "Credentials": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Credential"
-            }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
-      "Credential": {
-        "type": "object",
-        "properties": {
-          "vendor": {
-            "type": "string",
-            "enum": [
-              "openai",
-              "twilio",
-              "ultravox",
-              "elevenlabs",
-              "telnyx"
-            ]
-          },
-          "source": {
-            "type": "string",
-            "enum": [
-              "org",
-              "default"
-            ],
-            "description": "`org`: the organization's own key; `default`: the platform's."
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "unverified",
-              "valid",
-              "invalid"
-            ]
-          },
-          "public": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            },
-            "description": "The non-secret fields, such as an account ID."
-          },
-          "secret_last4": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "The last 4 characters of the secret; never more."
-          },
-          "checked_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "vendor",
-          "source",
-          "status",
-          "public",
-          "secret_last4",
-          "checked_at",
-          "updated_at"
-        ]
-      },
-      "OpenAiCredentialPut": {
-        "type": "object",
-        "properties": {
-          "api_key": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 512
-          },
-          "project_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          }
-        },
-        "required": [
-          "api_key"
-        ]
-      },
-      "TwilioCredentialPut": {
-        "type": "object",
-        "properties": {
-          "account_sid": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64
-          },
-          "auth_token": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 256
-          }
-        },
-        "required": [
-          "account_sid",
-          "auth_token"
         ]
       },
       "CallPage": {
@@ -5417,76 +5487,6 @@
           "to"
         ]
       },
-      "OpsCredentialPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/OpsCredential"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `cursor` for the next page; null on the last page."
-          }
-        },
-        "required": [
-          "items",
-          "next_cursor"
-        ]
-      },
-      "OpsCredential": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "org_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "vendor": {
-            "type": "string",
-            "enum": [
-              "openai",
-              "twilio",
-              "ultravox",
-              "elevenlabs",
-              "telnyx"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "unverified",
-              "valid",
-              "invalid"
-            ]
-          },
-          "checked_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "org_id",
-          "vendor",
-          "status",
-          "checked_at"
-        ],
-        "description": "Status only, never secrets."
-      },
       "OpsUsage": {
         "type": "object",
         "properties": {
@@ -7023,6 +7023,749 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credentials": {
+      "get": {
+        "operationId": "listCredentials",
+        "tags": [
+          "Credentials"
+        ],
+        "summary": "Which keys calls use for each vendor, and their status",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "The credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credentials"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credentials/openai": {
+      "put": {
+        "operationId": "putOpenAiCredential",
+        "tags": [
+          "Credentials"
+        ],
+        "summary": "Use the organization's own OpenAI key",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenAiCredentialPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The credential, unverified until checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credentials/twilio": {
+      "put": {
+        "operationId": "putTwilioCredential",
+        "tags": [
+          "Credentials"
+        ],
+        "summary": "Use the organization's own Twilio account",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TwilioCredentialPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The credential, unverified until checked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credentials/{vendor}/verify": {
+      "post": {
+        "operationId": "verifyCredential",
+        "tags": [
+          "Credentials"
+        ],
+        "summary": "Check a key with its vendor now",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "twilio",
+                "ultravox",
+                "elevenlabs",
+                "telnyx"
+              ]
+            },
+            "required": true,
+            "name": "vendor",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credential with its new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Credential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/credentials/{vendor}": {
+      "delete": {
+        "operationId": "deleteCredential",
+        "tags": [
+          "Credentials"
+        ],
+        "summary": "Go back to the platform's default key",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "openai",
+                "twilio",
+                "ultravox",
+                "elevenlabs",
+                "telnyx"
+              ]
+            },
+            "required": true,
+            "name": "vendor",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed; calls use the default key."
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/credentials": {
+      "get": {
+        "operationId": "listOpsCredentials",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Organizations' own keys, by status",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "unverified",
+                "valid",
+                "invalid"
+              ]
+            },
+            "required": false,
+            "name": "status",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of credentials.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsCredentialPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/credentials/{id}/recheck": {
+      "post": {
+        "operationId": "recheckOpsCredential",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Check a key with its vendor now",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.credentials",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The credential with its new status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsCredential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12199,501 +12942,6 @@
         "responses": {
           "204": {
             "description": "Released."
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/credentials": {
-      "get": {
-        "operationId": "listCredentials",
-        "tags": [
-          "Credentials"
-        ],
-        "summary": "Which keys calls use for each vendor, and their status",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "responses": {
-          "200": {
-            "description": "The credentials.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Credentials"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/credentials/openai": {
-      "put": {
-        "operationId": "putOpenAiCredential",
-        "tags": [
-          "Credentials"
-        ],
-        "summary": "Use the organization's own OpenAI key",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/OpenAiCredentialPut"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The credential, unverified until checked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Credential"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/credentials/twilio": {
-      "put": {
-        "operationId": "putTwilioCredential",
-        "tags": [
-          "Credentials"
-        ],
-        "summary": "Use the organization's own Twilio account",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TwilioCredentialPut"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The credential, unverified until checked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Credential"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/credentials/{vendor}/verify": {
-      "post": {
-        "operationId": "verifyCredential",
-        "tags": [
-          "Credentials"
-        ],
-        "summary": "Check a key with its vendor now",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "openai",
-                "twilio",
-                "ultravox",
-                "elevenlabs",
-                "telnyx"
-              ]
-            },
-            "required": true,
-            "name": "vendor",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The credential with its new status.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Credential"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/credentials/{vendor}": {
-      "delete": {
-        "operationId": "deleteCredential",
-        "tags": [
-          "Credentials"
-        ],
-        "summary": "Go back to the platform's default key",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "openai",
-                "twilio",
-                "ultravox",
-                "elevenlabs",
-                "telnyx"
-              ]
-            },
-            "required": true,
-            "name": "vendor",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Removed; calls use the default key."
           },
           "401": {
             "description": "No token, or an invalid or expired one.",
@@ -21476,254 +21724,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/credentials": {
-      "get": {
-        "operationId": "listOpsCredentials",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Organizations' own keys, by status",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "The `next_cursor` of the page before; leave out for the first page."
-            },
-            "required": false,
-            "description": "The `next_cursor` of the page before; leave out for the first page.",
-            "name": "cursor",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "integer",
-              "description": "At most this many items (1 to 200)."
-            },
-            "required": false,
-            "description": "At most this many items (1 to 200).",
-            "name": "limit",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "unverified",
-                "valid",
-                "invalid"
-              ]
-            },
-            "required": false,
-            "name": "status",
-            "in": "query"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A page of credentials.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpsCredentialPage"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/credentials/{id}/recheck": {
-      "post": {
-        "operationId": "recheckOpsCredential",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Check a key with its vendor now",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.credentials",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The credential with its new status.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpsCredential"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {
