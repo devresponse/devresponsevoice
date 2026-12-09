@@ -2796,6 +2796,85 @@
         ],
         "additionalProperties": false
       },
+      "SearchIndex": {
+        "type": "object",
+        "properties": {
+          "active_adapter": {
+            "type": "string"
+          },
+          "outbox_lag_seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "orgs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "org_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "adapter": {
+                  "type": "string"
+                },
+                "generation": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "building",
+                    "active",
+                    "retired"
+                  ]
+                },
+                "chunk_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "org_id",
+                "adapter",
+                "generation",
+                "status",
+                "chunk_count",
+                "verified_at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "active_adapter",
+          "outbox_lag_seconds",
+          "orgs"
+        ]
+      },
+      "Accepted": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "accepted"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "description": "The work was queued and continues in the background."
+      },
       "ContactPage": {
         "type": "object",
         "properties": {
@@ -4605,21 +4684,6 @@
           "archived_at",
           "org_id"
         ]
-      },
-      "Accepted": {
-        "type": "object",
-        "properties": {
-          "status": {
-            "type": "string",
-            "enum": [
-              "accepted"
-            ]
-          }
-        },
-        "required": [
-          "status"
-        ],
-        "description": "The work was queued and continues in the background."
       },
       "OpsAuditEntryPage": {
         "type": "object",
@@ -6482,70 +6546,6 @@
           "amount",
           "call_id",
           "at"
-        ]
-      },
-      "SearchIndex": {
-        "type": "object",
-        "properties": {
-          "active_adapter": {
-            "type": "string"
-          },
-          "outbox_lag_seconds": {
-            "type": "number",
-            "minimum": 0
-          },
-          "orgs": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "org_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "adapter": {
-                  "type": "string"
-                },
-                "generation": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "building",
-                    "active",
-                    "retired"
-                  ]
-                },
-                "chunk_count": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "verified_at": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                }
-              },
-              "required": [
-                "org_id",
-                "adapter",
-                "generation",
-                "status",
-                "chunk_count",
-                "verified_at"
-              ]
-            }
-          }
-        },
-        "required": [
-          "active_adapter",
-          "outbox_lag_seconds",
-          "orgs"
         ]
       },
       "Drill": {
@@ -16498,6 +16498,206 @@
         }
       }
     },
+    "/v1/ops/search-index": {
+      "get": {
+        "operationId": "getSearchIndex",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "The active search adapter, each organization's generation and counts, outbox lag",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.search_index",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "The search index.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchIndex"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/search-index/orgs/{id}/resync": {
+      "post": {
+        "operationId": "resyncSearchIndex",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Rebuild one organization's index from the database",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.search_index",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The rebuild is queued.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Accepted"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/contacts": {
       "get": {
         "operationId": "listContacts",
@@ -25101,206 +25301,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/search-index": {
-      "get": {
-        "operationId": "getSearchIndex",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "The active search adapter, each organization's generation and counts, outbox lag",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.search_index",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "responses": {
-          "200": {
-            "description": "The search index.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SearchIndex"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/search-index/orgs/{id}/resync": {
-      "post": {
-        "operationId": "resyncSearchIndex",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Rebuild one organization's index from the database",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.search_index",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "The rebuild is queued.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Accepted"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {

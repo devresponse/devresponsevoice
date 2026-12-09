@@ -27,7 +27,7 @@ Do it for staging first, then production.
    For production, link it and add `PROMOTE_IMAGE` and `POSTGRES_COMMIT` (see "Promote"). The plan must show production's app services on an image digest with auto-updates off, and `postgres` with no branch (QUESTIONS.md Q3). Read every plan against "Reading a plan" below before you apply it.
 5. **Variables Railway keeps.** On `postgres`: `POSTGRES_PASSWORD` and `VOICE_DB_PASSWORD` (long random values; make them sealed), `AWS_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the backups token), `WALG_PGP_KEY` (the **public** key). On `edge`: `KIT_URL`, `VOICE_UI_ORIGIN`. Other packages' variables are added as they arrive (their `env.ts`).
 6. **Domains.** On `edge`, add the custom domain `staging.voice.devresponse.com` (staging) or `voice.devresponse.com` (production). Put the targets and verification records Railway shows into `infra/dns/zones/voice.devresponse.com.yaml` through a pull request, replacing the `.invalid` placeholders (and the list in `test/files.test.ts`). Delegate `voice.devresponse.com` from `devresponse.com` with the NS records Cloudflare gives. Then, with a zone-scoped `CLOUDFLARE_TOKEN` in your shell: `octodns-sync --config-file=infra/dns/config.yaml` (prints the plan), then again with `--doit`.
-7. **Check.** Postgres's log shows `voice-backup: base backup done`; `wal-g backup-list` in its shell lists one. The edge answers `https://<domain>/healthz`. Deploy staging twice and check in the runner's deployment that the old copy stays up during its draining time (1,860 s; QUESTIONS.md Q6). Then run the drill below on staging.
+7. **Check.** Postgres's log shows `voice-backup: base backup done`; `wal-g backup-list` in its shell lists one. That first backup usually comes before the first migration, so its report of the `backups` switch fails and is logged (`could not report the backups switch`); once the edge has migrated, `rm /var/lib/postgresql/voice/last-backup` in the postgres shell takes a round within 10 minutes and the switch reports (see "Alert" under "Backups"). The edge answers `https://<domain>/healthz`. Deploy staging twice and check in the runner's deployment that the old copy stays up during its draining time (1,860 s; QUESTIONS.md Q6). Then run the drill below on staging.
 
 ## Reading a plan
 
@@ -61,8 +61,22 @@ Do it for staging first, then production.
 ## Backups (4.4, 7.7)
 
 - WAL ships to `s3://voice-backups-<env>/walg` when a segment fills and at least every 60 s, so at most about a minute is lost (NF-17). A base backup runs daily; after each, `wal-g delete before FIND_FULL <30 days ago> --confirm` removes what no minute of the last 30 days needs.
-- Check: in the postgres service's shell, `wal-g backup-list --detail`. The newest base backup is under a day old and the oldest a little over 30 days. An alert on "any backup older than 30 days" reads the same list (13.4).
-- Legal hold: `wal-g backup-mark <backup>` makes one permanent; write down why and until when, and `wal-g backup-mark -i <backup>` when the hold ends.
+- Check: in the postgres service's shell, `wal-g backup-list --detail`. The newest base backup is under a day old and the oldest a little over 30 days. The `backups` switch below watches the same list every day.
+- Legal hold: `wal-g backup-mark <backup>` makes one permanent; write down why and until when, and `wal-g backup-mark -i <backup>` when the hold ends. A backup under a hold is left out of the `backups` switch's age, so a hold doesn't page.
+
+### Alert: the `backups` dead man's switch (13.4)
+
+After each daily base backup **and** its `wal-g delete` both succeed, the loop reports the age of the oldest base backup kept, counted from its start and leaving out legal holds, to `dead_mans_switches` in the voice database (`postgres/voice-backups-switch.sql`), and logs `voice-backup: reported the backups switch: the oldest base backup kept is <ms> ms old`. W1-OPS pages when no report came for **26 hours**, or a report's age passes **32 days** (contracts `DEAD_MANS_SWITCHES.backups`; QUESTIONS.md Q14). The newest report, in the postgres service's shell:
+
+```sh
+psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FROM dead_mans_switches WHERE name = 'backups'"
+```
+
+- **No report for 26 hours.** Read the last `voice-backup:` lines in `postgres`'s log; the error just above each says why.
+  - `base backup failed` or `retention failed`: usually the R2 token, the bucket's lock or the network. Fix it, then take a round now: `rm /var/lib/postgresql/voice/last-backup` in the postgres shell; the loop backs up within 10 minutes, deletes and reports.
+  - `could not report the backups switch`: the backup and the delete worked, the report didn't. On a new server before its first migration this is expected: the function doesn't exist yet. Otherwise check the function is there (`psql -U postgres -d voice -c '\df voice_report_dead_mans_switch'`) and the database accepts writes, then take a round as above.
+  - No `voice-backup:` line for a day: the loop isn't running. Redeploy `postgres`; the loop starts with the server. WAL archiving is watched apart from this, by the `wal_archive` switch.
+- **Age past 32 days.** The deletes run but keep a backup they shouldn't: `wal-g backup-list --detail` shows which. If it is held on purpose, mark it permanent (above) and write down why. Otherwise read the delete's output in the log, and ask the integrator before deleting anything by hand: only `wal-g delete` may delete, and the bucket's lock refuses anything younger than 30 days.
 
 ## Restore to a chosen minute (7.7 "Restores")
 
@@ -87,11 +101,11 @@ Do it for staging first, then production.
 
 **On staging,** before inbound goes to production and then every quarter: run "Restore to a chosen minute" on staging with a minute after some test data was made and before a knowledge document was deleted, and check that the restored database holds the data and that the deletion is `running` again after the replay. Then switch back to `postgres` and delete `postgres-restored` and its volume. Its backup prefix is locked for 30 days: delete it after that (`rclone purge r2:voice-backups-staging/walg-<date>`).
 
-**Locally,** after any change to `infra/postgres/`, the replay or the deletion log (needs Docker and gpg; about 75 s, mostly waiting for the next whole minute):
+**Locally,** after any change to `infra/postgres/`, the replay or the deletion log (needs Docker and gpg; about 80 s, mostly waiting for the next whole minute):
 
 ```sh
 docker build -f infra/postgres/Dockerfile -t voice-postgres:local .
 bun infra/src/drill.ts && node infra/src/drill.ts
 ```
 
-It starts an S3-compatible store and Voice's Postgres in containers, takes an encrypted base backup with the public key, writes rows and deletions before and after the next whole minute, stops the server, restores a new one to that minute with the private key, replays the log through `rclone`, and checks each step. `drill passed` ends a good run.
+It starts an S3-compatible store and Voice's Postgres in containers, takes an encrypted base backup with the public key, checks the `backups` switch (a report before the first migration fails and is logged; the next round reports the oldest backup's age; a legal hold is left out), writes rows and deletions before and after the next whole minute, stops the server, restores a new one to that minute with the private key, replays the log through `rclone`, and checks each step. `drill passed` ends a good run.

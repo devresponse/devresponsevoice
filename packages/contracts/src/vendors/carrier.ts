@@ -10,8 +10,13 @@
 // again; it never moves to the other carrier (Yuri, 8 December 2026, review item 65). For a number in
 // an organization's own account, its texts and outbound calls wait while that account can't be used
 // (OwnCarrierUnavailableError; review item 64). QUESTIONS.md Q199, Q202.
+//
+// A carrier may also place 13.4's synthetic probe calls (`placeProbeCall`, `probeCallStatus`;
+// QUESTIONS.md Q270): it plays a caller who rings a test organization's number, says a few lines and
+// hangs up.
 
-import type { CredentialId, E164 } from '../common.ts';
+import { z } from 'zod';
+import { type CredentialId, type E164, E164Schema } from '../common.ts';
 import type { Credential, DefaultCredentialId, Secret, Vendor } from './credentials.ts';
 import type { RawRequest, VerifiedHook, WebhookResponse } from './http.ts';
 
@@ -117,6 +122,69 @@ export type CarrierCallStatus =
   | 'no_answer'
   | 'failed'
   | 'canceled';
+
+/**
+ * The limits of a synthetic probe call (13.4; Carrier.placeProbeCall; QUESTIONS.md Q270). They keep
+ * a script short enough for any carrier's call script (Twilio's TwiML takes up to 4,000 characters)
+ * and a probe from holding a line for long.
+ */
+export const PROBE_CALLS = {
+  MAX_STEPS: 8,
+  MAX_PAUSE_SECONDS: 30,
+  MAX_LINE_CHARS: 200,
+  MIN_RING_SECONDS: 5,
+  MAX_RING_SECONDS: 60,
+  MIN_DURATION_SECONDS: 10,
+  MAX_DURATION_SECONDS: 300,
+} as const;
+
+/** The languages a probe says its lines in: English and French (IN-1). */
+export const PROBE_LANGUAGES = ['en', 'fr'] as const;
+export type ProbeLanguage = (typeof PROBE_LANGUAGES)[number];
+
+/**
+ * A line a probe says: letters, digits, spaces and plain punctuation, at most
+ * PROBE_CALLS.MAX_LINE_CHARS. No markup characters, so a line can't add a command to the carrier's
+ * call script; adapters still escape it for their script's format.
+ */
+export const ProbeLineSchema = z
+  .string()
+  .min(1)
+  .max(PROBE_CALLS.MAX_LINE_CHARS)
+  .regex(/^[\p{L}\p{N} .,?!'\u2019:-]+$/u, "letters, digits, spaces and . , ? ! ' \u2019 : - only");
+
+/** One step of a probe's script, run in order once the call is answered (13.4). */
+export const ProbeStepSchema = z.discriminatedUnion('kind', [
+  /** Silence, while the agent speaks: its greeting, or its answer. */
+  z.strictObject({ kind: z.literal('pause'), seconds: z.number().int().min(1).max(PROBE_CALLS.MAX_PAUSE_SECONDS) }),
+  /** A line, spoken by the carrier's text-to-speech in this language. */
+  z.strictObject({ kind: z.literal('say'), text: ProbeLineSchema, language: z.enum(PROBE_LANGUAGES) }),
+]);
+export type ProbeStep = z.infer<typeof ProbeStepSchema>;
+
+/** What `placeProbeCall` takes (13.4; QUESTIONS.md Q270). */
+export const ProbeCallInputSchema = z.strictObject({
+  /** The probe's test number: one the bound credential's account holds or has verified (as dialAndBridge). */
+  from: E164Schema,
+  /** The test organization's number, which the probe rings. */
+  to: E164Schema,
+  /** What the probe does once the call is answered, in order; then it hangs up. */
+  script: z.array(ProbeStepSchema).min(1).max(PROBE_CALLS.MAX_STEPS),
+  /** How long it lets the call ring before the carrier gives up (`no_answer`). */
+  ringSeconds: z.number().int().min(PROBE_CALLS.MIN_RING_SECONDS).max(PROBE_CALLS.MAX_RING_SECONDS),
+  /** The carrier ends the call this long after it is answered, whatever the script. */
+  maxDurationSeconds: z.number().int().min(PROBE_CALLS.MIN_DURATION_SECONDS).max(PROBE_CALLS.MAX_DURATION_SECONDS),
+});
+export type ProbeCallInput = z.infer<typeof ProbeCallInputSchema>;
+
+/** A probe call as the carrier reports it now (13.4; Carrier.probeCallStatus). */
+export interface ProbeCallStatus {
+  status: CarrierCallStatus;
+  /** Billed duration once the call is over; null before, or where the carrier gives none. */
+  durationSeconds: number | null;
+  /** The SIP response code, where the carrier gives one. */
+  sipCode: number | null;
+}
 
 /** What a carrier webhook says, in vendor-neutral terms (10.1). */
 export type CarrierEvent =
@@ -230,9 +298,32 @@ export interface Carrier {
   /**
    * Ends or cancels a call the carrier dialled, before or after the bridge, so a phone is never rung
    * twice when the dialer moves to the next route (9.2), and an operator can hang up during AMD (10.4).
-   * Idempotent.
+   * Ends a probe call too (placeProbeCall). Idempotent.
    */
   hangUp(carrierCallId: string): Promise<void>;
+  /**
+   * A synthetic probe call (13.4; QUESTIONS.md Q270): the carrier rings `to` from `from`, lets it ring
+   * at most `ringSeconds`, and once the call is answered runs the script in order (pauses while the
+   * agent speaks, lines in the probe's voice), then hangs up; it ends the call after
+   * `maxDurationSeconds` whatever the script. No answering-machine detection and no webhooks: the
+   * prober reads the outcome with probeCallStatus, and what the agent did from Voice's own records of
+   * the call.
+   *
+   * An input ProbeCallInputSchema refuses throws a VendorError `invalid_request` before any request.
+   * `from` is a number the bound credential's account holds or has verified as caller ID, as for
+   * dialAndBridge: for any other it throws `invalid_request` and dials nothing (11.3; Q199).
+   *
+   * Optional, with probeCallStatus: a carrier has both or neither. A probe can ring a number any
+   * carrier holds, so a carrier without them leaves its numbers to probes placed from another's.
+   */
+  placeProbeCall?(input: ProbeCallInput): Promise<{ carrierCallId: string }>;
+  /**
+   * A probe call's state as the carrier reports it now: its status, the billed duration once it is
+   * over, and the SIP code where the carrier gives one (13.4). For a call that isn't in the bound
+   * credential's account, or an unknown ID: a VendorError `not_found`. Present exactly when
+   * placeProbeCall is.
+   */
+  probeCallStatus?(carrierCallId: string): Promise<ProbeCallStatus>;
   /**
    * Checks a webhook's signature with the secret of the credential its route token names (10.1, 7.5).
    * Null when the token is unknown, the credential has no webhook secret yet (never a check with an

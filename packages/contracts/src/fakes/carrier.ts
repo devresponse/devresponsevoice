@@ -18,6 +18,8 @@
 // query (`dr_sip`, `dr_headers`, `dr_voicemail`), because an adapter keeps no state, and the carrier
 // calls that URL back as it was given. ensureTrunk patches (TrunkSpec): a field left out keeps its
 // value, and `null` removes it.
+// Probe calls (13.4; QUESTIONS.md Q270): placeProbeCall keeps the call and its script, which start
+// `queued`; the test moves them on with settleProbeCall, and probeCallStatus reads them back.
 //
 // Credentials (7.5, Q4), as in FakeVoiceEngine: one vendor side serves every instance `bound()` makes;
 // an instance is bound to an organization, to one credential or to the operator's default; every
@@ -45,6 +47,7 @@ import type {
   CarrierFailurePoint,
   CarrierNumberState,
   CarrierOutboundRegistration,
+  CarrierProbeCallRecord,
   CarrierSeedNumber,
   CarrierSentText,
   CarrierTrunkState,
@@ -58,9 +61,12 @@ import type {
   CarrierId,
   CarrierWebhook,
   DialAndBridgeInput,
+  ProbeCallInput,
+  ProbeCallStatus,
   TrunkRef,
   TrunkSpec,
 } from '../vendors/carrier.ts';
+import { ProbeCallInputSchema } from '../vendors/carrier.ts';
 import type { Credential, Vendor } from '../vendors/credentials.ts';
 import { credentialRef } from '../vendors/credentials.ts';
 import type { CredentialBinding } from '../vendors/dependency.ts';
@@ -205,6 +211,12 @@ export interface FakeCarrierDial extends CarrierDialRecord {
   outcome: FakeCarrierDialOutcome;
 }
 
+/** A probe call as the fake holds it (13.4): its account, whether it is up, and what the carrier reports of it. */
+export interface FakeCarrierProbeCall extends CarrierProbeCallRecord, ProbeCallStatus {
+  account: Credential['id'];
+  up: boolean;
+}
+
 /** How a FakeCarrier (10.6) is set up. */
 export interface FakeCarrierOptions {
   /** The carrier to imitate (default `twilio`): its id and vendor, its webhook bodies, caller-ID and AMD flows. */
@@ -266,6 +278,8 @@ interface VendorSide {
   texts: FakeCarrierText[];
   dials: Map<string, FakeCarrierDial>;
   outcomes: FakeCarrierDialOutcome[];
+  /** Probe calls (13.4), by carrier call ID. */
+  probes: Map<string, FakeCarrierProbeCall>;
   /** What the carrier says for a caller ID in any account (setCallerIdStatus). */
   dispositions: Map<E164, CallerIdStatus>;
   /** Verifications in progress, by account and number. */
@@ -580,10 +594,67 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     return { carrierCallId };
   }
 
-  /** Ends the call. Ending one that is over does nothing; an unknown call, or another account's: `not_found`. */
+  /**
+   * Ends the call, an Out-B dial or a probe call. Ending one that is over does nothing; an unknown call,
+   * or another account's: `not_found`. A probe call ends `canceled` before it is answered, `completed`
+   * after.
+   */
   async hangUp(carrierCallId: string): Promise<void> {
     const credential = await this.#request('hangUp');
+    const probe = this.#vendor.probes.get(carrierCallId);
+    if (probe !== undefined && probe.account === credential.id) {
+      if (!OVER.has(probe.status)) probe.status = probe.status === 'answered' ? 'completed' : 'canceled';
+      probe.up = false;
+      return;
+    }
     this.#dialIn(carrierCallId, credential).up = false;
+  }
+
+  /**
+   * A probe call (13.4) in the bound credential's account, `queued` until settleProbeCall moves it on.
+   * An input ProbeCallInputSchema refuses fails as `invalid_request` before any request; so does a
+   * `from` the account neither holds nor has verified as caller ID, after it (Q199).
+   */
+  async placeProbeCall(input: ProbeCallInput): Promise<{ carrierCallId: string }> {
+    const parsed = ProbeCallInputSchema.safeParse(input);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+      throw this.#error('invalid_request', `a probe call's input: ${issues.join('; ')}`);
+    }
+    const probe = parsed.data;
+    const credential = await this.#request('placeProbeCall');
+    if (!this.#mayShow(credential.id, probe.from)) {
+      throw this.#error(
+        'invalid_request',
+        `the account of ${credential.id} neither holds nor has verified ${probe.from} as caller ID`,
+      );
+    }
+    const carrierCallId = `${this.id}-call-${++this.#vendor.counts.calls}`;
+    this.#vendor.probes.set(carrierCallId, {
+      carrierCallId,
+      account: credential.id,
+      from: probe.from,
+      to: probe.to,
+      script: probe.script.map((step) => ({ ...step })),
+      ringSeconds: probe.ringSeconds,
+      maxDurationSeconds: probe.maxDurationSeconds,
+      amd: false,
+      up: true,
+      status: 'queued',
+      durationSeconds: null,
+      sipCode: null,
+    });
+    return { carrierCallId };
+  }
+
+  /** The probe call as the carrier reports it now; an unknown call, or another account's: `not_found`. */
+  async probeCallStatus(carrierCallId: string): Promise<ProbeCallStatus> {
+    const credential = await this.#request('probeCallStatus');
+    const probe = this.#vendor.probes.get(carrierCallId);
+    if (probe === undefined || probe.account !== credential.id) {
+      throw this.#error('not_found', `no probe call ${carrierCallId} in the account of ${credential.id}`);
+    }
+    return { status: probe.status, durationSeconds: probe.durationSeconds, sipCode: probe.sipCode };
   }
 
   /**
@@ -903,9 +974,27 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     return [...this.#vendor.dials.values()].map((dial) => ({ ...dial, outcome: { ...dial.outcome } }));
   }
 
-  /** Test control: whether a call the carrier dialled is up. */
+  /** Test control: whether a call the carrier dialled, an Out-B dial or a probe call, is up. */
   callIsUp(carrierCallId: string): boolean {
-    return this.#vendor.dials.get(carrierCallId)?.up ?? false;
+    return this.#vendor.dials.get(carrierCallId)?.up ?? this.#vendor.probes.get(carrierCallId)?.up ?? false;
+  }
+
+  /** Test control: every probe call, in any account, oldest first (13.4). */
+  probeCalls(): FakeCarrierProbeCall[] {
+    return [...this.#vendor.probes.values()].map((probe) => ({
+      ...probe,
+      script: probe.script.map((step) => ({ ...step })),
+    }));
+  }
+
+  /** Test control: the probe call reaches this status at the carrier; a status that is over ends it (13.4). */
+  settleProbeCall(input: CarrierCallStatusInput): void {
+    const probe = this.#vendor.probes.get(input.carrierCallId);
+    if (probe === undefined) throw new Error(`FakeCarrier: no probe call ${input.carrierCallId}`);
+    probe.status = input.status;
+    probe.durationSeconds = input.durationSeconds ?? null;
+    probe.sipCode = input.sipCode ?? null;
+    probe.up = !OVER.has(input.status);
   }
 
   // Internals ------------------------------------------------------------------------------------------
@@ -1096,6 +1185,7 @@ function newVendorSide(registersOutbound: boolean): VendorSide {
     texts: [],
     dials: new Map(),
     outcomes: [],
+    probes: new Map(),
     dispositions: new Map(),
     verifications: new Map(),
     verified: new Set(),
