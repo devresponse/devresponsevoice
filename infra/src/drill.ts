@@ -5,8 +5,9 @@
 //   bun infra/src/drill.ts              (or: node infra/src/drill.ts)
 //
 // It starts an S3-compatible store and Voice's Postgres image with archiving on, takes a base backup,
-// writes rows and deletions on both sides of a chosen minute, stops the server, restores a new one to
-// that minute from the backups, replays the deletions logged after it, and checks every step. It needs
+// checks the backup loop's report of the `backups` dead man's switch (13.4), writes rows and
+// deletions on both sides of a chosen minute, stops the server, restores a new one to that minute
+// from the backups, replays the deletions logged after it, and checks every step. It needs
 // Docker and gpg on the computer, and nothing else: the keys are made up for the run and thrown away.
 //
 // Images, overridable: VOICE_POSTGRES_IMAGE, DRILL_S3_IMAGE, DRILL_RCLONE_IMAGE.
@@ -146,6 +147,57 @@ function backups(name: string, prefix: string): string[] {
     .filter((line) => line.startsWith('base_'));
 }
 
+interface ListedBackup {
+  backup_name: string;
+  start_time: string;
+  is_permanent: boolean;
+}
+
+/** WAL-G's detailed list, oldest first: what the backup loop's report reads. */
+function listed(name: string, prefix: string): ListedBackup[] {
+  const list = JSON.parse(
+    docker('exec', '-e', `WALG_S3_PREFIX=${prefix}`, name, 'wal-g', 'backup-list', '--json', '--detail'),
+  ) as ListedBackup[];
+  return list.sort((a, b) => Date.parse(a.start_time) - Date.parse(b.start_time));
+}
+
+/** Both of the container's log streams: the backup loop writes to stderr. */
+function containerLogs(name: string): string {
+  const result = spawnSync('docker', ['logs', name], { encoding: 'utf8' });
+  return `${result.stdout}${result.stderr}`;
+}
+
+/** The newest report of the backups switch, as the superuser reads it, or null before the first. */
+function backupsSwitch(name: string): { ageMs: number; reportedAt: string } | null {
+  const row = psql(name, "SELECT age_ms || '|' || reported_at FROM dead_mans_switches WHERE name = 'backups'");
+  if (row === '') return null;
+  const [age, at] = row.split('|');
+  return { ageMs: Number(age), reportedAt: at ?? '' };
+}
+
+/** True when the report's age is its time less the start of `backup`, to the millisecond. */
+function ageMatches(name: string, backup: ListedBackup): boolean {
+  return (
+    psql(
+      name,
+      `SELECT age_ms = round(extract(epoch FROM reported_at - '${backup.start_time}'::timestamptz) * 1000)::bigint
+         FROM dead_mans_switches WHERE name = 'backups'`,
+    ) === 't'
+  );
+}
+
+/** Makes the backup loop take its next round now instead of in a day. */
+async function nextRound(name: string, prefix: string): Promise<ListedBackup[]> {
+  const before = listed(name, prefix).length;
+  const reported = backupsSwitch(name)?.reportedAt ?? null;
+  docker('exec', name, 'rm', '-f', '/var/lib/postgresql/voice/last-backup');
+  await until('the next base backup and its report', 120, () => {
+    const now = backupsSwitch(name);
+    return listed(name, prefix).length > before && now !== null && now.reportedAt !== reported ? true : null;
+  });
+  return listed(name, prefix);
+}
+
 async function insertDeletion(db: Kysely<VoiceDatabase>, record: DeletionRecord): Promise<void> {
   await withPlatform(db, async (handle) => {
     await sql`
@@ -213,11 +265,43 @@ try {
     psql(first, "SELECT rolsuper::text FROM pg_roles WHERE rolname = 'voice'") === 'false',
     'the services log in as voice, not a superuser',
   );
+  // The first round ran before any migration made voice_report_dead_mans_switch: wait for its report
+  // to be tried before migrating, so the order is certain.
+  await until("the first round's report of the backups switch", 60, () =>
+    containerLogs(first).includes('backups switch') ? true : null,
+  );
+  check(
+    containerLogs(first).includes('voice-backup: could not report the backups switch'),
+    'a report before the first migration fails, and the loop logs it',
+  );
   migrate(url1);
   check(psql(first, "SELECT count(*) FROM pg_extension WHERE extname = 'vector'") === '1', 'pgvector is installed');
 
+  log("2. The backups dead man's switch (13.4)");
+  const two = await nextRound(first, BACKUPS);
+  check(two.length === 2 && two[0] !== undefined, 'the loop went on after the failed report and took the next backup');
+  check(
+    ageMatches(first, two[0] as ListedBackup) && (backupsSwitch(first)?.ageMs ?? 0) > 0,
+    'it reports the age of the oldest base backup kept, from its start, by the database clock',
+  );
+  check(
+    containerLogs(first).includes('voice-backup: reported the backups switch'),
+    'the loop logs the age it reported',
+  );
+  const held = two[0] as ListedBackup;
+  docker('exec', first, 'wal-g', 'backup-mark', held.backup_name);
+  const three = await nextRound(first, BACKUPS);
+  check(
+    three.find((b) => b.backup_name === held.backup_name)?.is_permanent === true,
+    'a legal hold marks a backup permanent',
+  );
+  check(
+    ageMatches(first, three[1] as ListedBackup),
+    'a backup under a legal hold does not count: the age is the oldest of the others',
+  );
+
   const db1 = createDatabase({ connectionString: url1 });
-  log('2. Rows and a deletion before the chosen minute');
+  log('3. Rows and a deletion before the chosen minute');
   await insertOrg(db1, 'org_before');
   const before: DeletionRecord = {
     id: 'del_before',
@@ -235,10 +319,10 @@ try {
 
   // The chosen minute: the next whole minute. Everything above happened before it.
   const target = new Date(Math.ceil((Date.now() + 1000) / 60_000) * 60_000);
-  log(`3. Waiting for the chosen minute, ${target.toISOString()}`);
+  log(`4. Waiting for the chosen minute, ${target.toISOString()}`);
   await new Promise((resolve) => setTimeout(resolve, target.getTime() - Date.now() + 1500));
 
-  log('4. Rows and a deletion after it');
+  log('5. Rows and a deletion after it');
   await insertOrg(db1, 'org_after');
   const after: DeletionRecord = {
     id: 'del_after',
@@ -256,11 +340,11 @@ try {
   await db1.destroy();
   rclone(['copy', '/log', 's3:voice-deletion-log'], written);
 
-  log('5. The old server stops; its last WAL segment is archived on the way down');
+  log('6. The old server stops; its last WAL segment is archived on the way down');
   psql(first, 'SELECT pg_switch_wal()');
   docker('stop', '-t', '60', first);
 
-  log('6. A new server restores to the chosen minute');
+  log('7. A new server restores to the chosen minute');
   const second = `${RUN}-pg2`;
   containers.push(second);
   const minute = target.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -284,7 +368,7 @@ try {
     'the restore rewound the later deletion',
   );
 
-  log('7. The deletion log is copied down and replayed');
+  log('8. The deletion log is copied down and replayed');
   rclone(['copy', 's3:voice-deletion-log', '/log'], copied);
   const entries = await readDeletionLog(directoryLogSource(copied), replayFrom(target));
   check(
@@ -310,9 +394,17 @@ try {
     'the earlier deletion, replayed again, is running too',
   );
 
-  log('8. The restored server archives to its own prefix and takes a new base backup');
+  log('9. The restored server archives to its own prefix, takes a new base backup and reports it');
   await until('a base backup of the restored server', 120, () => (backups(second, RESTORED).length > 0 ? true : null));
   check(backups(second, RESTORED).length > 0, 'the restored server is backed up');
+  const restoredOwn = listed(second, RESTORED);
+  await until("the restored server's report of the backups switch", 60, () =>
+    ageMatches(second, restoredOwn[0] as ListedBackup) ? true : null,
+  );
+  check(
+    ageMatches(second, restoredOwn[0] as ListedBackup),
+    'the restored server reports the backups switch for its own backups',
+  );
   log('drill passed');
 } catch (error) {
   failed = true;
