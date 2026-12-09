@@ -9,6 +9,11 @@
 // to `services.jobs`, and `start()` puts the started jobs there. Nothing calls any of them before
 // `start()` resolves. The tool dispatcher reads each tool's service when the tool runs, so services
 // wired later (W2-CONS's consent, W2-TASK's tasks) reach it without a change here.
+//
+// W1-OPS's telemetry starts first in `start()`, before any work, since core's metric and span helpers
+// do nothing until it runs; it stops last but the database, so the last minute reaches the metric
+// store. The runner's evaluator starts once the jobs run (it reads their metrics and pages through
+// `failover`) and stops first (packages/observability README, "What the server wires").
 
 import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
 import { createR2Store, r2DeletionLogSettingsFromEnv } from '@devresponse/voice-adapter-storage-r2';
@@ -49,6 +54,7 @@ import {
   startJobs,
 } from '@devresponse/voice-jobs';
 import { createKnowledgePurge, createKnowledgeService, embeddingsSwitchEffect } from '@devresponse/voice-knowledge';
+import { type Evaluator, startEvaluator, startTelemetry, type Telemetry } from '@devresponse/voice-observability';
 import {
   createAuditLog,
   createContactService,
@@ -77,6 +83,11 @@ export interface ComposeOptions {
   now?: () => Date;
   /** The Voice database. Default: DATABASE_URL (packages/db). */
   connectionString?: string;
+  /**
+   * Whether `start()` starts W1-OPS's telemetry (the metric store's export, and OTLP when configured)
+   * and, in the runner, the evaluator. Default true. Off, the metrics and spans stay no-ops.
+   */
+  observability?: boolean;
 }
 
 export interface ComposedServices {
@@ -86,8 +97,9 @@ export interface ComposedServices {
   /** The process's call tokens: the tool routes check with the instance call setup signs with (6.3). */
   callTokens: CallTokens;
   /**
-   * Starts the adapter lookup, the jobs (the runner works them; the edge only sends), the credentials
-   * cache's LISTEN and this copy's heartbeat. Rejects when the database can't be reached.
+   * Starts the telemetry, the adapter lookup, the jobs (the runner works them; the edge only sends),
+   * the credentials cache's LISTEN, this copy's heartbeat and, in the runner, the evaluator. Rejects
+   * when the database can't be reached.
    */
   start(): Promise<void>;
   /** Stops what `start` started and closes the database connections. Call it once, after the server and the runner stop. */
@@ -224,6 +236,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     logger,
   });
 
+  const observability = options.observability ?? true;
+  let telemetry: Telemetry | undefined;
+  let evaluator: Evaluator | undefined;
   let jobs: Jobs | undefined;
   let unwatch: (() => Promise<void>) | undefined;
   let started = false;
@@ -234,6 +249,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     async start() {
       if (started) throw new Error('composeServices: start() is called once');
       started = true;
+      if (observability) telemetry = startTelemetry({ role, version: options.version, logger, db });
       await lookup.start();
       jobs = await startJobs({
         db,
@@ -248,13 +264,17 @@ export function composeServices(options: ComposeOptions): ComposedServices {
       services.jobs = jobs;
       unwatch = await watchCredentialChanges(notifications, (orgId) => credentials.invalidate(orgId));
       await heartbeat.start();
+      // Every runner copy starts one; a lease keeps the work to one copy at a time.
+      if (observability && role === 'runner') evaluator = startEvaluator({ services });
     },
     async stop() {
+      if (evaluator !== undefined) await settle('evaluator', () => (evaluator as Evaluator).stop(), logger);
       stopEventHub(services);
       await settle('heartbeat', () => heartbeat.stop(), logger);
       if (unwatch !== undefined) await settle('credentials watch', unwatch, logger);
       if (jobs !== undefined) await settle('jobs', () => (jobs as Jobs).stop(), logger);
       lookup.stop();
+      if (telemetry !== undefined) await settle('telemetry', () => (telemetry as Telemetry).stop(), logger);
       await settle('notifications', () => notifications.close(), logger);
       await settle('database', () => db.destroy(), logger);
     },

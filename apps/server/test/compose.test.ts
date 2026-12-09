@@ -1,8 +1,8 @@
 // The composition root (src/compose.ts): one set of services per edge or runner process. Every
 // merged package's service is wired and only Wave 2's are not; the first vendor bindings resolve to
 // coded adapters; route handlers reach the services and writes reach W1-API's audit log; the runner
-// starts and stops with the jobs worked; the tool services follow the wiring when a tool calls them;
-// the capacity check counts the calls in the database.
+// starts and stops with the jobs worked, its telemetry and its evaluator; the tool services follow the
+// wiring when a tool calls them; the capacity check counts the calls in the database.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,10 +14,17 @@ import {
   type Services,
 } from '@devresponse/voice-api-kit';
 import { createCallRunner } from '@devresponse/voice-calls-runner';
-import { type CallContext, type Dependency, type KitCaller, VOICE_PERMISSIONS } from '@devresponse/voice-contracts';
-import { createLogger, findRepoRoot } from '@devresponse/voice-core';
+import {
+  type CallContext,
+  type Dependency,
+  type KitCaller,
+  METRICS,
+  VOICE_PERMISSIONS,
+} from '@devresponse/voice-contracts';
+import { countMetric, createLogger, findRepoRoot } from '@devresponse/voice-core';
 import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
+import type { ObservabilityTables } from '@devresponse/voice-observability';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { buildEdgeApp } from '../src/app.ts';
 import { callCapacity, ENGINE_CALL_LIMITS, engineCallLimit } from '../src/capacity.ts';
@@ -186,7 +193,7 @@ describe('composeServices', () => {
     }
   });
 
-  it('starts the runner with the jobs worked and the call runner, and stops it', async () => {
+  it('starts the runner with the jobs worked, the call runner, its telemetry and its evaluator, and stops it', async () => {
     const composed = await compose('runner');
     await composed.start();
     try {
@@ -195,9 +202,28 @@ describe('composeServices', () => {
       await runner.start();
       await runner.drain();
       await runner.stop();
+      // Counted while the telemetry runs: stopping exports it to the metric store before the database closes.
+      countMetric(METRICS.INBOUND_CALLS, { answered_by: 'agent' });
     } finally {
       await composed.stop();
     }
+    const points = await withPlatform(database.db, (tx) =>
+      platformDb<ObservabilityTables>(tx)
+        .selectFrom('observability_metric_points')
+        .select(['attributes', 'value'])
+        .where('metric', '=', METRICS.INBOUND_CALLS.name)
+        .execute(),
+    );
+    expect(points).toEqual([{ attributes: { answered_by: 'agent' }, value: 1 }]);
+    // The evaluator ran once at start under this copy's lease, and gave the lease up on stop.
+    const lease = await withPlatform(database.db, (tx) =>
+      platformDb<ObservabilityTables>(tx)
+        .selectFrom('observability_evaluator')
+        .select(['last_run_at', 'lease_expires_at'])
+        .execute(),
+    );
+    expect(lease).toHaveLength(1);
+    expect(lease[0]?.lease_expires_at.getTime()).toBeLessThanOrEqual(Date.now());
   });
 });
 
