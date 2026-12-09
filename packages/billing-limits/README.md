@@ -9,7 +9,7 @@
 | `src/wrap-up.ts` | `wrapUpFor`: what the runner does with a clock reading (14.5 "During a call") |
 | `src/alerts.ts` | The billing managers' emails about allowances and the cap |
 | `src/routes.ts` | `PUT` and `DELETE /v1/ops/billing/accounts/{org}/managed` |
-| `src/jobs.ts` | `limits.email_alerts` (every minute) and `limits.email_alert` |
+| `src/jobs.ts` | `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `migrations/` | `billing_accounts`, `billing_periods` and the package's own tables (QUESTIONS.md Q1) |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
@@ -30,7 +30,7 @@ One per process: it holds no state. Call setup (W1-SETUP), the runner (W1-RUN), 
 - **Accounts.** An organization the operator has just enabled has no account: the first method that reads it opens one, `free`, its first cycle starting then (contracts Q253). The operator puts it on a managed plan with `PUT /v1/ops/billing/accounts/{org}/managed` and ends it with `DELETE`; W1-API's `PATCH /v1/ops/orgs/{id}` changes a managed account's terms through `changeManagedTerms`. Paid plans arrive with W4's provider webhooks.
 - **The lock.** Every method that writes (reserveOutbound, clock, countCall, countTextSegments, rollCycle, changeManagedTerms) first locks the organization's account row (`SELECT … FOR UPDATE`) in the caller's transaction, so reservations made at the same time are decided one after the other (contracts Q117, Q127). Callers should keep those transactions short: the lock is held until they commit.
 - **Counters** (`billing_periods`) move only in countCall and countTextSegments, by 14.4: calls under 10 s, rejected calls and unanswered outbound calls are free; own-key seconds go to their own meter (BL-7); inbound and outbound share the allowance, outbound drawing at most 50% of it measured by every payer's outbound seconds; the rest is overage. Calls in progress (`billing_live_calls`) hold their reservation or their latest reading, whichever is larger, until counted.
-- **Cycles.** Nothing but `rollCycle` moves an organization to its next cycle (contracts Q236). The job that calls it for every organization comes in its own pull request, waiting for Yuri's approval (review defect 38).
+- **Cycles.** Nothing but `rollCycle` moves an organization to its next cycle (contracts Q236). `limits.roll_cycles` calls it every 5 minutes for every organization whose cycle has ended (review defect 38; QUESTIONS.md Q13).
 - **Alerts.** At 80% and 100% of each allowance (voice, text segments, transfers), and when the overage reaches the spending cap, the count emits `billing.allowance_80`, `billing.allowance_exhausted` or `billing.cap_reached` in its own transaction, at most once per cycle, and writes the alert to `billing_alerts`. `limits.email_alerts` sends each to the billing managers from a job (`limits.email_alert`), retried while the people lookup or the email vendor can't answer; with nobody to tell, the operator is alerted.
 - **Wrap-up.** `wrapUpFor(reading, now)` tells the runner to warn and end the call within 60 s once the clock reads 0 (14.5).
 

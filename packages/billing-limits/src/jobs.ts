@@ -3,11 +3,17 @@
 // - `limits.email_alert`: emails the organization's billing managers about one alert (alerts.ts);
 //   retried while the people lookup or the email vendor can't answer (contracts Q243). At most one
 //   waits or runs per alert (policy `exclusive`, keyed by the alert).
+// - `limits.roll_cycles`: every 5 minutes, sends one `limits.roll_cycle` per organization whose
+//   cycle has ended; `limits.roll_cycle` runs BillingLimits.rollCycle for it (contracts Q236). Until
+//   W5-BILL's `billing.closeCycle` exists, this is what opens each organization's next cycle. It
+//   waits for Yuri's approval of the change to design 20.5 (review defect 38; QUESTIONS.md Q13).
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
+import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { emailAlert, pendingAlerts } from './alerts.ts';
+import type { LimitsTables } from './tables.ts';
 
 export const emailAlertJob = defineJob({
   name: 'limits.email_alert',
@@ -46,4 +52,55 @@ export const emailAlertsJob = defineJob({
   },
 });
 
-export const jobs = [emailAlertJob, emailAlertsJob];
+// The cycle roll-over (contracts Q236) -------------------------------------------------------------
+
+/** The most organizations one run of `limits.roll_cycles` sends; the rest wait for the next run. */
+export const ROLLS_PER_RUN = 1_000;
+
+/** The organizations whose cycle has ended by `now`, oldest end first (as the platform). */
+export async function endedCycles(
+  db: Parameters<typeof withPlatform>[0],
+  now: Date,
+  limit = ROLLS_PER_RUN,
+): Promise<string[]> {
+  const rows = await withPlatform(db, (tx) =>
+    platformDb<LimitsTables>(tx)
+      .selectFrom('billing_accounts')
+      .select('org_id')
+      .where('cycle_end', '<=', now)
+      .orderBy('cycle_end')
+      .orderBy('org_id')
+      .limit(limit)
+      .execute(),
+  );
+  return rows.map((row) => row.org_id);
+}
+
+export const rollCycleJob = defineJob({
+  name: 'limits.roll_cycle',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'exclusive',
+  retry: { limit: 5, delaySeconds: 30, backoff: true, maxDelaySeconds: 600 },
+  timeoutSeconds: 60,
+  async run(job) {
+    const services = jobServices(job);
+    const counters = await withOrg(job.db, job.data.orgId, (tx) => domain(services, 'limits').rollCycle(tx));
+    job.logger.info('billing cycle rolled over', { cycle_start: counters.cycleStart.toISOString() });
+  },
+});
+
+export const rollCyclesJob = defineJob({
+  name: 'limits.roll_cycles',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 300,
+  // Every 5 minutes: an ended cycle is rolled over within minutes (BillingLimits.rollCycle).
+  schedules: [{ cron: '*/5 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const due = await endedCycles(job.db, jobServices(job).now());
+    for (const orgId of due) await job.send(rollCycleJob, { orgId }, { singletonKey: orgId });
+    if (due.length > 0) job.logger.info('billing cycles sent to roll over', { count: due.length });
+  },
+});
+
+export const jobs = [emailAlertJob, emailAlertsJob, rollCycleJob, rollCyclesJob];

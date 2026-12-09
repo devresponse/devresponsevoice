@@ -18,7 +18,7 @@ Read its account: `GET /v1/ops/billing/accounts?state=…` shows its usage, its 
 
 ## An organization stays refused after its cycle ended
 
-The cycle moves on only when `BillingLimits.rollCycle` runs for it. Until the roll-over job is merged (its own pull request, waiting for Yuri's approval), nothing calls it: refused reservations answer a retry within a minute, and checks read the ended cycle's counters.
+The cycle moves on only when `BillingLimits.rollCycle` runs for it: `limits.roll_cycles` sends `limits.roll_cycle` every 5 minutes for each organization whose cycle has ended. If one is stuck, look for a failed `limits.roll_cycle` in `GET /v1/ops/jobs?status=failed` and retry it. Until then, refused reservations answer a retry within a minute, and checks read the ended cycle's counters.
 
 ## Locks
 

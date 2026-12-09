@@ -62,7 +62,7 @@ What the design and the contracts left open while building `packages/billing-lim
 
 ### Q13. The job that rolls cycles over (contracts Q236; review defect 38)
 
-**Reading.** Not in this pull request. It is in its own pull request, stacked on this one, waiting for Yuri to approve the change to design 20.5: the integrator merges it once Yuri approves, or asks for it to be taken out.
+**Reading.** `limits.roll_cycles` runs every 5 minutes and sends `limits.roll_cycle` for each organization whose cycle has ended, which calls `rollCycle` in the organization's transaction. It came in its own pull request, waiting for Yuri to approve the change to design 20.5: the integrator merges it once Yuri approves, or asks for it to be taken out. Once W5-BILL's `billing.closeCycle` exists, it may call `rollCycle` instead.
 
 ### Q14. In which language do the billing emails go?
 
