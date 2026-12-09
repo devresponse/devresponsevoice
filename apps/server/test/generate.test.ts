@@ -30,6 +30,7 @@ const CHECK_VALUES = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/server/check-
 const CONFIG: AppConfig = {
   KIT_URL: 'http://kit.invalid',
   VOICE_OPERATOR_ORG_ID: undefined,
+  VOICE_PLATFORM_TRUNK_NAME: undefined,
   VOICE_UI_ORIGIN: undefined,
   VOICE_PUBLIC_ORIGIN: undefined,
   API_RATE_LIMIT_PER_MINUTE: 600,

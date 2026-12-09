@@ -37,7 +37,7 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 
 ## Buying and releasing numbers
 
-- `no platform trunk at the carrier: run \`drv ops prepare carrier\``: buying answers 503 until the operator's trunk exists in the operator's carrier account.
+- `no platform trunk at the carrier: set VOICE_PLATFORM_TRUNK_NAME on the runner`: buying answers 503 until the operator's trunk exists in the operator's carrier account. The runner's job `server.platform_trunk` makes it within a minute once the variable is set (apps/server runbook).
 - `VOICE_PUBLIC_ORIGIN is not set, so no number can be bought`: set it on the edge (the address carriers send webhooks to).
 - `a number bought and not kept could not be released at the carrier: release it by hand`: a purchase raced the allowance or another organization's number and the automatic release failed. Release the number (`carrier_number_id` in the log line) in the carrier's console, in the account the line names, or it stays billed.
 - `released a number whose carrier account was removed`: the organization removed its own carrier credential first. The number is still in their own carrier account; they release it there.
