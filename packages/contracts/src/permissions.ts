@@ -138,6 +138,11 @@ const CALL_OUTPUTS_DELETE = allOf('voice.calls.read', 'voice.agents.manage');
 const AGENTS = anyOf('voice.agents.manage');
 const KNOWLEDGE = anyOf('voice.knowledge.manage');
 const OUTBOUND = anyOf('voice.outbound.manage');
+/**
+ * Call tasks are read by the staff who read messages too, so they see the callbacks held for them
+ * (Yuri, 9 December 2026; packages/outbound/tasks QUESTIONS.md Q5).
+ */
+const CALL_TASKS_READ = anyOf('voice.outbound.manage', 'voice.calls.read', 'voice.calls.manage');
 const CREDENTIALS = anyOf('voice.credentials.manage');
 /** BL-2: `voice.billing.read` sees billing; `voice.billing.manage` holders see what they change. */
 const BILLING_READ = anyOf('voice.billing.read', 'voice.billing.manage');
@@ -310,8 +315,19 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     delete: CALL_OUTPUTS_DELETE,
     actAs: 'read_write',
   },
-  /** 10.4 "Call tasks" (OUT-1). Acting, an operator may only cancel a task (review item 45). */
-  call_tasks: { api: 'v1', paths: ['/v1/call-tasks'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
+  /**
+   * 10.4 "Call tasks" (OUT-1). Reading them is `voice.outbound.manage`, `voice.calls.read` or
+   * `voice.calls.manage`, so the staff who read messages see the callbacks held for them; making and
+   * cancelling one is `voice.outbound.manage` (Yuri, 9 December 2026). Acting, an operator may only
+   * cancel a task (review item 45).
+   */
+  call_tasks: {
+    api: 'v1',
+    paths: ['/v1/call-tasks'],
+    read: CALL_TASKS_READ,
+    write: OUTBOUND,
+    actAs: 'listed_writes',
+  },
   /** 10.4 "Campaigns" (OUT-3). Acting, an operator may only pause or cancel one (review item 45). */
   campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
   /**
