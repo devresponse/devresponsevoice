@@ -21,7 +21,7 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle as TestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
@@ -225,6 +225,7 @@ export function servicesFor(
 ): Services {
   return {
     db: database.db as Kysely<VoiceDatabase>,
+    notifications: new FakeNotifications(),
     adapters: options.lookup ?? h.vendors.lookup,
     jobs: {
       send: options.send ?? (async () => null),

@@ -696,16 +696,22 @@ export function failoverContract(subject: string, options: FailoverContractOptio
       expectRefused(await attempt(subject, 'search.index', 'ok'), 'postgres');
     });
 
-    test('moves search.index back to Postgres automatically when the external index fails (7.1, 7.3; Q197)', async (instance) => {
-      const { subject, driver } = instance;
-      await start(instance);
-      await driver.setBinding(bindingOf('search.index', ['turbopuffer', 'postgres'], { mode: 'auto' }));
-      await driver.advance(CACHE_MS);
-      for (let i = 0; i < ATTEMPTS; i += 1) await attempt(subject, 'search.index', 'unavailable');
-      expect(await driver.binding('search.index')).toMatchObject({ active: 'postgres', switchedBy: 'auto' });
-      await driver.advance(CACHE_MS);
-      expect((await attempt(subject, 'search.index', 'ok')).ranOn).toBe('postgres');
-    });
+    // 7.1's order puts Postgres first, so "later in the order" alone would never reach it (Q246).
+    for (const order of [
+      ['postgres', 'turbopuffer'],
+      ['turbopuffer', 'postgres'],
+    ] as const) {
+      test(`moves search.index back to Postgres automatically when the external index fails, Postgres ${order[0] === 'postgres' ? 'first' : 'last'} in the order (7.1, 7.3; Q197, Q246)`, async (instance) => {
+        const { subject, driver } = instance;
+        await start(instance);
+        await driver.setBinding(bindingOf('search.index', order, { mode: 'auto', active: 'turbopuffer' }));
+        await driver.advance(CACHE_MS);
+        for (let i = 0; i < ATTEMPTS; i += 1) await attempt(subject, 'search.index', 'unavailable');
+        expect(await driver.binding('search.index')).toMatchObject({ active: 'postgres', switchedBy: 'auto' });
+        await driver.advance(CACHE_MS);
+        expect((await attempt(subject, 'search.index', 'ok')).ranOn).toBe('postgres');
+      });
+    }
 
     test("never switches to an adapter that is only Coded, and refuses the new work it can't move (7.3, 7.4)", async (instance) => {
       await start(instance, { levels: { beta: 'coded', gamma: 'coded' } });

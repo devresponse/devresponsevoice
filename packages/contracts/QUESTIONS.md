@@ -15,7 +15,7 @@ Questions the design didn't answer while writing the contracts, with the reading
 - `document.extraction`, added to `DEPENDENCIES` and `AdapterMap` (`src/vendors/dependency.ts`). Until `azure_di` is coded its binding holds `local` alone.
 - `carrier.numbers`, a `Carrier`: where new numbers, and the trunk a new number needs, are bought. It is in `MANUAL_ONLY_DEPENDENCIES`, so `BindingSchema` refuses it in any mode but `manual`, and only an operator switches it. A number already bought stays with the carrier that holds it, and its texts go out through that carrier, not the `carrier` binding (Q199); outbound calls follow the route list. `drv ops failover carrier` moves both bindings.
 
-**See also.** Q197: `payments` is now manual-only beside `carrier.numbers`, and an automatic switch of `search.index` goes only to `postgres`. Q199: a text is sent only by the carrier and the account that hold its number, and waits while that carrier is down (review item 65), so texts never follow the `carrier` binding.
+**See also.** Q197: `payments` is now manual-only beside `carrier.numbers`, and an automatic switch of `search.index` goes only to `postgres`, wherever it stands in the order (Q246). Q199: a text is sent only by the carrier and the account that hold its number, and waits while that carrier is down (review item 65), so texts never follow the `carrier` binding.
 
 ### Q2. How does a voice engine's webhook become a `VerifiedHook`?
 
@@ -1479,6 +1479,8 @@ Open, for the integrator: who owns the organization purge, and how it deletes ea
 
 **Reading.** `MANUAL_ONLY_DEPENDENCIES` now holds `payments` beside `carrier.numbers`, so `BindingSchema` refuses a payments binding in `auto` mode, and `fakeBinding` and the suites default it to `manual`. `search.index` may be bound `auto`, but `AUTO_SWITCH_TARGETS` lets an automatic switch move it only to `postgres`: a failing external index hands searches back to Postgres by itself, and a breaker that opens on Postgres moves nothing, because an external index needs a backfill first. `autoSwitchAllowed(dependency, to)` answers both rules, `FakeHealthRecorder` applies it, and the failover suite tests each: no automatic move of `payments`, none from Postgres to `turbopuffer`, and the move back to Postgres. DNS, monitoring, the host and the runtime are operator-only in 7.1 too, but they are not bindings.
 
+**See also.** Q246: the automatic switch reaches Postgres wherever it stands in the binding's order (`autoSwitchCandidates`).
+
 ### Q198. How does a call's plan carry the rule that the vendor keeps no copy of the conversation?
 
 **Design.** 10.2: on GPT-Live "`store` is `false`", so OpenAI keeps no copy of the conversation. 12 and 18 make it a privacy default. 19 has phase 0 check that the recording download and the sideband still work with it, and 20.1 row 10 leaves the alternative behind a flag.
@@ -1667,6 +1669,14 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** The format is a contract, because the writers can't import `infra/`: `deletionLogKey`, `deletionLogEntry`, `loggedAtOfKey`, `DeletionLogEntrySchema` and `DELETION_LOG_PREFIX` (`src/documents.ts`), as W1-INFRA first wrote them. One object per change of a `deletions` row, never overwritten or deleted: key `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{id}.{status}.json`, body `{ logged_at, record }`, with the record checked by `DeletionRecordSchema`, so no title or file name can reach the log. The entry for a new deletion, `running`, is written before the transaction that inserts its row commits (7.7 step 1, and the organization purge's first step): a log write that fails fails the request or the step, and nothing commits, so no deletion is ever accepted without its entry, whatever point a restore picks. Later changes (`verified`, `failed`) are logged after their transaction commits, retried with the job, because the replay sets every logged deletion back to `running` and needs only the first entry. An entry logged just before a commit that a restore point falls between is still replayed, because the replay reads from a margin before the restore point (infra), and replaying a deletion twice is harmless (7.7: every step can safely run twice). The integrator's reading.
 
+## Failover: where an automatic switch goes
+
+### Q246. Where does an automatic switch go when the adapter it may go to comes first in the order?
+
+**Design.** 7.1's order for the search index is Postgres (live), turbopuffer, then Kosha, and its "Automatic?" column says "Back to Postgres: yes". 7.3: "Falling back to Postgres is automatic", and switching back is the operator's for everything else.
+
+**Reading.** Q197 made Postgres the only automatic target of `search.index`, but the fake and the failover suite moved work only to an adapter later in the order than the failing one, and the suite's binding put turbopuffer first. With 7.1's order a failing turbopuffer found only Kosha, which `autoSwitchAllowed` refuses, so searches never fell back (found in the review of W1-FAIL's first pull request). `autoSwitchCandidates(binding, from)` now answers where an automatic switch may go, best first: the adapters after `from` in the order, never an earlier one; and for a dependency in `AUTO_SWITCH_TARGETS`, only those targets, wherever they stand in the order. The caller still checks that a candidate is Ready, that its platform breaker is closed, and the capacity check. `FakeHealthRecorder` uses it, the failover suite tests the fallback with Postgres both first and last in the order, and W1-FAIL's automatic switch uses it too. Moving searches back to Postgres by hand stays `switch-back` (W1-FAIL's Q7).
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
@@ -1728,3 +1738,5 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q205: refusing a Voice token for an impersonated session: W1-KIT.
 - Q234: reporting the error behind a `not_arranged` callback to the log and the error tracker: W1-APPT.
 - Q235: the `paid_until` column of `billing_accounts` for `BillingAccount.paidUntil`: F2, by change request; W4-BAPI's `billing.reconcile` fills it.
+- Q246, and the review of W1-FAIL's first pull request: what each switch does besides moving the binding (7.3, "What switching on a fallback does"). W1-FAIL calls an `effects` hook after every switch commits and pages when one fails; the integrator wires the implementations: the trunks' origination order through `ensureTrunk` for `voice.inbound` (Q8), the route order for `voice.outbound` and `outbound.routes` (W2-DIAL), and the re-embed for `embeddings` (W1-KNOW). Paging the operator when 429s affect inbound calls, and a breaker per outbound route that W2-DIAL can read (`BreakerState` has only `orgAccountOpen`): the integrator, before W2-DIAL's brief.
+- `CredentialResolver.reportFailure` names no version, so a call still on an old key that gets `auth` marks the organization's current version invalid (review of W1-CRED's first pull request): the integrator, by contract change.
