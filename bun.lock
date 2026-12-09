@@ -236,6 +236,22 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/appointments": {
+      "name": "@devresponse/voice-appointments",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/billing-limits": {
       "name": "@devresponse/voice-billing-limits",
       "version": "0.0.0",
@@ -537,6 +553,8 @@
     "@devresponse/voice-api-client": ["@devresponse/voice-api-client@workspace:packages/api-client"],
 
     "@devresponse/voice-api-kit": ["@devresponse/voice-api-kit@workspace:packages/api-kit"],
+
+    "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:packages/appointments"],
 
     "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:packages/billing-limits"],
 
