@@ -6,18 +6,25 @@
 // staff acting for an organization read and write appointments but never turn on a reminder call.
 
 import {
+  ApiProblem,
   assertIfMatch,
   calls,
   createRouter,
   decodeCursor,
   encodeCursor,
   etagOf,
+  fieldError,
+  org,
+  outbound,
   services,
 } from '@devresponse/voice-api-kit';
 import {
   APPOINTMENT_FIELD_EXTRA_PERMISSIONS,
+  type ContactId,
   DomainError,
   extraPermissionAllowed,
+  type KitCaller,
+  type StaffId,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
@@ -29,8 +36,21 @@ import {
   patchAppointment,
   requireAppointment,
 } from './appointment-api.ts';
+import { addStaff, removeAvailabilityRule, removeStaff, renameStaff } from './availability.ts';
 import { depsFromServices } from './deps.ts';
 import { listMessages, type MessagePosition, requireMessage, setMessageStatus } from './message-api.ts';
+import {
+  type AvailabilityRuleBody,
+  type CreatedPosition,
+  createRule,
+  isCreatedPosition,
+  listRulePage,
+  listStaffPage,
+  patchRule,
+  requireRule,
+  requireStaff,
+} from './staff-api.ts';
+import { removeContactPin, requireContact, setContactPin } from './verification.ts';
 
 export const routes = createRouter();
 
@@ -173,4 +193,138 @@ routes.openapi(calls.patchMessage, async (c) => {
   // There is no GET of one message, so the answer carries the ETag the next change names (Q11).
   c.header('etag', etagOf(changed));
   return c.json(changed, 200);
+});
+
+// Staff and availability rules (briefs QUESTIONS.md Q17) ------------------------------------------------
+
+/** A page cursor of the staff or rules lists, or a 422 on the query. */
+function createdAfter(cursor: string | undefined): CreatedPosition | undefined {
+  if (cursor === undefined) return undefined;
+  const position = decodeCursor(cursor);
+  if (!isCreatedPosition(position.at, position.id)) {
+    throw new ApiProblem('invalid_input', {
+      detail: 'The cursor is not one this list gave.',
+      errors: [fieldError('query', ['cursor'], 'not a cursor of this list')],
+    });
+  }
+  return { createdAt: String(position.at), id: String(position.id) };
+}
+
+function nextCursor(next: CreatedPosition | null): string | null {
+  return next === null ? null : encodeCursor({ at: next.createdAt, id: next.id });
+}
+
+routes.openapi(org.staff.list, async (c) => {
+  const query = c.req.valid('query');
+  const after = createdAfter(query.cursor);
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listStaffPage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) }),
+  );
+  return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
+});
+
+// The catalog declares these bodies through one generic helper, so they are read as declared.
+routes.openapi(org.staff.create, async (c) => {
+  const { name } = c.req.valid('json') as { name: string };
+  const s = services(c);
+  const created = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const member = await addStaff(tx, { name }, s.now());
+    return requireStaff(tx, member.id);
+  });
+  return c.json(created, 201);
+});
+
+routes.openapi(org.staff.get, async (c) => {
+  const { id } = c.req.valid('param');
+  const member = await withOrg(services(c).db, c.get('orgId'), (tx) => requireStaff(tx, id));
+  return c.json(member, 200);
+});
+
+routes.openapi(org.staff.patch, async (c) => {
+  const { id } = c.req.valid('param');
+  const body = c.req.valid('json') as { name?: string };
+  const changed = await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
+    if (body.name !== undefined) await renameStaff(tx, id as StaffId, body.name);
+    return requireStaff(tx, id);
+  });
+  return c.json(changed, 200);
+});
+
+// Their rules go with them; their appointments stay, with nobody named (availability.ts removeStaff).
+routes.openapi(org.staff.delete, async (c) => {
+  const { id } = c.req.valid('param');
+  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
+    await removeStaff(tx, id as StaffId);
+  });
+  return c.body(null, 204);
+});
+
+routes.openapi(org.availabilityRules.list, async (c) => {
+  const query = c.req.valid('query');
+  const after = createdAfter(query.cursor);
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listRulePage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) }),
+  );
+  return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
+});
+
+routes.openapi(org.availabilityRules.create, async (c) => {
+  const body = c.req.valid('json') as unknown as AvailabilityRuleBody;
+  const s = services(c);
+  const created = await withOrg(s.db, c.get('orgId'), (tx) => createRule(tx, depsFromServices(s), body, s.now()));
+  return c.json(created, 201);
+});
+
+routes.openapi(org.availabilityRules.get, async (c) => {
+  const { id } = c.req.valid('param');
+  const rule = await withOrg(services(c).db, c.get('orgId'), (tx) => requireRule(tx, id));
+  return c.json(rule, 200);
+});
+
+routes.openapi(org.availabilityRules.patch, async (c) => {
+  const { id } = c.req.valid('param');
+  const body = c.req.valid('json') as Partial<AvailabilityRuleBody>;
+  const s = services(c);
+  const changed = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const current = await requireRule(tx, id, true);
+    assertIfMatch(c, etagOf(current));
+    return patchRule(tx, depsFromServices(s), current, body);
+  });
+  return c.json(changed, 200);
+});
+
+routes.openapi(org.availabilityRules.delete, async (c) => {
+  const { id } = c.req.valid('param');
+  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    assertIfMatch(c, etagOf(await requireRule(tx, id, true)));
+    await removeAvailabilityRule(tx, id);
+  });
+  return c.body(null, 204);
+});
+
+// Caller PINs (IN-5): write-only. The PIN is never answered or logged ----------------------------------
+
+/** Who set a PIN: the caller's person, or the API key or OAuth client the token came from. */
+function setBy(caller: KitCaller): string {
+  return caller.source.kind === 'session' ? caller.userId : `${caller.source.kind}:${caller.source.id}`;
+}
+
+routes.openapi(outbound.putContactPin, async (c) => {
+  const { id } = c.req.valid('param');
+  const { pin } = c.req.valid('json');
+  await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    setContactPin(tx, { contactId: id as ContactId, pin, setBy: setBy(c.get('caller')) }),
+  );
+  return c.body(null, 204);
+});
+
+routes.openapi(outbound.deleteContactPin, async (c) => {
+  const { id } = c.req.valid('param');
+  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    await requireContact(tx, id as ContactId);
+    await removeContactPin(tx, id as ContactId);
+  });
+  return c.body(null, 204);
 });

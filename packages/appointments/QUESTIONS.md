@@ -6,7 +6,7 @@ Questions the design and the contracts don't answer, with the reading this packa
 
 SCHEMA.md lists no table for the staff members appointments are with, whom findOpenings' `staff` names and `appointments.staff_id` points at (docs/briefs/W1-APPT.md).
 
-Reading: W1-APPT adds `staff` (`id` `stf_…`, `org_id`, `name`, `created_at`, `updated_at`; forced row-level security). `availability_rules.staff_id` references it with `ON DELETE CASCADE` (a removed person's windows go), and `appointments.staff_id` with `ON DELETE SET NULL (staff_id)` (their bookings stay, with nobody named). **The integrator adds it to SCHEMA.md.** Until Yuri decides on routes for staff and rules (briefs QUESTIONS.md Q17), `addStaff`, `listStaff`, `removeStaff`, `addAvailabilityRule` and `removeAvailabilityRule` (src/availability.ts) are how they are written.
+Reading: W1-APPT adds `staff` (`id` `stf_…`, `org_id`, `name`, `created_at`, `updated_at`; forced row-level security). `availability_rules.staff_id` references it with `ON DELETE CASCADE` (a removed person's windows go), and `appointments.staff_id` with `ON DELETE SET NULL (staff_id)` (their bookings stay, with nobody named). **The integrator adds it to SCHEMA.md.** Yuri approved routes for staff and rules (briefs QUESTIONS.md Q17; design change #95): `/v1/staff` and `/v1/availability-rules` (src/staff-api.ts) write them through src/availability.ts.
 
 ## Q2. How long a slot is
 
@@ -136,3 +136,9 @@ Readings:
 10.4 also emails the call readers for each voicemail the safety net records (IN-10). W1-SAFE imports the voicemail as a message with no call, and there is no contract for that yet.
 
 Reading: nothing is built for it here yet. **What W1-SAFE will call:** a W1-APPT function that stores the imported voicemail as a `messages` row (`call_id` null, `from`, `callback_number`, the transcribed body, `callback` `not_requested`), emits `message.created`, and queues a job `appointments.voicemail_email` with `{ orgId, messageId }` in the same transaction. That job emails the call readers a link to `VOICE_UI_ORIGIN/messages` with none of the caller's details, one mail per reader through failover with the key `appointments.voicemail_email:{messageId}:{userId}`, as Q18 does. The integrator adds the function to the contracts when W1-SAFE's brief is written; W1-APPT builds it then.
+
+## Q20. A rule that names someone else's staff member or service
+
+`POST` and `PATCH /v1/availability-rules` take `staff_id` and `service_id`. The integrator left the answer for one that isn't this organization's to W1-APPT: a 404 or a validation problem.
+
+Reading: **a 422** (`invalid_input`) with a field error on `/body/staff_id` or `/body/service_id`. The path names the rule, so a 404 would read as "the rule is missing", and a staff member or service of another organization answers exactly as an unknown one does, so nothing about other organizations leaks. A service counts only when `KnowledgeService.findService` answers one with exactly that ID (it also matches names). A `PATCH` checks only the references it names, so a rule keeps a service that was removed since; findOpenings already skips such a rule.
