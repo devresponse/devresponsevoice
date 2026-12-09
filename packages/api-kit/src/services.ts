@@ -27,6 +27,7 @@ import type {
   OrgTransaction,
   PeopleDirectory,
   TerminationSecrets,
+  ToolDispatcher,
   ToolServices,
   UploadService,
 } from '@devresponse/voice-contracts';
@@ -89,6 +90,11 @@ export interface DomainServices extends ToolServices {
    * (9.1 step 5; contracts Q258).
    */
   handoff: CallHandoff;
+  /**
+   * W1-TOOLS: runs one tool call in its own transaction as the organization (10.3). The tool routes
+   * use it, and the runner (W1-RUN) calls it directly with client delegation (4.3, 10.2).
+   */
+  toolDispatcher: ToolDispatcher;
   /**
    * The integrator (apps/server): the deletion log outside the database, which infra's replay reads
    * after a restore (7.7 "Restores"; contracts Q245, Q254). W1-KNOW and W1-API log every change of a

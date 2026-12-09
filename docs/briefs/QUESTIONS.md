@@ -112,3 +112,51 @@ Questions the design didn't answer while the integrator filled in and corrected 
 **Design.** W1-APPT's card builds availability rules and PIN verification; section 8 has `availability_rules` and `contact_pins`, whose lock only staff setting a new PIN lifts (`packages/db/SCHEMA.md`); `findOpenings` and `/v1/appointments` name a staff member. 10.4 lists no route for staff, for availability rules or for a PIN, and contracts Q242 has a contact's `PATCH` set its PIN, which `ContactPatchSchema` doesn't carry.
 
 **Reading.** Decided by Yuri on 9 December 2026: all three are added (design 10.4, "Staff and availability" and "Contacts"). `/v1/staff` and `/v1/availability-rules` (list, create, get, patch and delete) are in the facts group (`voice.agents.manage`; read and write under `DR-Act-As`, as for the other facts). `PUT` and `DELETE /v1/contacts/{id}/pin` are in the contacts group, and `DR-Act-As` may make both, as corrections of a contact (contracts `ACT_AS_WRITES`, Q242). The PIN is written and never shown, and setting one lifts its lock. The integrator declared the routes in the catalog (`catalog/v1/org.ts` `staff` and `availabilityRules`, `catalog/v1/outbound.ts` `putContactPin` and `deleteContactPin`), and W1-APPT implements them with the functions it already has (`src/availability.ts`, `src/verification.ts`). An availability rule's `day`, `starts` and `ends` follow the opening hours: a weekday name, and `ends` 00:00 for midnight at the end of the day.
+
+### Q18. Who answers the carriers' webhooks, and the webhooks of vendors without an adapter yet?
+
+**Design.** W1-SETUP's card has the "Webhook handlers in 10.1". 10.1 lists the engines' webhooks (OpenAI, Ultravox, ElevenLabs) and the carriers' (Twilio's `sms`, `call-status` and `amd`, and Telnyx's), each idempotent on the provider's event ID. Phase 1 codes GPT-Live and Twilio; the Ultravox, ElevenLabs and Telnyx adapters come in phase 3 (17). A carrier's events belong to other packages: a leg's status to the dialer (W2-DIAL; 9.2), text segments to the limits (W1-LIM; 14.5), and a reply to a text to consent (W2-CONS; 11.3 "Opt-out").
+
+**Reading.**
+
+- W1-SETUP serves every route of 10.1, which the API kit's call route catalog declares (#93). One handler is written against `VoiceEngine` for every engine route, and one against `Carrier` for every carrier route, each with the adapter the route names. A route whose vendor has no adapter registered answers 404, as an unknown route token does, so phase 3 adds adapters without changing W1-SETUP.
+- W1-SETUP passes each carrier event to its owner's service and keeps nothing of its own: `call.status` to `DialerProgress.report`, and only through the credential the dialer placed that leg with (contracts Q174); `amd` answered with the adapter's own response; `sms.status` to `BillingLimits.countTextSegments` once the segments are known; `sms.received` to `ConsentService.record` as a withdrawal (channel `sms`, purpose `any`, source `message`) when the whole text is an opt-out word: STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, ARRET or ARRÊT, in any case, with spaces around ignored. Any other text is dropped, logged without its body, because phase 1 has no inbox. Recording an opt-out the person may not have meant is the safe side: it only stops calls and texts until they agree again.
+- Engine events that arrive by webhook (Ultravox's call events, ElevenLabs' post-call webhook) reach the runner through `CallHandoff.deliverEvents` (contracts Q260).
+
+### Q19. Do opening hours ever refuse a call?
+
+**Design.** W1-SETUP's card and 6.2 have call setup check "block, minutes and hours". IN-7 lists every refusal: a blocked caller (603), a number not served (404), and an organization out of minutes or suspended (to its safety net, IN-10). No section says what happens to a call outside the opening hours.
+
+**Reading.** No. IN-7 names every refusal and the hours aren't one, so a call outside the hours is answered like any other. The hours check feeds the instructions: whether the organization is open now and when it next opens (`KnowledgeService.openingHours`, in the organization's time zone), so the agent says it is closed, answers what it can from the facts, and offers to take a message. An organization that wants calls refused after hours would need a new setting and a design change, for Yuri.
+
+### Q20. Which refused calls leave a call row?
+
+**Design.** IN-7 and 9.1 give the refusals. 8 `calls` holds "one row per call", and its `agent_id` is required. 10.4 lists calls and IN-8 gives each an outcome, but no section says whether a refused call is one.
+
+**Reading.**
+
+- A number not served (404) leaves no row: there may be no agent to name, and the call isn't the organization's.
+- A blocked caller (603), and a call passed on because the organization is out of minutes or suspended (503), leave one row, so the organization sees in its calls what it missed and why: `status` `ended`; `outcome` `blocked`, or the limits' own reason (`suspended`, `out_of_minutes` or `cap_reached`: `InboundLimitReason` in contracts `src/domains/billing-limits.ts`); `ended_at` equal to `started_at`; `billed_seconds` 0; and no token. The row is written in the transaction that decides the refusal, which raises `call.ended` (with that outcome and 0 seconds) and never `call.started`, since the call never began. The row's `engine` and `engine_call_id` also make a retried webhook answer the same refusal (10.1).
+- A refused call is never counted (contracts Q261) and is never handed to the runners.
+
+### Q21. When is the call row written, and what if the engine's answer fails?
+
+**Design.** 9.1 steps 3 to 5: the edge writes the credential, the checks, the call row and the token, accepts with the plan, then writes the attach job. 6.3: the tool server checks the token on every request, and contracts Q259 has it read the token's call. Contracts Q7: `answer` can come back `ok: false`.
+
+**Reading.**
+
+- The call row is written as `ringing` and committed before `answer`, so the tool server finds the call as soon as the engine starts and calls a tool, and the runner finds it when the hand-over arrives. Holding a transaction open across the engine's answer would keep a connection busy for a vendor's round trip and would hide the row from both.
+- On `ok`, one transaction records the answer (`status` `in_progress`, `answered_at`), raises `call.started` and hands the call over (`CallHandoff.handOff`, contracts Q258), so the runners see the call only once it was answered.
+- On `ok: false`, the row ends as `status` `failed`, `outcome` `engine_failed`, with `ended_at`, and raises `call.ended` (0 seconds, never `call.started`); the engine gets a health sample (7.3); and the webhook answers `reject(call, PASS_ON)`, so the carrier tries the next engine or ends at the safety net (IN-10). A call that a fallback engine then answers is a new row, on that engine.
+
+### Q22. Which statuses does `call_commands` take?
+
+**Design.** 8 has `call_commands` with a status, and 10.3 has the transfer and end tools queue a command. F2 created the table with the default `pending` and an index on `pending` rows, before the contracts named the statuses: `queued`, `running`, `done` and `failed` (`CallCommandStatusSchema` in `src/domains/calls.ts`; contracts Q148 and Q149).
+
+**Reading.** The contracts' four. An integrator migration (`20261209220000_db_call_commands_status.sql`) moves any `pending` row to `queued`, makes `queued` the default, adds a check that allows only the four, and replaces the index with one on the open commands (`queued` and `running`), which the runner reads in order. Nothing had written commands yet. W1-TOOLS queues them through W1-RUN's `CallCommands`, and only the runner moves them on: `running` while a transfer waits for its outcome, then `done` or `failed`.
+
+### Q23. Which failure kind does a leg that failed before ringing report?
+
+**Design.** 9.2: before ringing, the dialer moves an attempt to the next route, and the route's breaker counts the failure (7.3). `LegProgress` `failed` (contracts `src/domains/dialer.ts`) carries the SIP code and a `VendorFailureKind`, but the engine's `failed` event and the carrier's `call.status` carry only the SIP code, and no section maps one to the other. Contracts open item Q12 leaves the mapping to W1-RUN, W1-SETUP and W2-DIAL.
+
+**Reading.** In Wave 1 both reporters, the runner for an Out-A leg and call setup for an Out-B leg, pass the SIP code as received and `failure` null, so no early SIP failure counts toward a breaker, or marks a credential invalid as `auth`, on a guess. Outbound calls are phase 2, the dialer is a fake until W2-DIAL, and phase 0 records which codes the trunk and the engine actually send (20.1). Before outbound calls go live, the integrator adds one mapping to the contracts from phase 0's recordings, with W2-DIAL, and both reporters call it, so they never differ.

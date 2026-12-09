@@ -33,7 +33,9 @@ import { credentialRef, Secret } from '../src/vendors/credentials.ts';
 import type { FixtureFormat, SessionPlan, TerminationRef, VoiceEvent } from '../src/vendors/voice-engine.ts';
 import {
   checkSessionPlan,
+  DEFAULT_GREETING_TEMPLATES,
   INBOUND_NOTICE_TEMPLATES,
+  inboundGreetingText,
   inboundNotice,
   isInboundNotice,
   VENDOR_STORES_CONVERSATION_DEFAULT,
@@ -964,6 +966,27 @@ describe('what every call starts with (IN-1, IN-6, 10.2, 12)', () => {
     expect(inboundNotice('Contract Dental', 'Fr-ca')).toBe(inboundNotice('Contract Dental', 'fr'));
     for (const template of Object.values(INBOUND_NOTICE_TEMPLATES)) expect(template).toContain('{organization}');
     expect(() => inboundNotice('  ', 'en')).toThrow(TypeError);
+  });
+
+  it("an agent with no greeting says the fixed default after the notice, in the agent's language, and one with a greeting says its own (Q262)", () => {
+    expect(inboundGreetingText('Thanks for calling Contract Dental.', 'en')).toBe(
+      'Thanks for calling Contract Dental.',
+    );
+    expect(inboundGreetingText('  Merci d’avoir appelé.  ', 'fr')).toBe('Merci d’avoir appelé.');
+    expect(inboundGreetingText(null, 'en')).toBe(DEFAULT_GREETING_TEMPLATES.en);
+    expect(inboundGreetingText('   ', 'en-CA')).toBe(DEFAULT_GREETING_TEMPLATES.en);
+    expect(inboundGreetingText(null, 'fr-CA')).toBe(DEFAULT_GREETING_TEMPLATES.fr);
+    expect(inboundGreetingText(null, 'FR')).toBe(DEFAULT_GREETING_TEMPLATES.fr);
+    expect(inboundGreetingText(null, 'es-419')).toBe(DEFAULT_GREETING_TEMPLATES.en);
+    for (const template of Object.values(DEFAULT_GREETING_TEMPLATES)) {
+      expect(template.trim()).not.toBe('');
+      // The default says neither of the notice's statements again.
+      expect(template).not.toMatch(/record|enregistr|automat/i);
+    }
+    const plan = contractSessionPlan();
+    expect(() =>
+      checkSessionPlan({ ...plan, greeting: { ...plan.greeting, text: inboundGreetingText(null, plan.language) } }),
+    ).not.toThrow();
   });
 
   it("the suite's inbound plan carries the notice beside a greeting that says neither statement, and its outbound plan the fixed opening without one (IN-1, 9.2)", () => {

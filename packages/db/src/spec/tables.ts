@@ -442,7 +442,12 @@ export const TABLES: readonly TableSpec[] = [
       col('call_id', 'text', ''),
       col('kind', 'text', 'What to do, as a code, such as `transfer` or `end`.'),
       col('payload', 'jsonb', '', { default: "'{}'" }),
-      col('status', 'text', 'A code; `pending` until the runner takes it.', { default: "'pending'" }),
+      col(
+        'status',
+        'text',
+        '`queued` until the runner sends it, `running` while a transfer waits for its outcome, then `done` or `failed` (contracts `CallCommandStatus`; briefs QUESTIONS.md Q22).',
+        { default: "'queued'" },
+      ),
       col('handled_at', 'timestamptz?', ''),
       ...timestamps(),
     ],
@@ -450,7 +455,8 @@ export const TABLES: readonly TableSpec[] = [
       'PRIMARY KEY (id)',
       'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
       "CHECK (kind ~ '^[a-z][a-z0-9_]*$' AND status ~ '^[a-z][a-z0-9_]*$')",
-      "INDEX (call_id, created_at) WHERE status = 'pending'",
+      "CHECK (status IN ('queued', 'running', 'done', 'failed'))",
+      "INDEX (call_id, created_at) WHERE status IN ('queued', 'running')",
     ],
   },
   {

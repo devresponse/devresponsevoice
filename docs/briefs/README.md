@@ -25,8 +25,11 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [W1-API.md](W1-API.md) | Organization and operator API | Merged (Wave 1, second batch); a follow-up pull request is coming |
 | [W1-LIM.md](W1-LIM.md) | Managed plans and limits | Merged (Wave 1, second batch) |
 | [W1-KNOW.md](W1-KNOW.md) | Facts and knowledge | Building (Wave 1, third batch) |
-| [W1-PARSE.md](W1-PARSE.md) | Parser service | Building (Wave 1, third batch) |
-| [W1-APPT.md](W1-APPT.md) | Appointments, messages, verification | Building (Wave 1, third batch); Yuri added its routes for staff, availability rules and PINs (`QUESTIONS.md` Q17) |
+| [W1-PARSE.md](W1-PARSE.md) | Parser service | Merged (Wave 1, third batch) |
+| [W1-APPT.md](W1-APPT.md) | Appointments, messages, verification | Merged (Wave 1, third batch), with the routes for staff, availability rules and PINs that Yuri added (`QUESTIONS.md` Q17); the voicemail email waits for W1-SAFE |
+| [W1-SETUP.md](W1-SETUP.md) | Call setup and call token | Ready to hand out (Wave 1, fourth batch) |
+| [W1-RUN.md](W1-RUN.md) | Call runner | Ready to hand out (Wave 1, fourth batch) |
+| [W1-TOOLS.md](W1-TOOLS.md) | Tool server | Ready to hand out (Wave 1, fourth batch) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 

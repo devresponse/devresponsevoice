@@ -97,8 +97,36 @@ export const INBOUND_NOTICE_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
 export function inboundNotice(organizationName: string, language: LanguageTag): string {
   const name = organizationName.trim();
   if (name === '') throw new TypeError('the inbound notice names the organization (IN-1)');
-  const template = /^fr(?:-|$)/i.test(language) ? INBOUND_NOTICE_TEMPLATES.fr : INBOUND_NOTICE_TEMPLATES.en;
+  const template = isFrench(language) ? INBOUND_NOTICE_TEMPLATES.fr : INBOUND_NOTICE_TEMPLATES.en;
   return template.replace('{organization}', () => name);
+}
+
+/** French for `fr` and its regions, in any letter case; the fixed texts use English for every other language. */
+function isFrench(language: LanguageTag): boolean {
+  return /^fr(?:-|$)/i.test(language);
+}
+
+/**
+ * What an inbound agent says after the notice when its organization set no greeting: `agents.greeting`
+ * is optional (8; 10.4), and GreetingPlan.text is never empty. The English wording is the integrator's
+ * and the French one a draft; both come to Yuri with the other fixed texts (review item 104;
+ * QUESTIONS.md Q262).
+ */
+export const DEFAULT_GREETING_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
+  en: 'How can I help you today?',
+  fr: "Comment puis-je vous aider aujourd'hui?",
+};
+
+/**
+ * An inbound plan's greeting text (GreetingPlan.text): the agent's own greeting, trimmed, or the fixed
+ * default in the language the agent starts in when the agent has none (DEFAULT_GREETING_TEMPLATES;
+ * French for `fr` and its regions, English otherwise, as for the notice). Call setup builds the plan
+ * with it, and the runner's greeting nudge repeats the same words (9.1 "Greeting"; QUESTIONS.md Q262).
+ */
+export function inboundGreetingText(agentGreeting: string | null, language: LanguageTag): string {
+  const own = agentGreeting?.trim() ?? '';
+  if (own !== '') return own;
+  return isFrench(language) ? DEFAULT_GREETING_TEMPLATES.fr : DEFAULT_GREETING_TEMPLATES.en;
 }
 
 /**

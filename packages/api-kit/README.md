@@ -67,7 +67,7 @@ routes.openapi(openAiHook, async (c) => {
 });
 ```
 
-On a tool route, `callToken(c)` is the verified token's claims (`CallTokenClaims`: organization, agent, call, direction, tools and task) and `c.get('orgId')` is its organization. The token is checked for its signature, key and expiry only: whether its call has ended, and whether the tool is among its `tools`, is the tool server's to check, in the transaction that runs the tool (6.3). Call setup and the dialer mint tokens with `domain(services, 'callTokens').sign(claims)`, setting `exp` with the contracts' `callTokenExpiresAt`.
+On a tool route, `callToken(c)` is the verified token's claims (`CallTokenClaims`: organization, agent, call, direction, tools and task) and `c.get('orgId')` is its organization. The token is checked for its signature, key and expiry only: whether its call has ended, and whether the tool is among its `tools`, is the tool server's to check on every request, before the tool runs (6.3; contracts Q259). Call setup and the dialer mint tokens with `domain(services, 'callTokens').sign(claims)`, setting `exp` with the contracts' `callTokenExpiresAt`.
 
 ## Reaching the database and other services
 
@@ -83,7 +83,7 @@ A handler never opens a database pool, an adapter lookup or a jobs handle, and n
 | `logger` | The server's logger. |
 | `domains` | Other packages' services by contracts interface, as the server has wired them so far. Read one with `domain(services(c), key)`, which throws `ServiceNotWiredError` (a logged 500) while its package hasn't merged. |
 
-The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), `callTokens` (this package's `createCallTokens`, wired by the server; contracts Q259), `handoff` (W1-RUN; contracts Q258), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
+The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), `callTokens` (this package's `createCallTokens`, wired by the server; contracts Q259), `handoff` (W1-RUN; contracts Q258, Q260), `toolDispatcher` (W1-TOOLS; the runner's client delegation calls it), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
 
 ```ts
 // packages/<yours>/src/routes.ts
