@@ -203,11 +203,16 @@ export interface OrgOrigination {
  * `credentialFor` answers for the organization, which is its own project while its key is `valid` and
  * the breaker on its account is closed, and the operator's otherwise. chooseTrunk makes a trunk with
  * it when a number is bought, and the keeper (org-trunks.ts) points every trunk at it each minute.
+ * Neither records an outcome on the key, so they read it with `{ probe: false }`: a half-open breaker
+ * counts as open, and its probe place is left to work that reports one, such as a call's summary
+ * (contracts Q272).
  */
 export async function orgOrigination(s: Services, orgId: string): Promise<OrgOrigination> {
   const credentials = domain(s, 'credentials');
   const engines = s.adapters.adapters('voice.inbound');
-  const answers = await Promise.all(engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor)));
+  const answers = await Promise.all(
+    engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor, { probe: false })),
+  );
   const result: OrgOrigination = { origination: [], own: [], operator: [] };
   for (const [index, { id, adapter }] of engines.entries()) {
     const credential = answers[index] as Credential;
@@ -217,11 +222,29 @@ export async function orgOrigination(s: Services, orgId: string): Promise<OrgOri
   return result;
 }
 
+/** The organization's own trunk at the carrier, in the account of `credentialId`, or undefined. */
+async function ownTrunk(s: Services, orgId: string, carrierId: string, credentialId: string) {
+  return withOrg(s.db, orgId, (tx) =>
+    orgDb(tx)
+      .selectFrom('trunks')
+      .select('id')
+      .where('carrier', '=', carrierId)
+      .where('credential_id', '=', credentialId)
+      .where('name', '=', orgTrunkName(orgId))
+      .executeTakeFirst(),
+  );
+}
+
 /**
  * Chooses, or makes, the trunk a number bought for `orgId` at `carrier` goes on (briefs Q13): the
- * operator's trunk while the organization uses the operator's carrier account and OpenAI project;
- * otherwise a trunk of its own in the account that buys the number, made or patched with
- * `ensureTrunk` before its row is written.
+ * operator's trunk while the organization uses the operator's carrier account and OpenAI project and
+ * has no trunk of its own in that account; otherwise its own trunk in the account that buys the
+ * number, made or patched with `ensureTrunk` before its row is written. An organization whose own
+ * key is refused keeps buying onto the trunk of its own it already has, which the keeper points back
+ * at its project once the key passes (org-trunks.ts; QUESTIONS.md Q34). The trunk's safety net: in
+ * the operator's account, the platform trunk's disaster recovery URL; in the organization's own
+ * carrier account, none from here, so the safety net's sync points it at that account's own
+ * Function, and a patch keeps the URL the sync set (Q34).
  */
 export async function chooseTrunk(
   s: Services,
@@ -230,15 +253,19 @@ export async function chooseTrunk(
   carrierCredential: Credential,
 ): Promise<TrunkChoice> {
   const { origination, own: ownEngines } = await orgOrigination(s, orgId);
-  const own = carrierCredential.source === 'org' || ownEngines.length > 0;
+  const ownAccount = carrierCredential.source === 'org';
+  const existing = await ownTrunk(s, orgId, carrier.id, carrierCredential.id);
   const platform = await platformTrunk(s, carrier.id, `env:${carrier.vendor}`);
-  if (!own) {
+  if (!ownAccount && ownEngines.length === 0 && existing === undefined) {
     if (platform === undefined || platform.credential_id !== carrierCredential.id) throw noPlatformTrunk(s, carrier.id);
     return { id: platform.id, ref: trunkRef(platform) };
   }
   if (platform === undefined) throw noPlatformTrunk(s, carrier.id);
   const name = orgTrunkName(orgId);
-  const ref = await carrier.ensureTrunk({ name, origination, disasterRecoveryUrl: platform.disaster_recovery_url });
+  const disasterRecoveryUrl = platform.disaster_recovery_url;
+  const ref = await carrier.ensureTrunk(
+    ownAccount ? { name, origination } : { name, origination, disasterRecoveryUrl },
+  );
   const row = await withOrg(s.db, orgId, async (tx) => {
     const db = orgDb(tx);
     const values = {
@@ -246,18 +273,18 @@ export async function chooseTrunk(
       carrier_trunk_id: ref.carrierTrunkId,
       origination: JSON.stringify(origination),
       termination_uri: ref.terminationUri,
-      disaster_recovery_url: platform.disaster_recovery_url,
+      ...(ownAccount ? {} : { disaster_recovery_url: disasterRecoveryUrl }),
     };
-    const existing = await db
+    const found = await db
       .selectFrom('trunks')
       .select('id')
       .where('carrier', '=', ref.carrier)
       .where('credential_id', '=', ref.credentialId)
       .where('name', '=', name)
       .executeTakeFirst();
-    if (existing !== undefined) {
-      await db.updateTable('trunks').set(values).where('id', '=', existing.id).execute();
-      return existing;
+    if (found !== undefined) {
+      await db.updateTable('trunks').set(values).where('id', '=', found.id).execute();
+      return found;
     }
     return db
       .insertInto('trunks')

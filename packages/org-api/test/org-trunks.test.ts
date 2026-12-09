@@ -190,6 +190,27 @@ describe('the keeper of the organizations’ trunks', () => {
     expect(atCarrier(operator, orgTrunkName(ORG))?.origination).toEqual(at(key));
   });
 
+  it('keeps the trunk on the operator’s project while that breaker is half-open, leaving its probe to real work', async () => {
+    const key = ownOpenAi(ORG, 'proj_acme');
+    const operator = credentials.defaultCredential('twilio');
+    const id = await trunkFor(ORG, operator);
+    credentials.setBreakerOpen(key.id, true);
+    expect((await keepOrgTrunks(s, { orgIds: ORGS })).changed).toEqual([id]);
+    // OPEN_MS has passed: the breaker lets one caller through as its probe.
+    credentials.setBreakerHalfOpen(key.id);
+    expect(await keepOrgTrunks(s, { orgIds: ORGS })).toEqual({ changed: [], unchanged: [id], failed: [] });
+    expect(await keepOrgTrunks(s, { orgIds: ORGS })).toEqual({ changed: [], unchanged: [id], failed: [] });
+    expect(atCarrier(operator, orgTrunkName(ORG))?.origination).toEqual(operatorProject());
+    // The passes took no probe place: the next work that reports an outcome, such as a call's summary,
+    // gets the organization's key as the probe, and the one after it the default.
+    expect((await credentials.credentialFor(ORG, 'openai')).id).toBe(key.id);
+    expect((await credentials.credentialFor(ORG, 'openai')).source).toBe('default');
+    // Once that probe's sample closes the breaker, the next pass points the trunk back.
+    credentials.setBreakerOpen(key.id, false);
+    expect((await keepOrgTrunks(s, { orgIds: ORGS })).changed).toEqual([id]);
+    expect(atCarrier(operator, orgTrunkName(ORG))?.origination).toEqual(at(key));
+  });
+
   it('logs a carrier refusal, changes no row, and changes the trunk at the next pass', async () => {
     const key = ownOpenAi(ORG, 'proj_acme');
     const operator = credentials.defaultCredential('twilio');
