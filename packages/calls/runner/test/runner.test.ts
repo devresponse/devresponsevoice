@@ -291,6 +291,87 @@ describe('commands (9.1 "Transfer"; IN-4)', () => {
     );
     expect(usage.map((u) => [u.kind, Number(u.quantity)])).toEqual([['transfers', 1]]);
   });
+
+  it('a copy that takes the call over right after a transfer went running counts its answer, or times it out', async () => {
+    const commandsSvc = new PostgresCallCommands({ limits: () => h.limits });
+    const expire = (callId: string) =>
+      withPlatform(database.db, (tx) =>
+        sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
+          platformDb(tx),
+        ),
+      );
+
+    // Answered after the takeover: the new holder counts it once.
+    const answered = await h.inbound(ORG);
+    await withOrg(database.db, ORG, (tx) =>
+      orgDb(tx)
+        .updateTable('agents')
+        .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]) })
+        .where('id', '=', `agt_${ORG}`)
+        .execute(),
+    );
+    const first = h.runner();
+    await first.sweep();
+    await withOrg(database.db, ORG, (tx) =>
+      commandsSvc.transferCall(tx, ctx(answered.callId), { target: 'Front desk' }),
+    );
+    await step(first, 1_000);
+    expect((await commands(answered.callId)).map((c) => c.status)).toEqual(['running']);
+    await first.stop(); // as a crash: no write after the command went running
+    await expire(answered.callId);
+    const second = h.runner();
+    expect(await second.sweep()).toBe(1);
+    h.engine.emit(answered.engineCallId, { type: 'answered' });
+    await step(second, 10);
+    expect((await commands(answered.callId)).map((c) => c.status)).toEqual(['done']);
+    expect(h.engine.transfersOf(answered.engineCallId)).toEqual(['tel:+15145550110']);
+    h.engine.endCall(answered.engineCallId);
+    await step(second, 10);
+    expect(await call(answered.callId)).toMatchObject({ status: 'ended', outcome: 'transferred' });
+
+    // No outcome after the takeover: the new holder times the transfer out.
+    const silent = await h.inbound(ORG);
+    const third = h.runner();
+    await third.sweep();
+    await withOrg(database.db, ORG, (tx) => commandsSvc.transferCall(tx, ctx(silent.callId), { target: 'Front desk' }));
+    await step(third, 1_000);
+    await third.stop();
+    await expire(silent.callId);
+    const fourth = h.runner();
+    expect(await fourth.sweep()).toBe(1);
+    for (let i = 0; i < 61; i += 1) {
+      speak(silent.engineCallId);
+      await step(fourth, 1_000);
+    }
+    expect((await commands(silent.callId)).map((c) => c.status)).toEqual(['failed']);
+    expect(h.events.ofType('call.transfer_failed').map((e) => e.data)).toEqual([
+      { call_id: silent.callId, reason: null },
+    ]);
+  });
+  it('adopts a transfer left running with nothing in call_state, and times it out', async () => {
+    const { callId, engineCallId } = await h.inbound(ORG);
+    await withOrg(database.db, ORG, (tx) =>
+      orgDb(tx)
+        .updateTable('agents')
+        .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]) })
+        .where('id', '=', `agt_${ORG}`)
+        .execute(),
+    );
+    const commandsSvc = new PostgresCallCommands({ limits: () => h.limits });
+    await withOrg(database.db, ORG, async (tx) => {
+      await commandsSvc.transferCall(tx, ctx(callId), { target: 'Front desk' });
+      await orgDb(tx).updateTable('call_commands').set({ status: 'running' }).where('call_id', '=', callId).execute();
+    });
+    const runner = h.runner();
+    await runner.sweep();
+    for (let i = 0; i < 62; i += 1) {
+      speak(engineCallId);
+      await step(runner, 1_000);
+    }
+    expect(h.engine.transfersOf(engineCallId)).toEqual([]);
+    expect((await commands(callId)).map((c) => c.status)).toEqual(['failed']);
+    expect(h.events.ofType('call.transfer_failed').map((e) => e.data)).toEqual([{ call_id: callId, reason: null }]);
+  });
 });
 
 describe('the keypad PIN (IN-5)', () => {
@@ -402,6 +483,31 @@ describe('leases (9.3)', () => {
       [0, 'First words.'],
       [1, 'Second words.'],
     ]);
+  });
+
+  it("the copy that takes a call over writes buffered text the old one lost, from the engine's replay (Q5)", async () => {
+    const { callId, engineCallId } = await h.inbound(ORG);
+    const first = h.runner();
+    await first.sweep();
+    const deltas = [
+      h.engine.emit(engineCallId, { type: 'said', who: 'caller', text: 'I would like ', final: false }),
+      h.engine.emit(engineCallId, { type: 'said', who: 'caller', text: 'a cleaning.', final: false }),
+    ];
+    await step(first, 10);
+    await first.renew(); // call_state is saved with the deltas buffered, not written
+    await first.stop();
+    await withPlatform(database.db, (tx) =>
+      sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
+        platformDb(tx),
+      ),
+    );
+    const second = h.runner();
+    expect(await second.sweep()).toBe(1);
+    // The engine replays the deltas, with the same IDs, to the new holder.
+    await withOrg(database.db, ORG, (tx) => h.handoff.deliverEvents(tx, callId, deltas));
+    await step(second, 10);
+    await step(second, 2_500);
+    expect((await turns(callId)).map((t) => [t.speaker, t.text])).toEqual([['caller', 'I would like a cleaning.']]);
   });
 
   it('a draining copy keeps its call to the end and takes no new one; another copy takes it', async () => {
