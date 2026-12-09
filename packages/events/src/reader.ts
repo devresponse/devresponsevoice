@@ -59,16 +59,22 @@ export async function horizonPosition(trx: Transaction<EventsDatabase>): Promise
 /**
  * Where a stream resumes after `lastEventId` (10.9 "Reconnect"), read in the stream's own scope, so an
  * organization can't resume from another organization's event. When the row is gone (older than 24
- * hours, or not this scope's), the stream resends every kept row with a higher ID.
+ * hours, or not this scope's), the stream resends every kept row with a higher ID. An ID that isn't a
+ * valid event ID, or is above every ID this scope can see, resumes from now, like no Last-Event-ID:
+ * a floor above every row would keep the stream silent.
  */
 export async function resumePosition(trx: Transaction<EventsDatabase>, lastEventId: EventId): Promise<StreamPosition> {
-  const id = EventIdSchema.parse(lastEventId);
+  const parsed = EventIdSchema.safeParse(lastEventId);
+  if (!parsed.success) return horizonPosition(trx);
+  const id = parsed.data;
   const row = await trx
     .selectFrom('events')
     .select([sql<string>`xid::text`.as('xid')])
     .where('id', '=', id as never)
     .executeTakeFirst();
   if (row !== undefined) return { xid: row.xid, id };
+  const newest = await trx.selectFrom('events').select(sql<string | null>`max(id)::text`.as('id')).executeTakeFirst();
+  if (newest?.id == null || BigInt(newest.id) <= BigInt(id)) return horizonPosition(trx);
   return { xid: '0', id: '0', floorId: id };
 }
 

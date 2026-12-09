@@ -5,16 +5,14 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type { KeyWrapper } from '@devresponse/voice-contracts';
+import type { Logger } from '@devresponse/voice-core';
+import type { Notifications } from '@devresponse/voice-db';
 import { EventHub, type EventWakeSource } from './hub.ts';
+import { EVENTS_NOTIFY_CHANNEL } from './sink.ts';
 import type { HostLookup } from './url-guard.ts';
 
-/**
- * Optional overrides for one `Services`: the wake-up source of the hub (QUESTIONS.md Q8; until the
- * server has one, streams poll once a second), and for tests a ready hub, the URL check's host lookup
- * and the fetch of deliveries.
- */
+/** Optional overrides for one `Services`, for tests: a ready hub, the URL check's host lookup and the fetch of deliveries. */
 export interface EventsOverrides {
-  wake?: EventWakeSource;
   hub?: EventHub;
   lookup?: HostLookup;
   fetch?: typeof fetch;
@@ -38,8 +36,11 @@ export function eventHubFor(services: Services): EventHub {
   if (given !== undefined) return given;
   let hub = hubs.get(services);
   if (hub === undefined) {
-    const wake = overrides.get(services)?.wake;
-    hub = new EventHub({ db: services.db, logger: services.logger, ...(wake === undefined ? {} : { wake }) });
+    hub = new EventHub({
+      db: services.db,
+      logger: services.logger,
+      wake: notificationsWake(services.notifications, services.logger),
+    });
     hubs.set(services, hub);
   }
   return hub;
@@ -56,4 +57,30 @@ export function stopEventHub(services: Services): void {
 /** W1-CRED's key wrapper; `ServiceNotWiredError` (a logged 500) until the server wires it. */
 export function keyWrapperOf(services: Services): KeyWrapper {
   return domain(services, 'keys');
+}
+
+/**
+ * The hub's wake-up on `LISTEN events` (10.9 "Wake-up"; QUESTIONS.md Q8), through the server's one
+ * listening connection. A reconnect wakes the hub too, since notifications sent while the connection
+ * was down are lost; the hub then reads from its cursors. Until LISTEN is in force, or when it can't
+ * be, streams still poll once a second.
+ */
+export function notificationsWake(notifications: Notifications, logger: Logger): EventWakeSource {
+  return {
+    subscribe(onWake) {
+      let stopped = false;
+      let stop: (() => Promise<void>) | undefined;
+      notifications.listen(EVENTS_NOTIFY_CHANNEL, { onNotify: () => onWake(), onReconnect: () => onWake() }).then(
+        (unlisten) => {
+          if (stopped) void unlisten().catch(() => {});
+          else stop = unlisten;
+        },
+        (error: unknown) => logger.warn('events wake-up unavailable; polling only', { error: String(error) }),
+      );
+      return () => {
+        stopped = true;
+        void stop?.().catch(() => {});
+      };
+    },
+  };
 }

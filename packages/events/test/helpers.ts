@@ -5,7 +5,7 @@ import { type ApiAppOptions, createApiApp, type KitTokenVerifier, type Services 
 import type { EventEnvelope, KeyWrapper, KitCaller, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import type { VoiceDatabase } from '@devresponse/voice-db';
+import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { type EventsOverrides, overrideEvents } from '../src/context.ts';
 import { routes } from '../src/routes.ts';
@@ -53,12 +53,18 @@ export function mapVerifier(callers: Record<string, KitCaller>): KitTokenVerifie
  */
 export function testServices(
   db: Kysely<VoiceDatabase>,
-  options: { keys?: KeyWrapper | null; overrides?: EventsOverrides; now?: () => Date } = {},
+  options: {
+    keys?: KeyWrapper | null;
+    overrides?: EventsOverrides;
+    now?: () => Date;
+    notifications?: FakeNotifications;
+  } = {},
 ): Services {
   const services: Services = {
     db,
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
+    notifications: options.notifications ?? new FakeNotifications(),
     now: options.now ?? (() => new Date()),
     logger: silentLogger,
     domains: options.keys == null ? {} : { keys: options.keys },

@@ -13,6 +13,7 @@ import { sql } from 'kysely';
 import {
   type DeliverOptions,
   deliverOnce,
+  KEY_OUTAGE_RETRY_MS,
   retryDelayMs,
   takeDueDeliveries,
   WEBHOOK_BACKOFF_MAX_MS,
@@ -236,6 +237,28 @@ describe('delivery', () => {
     const rows = await deliveries();
     expect(rows.map((row) => row.status)).toEqual(['failed', 'failed']);
     expect(rows.find((row) => row.endpoint_id === on.endpoint.id)?.status).toBe('failed');
+  });
+
+  it("defers without counting an attempt when the key service can't open the secret (QUESTIONS.md Q9)", async () => {
+    await endpointFor(ORG_A);
+    await withOrg(database.db, ORG_A, (tx) =>
+      sink.emit(tx, { type: 'call.ended', data: EVENT_PAYLOAD_SAMPLES['call.ended'] }),
+    );
+    const [due] = await takeDueDeliveries(database.db);
+    const down = {
+      wrap: keyWrapper.wrap.bind(keyWrapper),
+      unwrap: async () => {
+        throw new Error('key service unavailable');
+      },
+    } as unknown as typeof keyWrapper;
+    const receiver = recordingFetch([200]);
+    const at = new Date();
+    const outcome = await deliverOnce({ ...options(receiver.fetch, () => at), keyWrapper: down }, due as never);
+    expect(outcome).toEqual({ kind: 'deferred', nextAttemptAt: new Date(at.getTime() + KEY_OUTAGE_RETRY_MS) });
+    expect(receiver.sent).toEqual([]);
+    const [row] = await deliveries();
+    expect(row).toMatchObject({ status: 'pending', attempts: 0, last_status: null });
+    expect(row?.next_attempt_at?.getTime()).toBe(at.getTime() + KEY_OUTAGE_RETRY_MS);
   });
 
   it("delivers operator events to the operator's endpoints only (contracts Q31)", async () => {

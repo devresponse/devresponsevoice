@@ -6,7 +6,7 @@ import type { Services } from '@devresponse/voice-api-kit';
 import type { EventId, EventInput, KitCaller, OrgEventType } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -174,6 +174,41 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
   }
 }
 
+describe('a stream resuming from an unknown Last-Event-ID (QUESTIONS.md Q2)', () => {
+  it('never holds back the other streams, even when a full batch lies under its floor', async () => {
+    hub.stop();
+    hub = new EventHub({ db: database.db, pollIntervalMs: 50, batchSize: 5 });
+    const below: EventId[] = [];
+    for (let i = 0; i < 5; i += 1) below.push(await emitIn(ORG_A, 'call.updated'));
+    // Another organization's ID: unknown in A's scope, so it becomes the floor stream's floor.
+    const theirs = await emitIn(ORG_B, 'call.started');
+    const above = await emitIn(ORG_A, 'call.ended');
+    // The normal stream first, so the hub's first read for the floor stream already spans both.
+    const normal = await openOnHub(everything);
+    await sleep(120);
+    const floored = await openOnHub(everything, theirs);
+    const later: EventId[] = [];
+    for (let i = 0; i < 6; i += 1) later.push(await emitIn(ORG_A, 'message.created'));
+    await waitFor(() => later.every((id) => normal.got.includes(id) && floored.got.includes(id)));
+    await sleep(150);
+    // A stream opened without Last-Event-ID starts at the horizon, which a transaction elsewhere (another
+    // test file) can hold back, so it may also get events from just before it opened.
+    expect(normal.got.slice(-later.length)).toEqual(later);
+    expect(floored.got).toEqual([above, ...later]);
+    for (const id of below) expect(floored.got).not.toContain(id);
+  });
+
+  it('resumes from now when the ID is above every event, or above the largest bigint', async () => {
+    await emitIn(ORG_A, 'call.started');
+    const future = await openOnHub(everything, '999999999999' as EventId);
+    const huge = await openOnHub(everything, '9999999999999999999' as EventId);
+    const next = await emitIn(ORG_A, 'call.ended');
+    await waitFor(() => future.got.includes(next) && huge.got.includes(next));
+    expect(future.got.at(-1)).toBe(next);
+    expect(huge.got.at(-1)).toBe(next);
+  });
+});
+
 describe('the streams over HTTP (10.9)', () => {
   const callers: Record<string, KitCaller> = {};
   let services: Services;
@@ -287,6 +322,22 @@ describe('the streams over HTTP (10.9)', () => {
     await reader.until(() => reader.ended, 3_000);
     expect(reader.ended).toBe(true);
     expect(hub.size).toBe(0);
+  });
+
+  it('wakes the hub through Services.notifications, and stops listening when the hub stops (QUESTIONS.md Q8)', async () => {
+    const notifications = new FakeNotifications();
+    services = testServices(database.db, { keys: new FakeKeyWrapper(), notifications });
+    const reader = await open('a');
+    await waitFor(() => notifications.listeners('events') === 1);
+    // The hub polls once a second; a notification makes it read at once.
+    const id = await emitIn(ORG_A, 'call.started');
+    const started = Date.now();
+    notifications.notify('events');
+    await reader.until(() => reader.events.length >= 1);
+    expect(reader.events.map((e) => e.id)).toEqual([id]);
+    expect(Date.now() - started).toBeLessThan(900);
+    stopEventHub(services);
+    await waitFor(() => notifications.listeners('events') === 0);
   });
 
   it('makes one hub per Services on the first stream, and stops it on shutdown', async () => {

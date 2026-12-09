@@ -126,7 +126,9 @@ async function queueDeliveries(
 ): Promise<void> {
   let query = trx.selectFrom('webhook_endpoints').select(['id', 'event_types']).where('enabled', '=', true);
   query = orgId === null ? query.where('org_id', 'is', null) : query.where('org_id', '=', orgId);
-  const endpoints = await query.execute();
+  // Key-share locks: a concurrent DELETE of an endpoint waits for this transaction, so the deliveries'
+  // foreign keys can't fail and roll back the change that emitted.
+  const endpoints = await query.forKeyShare().execute();
   const wanted = endpoints.filter((endpoint) => endpointWants(endpoint.event_types, envelope.type));
   if (wanted.length === 0) return;
   const retryUntil = sql<Date>`now() + make_interval(secs => ${EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS / 1000})`;

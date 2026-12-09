@@ -131,13 +131,15 @@ export interface WebhookServiceOptions {
 export function createWebhookService(options: WebhookServiceOptions) {
   const { keyWrapper, lookup } = options;
 
-  async function findEndpoint(trx: Transaction<EventsDatabase>, orgId: string | null, id: string) {
-    const row = await trx
+  /** One endpoint of the scope; `forUpdate` locks it, so an If-Match check holds until the change commits. */
+  async function findEndpoint(trx: Transaction<EventsDatabase>, orgId: string | null, id: string, forUpdate = false) {
+    let query = trx
       .selectFrom('webhook_endpoints')
       .select([...ENDPOINT_COLUMNS])
       .where(inScope(orgId))
-      .where('id', '=', id)
-      .executeTakeFirst();
+      .where('id', '=', id);
+    if (forUpdate) query = query.forUpdate();
+    const row = await query.executeTakeFirst();
     if (row === undefined) throw new DomainError('not_found', 'No webhook endpoint has this ID.');
     return row as EndpointRow;
   }
@@ -204,7 +206,7 @@ export function createWebhookService(options: WebhookServiceOptions) {
       check: (current: WebhookJson) => void = () => {},
     ): Promise<WebhookJson> {
       const { trx, orgId } = trxOf(tx);
-      check(endpointJson(await findEndpoint(trx, orgId, id)));
+      check(endpointJson(await findEndpoint(trx, orgId, id, true)));
       const values: { url?: string; event_types?: string[]; enabled?: boolean } = {};
       if (changes.url !== undefined) values.url = await checkedUrl(changes.url, lookup);
       if (changes.events !== undefined) values.event_types = [...new Set(changes.events)];
@@ -227,7 +229,7 @@ export function createWebhookService(options: WebhookServiceOptions) {
       check: (current: WebhookJson) => void = () => {},
     ): Promise<void> {
       const { trx, orgId } = trxOf(tx);
-      check(endpointJson(await findEndpoint(trx, orgId, id)));
+      check(endpointJson(await findEndpoint(trx, orgId, id, true)));
       await trx.deleteFrom('webhook_endpoints').where(inScope(orgId)).where('id', '=', id).execute();
     },
 

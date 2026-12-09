@@ -22,7 +22,7 @@ Owner: W1-EVT (`packages/events`). Design 8, 10.5, 10.9.
    select count(*), min(next_attempt_at) from webhook_deliveries where status = 'pending' and next_attempt_at < now() - interval '1 minute';
    ```
    A count that keeps growing means the runner isn't working jobs (`GET /v1/ops/jobs`).
-3. **Key service down:** delivery jobs fail with a KeyWrapper error and go to the dead letters (`job.dead`); the rows stay pending and are handed out again once their 2-minute lease ends.
+3. **Key service down:** the log shows `webhook secret unavailable; deferring`. The delivery is tried again a minute later without counting an attempt, so the backoff doesn't grow during the outage; its 72-hour window still runs. Only an unwired key service (`ServiceNotWiredError`) or a database error makes a delivery job throw.
 4. After a receiver's outage, failed deliveries are replayed one by one with `POST /v1/webhooks/{id}/deliveries/{delivery_id}/replay`; each gets a fresh 72-hour window.
 
 ## The operator's own endpoints

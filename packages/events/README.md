@@ -48,8 +48,8 @@ Each factory takes one optional argument, `{ notify?(trx) }`, which replaces the
 
 - **Edge:** serves the streams and `/v1/webhooks` (discovered from `src/routes.ts`). The stream hub is made on the first stream request, one per `Services`, so the runner never has one. Without a database the hub logs and keeps retrying; `/healthz` still answers.
 - **Runner:** works the jobs (discovered from `src/jobs.ts`); it needs the key wrapper to sign deliveries.
-- **Wake-ups:** streams poll once a second. Once `Services` carries the database's `notifications` (QUESTIONS.md Q8), the hub listens on channel `events` through `overrideEvents(services, { wake })`, with `wake.subscribe(onWake)` on `notifications.listen('events', { onNotify: onWake, onReconnect: onWake })`.
-- `overrideEvents(services, { hub, lookup, fetch, wake })` is also how tests hand in a hub, a host lookup and a fetch.
+- **Wake-ups:** the hub listens on channel `events` through `services.notifications` while streams are open, and reads at once on each notification and after each reconnect. It also polls once a second, so it keeps working while LISTEN is down.
+- `overrideEvents(services, { hub, lookup, fetch })` is how tests hand in a hub, a host lookup and a fetch.
 
 ## Streams
 

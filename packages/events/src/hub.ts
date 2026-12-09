@@ -220,9 +220,12 @@ export class EventHub {
 
     for (const row of rows) {
       for (const subscriber of subscribers) {
-        if (!subscriber.open || !isPast(row.position, subscriber.position)) continue;
+        if (!subscriber.open || !isAfter(row.position, subscriber.position)) continue;
+        // The cursor moves past every later row, so a stream with a floor never holds the next read
+        // back; the floor only decides whether the row is sent.
+        const sendable = isPast(row.position, subscriber.position);
         subscriber.position = { ...subscriber.position, xid: row.position.xid, id: row.position.id };
-        if (row.envelope === null || !scopeCarries(subscriber.scope, row.envelope)) continue;
+        if (!sendable || row.envelope === null || !scopeCarries(subscriber.scope, row.envelope)) continue;
         let kept = false;
         try {
           kept = subscriber.listener(row.envelope);

@@ -18,6 +18,8 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 ### Q4. Where does `secret_last4` come from?
 
+**Done:** the change request merged in PR #43 (`events (xid, id)` index, migration 20261209012600; `secret_last4` and `retry_until` in the schema spec).
+
 **Design.** The catalog's `WebhookSchema` shows `secret_last4`; SCHEMA.md lists no column for it.
 
 **Reading.** A column `secret_last4` (4 characters), so listing endpoints never unwraps a key. Additive, on a W1-EVT table. **Change request for the integrator:** add it to `packages/db/src/spec/tables.ts` (with `retry_until`, Q6) and regenerate SCHEMA.md.
@@ -30,6 +32,8 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 ### Q6. How long is a delivery retried, and what does replay do?
 
+**Done:** the change request merged in PR #43 (`events (xid, id)` index, migration 20261209012600; `secret_last4` and `retry_until` in the schema spec).
+
 **Reading.** 72 hours from when the delivery was queued (`retry_until`, a column beyond SCHEMA.md; see Q4). `POST …/deliveries/{id}/replay` makes the delivery pending at once with a fresh 72-hour window and its attempts counted from zero, from its own payload copy, even after the event is purged. Its `webhook-id` stays the event's ID, so a receiver that got it before discards it.
 
 ### Q7. Where may a webhook point, and how is it sent?
@@ -38,13 +42,15 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 ### Q8. Where does the LISTEN connection come from?
 
+**Done:** `Services.notifications` (packages/db, PR #38). The hub listens on `events` through it (`notificationsWake`), and a reconnect wakes it too.
+
 **Design.** 10.9 "Wake-up": one `pg_notify('events')` per transaction; `LISTEN` on one direct connection per edge copy, never through a transaction-mode pooler.
 
 **Reading.** `emit` sends the notification once per transaction (tested). A domain package may not import a database driver (`workspace-layout.json`, `imports.database`), and Kysely has no way to listen, so the hub takes an `EventWakeSource` (`subscribe(onWake)`) from the composition root. **Change request:** `packages/db` adds a `listen(channel)` helper on one direct `pg.Client` outside the pool, reconnecting with backoff, and apps/server passes it to `new EventHub({ wake })`. Until then the hub polls once a second, which the design already relies on ("a missed notification costs a second, never an event").
 
 ### Q9. What is the retry schedule?
 
-**Reading.** The first attempt is at once. After the n-th failed attempt the next waits 30 s × 2^(n−1), at most 6 hours: 30 s, 1, 2, 4, 8, 16, 32 minutes, about 1, 2 and 4 hours, then every 6 hours, about 20 attempts in 72 hours. No jitter: each delivery's schedule starts at its own time already. The `webhook_deliveries` row is the schedule (`next_attempt_at`); a dispatcher job every 5 seconds leases due rows for 2 minutes and sends one delivery job per row with only its ID (packages/jobs: IDs only), and the delivery job writes the outcome. A delivery whose window has passed is marked failed. pg-boss retries a delivery job only when it throws (the key service was down), at most twice.
+**Reading.** The first attempt is at once. After the n-th failed attempt the next waits 30 s × 2^(n−1), at most 6 hours: 30 s, 1, 2, 4, 8, 16, 32 minutes, about 1, 2 and 4 hours, then every 6 hours, about 20 attempts in 72 hours. No jitter: each delivery's schedule starts at its own time already. The `webhook_deliveries` row is the schedule (`next_attempt_at`); a dispatcher job every 5 seconds leases due rows for 2 minutes and sends one delivery job per row with only its ID (packages/jobs: IDs only), and the delivery job writes the outcome. A delivery whose window has passed is marked failed. When the key service can't open the secret, the delivery is tried again a minute later without counting an attempt (`KEY_OUTAGE_RETRY_MS`), and the job doesn't throw, so no `job.dead` queues an operator delivery that would fail the same way. pg-boss retries a delivery job only when it throws (the key service isn't wired, or the database failed), at most twice.
 
 ### Q10. How long does the delivery log keep finished deliveries?
 
@@ -53,6 +59,8 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 **Reading.** Pending deliveries are kept until they finish. Delivered and failed ones are deleted 30 days after they finished (`DELIVERY_LOG_RETENTION_MS`), so the log shows a month and the payload copies don't pile up. The `events.purge` job runs every 10 minutes for both.
 
 ### Q11. Does `events` need another index?
+
+**Done:** the change request merged in PR #43 (`events (xid, id)` index, migration 20261209012600; `secret_last4` and `retry_until` in the schema spec).
 
 **Reading.** The reader's query walks `(xid, id)` below the horizon. F2's `events` table has indexes on `(org_id, id)` and `at` only, so the per-second read scans the table, which holds 24 hours of events: fine for the pilot, not for load. **Change request to F2's table:** `CREATE INDEX events_xid_id ON events (xid, id)`. W1-EVT doesn't add it, since the table isn't its own (AGENTS.md rule 5).
 

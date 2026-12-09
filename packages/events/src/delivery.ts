@@ -85,7 +85,12 @@ export type AttemptOutcome =
   | { kind: 'delivered'; status: number }
   | { kind: 'retry'; status: number | null; nextAttemptAt: Date }
   | { kind: 'failed'; status: number | null }
-  | { kind: 'skipped' };
+  | { kind: 'skipped' }
+  /** The key service couldn't open the secret: tried again soon, without counting an attempt. */
+  | { kind: 'deferred'; nextAttemptAt: Date };
+
+/** How soon a delivery is tried again when the key service failed (QUESTIONS.md Q9). */
+export const KEY_OUTAGE_RETRY_MS = 60_000;
 
 /** Runs `work` in the delivery's scope: as its organization, or as the platform for the operator's. */
 function inScope<T>(
@@ -126,11 +131,34 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
   );
   if (found === undefined || found.status !== 'pending' || !found.enabled) return { kind: 'skipped' };
 
+  // A key-service outage is ours, not the receiver's: it doesn't count as an attempt, so deliveries
+  // don't climb the backoff while the keys are down. It doesn't throw either: each job.dead would queue
+  // an operator delivery that fails the same way.
+  let secret: string;
+  try {
+    secret = await openSecret(options.keyWrapper, found.endpoint_id, found.secret_ciphertext);
+  } catch (error) {
+    logger.warn('webhook secret unavailable; deferring', {
+      delivery_id: deliveryId,
+      error: error instanceof Error ? error.name : 'error',
+    });
+    const nextAttemptAt = new Date(now().getTime() + KEY_OUTAGE_RETRY_MS);
+    await inScope(options.db, orgId, (trx) =>
+      trx
+        .updateTable('webhook_deliveries')
+        .set({ next_attempt_at: nextAttemptAt })
+        .where('id', '=', deliveryId)
+        .where('status', '=', 'pending')
+        .where('attempts', '=', found.attempts)
+        .execute(),
+    );
+    return { kind: 'deferred', nextAttemptAt };
+  }
+
   let status: number | null = null;
   let delivered = false;
   try {
     await checkWebhookUrl(found.url, options.lookup ?? defaultLookup);
-    const secret = await openSecret(options.keyWrapper, found.endpoint_id, found.secret_ciphertext);
     const body = JSON.stringify(found.payload);
     const timestamp = Math.floor(now().getTime() / 1000);
     const response = await doFetch(found.url, {
