@@ -3,6 +3,7 @@
 // by the API kit itself (QUESTIONS.md Q1).
 
 import { createRouter } from '@devresponse/voice-api-kit';
+import { registerAgentRoutes } from './agent-routes.ts';
 import { registerContactRoutes } from './contact-routes.ts';
 import { registerOpsOrgRoutes } from './ops-org-routes.ts';
 import { registerOrgRoutes } from './org-routes.ts';
@@ -11,3 +12,4 @@ export const routes = createRouter();
 registerContactRoutes(routes);
 registerOrgRoutes(routes);
 registerOpsOrgRoutes(routes);
+registerAgentRoutes(routes);

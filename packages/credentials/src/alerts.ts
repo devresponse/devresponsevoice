@@ -165,8 +165,11 @@ export function ownerMail(vendor: Vendor, notice: OwnerNotice): Pick<Mail, 'subj
 export interface NotifyOwnersDeps {
   db: Kysely<VoiceDatabase> | Kysely<unknown>;
   people: PeopleDirectory;
-  /** The email dependency's active adapter (`adapterFor('email')`). */
-  mailer: () => { send(mail: Mail): Promise<void> };
+  /**
+   * Sends one email on the email dependency's active adapter, through failover (`withFailover('email',
+   * ...)`), so each send records a health sample and the fallback switches on its own (7.3).
+   */
+  sendMail: (mail: Mail) => Promise<void>;
   logger: Logger;
   now: () => Date;
 }
@@ -208,7 +211,7 @@ export async function notifyOwners(
     });
     return 'no_owners';
   }
-  await deps.mailer().send({
+  await deps.sendMail({
     to: owners.map((owner) => owner.email),
     ...ownerMail(vendor, input.notice),
     idempotencyKey: input.idempotencyKey,
