@@ -49,3 +49,48 @@ Questions the design didn't answer while the integrator filled in and corrected 
 **Design.** 7.2 gives each dependency one row, which `adapterFor` reads, and 7.1 and 7.4 give each dependency's adapters and their order. F2 created the table with no rows, and F5's lookup answers `no vendor binding` for a dependency without one. No card writes the first rows.
 
 **Reading.** The integrator does, in a migration in `apps/server/migrations/`, when it wires the adapter lookup into the roles (STATUS.md, F5's row). Each row lists 7.1's whole order, with the live adapter `live` and the others `coded`, and mode `auto`, except `manual` for `carrier.numbers` and `payments` (`MANUAL_ONLY_DEPENDENCIES`). The lookup skips an adapter in the order that no build codes yet, so a later fallback needs no new row; `prepare` (W1-FAIL) makes one Ready. A dependency gets its row once its live adapter is coded, and the insert never replaces a row that exists, so it can't undo a switch. The adapter IDs are those the contracts fix (`EngineId`, `CarrierId`, `BlobStore.id`, `SearchIndex.id`, `DocumentExtractor.id`, `BillingProviderId`) and, where the contracts leave them open, those the briefs name, such as `openai`, `cohere` and `voyage` for embeddings (W1-SUPB). W1-FAIL's tests write their own rows.
+
+### Q9. Who serves `/v1/messages`?
+
+**Design.** W1-API's card lists messages among its routes, and W1-APPT's card builds "messages (with callback requests creating tasks through the TaskService interface)" and the endpoints. `messages` is W1-APPT's table (packages/db `SCHEMA.md`), and `MessageService` (contracts `src/domains/messages.ts`) has only `takeMessage` and `get`: nothing another package could list or change a message through.
+
+**Reading.** W1-APPT serves `listMessages` and `patchMessage` (10.4 "Messages": list; update status), as the owner of the table, so no package writes into another's table (AGENTS.md rule 5). W1-API builds no message route.
+
+### Q10. Which routes that no card names does W1-API build?
+
+**Design.** 10.4 gives calls "archive; delete" and the operator "Usage and costs" (`GET /v1/ops/usage`) and "Audit" (`GET /v1/ops/audit`). W1-API's card names "calls (list, detail, recording URL)" and "/v1/ops/orgs, jobs, calls, health", and no other card names these four routes. W5-API's card gives the 501s still left to their owners.
+
+**Reading.** W1-API builds all four in Wave 1: it owns the calls, usage and audit routes of `/v1`, and the operator's two read the same tables across organizations. Archiving sets `calls.archived_at` (contracts Q252). The operator's usage shows quantities only, as `OpsUsageSchema` does: costs come with Wave 4's cost ledger.
+
+### Q11. Where does `/v1/ops/health` find the running copies?
+
+**Design.** 10.4 "Health": `GET /v1/ops/health` shows "copies, leases, queue depth, versions", and the catalog's `HealthSchema` gives each copy's ID, role, runtime, version, start and last sighting. Section 8 has no table of running copies, and the parser role never reaches the database (7.7).
+
+**Reading.** W1-API keeps a platform table of its own, written by a heartbeat it exports: each edge and runner copy writes its row when it starts and refreshes `last_seen_at` on a short interval, and the route lists the copies seen within a few intervals. The integrator starts the heartbeat in `apps/server` with the copy's role, runtime and version. Parser copies aren't listed, since the parser has no database; W1-OPS's probes and the parser checks cover it (13.4). Leases are counted from `call_state` (held: a holder whose `lease_until` is ahead; lapsed: a holder whose `lease_until` has passed), and the queue depth is each queue's `ready` count from `jobs.metrics()` (packages/jobs).
+
+### Q12. How does the operator hang up a call?
+
+**Design.** 10.4 "Calls": `POST /v1/ops/calls/{id}/hangup`. The runner (W1-RUN) holds each live call, and hangs up when an `end` command is queued, as the agent's `endCall` does (9.1; 10.3; contracts `CallCommands`).
+
+**Reading.** W1-API's handler finds the call with `withPlatform`, then queues an `end` with the operator's reason through `CallCommands.endCall` (`domain(services, 'calls')`, W1-RUN's) in the call's organization transaction, with a `CallContext` built from the `calls` row, and answers 202. The runner then ends the call as it ends any other, so one writer settles it. A call that has ended (`ended_at` set) answers 409, and an unknown ID 404. Until the runner's service is wired, the route answers 500 (`ServiceNotWiredError`).
+
+### Q13. Which trunk is a number bought on, and with which text URL?
+
+**Design.** `Carrier.buyNumber(e164, trunk, smsUrl)` (10.6) takes a `TrunkRef` and the URL the carrier sends texts to. 7.5 "Trunks": "An organization's own OpenAI project needs its own trunk, because the project ID is in the SIP address. On an organization's own Twilio account, its trunk, termination credentials and numbers are created there." `drv ops prepare carrier` (W1-FAIL) makes the platform's trunks (7.3), and contracts Q250 leaves who creates the others to the briefs. Carrier webhooks arrive at `/hooks/{carrier}/{routeToken}/{kind}` (10.1).
+
+**Reading.**
+
+- On the platform's carrier account with the platform's OpenAI project, a number goes on the platform's trunk at that carrier: the `trunks` row with `org_id` null and the default credential. When there is none, buying answers 503 and the log tells the operator to run `drv ops prepare carrier`.
+- An organization with its own OpenAI project, or its own carrier account, gets a trunk of its own. W1-API creates it with `ensureTrunk` before the organization's first number, in the account the number is bought in, named from the organization's ID, and writes the row with `org_id` set once `ensureTrunk` succeeds; `ensureTrunk` patches a trunk of the same name, so a retry is safe. Its origination is each coded `voice.inbound` adapter's `sipUri` for the organization's engine credential, in the binding's order, and its disaster recovery URL is the platform trunk's (the safety net, 9.1). It has no termination until the dialer needs one (W2-DIAL; contracts Q244).
+- The text URL is `{VOICE_PUBLIC_ORIGIN}/hooks/{carrier}/{routeToken}/sms`, with the API kit's `VOICE_PUBLIC_ORIGIN` (#62) and the route token of the credential whose account holds the number. Without that setting, buying answers 503.
+- Moving an organization's numbers when it adds or removes its own OpenAI project later is open, for the integrator with W1-CRED.
+
+### Q14. What do the retention purge and the organization purge delete, and when?
+
+**Design.** 12 "Retention": recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents in use plus 3 years; do-not-call entries 1 year; knowledge documents until the organization deletes them; "A nightly job purges what has expired". W1-API's card has the retention purge job. 6.4: a deleted organization's "Voice data is purged after its retention period", and 7.7 "Organization purge" gives the steps. Contracts Q192 leaves who runs the organization purge, and how it reaches each package's rows, to the integrator.
+
+**Reading.**
+
+- The nightly retention purge is W1-API's for the call content in F2's tables: recordings (the object, then `calls.recording_key` set to null), turns and summaries, and usage past 7 years. Each later owner purges its own tables on the same schedule: consents and do-not-call entries W2-CONS, the ledger and invoices Wave 4's owners.
+- The organization purge is W1-API's too, as the card's purge job and 6.4's lifecycle. It starts once an organization the kit deleted (`kit_status` `deleted`) has been deleted for its transcript retention, the longest period of its call content (`transcript_retention_days`, or 1 calendar year), counted from `kit_status_at`. It follows 7.7's order: the `deletions` row as `running` with its log entry (contracts Q245); the organization's index spaces in every search index; its objects, prefix by prefix in every store, in a loop until a pass deletes nothing; its rows in batches with `withPlatform`, in every organization table the database's catalog lists, children before parents, so a table added later is covered too; the index rebuild; and the record `verified` with each store's counts. It keeps the organization's `usage`, kept 7 years (12), and its `deletions` record. What becomes of the `orgs` row, which `usage` references, is the builder's to record.
+- It drops W1-KNOW's index spaces, so it comes in its own pull request after W1-KNOW's first one, and W1-KNOW's brief names its spaces, generations and index rebuild.
