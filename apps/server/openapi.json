@@ -2917,6 +2917,57 @@
           "slos"
         ]
       },
+      "Probes": {
+        "type": "object",
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "engine": {
+                  "type": "string"
+                },
+                "carrier": {
+                  "type": "string"
+                },
+                "ok": {
+                  "type": "boolean"
+                },
+                "failure": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed."
+                },
+                "latency_ms": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "engine",
+                "carrier",
+                "ok",
+                "failure",
+                "latency_ms",
+                "at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "results"
+        ]
+      },
       "ContactPage": {
         "type": "object",
         "properties": {
@@ -6732,57 +6783,6 @@
           "numbers_listed",
           "started_at",
           "ended_at"
-        ]
-      },
-      "Probes": {
-        "type": "object",
-        "properties": {
-          "results": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "engine": {
-                  "type": "string"
-                },
-                "carrier": {
-                  "type": "string"
-                },
-                "ok": {
-                  "type": "boolean"
-                },
-                "failure": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed."
-                },
-                "latency_ms": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "minimum": 0
-                },
-                "at": {
-                  "type": "string",
-                  "format": "date-time"
-                }
-              },
-              "required": [
-                "engine",
-                "carrier",
-                "ok",
-                "failure",
-                "latency_ms",
-                "at"
-              ]
-            }
-          }
-        },
-        "required": [
-          "results"
         ]
       },
       "OpsCatalog": {
@@ -16785,6 +16785,84 @@
         }
       }
     },
+    "/v1/ops/probes": {
+      "get": {
+        "operationId": "getOpsProbes",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Synthetic call results per engine and carrier",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.health",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "The latest probe results.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Probes"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/contacts": {
       "get": {
         "operationId": "listContacts",
@@ -25977,84 +26055,6 @@
           },
           "422": {
             "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/probes": {
-      "get": {
-        "operationId": "getOpsProbes",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Synthetic call results per engine and carrier",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.health",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "responses": {
-          "200": {
-            "description": "The latest probe results.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Probes"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
