@@ -1,5 +1,6 @@
 // How a route handler or a job reaches what lies outside its own package (AGENTS.md rules 3 and 4,
-// "Services"; apps/server QUESTIONS.md Q5): the database, the active adapters, the jobs, the clock,
+// "Services"; apps/server QUESTIONS.md Q5): the database, the active adapters, the jobs, the database's
+// notifications, the clock,
 // the logger, and other packages' services through their contracts interfaces. The composition root,
 // apps/server, builds one `Services` per process and wires the real implementations (design 20.3.4);
 // a package's tests build one from the contracts' fakes and the test database. A package never opens a
@@ -26,7 +27,7 @@ import type {
   UploadService,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import type { PlatformTransaction, VoiceDatabase } from '@devresponse/voice-db';
+import type { Notifications, PlatformTransaction, VoiceDatabase } from '@devresponse/voice-db';
 import type { Jobs } from '@devresponse/voice-jobs';
 import type { Context } from 'hono';
 import type { Kysely } from 'kysely';
@@ -77,6 +78,12 @@ export interface Services {
    * job routes. A job's run may also use its own `job.send`.
    */
   jobs: Omit<Jobs, 'stop'>;
+  /**
+   * LISTEN on the process's one notification connection (packages/db `Notifications`), for wake-ups
+   * such as the events stream's and the credentials cache's. A notification is a hint to look, never
+   * the data: one sent while the connection was down is lost, and `onReconnect` says to catch up.
+   */
+  notifications: Notifications;
   /** The service's clock. Use it, never `new Date()`, so tests can fix the time. */
   now: () => Date;
   logger: Logger;
@@ -135,6 +142,7 @@ function isServices(value: unknown): value is Services {
     candidate.db !== undefined &&
     candidate.adapters !== undefined &&
     candidate.jobs !== undefined &&
+    typeof candidate.notifications?.listen === 'function' &&
     typeof candidate.now === 'function' &&
     candidate.logger !== undefined &&
     typeof candidate.domains === 'object' &&

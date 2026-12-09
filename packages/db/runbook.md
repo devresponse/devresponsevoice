@@ -39,3 +39,7 @@ Check which transaction it runs in. Outside `withOrg`, or in another organizatio
 ## Test databases left behind
 
 A test run that was killed may leave `voice_test_<hex>` databases. Drop them on a test server only: `SELECT 'DROP DATABASE ' || datname || ' WITH (FORCE);' FROM pg_database WHERE datname LIKE 'voice\_test\_%';`.
+
+## "notifications: connection lost; reopening"
+
+The LISTEN connection (`src/notifications.ts`) dropped: a database restart, a failover or a network blip. It reopens on its own, waiting 1 s, then twice as long each time up to 30 s, and logs "notifications: connection reopened" with the channels it listens on again. Its listeners then catch up (`onReconnect`), so nothing is lost but a little latency: the events stream polls once a second anyway, and the credentials cache clears itself. If the warning repeats without "reopened", the database is unreachable from that process: check `DATABASE_URL` and the database itself. The connection shows in `pg_stat_activity` under the process's `application_name` with `-listen` at the end, in the `voice_none` role.
