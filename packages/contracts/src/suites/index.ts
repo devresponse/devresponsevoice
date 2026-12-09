@@ -20,6 +20,7 @@ export * from './greeting-converter.ts';
 export * from './instance.ts';
 export * from './key-wrapper.ts';
 export * from './knowledge.ts';
+export * from './knowledge-purge.ts';
 export * from './mailer.ts';
 export * from './messages.ts';
 export * from './outbound-route.ts';

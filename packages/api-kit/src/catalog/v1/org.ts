@@ -1,6 +1,6 @@
 // 10.4 "Organization", "Agents" and "Facts". Fields follow design 8 (`orgs`, `agents`, `org_facts`).
 
-import { ServiceBookingSchema, WeekdaySchema } from '@devresponse/voice-contracts';
+import { NonNegativeMoneyJsonSchema, ServiceBookingSchema, WeekdaySchema } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
@@ -229,7 +229,14 @@ export const deleteAgent = defineRoute(
 // Facts (IN-2) -------------------------------------------------------------------------------------
 
 const OpeningHoursSchema = z
-  .object({ day: WeekdaySchema, opens: LocalTime, closes: LocalTime })
+  .object({
+    day: WeekdaySchema,
+    opens: LocalTime,
+    closes: LocalTime.meta({
+      description:
+        "When it closes, after `opens`. 00:00 means midnight at the end of `day`: a period from 18:00 to 00:00 runs to the end of the day, and one from 00:00 to 00:00 lasts the whole day. Hours past midnight continue in the next day's period from 00:00.",
+    }),
+  })
   .meta({ id: 'OpeningHours', description: 'One opening period of one weekday; a day may have several.' });
 
 export const HoursSchema = z
@@ -276,6 +283,13 @@ export const ServiceSchema = z
     name: z.string(),
     description: z.string().nullable(),
     duration_minutes: z.number().int().positive(),
+    price: NonNegativeMoneyJsonSchema.nullable().meta({
+      description: 'The price the agent gives callers; null when the service has no single price.',
+    }),
+    price_note: z.string().nullable().meta({
+      description:
+        'Words the agent gives about the price, such as "from $40" or "free consultation"; null when there are none.',
+    }),
     booking: ServiceBookingSchema.meta({
       description: 'How callers book it: at once, as a request, or not by phone.',
     }),
@@ -287,6 +301,12 @@ export const ServiceCreateSchema = z
     name: text(100),
     description: text(1000).nullable().optional(),
     duration_minutes: z.number().int().min(1).max(1440),
+    price: NonNegativeMoneyJsonSchema.nullable().optional().meta({
+      description: 'The price the agent gives callers. Left out or null: no single price.',
+    }),
+    price_note: text(200).nullable().optional().meta({
+      description: 'Words the agent gives about the price, such as "from $40". Left out or null: none.',
+    }),
     booking: ServiceBookingSchema,
   })
   .meta({ id: 'ServiceCreate' });
