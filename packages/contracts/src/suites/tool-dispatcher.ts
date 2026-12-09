@@ -452,7 +452,11 @@ class StubServices {
         openingHours: unused('knowledge.openingHours'),
         findService: unused('knowledge.findService'),
       },
-      messages: { takeMessage: serve('takeMessage'), get: unused('messages.get') },
+      messages: {
+        takeMessage: serve('takeMessage'),
+        recordVoicemail: unused('messages.recordVoicemail'),
+        get: unused('messages.get'),
+      },
       appointments: {
         findOpenings: serve('findOpenings'),
         bookAppointment: serve('bookAppointment'),

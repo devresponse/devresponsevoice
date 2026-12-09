@@ -1170,7 +1170,7 @@ export const TABLES: readonly TableSpec[] = [
     package: 'packages/appointments',
     design: '8, IN-2; contracts messages.ts',
     access: 'org',
-    note: "A message taken on a call, or imported from a safety-net voicemail (IN-10; `call_id` null). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).",
+    note: "A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).",
     columns: [
       id('msg', ''),
       orgId(),
@@ -1185,6 +1185,9 @@ export const TABLES: readonly TableSpec[] = [
       col('callback_task_id', 'text?', ''),
       col('handled_at', 'timestamptz?', ''),
       ...timestamps(),
+      col('source', 'text', '`call` or `voicemail` (contracts `MessageSource`, Q266). A voicemail has no call.', {
+        default: "'call'",
+      }),
     ],
     keys: [
       'PRIMARY KEY (id)',
@@ -1192,6 +1195,8 @@ export const TABLES: readonly TableSpec[] = [
       'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)',
       "CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))",
       "CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))",
+      "CHECK (source IN ('call', 'voicemail'))",
+      "CHECK (source = 'call' OR call_id IS NULL)",
       'INDEX (org_id, created_at DESC, id DESC)',
       'INDEX (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL',
       'INDEX (org_id, call_id) WHERE call_id IS NOT NULL',

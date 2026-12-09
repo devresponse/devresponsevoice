@@ -1069,7 +1069,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Design.** IN-10 and 9.1: the safety net may record a voicemail when Voice can't answer, and 8 `messages` stores messages.
 
-**Reading.** `MessageRecord.callId` is null for these, but `MessageService` has no method to create one. Open: W1-SAFE needs a change request, or its own write path, when it lands.
+**Reading.** **Answered by Q266**: `MessageService.recordVoicemail`, which W1-SAFE's import job calls once per voicemail.
 
 ### Q148. What if a second command comes while one is pending?
 
@@ -1811,6 +1811,12 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** Whoever sends a text (W1-APPT's codes, W2-DIAL, later texts) gives `sendText` a status URL with the sending number as the `number` query parameter, as the dialer puts the call's ID on a leg's status URL as `call` (Q174); both names are `CARRIER_STATUS_URL_PARAMS` in `src/vendors/carrier.ts`, and the carrier's signature covers them. Call setup counts the segments only when that number is in `phone_numbers` and its credential is the webhook's (an organization's own account can't sign for another's number), and drops any other status. A text sent without a status URL is counted only by its sender, from what `sendText` answers: W1-APPT counts `segments` when the carrier gives them at once, and a count the carrier gives only later is lost. The integrator's reading of call setup's change request.
 
+### Q266. How does a safety-net voicemail become a message, and how is it told apart from a call's?
+
+**Design.** IN-10 and 9.1: the safety net records a voicemail when Voice can't answer, and a job imports it "as `messages` once Voice is back". 10.4 "Staff emails" emails the call readers "for each voicemail the safety net records", and a message opens on the messages screen. 8 `messages` keeps a call's message when the call is deleted, with `call_id` set to null.
+
+**Reading.** `MessageService.recordVoicemail(tx, { from, receivedAt, durationSeconds })` stores the voicemail as a message with `source` `voicemail` and no call: `from` is also the number to call back; there is no name; it isn't urgent; its callback is `not_requested` with no task; `createdAt` is the time the carrier recorded it; and the body is `voicemailMessageBody(durationSeconds)`, such as "The caller left a voicemail of 42 seconds while the agent could not take the call.", in English like the staff emails, since what the caller said is in the recording. It emits `message.created` with `call_id` null and sends the voicemail's own staff email, both in the caller's transaction. W1-SAFE's import job calls it once per voicemail, in the transaction that writes its `safety_net_voicemails` row, whose unique key stops a second import; the method itself stores a new message each time. A number that isn't E.164 or a time that isn't one throws a TypeError, and a bad length a RangeError, before anything is written: the import job turns a withheld or odd caller ID into null. `source` (`MessageSourceSchema`; the column `messages.source`, default `call`; `source` on the API's `Message`) tells a voicemail from a call's message whose call was deleted, which `call_id` alone can't, so the Voice UI can show it as a voicemail. A transcript or a link to play the recording would come beside this, if Yuri asks for them. The integrator's reading.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
@@ -1830,7 +1836,7 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q12: how the dialer gets W2-VM's clips (the outbound opening for `SessionPlan.greeting.fixtureUrl`, the voicemail recording for `DialTask.voicemailAudioUrl`): W2-DIAL and W2-VM.
 - Q172: whether a caller name over a carrier's CNAM limit is cut or refused: W2-CID and the carrier adapters, after phase 0.
 - Q74: whether quota alerts are throttled, and through which channel they go: W1-CRED.
-- Q147: how a safety-net voicemail becomes a message: a W1-SAFE change request.
+- Q266: the wording of a voicemail's message body and staff email, in English only like the other staff emails, and whether staff can play the recording: Yuri.
 - Q48, Q242: `voice.calls.manage` in the kit's permission catalog and on its organization lookup's `call_readers`: W1-KIT. Refusing outbound-setting changes on `PATCH /v1/org` under `DR-Act-As`: W1-API.
 - Q56: whether the kit's user IDs match Voice's: W1-KIT.
 - Q67: whether `ORG_CREDENTIALS.TWILIO_TRUNKS_PER_ACCOUNT` moves into the Twilio adapter: the integrator.

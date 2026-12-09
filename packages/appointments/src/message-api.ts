@@ -2,7 +2,13 @@
 // `patchMessage`): staff list messages, newest first, and mark them handled or new again. A message
 // is `handled` once `handled_at` is set; marking it handled again keeps the first time.
 
-import { DomainError, type MessageCallback, type MessageId, type OrgTransaction } from '@devresponse/voice-contracts';
+import {
+  DomainError,
+  type MessageCallback,
+  type MessageId,
+  type MessageSource,
+  type OrgTransaction,
+} from '@devresponse/voice-contracts';
 import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
 import type { AppointmentTables, MessagesTable } from './tables.ts';
@@ -14,6 +20,7 @@ export type MessageStatus = 'new' | 'handled';
 /** A message as the API answers it (MessageSchema). */
 export interface MessageJson {
   id: string;
+  source: MessageSource;
   call_id: string | null;
   from: string | null;
   name: string | null;
@@ -30,6 +37,7 @@ export interface MessageJson {
 export function messageJson(row: Selectable<MessagesTable>): MessageJson {
   return {
     id: row.id,
+    source: row.source as MessageSource,
     call_id: row.call_id,
     from: row.from_number,
     name: row.name,
