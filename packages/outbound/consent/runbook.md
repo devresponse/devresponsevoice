@@ -9,7 +9,13 @@
 
 ## The nightly purge
 
-`consent.do_not_call_purge` runs at 03:53 UTC on the runner. It deletes every organization's `do_not_call` rows whose `expires_at` has passed, 1,000 per transaction, and logs `do-not-call purge done` with the count. Lookups already ignore an expired entry, so a purge that fails or is late changes nothing for calling: it is retried 3 times, then goes to the dead letters (`GET /v1/ops/jobs`), where an operator can retry it. Consent records are never purged by it (briefs Q42).
+`consent.do_not_call_purge` runs at 03:53 UTC on the runner. It deletes every organization's `do_not_call` rows whose `expires_at` has passed, 1,000 per transaction, and logs `do-not-call purge done` with the count. Lookups already ignore an expired entry, so a purge that fails or is late changes nothing for calling: it is retried 3 times, then goes to the dead letters (`GET /v1/ops/jobs`), where an operator can retry it. Consent records are never purged by it; `consent.records_purge` does that (below).
+
+## The consent record purge
+
+`consent.records_purge` runs at 03:57 UTC on the runner and logs `consent record purge done` with how many records it deleted. It deletes a consent record 3 calendar years after it stopped being in use: after a newer record replaced it for every purpose it covered (a withdrawal, or a newer grant), and, for the newest grant or newest "stop calling me" on a channel, after a newer one of the same kind came (QUESTIONS.md Q4). The record still in use is never deleted, whatever its age. No record made in the pilot can be due before December 2029.
+
+If someone asks for a consent record's proof and it is gone, it was out of use for 3 years: the design keeps no longer (12). A failed run is retried 3 times, then goes to the dead letters; nothing depends on it running on time.
 
 ## Alert: "do-not-call rows are stored under a key no longer in DO_NOT_CALL_HMAC_KEYS"
 
