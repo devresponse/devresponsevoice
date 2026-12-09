@@ -266,7 +266,7 @@ const SPOT_CHECKS: SpotCheck[] = [
   {
     section: '12 retention defaults',
     quote:
-      "recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years; do-not-call entries 1 year regardless",
+      "recordings 90 days; transcripts, turns and summaries 1 year; usage, ledger and invoices 7 years; consents as long as they're in use plus 3 years, where a record is in use until it is withdrawn, replaced by a newer record for the same number and purpose, or expires; closed call tasks (done, expired, not callable or cancelled) as long as transcripts; do-not-call entries 1 year regardless",
     actual: [
       RETENTION_DEFAULTS.RECORDINGS_DAYS,
       RETENTION_DEFAULTS.TRANSCRIPTS_YEARS,
