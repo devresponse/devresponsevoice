@@ -1,0 +1,209 @@
+// PUT and DELETE /v1/ops/billing/accounts/{org}/managed through the API kit (14.6, 14.7; contracts
+// Q196, Q253): the operator puts an organization on a managed plan and ends it, with If-Match.
+
+import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
+import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { routes } from '../src/routes.ts';
+import type { LimitsTables } from '../src/tables.ts';
+import { clearLimits, ensureOrg, type Harness, harness, servicesFor, silentLogger } from './helpers.ts';
+
+const database = useTestDatabase();
+const ORG = 'org_managed_a';
+const OTHER = 'org_managed_b';
+const OPERATOR = 'org_devresponse';
+const NOW = new Date('2026-12-09T15:00:00Z');
+
+function caller(permissions: VoicePermission[], orgId: OrgId): KitCaller {
+  return {
+    userId: 'usr_1',
+    orgId,
+    permissions,
+    source: { kind: 'api_key', id: 'key_1' },
+    tokenId: 'tok_1',
+    issuedAt: new Date(NOW.getTime() - 60_000),
+    expiresAt: new Date(NOW.getTime() + 600_000),
+  };
+}
+
+const CALLERS: Record<string, KitCaller> = {
+  operator: caller(['voice.ops.read', 'voice.ops.manage', 'voice.billing.manage'], OPERATOR),
+  opsWithoutBilling: caller(['voice.ops.read', 'voice.ops.manage'], OPERATOR),
+  orgBilling: caller(['voice.billing.manage'], ORG),
+};
+
+const verifier: KitTokenVerifier = {
+  verify: async (token) => {
+    const found = CALLERS[token];
+    if (found === undefined) throw new Error('unknown test token');
+    return found;
+  },
+};
+
+let h: Harness;
+
+beforeAll(async () => {
+  await database.ready();
+  for (const org of [ORG, OTHER, OPERATOR]) await ensureOrg(database, org);
+});
+
+beforeEach(async () => {
+  await clearLimits(database);
+  h = harness();
+  h.clock.set(NOW);
+});
+
+function app() {
+  return createApiApp({
+    verifier,
+    routers: [routes],
+    logger: silentLogger,
+    now: () => NOW,
+    services: servicesFor(database, h),
+  });
+}
+
+function request(
+  method: string,
+  path: string,
+  token: string,
+  body?: unknown,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request(`http://voice.test${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...headers,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+const PUT_BODY = { allowances: { voice_minutes: 1_000, text_segments: 500, transfers: 100, phone_numbers: 3 } };
+const PATH = `/v1/ops/billing/accounts/${ORG}/managed`;
+
+describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
+  it('puts a Free organization on a managed plan with outbound on and the 30-minute call limit, keeping its cycle', async () => {
+    const api = app();
+    const before = await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
+    expect(before.state).toBe('free');
+    const response = await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toMatchObject({
+      org_id: ORG,
+      state: 'managed',
+      currency: 'CAD',
+      cycle_start: before.cycleStart.toISOString(),
+      call_limit_seconds: 1_800,
+      allowances: PUT_BODY.allowances,
+      usage: {
+        included_seconds: 60_000,
+        used_seconds: 0,
+        outbound_seconds: 0,
+        overage_amount: { amount_minor: 0, currency: 'CAD' },
+      },
+    });
+    expect(response.headers.get('etag')).not.toBeNull();
+    const terms = await database.driver.inTransaction(ORG, (tx) => h.limits.managedTerms(tx));
+    expect(terms).toEqual({
+      allowances: { voiceMinutes: 1_000, textSegments: 500, transfers: 100, phoneNumbers: 3 },
+      callLimitSeconds: null,
+      outboundAllowed: true,
+    });
+    const effect = await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
+    expect(effect).toMatchObject({ state: 'managed', limits: 'managed', outbound: 'all', overageAllowed: false });
+    // Another organization's account is untouched.
+    expect((await database.driver.inTransaction(OTHER, (tx) => h.limits.effect(tx))).state).toBe('free');
+  });
+
+  it("sets the operator's call limit, and a second PUT changes the allowances but keeps the outbound switch", async () => {
+    const api = app();
+    await api.app.request(request('PUT', PATH, 'operator', { ...PUT_BODY, call_limit_seconds: 900 }));
+    expect((await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx))).callLimitSeconds).toBe(900);
+    await database.driver.inTransaction(ORG, (tx) => h.limits.changeManagedTerms(tx, { outboundAllowed: false }));
+    const again = await api.app.request(
+      request('PUT', PATH, 'operator', { allowances: { ...PUT_BODY.allowances, voice_minutes: 2_000 } }),
+    );
+    expect(again.status).toBe(200);
+    expect(await database.driver.inTransaction(ORG, (tx) => h.limits.managedTerms(tx))).toEqual({
+      allowances: { voiceMinutes: 2_000, textSegments: 500, transfers: 100, phoneNumbers: 3 },
+      callLimitSeconds: null,
+      outboundAllowed: false,
+    });
+  });
+
+  it('answers 412 when If-Match names another version, and goes ahead with the current ETag', async () => {
+    const api = app();
+    const first = await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
+    const etag = first.headers.get('etag') ?? '';
+    const stale = await api.app.request(request('PUT', PATH, 'operator', PUT_BODY, { 'if-match': '"not-current"' }));
+    expect(stale.status).toBe(412);
+    const fresh = await api.app.request(request('PUT', PATH, 'operator', PUT_BODY, { 'if-match': etag }));
+    expect(fresh.status).toBe(200);
+  });
+
+  it('refuses an organization with a paid subscription (409), one not enabled for Voice (404), and bad input (422)', async () => {
+    const api = app();
+    await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
+    await withPlatform(database.db, (tx) =>
+      platformDb<LimitsTables>(tx)
+        .updateTable('billing_accounts')
+        .set({
+          state: 'active',
+          plan_allowances: JSON.stringify({ voice_minutes: 500, text_segments: 200, transfers: 100, phone_numbers: 1 }),
+          outbound: 'all',
+        })
+        .where('org_id', '=', ORG)
+        .execute(),
+    );
+    expect((await api.app.request(request('PUT', PATH, 'operator', PUT_BODY))).status).toBe(409);
+    expect(
+      (await api.app.request(request('PUT', '/v1/ops/billing/accounts/org_not_enabled/managed', 'operator', PUT_BODY)))
+        .status,
+    ).toBe(404);
+    const negative = { allowances: { ...PUT_BODY.allowances, voice_minutes: -1 } };
+    expect(
+      (await api.app.request(request('PUT', `/v1/ops/billing/accounts/${OTHER}/managed`, 'operator', negative))).status,
+    ).toBe(422);
+  });
+
+  it("needs the operator's voice.billing.manage, never an organization's own", async () => {
+    const api = app();
+    expect((await api.app.request(request('PUT', PATH, 'opsWithoutBilling', PUT_BODY))).status).toBe(403);
+    expect([403, 404]).toContain((await api.app.request(request('PUT', PATH, 'orgBilling', PUT_BODY))).status);
+  });
+});
+
+describe('DELETE /v1/ops/billing/accounts/{org}/managed', () => {
+  it('ends the managed plan: Free limits and outbound off, the cycle and counters kept', async () => {
+    const api = app();
+    await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
+    await database.driver.inTransaction(ORG, (tx) =>
+      h.limits.countCall(tx, {
+        callId: 'call_managed_1',
+        direction: 'inbound',
+        paidBy: 'deployment',
+        answered: true,
+        rejected: false,
+        billedSeconds: 120,
+        transfersConnected: 0,
+      }),
+    );
+    const response = await api.app.request(request('DELETE', PATH, 'operator'));
+    expect(response.status).toBe(204);
+    const effect = await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
+    expect(effect).toMatchObject({ state: 'free', limits: 'free', outbound: 'off' });
+    expect(await database.driver.inTransaction(ORG, (tx) => h.limits.managedTerms(tx))).toBeNull();
+    expect((await database.driver.inTransaction(ORG, (tx) => h.limits.counters(tx))).allowanceSeconds).toBe(120);
+  });
+
+  it("answers 409 for an account that isn't managed", async () => {
+    const api = app();
+    expect((await api.app.request(request('DELETE', PATH, 'operator'))).status).toBe(409);
+  });
+});

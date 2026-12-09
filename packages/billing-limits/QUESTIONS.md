@@ -1,0 +1,73 @@
+# Questions: managed plans and limits (W1-LIM)
+
+What the design and the contracts left open while building `packages/billing-limits`, with the reading taken (AGENTS.md rule 9). The most conservative reading was chosen each time; the integrator or Yuri can overrule any of them.
+
+### Q1. Which columns and tables beyond SCHEMA.md?
+
+**Design.** packages/db SCHEMA.md lists `billing_accounts` and `billing_periods` with W1-LIM as owner; their column names are proposals the owner may settle with the integrator. The contracts need more than they hold: a past-due date, the cycle's day of the month, outbound, the managed overage flag, overage seconds, own-key segments, the calls in progress, the calls counted, each text's last count and the alerts sent.
+
+**Reading.** Added, in W1-LIM's own migration: on `billing_accounts`, `cycle_anchor` (cycles end on whole months from it, BL-6), `plan_allowances` and `overage_prices` (Q2), `outbound`, `overage_allowed` (contracts Q128) and `past_due_since`; on `billing_periods`, `overage_seconds` and `own_key_segments`; and four tables, `billing_live_calls`, `billing_counted_calls`, `billing_text_counts` and `billing_alerts`, each with forced row-level security (`voice_org_table`). The spec (`packages/db/src/spec/tables.ts`) should list them: for the integrator.
+
+### Q2. Where are a paid plan's allowances and prices until the catalog exists?
+
+**Design.** 14.7 keeps one `price_id` per account; the catalog (W4-CAT) holds the plans and prices. No catalog tables exist in wave 1, but the suite seeds `active`, `past_due` and `canceled` accounts with a plan.
+
+**Reading.** On the account: `plan_allowances` (the managed allowances' shape), `overage_prices` (minor units, in the account's currency) and `call_limit_seconds`, which holds the operator's limit on a managed account and the plan's own on a paid one (null: PLAN_CALL_LIMIT_SECONDS). W4 may replace them with a lookup by `price_id`. Nothing writes a paid plan in wave 1: only the tests do.
+
+### Q3. What do the spec's other `billing_periods` columns hold?
+
+**Reading.** `used_seconds` is the seconds counted against the allowance (`allowanceSeconds`), never overage. `included_seconds` is the included seconds of the allowances that applied at the last count; answers compute it afresh from the allowances that apply now, since changeManagedTerms and a past-due grace change it mid-cycle. `reserved_seconds` is the outbound reservations of calls not yet counted. `overage_minor` is the cycle's overage priced as the spending cap counts it (contracts Q130). `inbound_blocked` and `outbound_blocked` are left false in wave 1: refusals are answers computed at each check, and a read never writes. For W4-RATE to settle.
+
+### Q4. How long are calls in progress and counted calls kept?
+
+**Reading.** A call in progress is deleted when countCall counts it. Counted calls and alerts point at their cycle and are kept with it, and so are text counts, for `billing.closeCycle` (14.8). A call that never reaches countCall (a crash before its usage is final) holds its reading until it is counted: the runner and the dialer count every call they finish (9.1 step 8, 9.2). Retention of ended cycles is W4's.
+
+### Q5. Which Free plan applies before the catalog?
+
+**Reading.** `FREE_PLAN`: 14.3's draft Free plan, 30 voice minutes, 10 text segments, 2 transfers, no numbers, 30-minute calls, as FakeBillingLimits has it. `createBillingLimits({ freePlan })` takes another. Once W4-CAT's catalog exists, the factory should read it from there.
+
+### Q6. What currency does an account nobody priced use?
+
+**Reading.** CAD, the launch catalog's (14.3), for Free and managed accounts. Managed accounts are invoiced by hand, so no amount is computed in it.
+
+### Q7. Which `free` reason does countCall give when several apply? (contracts Q158, left to W1-LIM)
+
+**Reading.** The first in this order: `rejected`, `unanswered`, `under_10_seconds`, as the fake does. Connected transfers count even when the call's seconds are free (14.4: "one per transfer attempt that connects").
+
+### Q8. When are the allowance events raised, and on what?
+
+**Design.** 14.5: events and an email at "80% and 100% of the allowance".
+
+**Reading.** When counted usage crosses them, in countCall and countTextSegments, never from a clock reading: the counters move only there. Voice is measured by the seconds counted against the allowance (`allowanceSeconds`), text segments and transfers by their counts. A count that crosses both raises both, 80% first. Each is raised at most once per cycle (`billing_alerts`, unique per cycle and kind). An allowance of 0 raises nothing. Own-key usage never raises one (BL-7). An allowance lowered by the operator below what was used raises its alerts at the next count.
+
+### Q9. When is the spending cap "reached"?
+
+**Design.** BL-8 and 14.5 name `billing.cap_reached` without saying when overage that is rated in whole minutes "reaches" a cap that may not be a whole number of minutes.
+
+**Reading.** When the account pays overage under a cap, the cycle has some overage, and the cap pays for no more voice (what `clock` and `checkInbound` count as its room is 0), so the next call past the allowance is refused `cap_reached`. The event carries the cap and the overage priced as the cap counts it. A cap of 0 with no overage counted raises nothing, though calls past the allowance are refused.
+
+### Q10. What is the "wrap-up warning"?
+
+**Design.** The card lists a "wrap-up warning"; 14.5: "When nothing is left, the runner warns and wraps up within 60 s".
+
+**Reading.** `wrapUpFor(reading, now, wrappingUpSince)`: `wrap_up` with a warning and a hang-up deadline 60 s later (CALL_TIMING.NO_MINUTES_WRAP_UP_MS) once the clock reads 0; a runner already wrapping up keeps its first deadline. The words of the warning and the hang-up are the runner's (W1-RUN).
+
+### Q11. What do PUT and DELETE /v1/ops/billing/accounts/{org}/managed do to the rest of the account?
+
+**Reading.** PUT keeps the cycle and its counters (as changeManagedTerms does) and sets the allowances and the call limit (left out: null, so 30 minutes). Moving an account onto a managed plan turns outbound on (`all`, 14.3 Enterprise) and the overage flag off; a managed account keeps both. It refuses `active` and `past_due` accounts with 409, since a paid subscription would keep billing: the provider's cancellation comes first (W4). A canceled account may move. DELETE refuses an account that isn't managed with 409, as changeManagedTerms does, and otherwise puts it on `free` with outbound off, keeping the cycle and its counters. Neither emits `billing.plan_changed` (contracts Q35), which no wave 1 package emits: for the integrator, with W4.
+
+### Q12. What does the operator's account view show for a managed account's plan?
+
+**Reading.** `plan_key`, `price_key` and `price_version` are null until W4-CAT's catalog names its plans. `usage.used_seconds` is the deployment-paid seconds counted (allowance and overage), `usage.overage_amount` the overage priced as the cap counts it (0 on a managed account).
+
+### Q13. The job that rolls cycles over (contracts Q236; review defect 38)
+
+**Reading.** Not in this pull request. It is in its own pull request, stacked on this one, waiting for Yuri to approve the change to design 20.5: the integrator merges it once Yuri approves, or asks for it to be taken out.
+
+### Q14. In which language do the billing emails go?
+
+**Reading.** English only, as W1-CRED's owner emails. `orgs.locale` (fr-CA) could choose French once the fixed texts are translated (review item 104): for Yuri.
+
+### Q15. Which cycle does a corrected text count move?
+
+**Reading.** The current one, by the difference, whichever cycle the first count went to, as the fake does: 14.4 rates "a later correction as the difference", and an ended cycle's row is left as it was for closeCycle.
