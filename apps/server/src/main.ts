@@ -11,6 +11,10 @@
 // The edge and the runner need a migrated database to start (Railway's pre-deploy command,
 // infra/railway/migrate.sh). On SIGTERM the edge stops taking requests, the runner drains its calls
 // (9.3) and the parser its files, then each closes what it opened and exits.
+//
+// The edge's and the runner's every log line passes W1-OPS's log tap, which counts the warnings and
+// errors by message for the page rules and the digest; compose.ts starts their telemetry and the
+// runner's evaluator. The parser exports nothing, so it gets neither (QUESTIONS.md Q10).
 
 import { env as apiEnv } from '@devresponse/voice-api-kit';
 import { checkEnv, coreEnv, createLogger, discoverEnv } from '@devresponse/voice-core';
@@ -29,7 +33,13 @@ if (!Number.isInteger(port) || port < 0 || port > 65_535) {
 assertPinnedTz();
 checkEnv(await discoverEnv(), role);
 const core = coreEnv.read();
-const logger = createLogger({ level: core.LOG_LEVEL, bindings: { role } });
+// Imported only for the edge and the runner, so the parser never loads the services' packages.
+const tap = role === 'parser' ? undefined : (await import('@devresponse/voice-observability')).createLogTap();
+const logger = createLogger({
+  level: core.LOG_LEVEL,
+  bindings: { role },
+  ...(tap === undefined ? {} : { write: tap.write }),
+});
 
 type Fetch = (request: Request) => Response | Promise<Response>;
 

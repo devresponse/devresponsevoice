@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-outbound-consent",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Consent and do-not-call: the append-only consent records, the organization's do-not-call list kept by HMAC with key rotation, the National DNCL scrubs, the ConsentService, the consent and do-not-call endpoints and the nightly purge of expired entries (W2-CONS; design 8, 10.3, 10.4, 11.3, L-1, L-2, L-6).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
