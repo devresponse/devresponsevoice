@@ -100,3 +100,20 @@ Keys: `PRIMARY KEY (call_id, event_id)`; `FOREIGN KEY (org_id, call_id) REFERENC
 ### Q15. Tables this package writes that SCHEMA.md lists for others
 
 **Reading.** As the brief says: `call_state` (one row per live call: created by `handOff`, deleted when the call is finished), `call_commands` (status), `call_turns`, `usage` (`voice_in_seconds` or `voice_out_seconds` per reading with `vendor` = the call's engine, `transfers` per connected transfer) and `calls` (`answered_at` and `status` for an outbound answer; `ended_at`, `status` `ended`, `outcome`, `billed_seconds`, `recording_key` and `summary` at the finish). Recordings are stored at `orgs/{org}/calls/{call}/recording.{ext}` in the active store; W1-API's deletion and retention purge read the key from `calls.recording_key`.
+
+### Q16. What the runner measures for 13.4's SLOs
+
+**Design.** 13.4 "SLOs" and "Detection"; contracts telemetry.ts (`METRICS.INBOUND_CALLS`, `METRICS.FIRST_AGENT_AUDIO`, `DEAD_MANS_SWITCHES.lease_sweeper`; contracts Q269).
+
+**Reading.**
+- "Voice accepting the call" is the call's `answered_at`, which call setup writes once the engine took the call (the call's `started_at` when it is missing, as elsewhere in the runner).
+- The agent's first audio is its first `said` event, or its first `audio-level` event at or above `speechRms` (0.02), the same threshold the silence timers use. An audio level below it is silence, not audio that reached the caller.
+- The first audio is saved in `call_state` by a fenced write before it is recorded, so it is recorded once per call, even after a takeover.
+- `answered_by` is decided when the runner finishes an inbound call:
+  - `agent` when the agent's audio was heard;
+  - `caller_left` when the engine ended the call within INBOUND_CALLER_LEFT_WITHIN_MS of the accept, with no outcome of the runner's own;
+  - `nobody` otherwise.
+- The engine's `ended` event doesn't say who hung up, so an engine that drops the call within 1.5 s is counted as `caller_left` too.
+- The count is made after the fenced finish commits, so only the copy that finished the call counts it. A crash between the commit and the count loses one count rather than doubling one.
+- A call the runner never takes, such as one handed over and ended before any copy claimed it, isn't counted here.
+- `lease_sweeper` beats after each sweep whose claim reached the database, at most once a minute per copy. A draining copy doesn't sweep, so it doesn't beat.

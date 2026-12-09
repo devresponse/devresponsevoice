@@ -5,7 +5,8 @@
 // holds none, which a deploy waits for (9.3).
 
 import type { Services } from '@devresponse/voice-api-kit';
-import type { CallId } from '@devresponse/voice-contracts';
+import { type CallId, DEAD_MANS_SWITCHES } from '@devresponse/voice-contracts';
+import { reportDeadMansSwitch } from '@devresponse/voice-db';
 import { HeldCall } from './call.ts';
 import { env } from './env.ts';
 import { EVENTS_CHANNEL, HANDOFF_CHANNEL } from './handoff.ts';
@@ -45,6 +46,8 @@ export class CallRunner {
   #draining = false;
   #stopped = false;
   #sweeping: Promise<number> | null = null;
+  /** When this copy last reported the `lease_sweeper` switch (epoch ms). */
+  #beatAt = Number.NEGATIVE_INFINITY;
   #drained: Array<() => void> = [];
 
   constructor(options: CallRunnerOptions) {
@@ -130,6 +133,13 @@ export class CallRunner {
       this.#services.logger.info('call taken', { org_id: lease.orgId, call_id: lease.callId, epoch: lease.epoch });
     }
     await Promise.all(claimed.map((lease) => this.#calls.get(lease.callId)?.start()));
+    // 13.4 "Detection": a beat after a sweep that reached the database, at most once a minute per
+    // copy. Reporting never throws; a report that can't be saved lets the switch go stale and page.
+    const now = this.#services.now().getTime();
+    if (now - this.#beatAt >= DEAD_MANS_SWITCHES.lease_sweeper.everyMs) {
+      this.#beatAt = now;
+      await reportDeadMansSwitch(this.#services.db, 'lease_sweeper');
+    }
     return claimed.length;
   }
 
