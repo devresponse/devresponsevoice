@@ -195,7 +195,8 @@ export function composeServices(options: ComposeOptions): ComposedServices {
 
   // W1-LIM, W1-KNOW, W1-APPT, W1-RUN
   domains.limits = createBillingLimits({ events, now });
-  domains.knowledge = createKnowledgeService({ now, logger });
+  // Search and warm-up read `adapters` and `domains.failover` when they run (knowledge QUESTIONS.md Q20, Q22).
+  domains.knowledge = createKnowledgeService(services);
   domains.knowledgePurge = createKnowledgePurge({ db, adapters: lookup, now, logger });
   domains.appointments = createAppointmentService(services);
   domains.messages = createMessageService(services);
