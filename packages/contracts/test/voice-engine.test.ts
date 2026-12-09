@@ -869,7 +869,7 @@ describe('FakeVoiceEngine controls', () => {
     const placeCall = present(engine.placeCall, 'placeCall');
     const trunk: TerminationRef = {
       carrier: 'twilio',
-      uri: 'sip:termination.example.test',
+      uri: 'sips:termination.example.test:5061',
       auth: { username: 'sip-user', password: new Secret('test-sip-password') },
     };
     const plan = contractSessionPlan({ direction: 'outbound' });
@@ -882,7 +882,7 @@ describe('FakeVoiceEngine controls', () => {
     expect(engine.dialledCall(engineCallId)).toEqual({
       to: CALLEE,
       from: ORG_NUMBER,
-      terminationUri: 'sip:termination.example.test',
+      terminationUri: 'sips:termination.example.test:5061',
       auth: { username: 'sip-user', password: 'test-sip-password' },
     });
     expect(engine.receivedPlan(engineCallId, null)?.toolUrls).toEqual([`${EDGE}/mcp`]);

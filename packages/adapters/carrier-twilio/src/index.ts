@@ -175,7 +175,9 @@ export class TwilioCarrier implements Carrier {
       carrier: 'twilio',
       carrierTrunkId: trunk.sid,
       terminationUri:
-        attached.length > 0 && trunk.domainName !== null && trunk.domainName !== '' ? `sip:${trunk.domainName}` : null,
+        attached.length > 0 && trunk.domainName !== null && trunk.domainName !== ''
+          ? terminationUri(trunk.domainName)
+          : null,
       credentialId: api.credential.id,
     };
   }
@@ -558,6 +560,14 @@ function nonEmpty(value: string | null): string | null {
 /** The trunk's termination domain: unique, because the trunk's SID is (QUESTIONS.md Q4). */
 function terminationDomain(trunkSid: string): string {
   return `${trunkSid.toLowerCase()}.pstn.twilio.com`;
+}
+
+/**
+ * Where engines dial out through the trunk: its termination domain over TLS, on Twilio's TLS port
+ * (contracts Q251: engines reach the carrier over SIP/TLS, 6.1; QUESTIONS.md Q4).
+ */
+function terminationUri(domainName: string): string {
+  return `sips:${domainName}:5061`;
 }
 
 /**

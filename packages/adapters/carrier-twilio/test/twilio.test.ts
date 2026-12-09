@@ -126,12 +126,12 @@ describe('twilio trunks', () => {
     expect([...(list?.credentials.values() ?? [])].map((item) => item.username)).toEqual(['org-sip-user-2']);
   });
 
-  it('sets the termination domain from the trunk SID, enables CA and US dialing, and reports sip:<domain>', async () => {
+  it('sets the termination domain from the trunk SID, enables CA and US dialing, and reports sips:<domain>:5061', async () => {
     const { vendor, bound } = await setup();
     const ref = await bound().ensureTrunk(spec({ termination: termination('org-sip-user', 'Org-sip-Pass-0001') }));
     const trunk = vendor.trunk(ref.carrierTrunkId);
     expect(trunk?.domainName).toBe(`${ref.carrierTrunkId.toLowerCase()}.pstn.twilio.com`);
-    expect(ref.terminationUri).toBe(`sip:${trunk?.domainName}`);
+    expect(ref.terminationUri).toBe(`sips:${trunk?.domainName}:5061`);
     expect(vendor.dialingCountries(trunk?.accountSid ?? '')).toEqual(['CA', 'US']);
   });
 
