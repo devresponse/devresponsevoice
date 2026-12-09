@@ -2,9 +2,10 @@
 // QUESTIONS.md Q18, Q21, Q30 to Q32): documents no job is working on fail and may be reprocessed; FAQs
 // and services without a chunk get theirs; unanswered questions past the transcript retention go; and
 // objects no upload or document owns are deleted from every store once they are old enough. Each
-// organization's run touches its own rows and objects only. The daily run skips organizations whose
-// purge has started, and beats the storage reconciler's dead man's switch once its last organization
-// has finished (Q41).
+// organization's run touches its own rows and objects only. An organization the kit deleted gets no
+// chunks and no embeddings, while its retention and its orphans still run (Q42). The daily run skips
+// organizations whose purge has started, and beats the storage reconciler's dead man's switch once its
+// last organization has finished (Q41).
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { type OrgId, uploadFolder } from '@devresponse/voice-contracts';
@@ -55,7 +56,11 @@ afterEach(async () => {
     await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_drift_%').execute();
     await db.deleteFrom('org_facts').where('org_id', 'like', 'org_drift_%').execute();
     await db.deleteFrom('kb_unanswered_questions').where('org_id', 'like', 'org_drift_%').execute();
-    await db.updateTable('orgs').set({ transcript_retention_days: null }).where('id', 'like', 'org_drift_%').execute();
+    await db
+      .updateTable('orgs')
+      .set({ transcript_retention_days: null, kit_status: 'active', kit_status_at: null })
+      .where('id', 'like', 'org_drift_%')
+      .execute();
     await db.deleteFrom('kb_drift_state').execute();
     await db.deleteFrom('deletions').where('subject', '=', 'org').execute();
     await sql`DELETE FROM dead_mans_switches`.execute(db);
@@ -293,6 +298,37 @@ describe('FAQs and services without a chunk', () => {
     sent = [];
     await drift(ORG_A);
     expect(sent.filter((s) => s.name === 'knowledge.embed_fact')).toEqual([]);
+  });
+});
+
+describe('an organization the kit deleted', () => {
+  it('gets no chunks and no embedding jobs, while its retention and its orphans still run', async () => {
+    const store = new FactStore({ now: clock.now });
+    await withOrg(database.db, ORG_B, (tx) =>
+      store.create(tx, 'faq', { question: 'Do you take walk-ins?', answer: 'Yes, until 5 pm.' }),
+    );
+    await seedQuestion(ORG_B, 'unq_b_old', 400 * DAY);
+    await seedQuestion(ORG_B, 'unq_b_new', 300 * DAY);
+    r2.seed(`${uploadFolder(ORG_B, 'upl_gone')}original`, 'bytes');
+    clock.advance(ORPHAN_AFTER_MS + HOUR);
+    await withPlatform(database.db, (tx) =>
+      platformDb(tx)
+        .updateTable('orgs')
+        .set({ kit_status: 'deleted', kit_status_at: clock.now() })
+        .where('id', '=', ORG_B)
+        .execute(),
+    );
+
+    await drift(ORG_B);
+    const chunks = await withOrg(database.db, ORG_B, (tx) =>
+      orgDb<KnowledgeDatabase>(tx).selectFrom('kb_chunks').select('id').execute(),
+    );
+    expect(chunks).toEqual([]);
+    expect(sent).toEqual([]);
+    expect(await questionsOf(ORG_B)).toEqual(['unq_b_new']);
+    expect(keysOf(r2, ORG_B)).toEqual([]);
+    const done = lines.find((line) => line.msg === 'knowledge drift done');
+    expect(done).toMatchObject({ org: ORG_B, factChunks: 0, withoutVectors: 0, questions: 1, orphans: 1 });
   });
 });
 

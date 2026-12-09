@@ -5,13 +5,15 @@
 //    runner killed on its last try settled nothing (Q18, Q30). One whose chunks are saved and wait for
 //    the active external index fails as `search_index_sync_failed`, retryable too (Q16);
 // 2. FAQs and services without a chunk (saved before search was built) get theirs and their
-//    embedding job, as a change through the facts endpoints would (Q21);
+//    embedding job, as a change through the facts endpoints would (Q21), but not in an organization
+//    the kit deleted, for which nothing is embedded (Q42);
 // 3. unanswered questions older than the organization's transcript retention are deleted (Q31);
 // 4. the organization's file prefix, `orgs/{org}/files/`, is listed in every store, and each object
 //    that neither a live upload nor a document owns, and that is older than the longest processing
 //    time plus the staging window, is deleted and logged (7.7 "Orphans"; Q32);
 // 5. chunks without the active embedder's vector queue the organization's re-embed: a re-embed that
-//    gave up, or a switch whose re-embed never reached the organization (src/reembed.ts; Q34);
+//    gave up, or a switch whose re-embed never reached the organization (src/reembed.ts; Q34), but
+//    not in an organization the kit deleted (Q42);
 // 6. each external index space of the active generation that has taken all its rows is compared with
 //    Postgres by count and a sample of IDs, and rebuilt from Postgres when it differs; an external index
 //    Ready or Live without a space of the organization gets one (src/outbox.ts; Q38, Q39). While
@@ -33,6 +35,7 @@ import { sql } from 'kysely';
 import { docs, emitDocument, findDocument, updateDocument } from './documents.ts';
 import { type FactRef, writeFactChunk } from './fact-chunks.ts';
 import { FactStore } from './facts.ts';
+import { orgState } from './org-state.ts';
 import { compareExternalSpaces } from './outbox.ts';
 import { DocFailure } from './processing.ts';
 import { chunksWithoutVectors } from './reembed.ts';
@@ -263,13 +266,18 @@ async function checkVectors(s: Services, orgId: string, options: DriftOptions): 
   return missing;
 }
 
-/** Runs the drift job's steps for one organization. */
+/**
+ * Runs the drift job's steps for one organization. For one the kit deleted, the steps that would embed
+ * (2 and 5) are left out: it takes no calls, and its knowledge waits for its purge (Q42). Its
+ * retention (3) and its orphans (4) still run.
+ */
 export async function driftOrg(s: Services, orgId: string, options: DriftOptions): Promise<DriftCounts> {
+  const live = (await orgState(s, orgId)) === 'live';
   const stuck = await failStuckDocuments(s, orgId);
-  const factChunks = await backfillFactChunks(s, orgId, options);
+  const factChunks = live ? await backfillFactChunks(s, orgId, options) : 0;
   const questions = await purgeQuestions(s, orgId);
   const orphans = await deleteOrphans(s, orgId, options.orphanAfterMs);
-  const withoutVectors = await checkVectors(s, orgId, options);
+  const withoutVectors = live ? await checkVectors(s, orgId, options) : 0;
   const spaces = await compareExternalSpaces(s, orgId);
   return {
     stuck,
