@@ -874,6 +874,168 @@
           "reason"
         ]
       },
+      "ContactPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Contact"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      },
+      "Contact": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "email"
+          },
+          "timezone": {
+            "type": "string",
+            "example": "America/Toronto"
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
+          },
+          "blocked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Set while the contact is blocked: no calls in or out."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "phone",
+          "name",
+          "email",
+          "timezone",
+          "locale",
+          "blocked_at",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "ContactCreate": {
+        "type": "object",
+        "properties": {
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 320,
+            "format": "email"
+          },
+          "timezone": {
+            "type": "string",
+            "example": "America/Toronto"
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
+          }
+        },
+        "required": [
+          "phone"
+        ]
+      },
+      "ContactPatch": {
+        "type": "object",
+        "properties": {
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 320,
+            "format": "email"
+          },
+          "timezone": {
+            "type": "string",
+            "example": "America/Toronto"
+          },
+          "locale": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
+          }
+        }
+      },
       "UploadTarget": {
         "type": "object",
         "properties": {
@@ -3430,168 +3592,6 @@
           "path",
           "target_id"
         ]
-      },
-      "ContactPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Contact"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `cursor` for the next page; null on the last page."
-          }
-        },
-        "required": [
-          "items",
-          "next_cursor"
-        ]
-      },
-      "Contact": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "phone": {
-            "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "email"
-          },
-          "timezone": {
-            "type": "string",
-            "example": "America/Toronto"
-          },
-          "locale": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
-          },
-          "blocked_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time",
-            "description": "Set while the contact is blocked: no calls in or out."
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "phone",
-          "name",
-          "email",
-          "timezone",
-          "locale",
-          "blocked_at",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "ContactCreate": {
-        "type": "object",
-        "properties": {
-          "phone": {
-            "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "maxLength": 320,
-            "format": "email"
-          },
-          "timezone": {
-            "type": "string",
-            "example": "America/Toronto"
-          },
-          "locale": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
-          }
-        },
-        "required": [
-          "phone"
-        ]
-      },
-      "ContactPatch": {
-        "type": "object",
-        "properties": {
-          "phone": {
-            "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "minLength": 1,
-            "maxLength": 200
-          },
-          "email": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "maxLength": 320,
-            "format": "email"
-          },
-          "timezone": {
-            "type": "string",
-            "example": "America/Toronto"
-          },
-          "locale": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$"
-          }
-        }
       },
       "ConsentPage": {
         "type": "object",
@@ -9369,6 +9369,919 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/VendorBinding"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts": {
+      "get": {
+        "operationId": "listContacts",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "List contacts",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false,
+            "name": "blocked",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of contacts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContactPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Add a contact",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The contact.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{id}": {
+      "get": {
+        "operationId": "getContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Get a contact",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contact.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Correct a contact",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContactPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The contact as changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Delete a contact",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{id}/block": {
+      "post": {
+        "operationId": "blockContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Block a contact: no calls in or out",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contact, blocked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/contacts/{id}/unblock": {
+      "post": {
+        "operationId": "unblockContact",
+        "tags": [
+          "Contacts"
+        ],
+        "summary": "Unblock a contact",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "contacts",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "listed_writes",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The contact, unblocked.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Contact"
                 }
               }
             }
@@ -16393,919 +17306,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/contacts": {
-      "get": {
-        "operationId": "listContacts",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "List contacts",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "The `next_cursor` of the page before; leave out for the first page."
-            },
-            "required": false,
-            "description": "The `next_cursor` of the page before; leave out for the first page.",
-            "name": "cursor",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "integer",
-              "description": "At most this many items (1 to 200)."
-            },
-            "required": false,
-            "description": "At most this many items (1 to 200).",
-            "name": "limit",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "true",
-                "false"
-              ]
-            },
-            "required": false,
-            "name": "blocked",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A page of contacts.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ContactPage"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "operationId": "createContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Add a contact",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContactCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The contact.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Contact"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/contacts/{id}": {
-      "get": {
-        "operationId": "getContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Get a contact",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The contact.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Contact"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "operationId": "patchContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Correct a contact",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ContactPatch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The contact as changed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Contact"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "operationId": "deleteContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Delete a contact",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Deleted."
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/contacts/{id}/block": {
-      "post": {
-        "operationId": "blockContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Block a contact: no calls in or out",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The contact, blocked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Contact"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/contacts/{id}/unblock": {
-      "post": {
-        "operationId": "unblockContact",
-        "tags": [
-          "Contacts"
-        ],
-        "summary": "Unblock a contact",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "contacts",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.outbound.manage"
-            ]
-          },
-          "act_as": "listed_writes",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The contact, unblocked.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Contact"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {

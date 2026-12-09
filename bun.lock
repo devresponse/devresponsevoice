@@ -315,6 +315,22 @@
         "@types/pg": "8.23.1",
       },
     },
+    "packages/org-api": {
+      "name": "@devresponse/voice-org-api",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/uploads": {
       "name": "@devresponse/voice-uploads",
       "version": "0.0.0",
@@ -479,6 +495,8 @@
     "@devresponse/voice-infra": ["@devresponse/voice-infra@workspace:infra"],
 
     "@devresponse/voice-jobs": ["@devresponse/voice-jobs@workspace:packages/jobs"],
+
+    "@devresponse/voice-org-api": ["@devresponse/voice-org-api@workspace:packages/org-api"],
 
     "@devresponse/voice-phase0": ["@devresponse/voice-phase0@workspace:phase0"],
 
