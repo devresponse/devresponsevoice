@@ -48,3 +48,7 @@ delete from call_state where call_id = $1;
 
 - `calls.recording` sends itself again while the engine still prepares the recording, and gives up a day after the call (log "still not ready a day after the call"). "does not start as its declared type" means the engine served something that wasn't audio of the type it declared: nothing was stored. Retry the job by ID once the engine is fixed.
 - `calls.summary` writes nothing for a call with no turns, and never replaces a summary. A failing `llm.jobs` model fails the job, which pg-boss retries; the failover moves new work to the fallback model.
+
+## The lease_sweeper switch went stale
+
+Each runner copy reports `lease_sweeper` after a sweep that reached the database, at most once a minute. A stale switch means no runner copy is sweeping: every copy is down, draining, or can't reach the database. Calls handed over now go unfollowed (see the first section). Check that a runner copy is up and not draining, and look for `the sweep failed` in its logs.

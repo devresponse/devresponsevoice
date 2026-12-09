@@ -22,7 +22,7 @@ The carrier routes run one handler written against `Carrier`, with the adapter t
 | `sms`, a status | The settled segments to the limits (`BillingLimits.countTextSegments`) in the organization of the sending number, named by the `number` query parameter (QUESTIONS.md Q11). |
 | `sms`, a text | An opt-out word withdraws consent to texts (`ConsentService.record`) in the organization of the number it was sent to (QUESTIONS.md Q13); any other text is dropped. |
 
-A retried webhook (the same engine call again) answers an empty 200 and writes nothing more (QUESTIONS.md Q1). Each answer and reject is a health sample for the engine and the call's credential (`HealthRecorder`). Log lines carry IDs and codes only: never a caller's number, name or words, and never a token.
+A retried webhook (the same engine call again) answers an empty 200 and writes nothing more (QUESTIONS.md Q1). Each incoming call records `voice.call_setup.duration` (METRICS.CALL_SETUP_DURATION; 13.4's call-setup SLO), from the webhook's arrival to the engine's accept or reject, as `accepted`, `rejected` or `failed`; a retry records nothing (QUESTIONS.md Q14). Each answer and reject is a health sample for the engine and the call's credential (`HealthRecorder`). Log lines carry IDs and codes only: never a caller's number, name or words, and never a token.
 
 ## Wiring (apps/server)
 
@@ -30,7 +30,7 @@ The server discovers `routes` (`src/routes.ts`). Call setup reads from `services
 
 ## Tests
 
-`bun test packages/calls/setup` and `node toolchain/testing/src/run-node.ts packages/calls/setup`, against Postgres 18 (`DATABASE_URL`; packages/db README, "Testing"), with the contracts' fakes for every vendor and domain. `test/inbound.test.ts` covers every reject path through the route, `test/bridge.test.ts` the Out-B bridge, `test/events.test.ts` call events, `test/carrier.test.ts` the carrier webhooks, and `test/isolation.test.ts` that a webhook touches only its own organization's rows and that an organization's own credential can't start a call on another's number.
+`bun test packages/calls/setup` and `node toolchain/testing/src/run-node.ts packages/calls/setup`, against Postgres 18 (`DATABASE_URL`; packages/db README, "Testing"), with the contracts' fakes for every vendor and domain. `test/inbound.test.ts` covers every reject path through the route, `test/bridge.test.ts` the Out-B bridge, `test/events.test.ts` call events, `test/carrier.test.ts` the carrier webhooks, `test/metrics.test.ts` the call setup duration, and `test/isolation.test.ts` that a webhook touches only its own organization's rows and that an organization's own credential can't start a call on another's number.
 
 ## Benchmark
 

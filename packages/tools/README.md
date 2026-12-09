@@ -47,6 +47,8 @@ Both run after api-kit's `callTokenAuth` (401 without a valid token, 503 without
 
 `call` never rejects: the answer is the tool's output, or the `{ error: { code, message } }` the model reads (contracts Q25). A failure nobody can act on (a service error that isn't a `DomainError`, a transaction that can't open, a read of the gates' facts or a commit that throws, an output that fails its schema) reaches the model as `unavailable` with `TOOL_UNAVAILABLE_MESSAGE`, and is logged at `error` with its detail and the call's IDs (`org_id`, `agent_id`, `call_id`, `task_id`, `direction`, `tool`, `stage`). A `DomainError` a service throws is logged at `info` with its code only. A tool's input and output, and the caller's number, are never logged (QUESTIONS.md Q1).
 
+Every call records one data point of `voice.tool.duration` (13.4 "tool answer: p95 under 800 ms"; contracts METRICS), by `tool` and `outcome` (`ok` or `error`), from its arrival in `call` to its answer (QUESTIONS.md Q7).
+
 ## Tests
 
 `bun test packages/tools` and `node toolchain/testing/src/run-node.ts packages/tools`, with `DATABASE_URL` pointing at Postgres 18 with pgvector (packages/db README, "Testing"). The MCP server is `@modelcontextprotocol/server`, pinned exactly; the tests talk to it raw and through `@modelcontextprotocol/client`, in both protocol eras. `test/tool-suite.ts` runs each of the 14 tools, the token's refusals and the isolation between two organizations through each route (`tools-http.test.ts`, `tools-mcp.test.ts`), with real signed tokens, the calls in the test database and the contracts' service fakes. The contract suite runs twice: over the contracts' `FakeTransactionRunner`, and over real transactions as the organization, where a failed commit really rolls back.

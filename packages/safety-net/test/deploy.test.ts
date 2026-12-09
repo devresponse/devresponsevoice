@@ -2,9 +2,10 @@
 // (briefs Q24, Q25), against the fake Twilio cloud and the test database; then calling the deployed
 // Function, from the source that was uploaded, with nothing of Voice running.
 
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { orgDb, platformDb, readDeadMansSwitches, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { accountRow, accountsInUse, deployAccount, FUNCTION_BUILD, pointTrunks } from '../src/accounts.ts';
 import { FUNCTION_PATH, functionHash, functionSource, SYNC_NAMES } from '../src/function.ts';
 import { mapSyncPass } from '../src/pass.ts';
@@ -254,6 +255,46 @@ describe('the map sync', () => {
     w.clock.advance(60_000);
     expect((await mapSyncPass(w.deps, async () => {})).failed).toEqual([]);
     expect(w.cloud.account(w.platform).sync.map(SYNC_NAMES.map).get(NUM_A1)).toMatchObject({ mode: 'voicemail' });
+  });
+});
+
+describe("the map sync's dead man's switch", () => {
+  it("reports the age of the oldest account's confirmed map, by the database's clock", async () => {
+    const own = await twoAccounts();
+    await settle();
+    // Both maps were confirmed at the fake clock's time; make the platform's 7 minutes old and own's fresh.
+    await withPlatform(database.db, async (tx) => {
+      const db = platformDb(tx);
+      await db
+        .updateTable('safety_net_accounts' as never)
+        .set({ map_checked_at: sql`clock_timestamp() - interval '7 minutes'` } as never)
+        .where('credential_id' as never, '=', 'env:twilio' as never)
+        .execute();
+      await db
+        .updateTable('safety_net_accounts' as never)
+        .set({ map_checked_at: sql`clock_timestamp()` } as never)
+        .where('credential_id' as never, '=', own.id as never)
+        .execute();
+    });
+    const { oldestMapAgeMs } = await import('../src/pass.ts');
+    const age = await oldestMapAgeMs(database.db, ['env:twilio', own.id]);
+    expect(age).toBeGreaterThan(6.9 * 60_000);
+    expect(age).toBeLessThan(7.5 * 60_000);
+    // A pass that confirms neither (every push fails) reports that age.
+    w.clock.advance(60_000);
+    await setSafetyNet(database, A, { mode: 'voicemail' });
+    await setSafetyNet(database, B, { mode: 'message' });
+    for (let i = 0; i < 4; i++) w.cloud.failNext(/POST https:\/\/sync\.twilio\.com\/.*\/Items\//);
+    await mapSyncPass(w.deps, async () => {});
+    const report = (await readDeadMansSwitches(database.db)).find((r) => r.name === 'safety_net_map');
+    expect(report?.ageMs).toBeGreaterThan(6.9 * 60_000);
+    expect(report?.sinceMs).toBeLessThan(60_000);
+  });
+
+  it('beats with age 0 when no account is in use', async () => {
+    await mapSyncPass(w.deps, async () => {});
+    const report = (await readDeadMansSwitches(database.db)).find((r) => r.name === 'safety_net_map');
+    expect(report?.ageMs).toBe(0);
   });
 });
 

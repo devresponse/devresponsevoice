@@ -15,12 +15,15 @@ import { type ApiEnv, ApiProblem, domain, type Services, services } from '@devre
 import {
   type IncomingCall,
   isVendorError,
+  METRICS,
+  type MetricAttributes,
   SIP_REJECT_STATUS,
   type VerifiedHook,
   type VoiceEngine,
   type VoiceEvent,
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
+import { recordDuration } from '@devresponse/voice-core';
 import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { acceptBridge } from './bridge.ts';
@@ -36,10 +39,33 @@ export interface EngineHook {
   hook: VerifiedHook;
   /** The URL the webhook was sent to, for the public origin when none is configured. */
   requestUrl: string;
+  /** When the webhook arrived, on the monotonic clock (performance.now()), for CALL_SETUP_DURATION. */
+  arrivedAt: number;
+  /** Whether this webhook's call setup duration is recorded already: once per incoming call. */
+  measured: boolean;
+}
+
+/** How call setup answered an incoming call (METRICS.CALL_SETUP_DURATION; QUESTIONS.md Q14). */
+export type SetupOutcome = MetricAttributes<typeof METRICS.CALL_SETUP_DURATION>['outcome'];
+
+/**
+ * Records the incoming call's setup duration, from the webhook's arrival to now, once per webhook: the
+ * engine's accept or reject has just returned (13.4 "Call-setup webhook accepted"; QUESTIONS.md Q14).
+ */
+export function recordSetupDuration(ctx: EngineHook, outcome: SetupOutcome): void {
+  if (ctx.measured) return;
+  ctx.measured = true;
+  recordDuration(METRICS.CALL_SETUP_DURATION, performance.now() - ctx.arrivedAt, { outcome });
+}
+
+/** A repeated webhook for a call another copy already answers: no data point of its own (Q14). */
+export function skipSetupDuration(ctx: EngineHook): void {
+  ctx.measured = true;
 }
 
 /** Handles one engine webhook end to end. `adapterId` is the engine the route names. */
 export async function handleEngineHook(c: Context<ApiEnv>, adapterId: string, routeToken: string): Promise<Response> {
+  const arrivedAt = performance.now();
   const s = services(c);
   const engine = s.adapters.adapter('voice.inbound', adapterId);
   // A vendor with no adapter yet answers as an unknown route token does (briefs QUESTIONS.md Q18).
@@ -49,7 +75,7 @@ export async function handleEngineHook(c: Context<ApiEnv>, adapterId: string, ro
   const request = await rawRequest(c, s);
   const hook = await engine.verifyWebhook(request, routeToken);
   if (hook === null) throw new ApiProblem('unauthorized', { detail: "The signature doesn't match." });
-  const ctx: EngineHook = { services: s, engine, hook, requestUrl: c.req.url };
+  const ctx: EngineHook = { services: s, engine, hook, requestUrl: c.req.url, arrivedAt, measured: false };
 
   const call = engine.parseIncoming(hook);
   if (call !== null) return toResponse(await incoming(ctx, call));
@@ -85,7 +111,11 @@ async function incoming(ctx: EngineHook, call: IncomingCall): Promise<WebhookRes
     // Whatever failed before the answer, the caller still reaches the agent or the safety net: pass
     // the call on (briefs QUESTIONS.md Q21).
     s.logger.error('call_setup.failed', { adapter: call.engine, event_id: ctx.hook.eventId, ...errorFields(error) });
-    return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, call.taskId === null ? 'voice.inbound' : 'voice.outbound');
+    const dependency = call.taskId === null ? 'voice.inbound' : 'voice.outbound';
+    return await rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, dependency, 'failed');
+  } finally {
+    // An answer that threw on its way out still ends this call's setup; a retry never gets here.
+    recordSetupDuration(ctx, 'failed');
   }
 }
 
@@ -99,16 +129,20 @@ export async function rejectCall(
   call: IncomingCall,
   status: 404 | 503 | 603,
   dependency: 'voice.inbound' | 'voice.outbound',
+  /** `rejected` when call setup turns the call away on purpose, `failed` when it couldn't answer it. */
+  outcome: Exclude<SetupOutcome, 'accepted'>,
 ): Promise<WebhookResponse> {
   const { services: s, hook } = ctx;
   const engine = boundEngine(ctx, dependency);
   const startedAt = performance.now();
   try {
     const { webhookResponse } = await engine.reject(call, status);
+    recordSetupDuration(ctx, outcome);
     await recordHealth(s, { dependency, adapter: engine.id, credential: hook.credential, startedAt, failure: null });
     return webhookResponse;
   } catch (error) {
     if (!isVendorError(error)) throw error;
+    recordSetupDuration(ctx, 'failed');
     await recordHealth(s, {
       dependency,
       adapter: engine.id,

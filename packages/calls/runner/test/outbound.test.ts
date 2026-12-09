@@ -1,22 +1,27 @@
 // An Out-A call the dialer handed over (9.2; contracts dialer.ts): the runner reports its leg's
 // progress, records the answer, and finishes an unanswered call as busy, unbilled.
 
-import { type CallId, PLAN_CALL_LIMIT_SECONDS, Secret, type SessionPlan } from '@devresponse/voice-contracts';
+import { type CallId, METRICS, PLAN_CALL_LIMIT_SECONDS, Secret, type SessionPlan } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
+import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
 import { orgDb, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
-import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { type Harness, harness } from './harness.ts';
 import { CALLER, clearCalls, ensureOrg, insertCall, ORG_NUMBER } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_out_a';
 let h: Harness;
+let metrics: MetricsRecorder;
 
 beforeEach(async () => {
   await clearCalls(database);
   h = harness(database);
+  metrics = recordMetrics();
 });
+
+afterEach(() => metrics.stop());
 
 async function placed(): Promise<{ callId: CallId; engineCallId: string }> {
   await ensureOrg(database, ORG);
@@ -95,6 +100,9 @@ describe('an outbound call (9.2)', () => {
     h.engine.endCall(engineCallId);
     await step(runner, 10);
     expect(await call(callId)).toMatchObject({ status: 'ended', outcome: 'completed', billed_seconds: 20 });
+    // 13.4: outbound calls are neither counted nor timed.
+    expect(metrics.points(METRICS.INBOUND_CALLS)).toEqual([]);
+    expect(metrics.points(METRICS.FIRST_AGENT_AUDIO)).toEqual([]);
   });
 
   it('finishes a call nobody answered as busy, unbilled and with no jobs (briefs Q23: the SIP code as received)', async () => {

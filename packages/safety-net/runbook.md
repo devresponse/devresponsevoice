@@ -31,7 +31,7 @@ In the Twilio console of the account, under Functions and Assets, the service ho
 
 ## The map is stale
 
-`map_checked_at` older than a few minutes means the map sync can't confirm that account's map; its error lines name the account (`safety-net map sync failed for an account`). The Function keeps answering from the last map it has. A number missing from it gets the bilingual voicemail, which is safe. To force every item to be written again, set `map_rewritten_at` to null for that account.
+The `safety_net_map` dead man's switch pages when the oldest account's map is more than 10 minutes old, or when the map sync hasn't reported for 5 minutes (the runner or its jobs are down). `map_checked_at` older than a few minutes means the map sync can't confirm that account's map; its error lines name the account (`safety-net map sync failed for an account`). The Function keeps answering from the last map it has. A number missing from it gets the bilingual voicemail, which is safe. To force every item to be written again, set `map_rewritten_at` to null for that account.
 
 ## A trunk doesn't point at the safety net
 

@@ -34,3 +34,7 @@ The signature didn't match the route token's credential. Check that the organiza
 - `call_setup.text_status_not_ours`: a text's status URL has no `number` parameter, or the number isn't held by that account (QUESTIONS.md Q11). The segments weren't counted.
 - `call_setup.consent_not_wired` (error): someone replied STOP and consent (W2-CONS) isn't wired, so the opt-out wasn't kept. Record it by hand once consent exists: the line's `event_id` is the carrier's event.
 - `call_setup.dialer_not_wired`: a leg status arrived while the dialer isn't wired.
+
+## The call-setup SLO burns
+
+`voice.call_setup.duration` with `outcome=accepted` feeds the SLO "call-setup webhook accepted: p95 under 300 ms" (13.4). A slow p95 usually means Postgres (the number read and the organization's transaction) or a slow domain call: limits, contacts or knowledge. Run the local benchmark (README, "Benchmark") to compare call setup without the network. A rise in `failed` comes with `call_setup.failed`, `call_setup.plan_failed` or `call_setup.answer_failed` lines: see "Every call goes to the safety net" above.
