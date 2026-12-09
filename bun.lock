@@ -113,6 +113,16 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/adapters/engine-gptlive": {
+      "name": "@devresponse/voice-adapter-engine-gptlive",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/kms-aws": {
       "name": "@devresponse/voice-adapter-kms-aws",
       "version": "0.0.0",
@@ -416,6 +426,8 @@
     "@devresponse/voice-adapter-embed-openai": ["@devresponse/voice-adapter-embed-openai@workspace:packages/adapters/embed-openai"],
 
     "@devresponse/voice-adapter-embed-voyage": ["@devresponse/voice-adapter-embed-voyage@workspace:packages/adapters/embed-voyage"],
+
+    "@devresponse/voice-adapter-engine-gptlive": ["@devresponse/voice-adapter-engine-gptlive@workspace:packages/adapters/engine-gptlive"],
 
     "@devresponse/voice-adapter-kms-aws": ["@devresponse/voice-adapter-kms-aws@workspace:packages/adapters/kms-aws"],
 

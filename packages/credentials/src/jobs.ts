@@ -5,13 +5,17 @@
 // - `credentials.notify_owners`: emails the organization's owners; retried while the people lookup
 //   or the email vendor can't answer (contracts Q243). At most one of each trouble notice per
 //   credential waits or runs at a time (policy `exclusive`, keyed by credential and notice).
+// - `credentials.rotate_termination_all` (daily) and `credentials.rotate_termination` (one trunk):
+//   the monthly rotation of trunk termination passwords (rotation.ts).
 // Job data carries IDs and a notice name only.
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
+import { TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
 import { defineJob, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { isThrottled, notifyOwners, OWNER_NOTICES, type QueueOwnerNotice } from './alerts.ts';
 import { orgCredentials } from './context.ts';
+import { ENSURE_TRUNK_RETRY_DELAYS_MS, rotateTermination } from './rotation.ts';
 
 export const recheckCredential = defineJob({
   name: 'credentials.recheck',
@@ -68,7 +72,79 @@ export const notifyOwnersJob = defineJob({
   },
 });
 
-export const jobs = [recheckCredential, recheckAllCredentials, notifyOwnersJob];
+/**
+ * How often a trunk the carrier keeps failing is sent again within the day, each once the waiting
+ * version's lease has run out, before it is left to the daily run (QUESTIONS.md Q20).
+ */
+export const ROTATION_RESENDS = 3;
+
+/** The waits between `ensureTrunk` attempts within a rotation run. Tests shorten them. */
+export const rotationTiming: { retryDelaysMs: readonly number[] } = { retryDelaysMs: ENSURE_TRUNK_RETRY_DELAYS_MS };
+
+export const rotateTerminationJob = defineJob({
+  name: 'credentials.rotate_termination',
+  data: z.strictObject({
+    trunkId: z.string().min(1),
+    resend: z.number().int().min(0).max(ROTATION_RESENDS).optional(),
+  }),
+  // One waiting and one running per trunk (keyed by trunk), so a run can send its own retry.
+  policy: 'stately',
+  timeoutSeconds: 300,
+  async run(job) {
+    const services = jobServices(job);
+    const credentials = orgCredentials(services);
+    const outcome = await rotateTermination(
+      {
+        db: services.db,
+        adapters: services.adapters,
+        secrets: domain(services, 'terminationSecrets'),
+        account: (id) => credentials.account(id),
+        logger: job.logger,
+        retryDelaysMs: rotationTiming.retryDelaysMs,
+      },
+      job.data.trunkId,
+    );
+    job.logger.info('termination rotation', { trunk_id: job.data.trunkId, outcome });
+    const resend = job.data.resend ?? 0;
+    if (outcome === 'carrier_failed' && resend < ROTATION_RESENDS) {
+      // The carrier may hold the new password while the old one is active: try again, with a new
+      // version, as soon as the lease lets `issue` replace the waiting one (Q16, Q20).
+      const startAfter = new Date(
+        services.now().getTime() + TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS + 60_000,
+      );
+      await job.send(
+        rotateTerminationJob,
+        { trunkId: job.data.trunkId, resend: resend + 1 },
+        { singletonKey: job.data.trunkId, startAfter },
+      );
+    }
+  },
+});
+
+export const rotateAllTerminationsJob = defineJob({
+  name: 'credentials.rotate_termination_all',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 600,
+  // Daily; a trunk is due at TERMINATION_CREDENTIAL_ROTATION_DAYS (12 "rotated monthly").
+  schedules: [{ cron: '41 7 * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const services = jobServices(job);
+    const due = await domain(services, 'terminationSecrets').dueForRotation(services.now());
+    for (const trunkId of due) {
+      await job.send(rotateTerminationJob, { trunkId }, { singletonKey: trunkId });
+    }
+    job.logger.info('trunks sent for termination rotation', { count: due.length });
+  },
+});
+
+export const jobs = [
+  recheckCredential,
+  recheckAllCredentials,
+  notifyOwnersJob,
+  rotateTerminationJob,
+  rotateAllTerminationsJob,
+];
 
 /** The service's `queueRecheck`: one re-check of the credential, at most one waiting or running. */
 export function queueRecheckWith(send: JobSender): (orgId: string, credentialId: string) => Promise<void> {
