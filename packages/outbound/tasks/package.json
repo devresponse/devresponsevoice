@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-outbound-tasks",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Call tasks: the call_tasks table, the TaskService (tasks made by owners, callbacks made by takeMessage, held for the staff while they can't run on their own, the attempts the dialer starts and finishes, retries, expiry and setTaskOutcome), the /v1/call-tasks endpoints and the call_task events (W2-TASK, design 9.2, 10.3, 10.4, 11.1, 11.2).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
