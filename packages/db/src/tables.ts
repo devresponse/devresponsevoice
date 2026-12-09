@@ -62,6 +62,10 @@ export interface TrunksTable {
   disaster_recovery_url: string | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
+  /** The trunk's name at the carrier (`TrunkSpec.name`; contracts Q250). */
+  name: string;
+  /** The carrier's credential list of the termination (`TrunkSpec.termination.credentialRef`), or null. */
+  termination_credential_ref: string | null;
 }
 
 export interface PhoneNumbersTable {

@@ -138,9 +138,9 @@ export const TABLES: readonly TableSpec[] = [
   {
     name: 'trunks',
     ...F2,
-    design: '8, 7.1, 7.3; contracts Q8, Q9',
+    design: '8, 7.1, 7.3; contracts Q8, Q9, Q244, Q250',
     access: 'org-or-platform',
-    note: 'A SIP trunk at a carrier. `org_id` is null for a trunk in the operator\'s default account, which numbers of many organizations use; set for a trunk in an organization\'s own carrier account (7.5 "Trunks"). The termination password is not here: where it is stored is open (contracts Q9; QUESTIONS.md).',
+    note: "A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default account, which numbers of many organizations use; set for a trunk in an organization's own carrier account (7.5 \"Trunks\"). The termination password is not here: it is in W1-CRED's `termination_credentials`, through `TerminationSecrets` (contracts Q244).",
     columns: [
       id('trk', ''),
       orgId(true),
@@ -166,8 +166,25 @@ export const TABLES: readonly TableSpec[] = [
         'The safety net the carrier calls when every origination address fails (9.1; `TrunkSpec.disasterRecoveryUrl`).',
       ),
       ...timestamps(),
+      // Added after the first migration, so after the timestamps (contracts Q250).
+      col(
+        'name',
+        'text',
+        "The trunk's name at the carrier, unique within its account (`TrunkSpec.name`): a later `ensureTrunk` patches the trunk by it (contracts Q250).",
+      ),
+      col(
+        'termination_credential_ref',
+        'text?',
+        "The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password. Each trunk has its own (contracts Q250).",
+      ),
     ],
-    keys: ['PRIMARY KEY (id)', 'UNIQUE (carrier, carrier_trunk_id)', 'FOREIGN KEY (org_id) REFERENCES orgs (id)'],
+    keys: [
+      'PRIMARY KEY (id)',
+      'UNIQUE (carrier, carrier_trunk_id)',
+      'UNIQUE (carrier, credential_id, name)',
+      'UNIQUE (carrier, credential_id, termination_credential_ref)',
+      'FOREIGN KEY (org_id) REFERENCES orgs (id)',
+    ],
   },
   {
     name: 'phone_numbers',
@@ -782,10 +799,20 @@ export const TABLES: readonly TableSpec[] = [
       col('kind', 'text', '`knowledge_document` or `greeting`.'),
       col('file_name', 'text', 'As declared; gone with the row.'),
       col('declared_type', 'text', ''),
+      col(
+        'declared_size_bytes',
+        'bigint',
+        'The size `POST /v1/uploads` was given, shown until `/complete` reads the real one (packages/uploads QUESTIONS.md Q2).',
+      ),
       col('checked_type', 'text?', 'What the bytes showed at `/complete`.'),
       col('size_bytes', 'bigint?', 'The real size read at `/complete`.'),
       col('staging_key', 'text', '`staging/{org}/{upload}`.'),
       col('final_key', 'text?', '`orgs/{org}/files/{upload}/original`.'),
+      col(
+        'storage_id',
+        'text',
+        'The object store that signed the PUT URL and holds the staging object and the final copy, so `/complete` and the cleanup reach it after a failover (packages/uploads QUESTIONS.md Q3).',
+      ),
       col('status', 'text', '`pending`, `ready`, `rejected` or `attached`.', { default: "'pending'" }),
       col('expires_at', 'timestamptz', '24 hours after creation unless attached.'),
       ...timestamps(),

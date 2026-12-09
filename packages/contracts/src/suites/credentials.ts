@@ -431,6 +431,26 @@ export function credentialResolverContract(subject: string, options: CredentialR
       expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ id: 'env:openai', source: 'default' });
     });
 
+    test('reportFailure for a version the owner has replaced changes nothing and alerts no one; for the latest it marks it (7.5 On failure; Q248)', async ({
+      subject,
+      driver,
+    }) => {
+      const { id } = await driver.save(openAi(ORG_A, 1));
+      const old = await subject.credentialFor(ORG_A, 'openai');
+      await driver.save(openAi(ORG_A, 2));
+      const latest = await subject.credentialFor(ORG_A, 'openai');
+      expect(latest).toMatchObject({ id });
+      expect(latest.version).toBeGreaterThan(old.version);
+      await subject.reportFailure(id, 'auth', 'the vendor answered 401', old.version);
+      await subject.reportFailure(id, 'quota', 'the vendor answered 429 insufficient_quota', old.version);
+      expect(await driver.status(id)).toBe('valid');
+      expect((await driver.alerts()).filter((alert) => alert.credentialId === id)).toEqual([]);
+      expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ id, version: latest.version });
+      await subject.reportFailure(id, 'auth', 'the vendor answered 401', latest.version);
+      expect(await driver.status(id)).toBe('invalid');
+      expect((await driver.alerts()).filter((alert) => alert.credentialId === id).length).toBeGreaterThan(0);
+    });
+
     test("returns to the organization's own key once a re-check passes (7.5 On failure)", async ({
       subject,
       driver,

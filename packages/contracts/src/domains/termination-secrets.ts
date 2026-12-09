@@ -27,6 +27,26 @@ export interface TerminationCredential {
 }
 
 /**
+ * `issue` while the trunk has a waiting version younger than
+ * TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS: another rotation of the trunk is in progress, and
+ * two at once could leave the carrier holding one version while another is active (QUESTIONS.md Q244,
+ * Q249). Nothing was stored. Try again after `retryAfterMs`, when that rotation has finished or its
+ * lease has run out.
+ */
+export class TerminationRotationBusyError extends Error {
+  override readonly name = 'TerminationRotationBusyError';
+  readonly trunkId: TrunkId;
+  /** How long until the waiting version's lease runs out. */
+  readonly retryAfterMs: number;
+
+  constructor(trunkId: TrunkId, retryAfterMs: number) {
+    super(`Another rotation of trunk ${trunkId}'s termination credentials is in progress; try again later.`);
+    this.trunkId = trunkId;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/**
  * Two steps, so a carrier that refuses the new password never leaves the trunk without a working one:
  *
  *     const next = await secrets.issue(trunk.id);                        // stored, not yet active
@@ -38,7 +58,11 @@ export interface TerminationCredential {
 export interface TerminationSecrets {
   /**
    * Makes and stores a new version, with a fresh random password, without activating it. The version
-   * before stays active. Issuing again before `activate` replaces the waiting version with a new one.
+   * before stays active. One rotation of a trunk at a time (Q249): while a waiting version younger
+   * than TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS exists, this throws
+   * TerminationRotationBusyError and stores nothing; an older waiting version is a rotation that
+   * crashed between `issue` and `activate`, and is replaced by the new one, so its late `activate`
+   * throws. Two `issue`s of one trunk at the same moment: one succeeds, the other is busy.
    */
   issue(trunkId: TrunkId): Promise<TerminationCredential>;
   /**
