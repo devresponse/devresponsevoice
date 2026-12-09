@@ -18,8 +18,8 @@ import type { FakeHttpRequest } from './fake-twilio.ts';
 
 carrierContract('twilio (HTTP fake)', {
   // Trust Hub registration is not built in Wave 1 (QUESTIONS.md Q9): the carrier has no
-  // registerOutboundNumber yet. Probe calls (13.4; contracts QUESTIONS.md Q270) are W1-TW's next step.
-  skip: ['outbound-registration', 'probe-calls'],
+  // registerOutboundNumber yet.
+  skip: ['outbound-registration'],
   create: async () => {
     const { driver, bound } = await setup();
     return { subject: bound(), driver };
@@ -282,5 +282,38 @@ describe('twilio webhooks', () => {
     );
     expect(refused.kind).toBe('invalid_request');
     expect(vendor.dials).toEqual([]);
+  });
+});
+
+describe('twilio probe calls', () => {
+  it('sends the script as inline TwiML, escaped, with the French voice, no status callback, and hangUp ends it (13.4; QUESTIONS.md Q14)', async () => {
+    const { vendor, bound, defaultCredential } = await setup();
+    const carrier = bound();
+    const trunk = await carrier.ensureTrunk(spec());
+    vendor.seedNumbers([{ e164: '+15145550100', country: 'CA' }]);
+    await carrier.buyNumber('+15145550100', trunk, `${EDGE}/hooks/twilio/${defaultCredential.routeToken}/sms`);
+    const place = carrier.placeProbeCall?.bind(carrier);
+    if (place === undefined) throw new Error('expected placeProbeCall');
+    const { carrierCallId } = await place({
+      from: '+15145550100',
+      to: '+15145550150',
+      script: [
+        { kind: 'say', text: "C'est l'été", language: 'fr' },
+        { kind: 'say', text: 'Hello', language: 'en' },
+      ],
+      ringSeconds: 20,
+      maxDurationSeconds: 60,
+    });
+    const call = vendor.call(carrierCallId)?.call;
+    expect(call?.twiml).toBe(
+      '<?xml version="1.0" encoding="UTF-8"?><Response><Say language="fr-CA" voice="Polly.Gabrielle-Neural">C&apos;est l&apos;été</Say><Say language="en-CA">Hello</Say><Hangup/></Response>',
+    );
+    expect({ url: call?.url, statusCallback: call?.statusCallback, amd: call?.machineDetection }).toEqual({
+      url: null,
+      statusCallback: null,
+      amd: null,
+    });
+    await carrier.hangUp(carrierCallId);
+    expect(vendor.call(carrierCallId)?.call.status).toBe('canceled');
   });
 });

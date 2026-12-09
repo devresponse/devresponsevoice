@@ -21,6 +21,11 @@ import {
   type E164,
   E164Schema,
   ORG_CREDENTIALS,
+  type ProbeCallInput,
+  ProbeCallInputSchema,
+  type ProbeCallStatus,
+  type ProbeLanguage,
+  type ProbeStep,
   type RawRequest,
   type TrunkRef,
   type TrunkSpec,
@@ -324,6 +329,44 @@ export class TwilioCarrier implements Carrier {
       StatusCallbackEvent: ['initiated', 'ringing', 'answered', 'completed'],
     });
     return { carrierCallId: requiredString(call, 'sid', 'the call') };
+  }
+
+  // Synthetic probe calls (13.4; contracts Q270) ---------------------------------------------------
+
+  async placeProbeCall(input: ProbeCallInput): Promise<{ carrierCallId: string }> {
+    const parsed = ProbeCallInputSchema.safeParse(input);
+    if (!parsed.success)
+      throw vendorError('invalid_request', `the probe call is invalid: ${parsed.error.issues[0]?.message ?? ''}`);
+    const probe = parsed.data;
+    const api = await this.#client();
+    if (!(await heldNumber(api, probe.from)) && !(await verifiedCallerId(api, probe.from))) {
+      throw vendorError('invalid_request', 'the caller ID is neither held nor verified by this account (11.3; Q199)');
+    }
+    const call = await api.post(`${api.account}/Calls.json`, {
+      To: probe.to,
+      From: probe.from,
+      // The script rides inline: no URL to request, no AMD, no status callback (QUESTIONS.md Q14).
+      Twiml: probeTwiml(probe.script),
+      Timeout: probe.ringSeconds,
+      TimeLimit: probe.maxDurationSeconds,
+    });
+    return { carrierCallId: requiredString(call, 'sid', 'the probe call') };
+  }
+
+  async probeCallStatus(carrierCallId: string): Promise<ProbeCallStatus> {
+    // An ID that can't be a Twilio SID names no call here.
+    if (!/^[A-Za-z0-9]{2,64}$/.test(carrierCallId)) throw vendorError('not_found', 'no such call in this account');
+    const api = await this.#client();
+    const call = await api.get(`${api.account}/Calls/${carrierCallId}.json`);
+    const status = CALL_STATUSES[stringField(call, 'status') ?? ''];
+    if (status === undefined)
+      throw vendorError('unavailable', `the call's status ${String(stringField(call, 'status'))} is unknown`);
+    return {
+      status,
+      durationSeconds: wholeOrNull(stringOrNumber(field(call, 'duration'))),
+      // Twilio's call resource holds no SIP code.
+      sipCode: null,
+    };
   }
 
   async hangUp(carrierCallId: string): Promise<void> {
@@ -759,6 +802,29 @@ function callStatusEvent(payload: Record<string, string>): CarrierEvent | null {
     durationSeconds: wholeOrNull(payload.CallDuration),
     sipCode: wholeOrNull(payload.SipResponseCode),
   };
+}
+
+function stringOrNumber(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isInteger(value)) return String(value);
+  return undefined;
+}
+
+/** The voice of each probe language (QUESTIONS.md Q14): none for English, so the account's mapping for en-CA applies. */
+const PROBE_SAY: Readonly<Record<ProbeLanguage, { language: string; voice: string | null }>> = {
+  en: { language: 'en-CA', voice: null },
+  fr: { language: 'fr-CA', voice: 'Polly.Gabrielle-Neural' },
+};
+
+/** A probe's script as TwiML: each pause and line in order, then a hang-up. Every line is escaped. */
+function probeTwiml(script: readonly ProbeStep[]): string {
+  const steps = script.map((step) => {
+    if (step.kind === 'pause') return `<Pause length="${step.seconds}"/>`;
+    const say = PROBE_SAY[step.language];
+    const voice = say.voice === null ? '' : ` voice="${escapeXml(say.voice)}"`;
+    return `<Say language="${say.language}"${voice}>${escapeXml(step.text)}</Say>`;
+  });
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${steps.join('')}<Hangup/></Response>`;
 }
 
 function wholeOrNull(value: string | undefined): number | null {
