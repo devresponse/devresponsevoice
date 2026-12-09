@@ -8,6 +8,8 @@ Questions the design didn't answer while building the Cohere adapter, with the r
 
 **Reading.** Each embedder holds the same `src/http.ts` (JSON requests with a time limit, failure reading, batches, unit vectors). Moving it into a shared package needs a layout change by the integrator, offered as a change request.
 
+**Change request (accepted in principle by the integrator, review of PR 30).** Add to `workspace-layout.json` `packages/adapters/embed-http`, `@devresponse/voice-adapter-embed-http`, owner W1-SUPB, kind `adapter`, holding `src/http.ts`; and add it (with `@devresponse/voice-adapter-s3-api`, see `storage-s3` QUESTIONS.md Q1) to the `adapter` kind's `internal` list. Once the layout has it, W1-SUPB moves the code there.
+
 ### Q2. What does an embedder do without its key?
 
 **Design.** A fallback has no key until it is made Ready (7.4), and `bun run smoke` starts every role without one.

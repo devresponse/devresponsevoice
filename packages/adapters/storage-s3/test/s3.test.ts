@@ -222,3 +222,167 @@ describe('s3 store', () => {
     expect((first as Error).name).toBe('BlobTooLargeError');
   });
 });
+
+describe('s3 store: answers that stall, break or come from a missing bucket (review of PR 30)', () => {
+  /** Requests held while their synthetic answer hangs: Node lets an unreferenced Request's signal go. */
+  const held = new Set<Request>();
+
+  /** An answer whose body sends `start`, then breaks (`reset`) or hangs until the request is aborted (`stall`). */
+  function brokenAnswer(request: Request, status: number, start: string, how: 'reset' | 'stall'): Response {
+    held.add(request);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(start));
+        if (how === 'reset') {
+          controller.error(new TypeError('terminated'));
+          return;
+        }
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            held.delete(request);
+            controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+          },
+          { once: true },
+        );
+      },
+    });
+    return new Response(body, { status, headers: { 'content-type': 'application/xml' } });
+  }
+
+  function intercepted(answer: (request: Request, vendor: FakeS3) => Promise<Response> | null, timeoutMs = 200) {
+    const { clock, vendor } = setup();
+    const store = createS3Store({
+      ...{ bucket: BUCKET, region: REGION, accessKeyId: ACCESS_KEY_ID, secretAccessKey: new Secret(SECRET) },
+      fetch: (request) => answer(request, vendor) ?? vendor.fetch(request),
+      now: clock.now,
+      timeoutMs,
+    });
+    return { store, vendor };
+  }
+
+  it('a listing page cut off mid-body fails deletePrefix as unavailable, a VendorError (finding 1)', async () => {
+    const { store } = intercepted((request) =>
+      new URL(request.url).searchParams.has('list-type')
+        ? Promise.resolve(brokenAnswer(request, 200, '<?xml version="1.0"?><ListBucketResult><Contents>', 'reset'))
+        : null,
+    );
+    const failure = await store.deletePrefix('orgs/org_a/').catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(VendorError);
+    expect((failure as VendorError).kind).toBe('unavailable');
+  });
+
+  it('a DeleteObjects answer that stalls mid-body fails as timeout (finding 1)', async () => {
+    const { store } = intercepted((request) =>
+      request.method === 'POST' ? Promise.resolve(brokenAnswer(request, 200, '<DeleteResult>', 'stall')) : null,
+    );
+    await store.put('orgs/org_a/files/upl_1/original', new Blob(['a']).stream());
+    const failure = await store.deletePrefix('orgs/org_a/').catch((error: unknown) => error);
+    expect((failure as VendorError).kind).toBe('timeout');
+  });
+
+  it('a CopyObject that answers 200 and then stalls fails as timeout (finding 1)', async () => {
+    const { store } = intercepted((request) =>
+      request.headers.has('x-amz-copy-source') ? Promise.resolve(brokenAnswer(request, 200, ' ', 'stall')) : null,
+    );
+    await store.put('staging/org_a/upl_1', new Blob(['a']).stream());
+    const failure = await store
+      .copy('staging/org_a/upl_1', 'orgs/org_a/files/upl_1/original', {
+        contentType: 'text/plain',
+        disposition: 'attachment',
+      })
+      .catch((error: unknown) => error);
+    expect((failure as VendorError).kind).toBe('timeout');
+  });
+
+  it('an error answer cut off mid-body is still a VendorError (finding 1)', async () => {
+    const { store } = intercepted((request) =>
+      request.method === 'GET' ? Promise.resolve(brokenAnswer(request, 503, '<Error><Co', 'reset')) : null,
+    );
+    const failure = await store.check().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(VendorError);
+    expect((failure as VendorError).kind).toBe('unavailable');
+  });
+
+  it('a caller that reads slowly is never reported as a timeout: the timer runs only while a read waits (finding 2)', async () => {
+    // As with a real `fetch`, aborting the request breaks its body: so a timer left running while the
+    // caller pauses would show here.
+    const { store } = intercepted(
+      (request, vendor) =>
+        request.method === 'GET'
+          ? vendor.fetch(request).then((answer) => {
+              held.add(request);
+              const source = answer.body?.getReader();
+              let broken = false;
+              request.signal.addEventListener('abort', () => (broken = true), { once: true });
+              const body = new ReadableStream<Uint8Array>({
+                async pull(controller) {
+                  if (broken) return controller.error(new DOMException('The operation was aborted.', 'AbortError'));
+                  const piece = await source?.read();
+                  if (piece === undefined || piece.done) {
+                    held.delete(request);
+                    return controller.close();
+                  }
+                  controller.enqueue(piece.value);
+                },
+              });
+              return new Response(body, { status: answer.status, headers: answer.headers });
+            })
+          : null,
+      100,
+    );
+    const bytes = new Uint8Array(64 * 1024).map((_, i) => i % 13);
+    await store.put('orgs/org_a/files/upl_1/original', new Blob([bytes]).stream());
+    const stream = await store.get('orgs/org_a/files/upl_1/original');
+    const reader = stream?.getReader();
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 250));
+    await pause();
+    let size = 0;
+    for (;;) {
+      const piece = await reader?.read();
+      if (piece === undefined || piece.done) break;
+      size += piece.value.byteLength;
+      await pause();
+    }
+    expect(size).toBe(bytes.length);
+  });
+
+  it('a missing bucket fails get, head, delete and put as a configuration failure, never as a missing key (finding 3; QUESTIONS.md Q10)', async () => {
+    const { vendor, clock } = setup();
+    const store = createS3Store({
+      ...{
+        bucket: 'voice-missing-bucket',
+        region: REGION,
+        accessKeyId: ACCESS_KEY_ID,
+        secretAccessKey: new Secret(SECRET),
+      },
+      fetch: vendor.fetch,
+      now: clock.now,
+      timeoutMs: 200,
+    });
+    const key = 'orgs/org_a/files/upl_1/original';
+    for (const call of [
+      () => store.get(key),
+      () => store.head(key),
+      () => store.delete(key),
+      () => store.put(key, new Blob(['a']).stream()),
+      () => store.deletePrefix('orgs/org_a/'),
+    ]) {
+      const failure = (await call().catch((error: unknown) => error)) as VendorError;
+      expect(failure).toBeInstanceOf(VendorError);
+      expect(failure.kind).toBe('auth');
+      expect(failure.message).toMatch(/bucket does not exist/);
+    }
+  });
+
+  it('refuses a key with a `.` or `..` segment, which a URL would resolve to another key (finding 4; QUESTIONS.md Q11)', async () => {
+    const { store, vendor } = setup();
+    await store.put('orgs/b', new Blob(['keep']).stream());
+    for (const key of ['orgs/a/../b', '../other-bucket/x', 'orgs/./b', '..', '.']) {
+      expect(await store.delete(key).catch((error: unknown) => (error as VendorError).kind)).toBe('invalid_request');
+      expect(await store.head(key).catch((error: unknown) => (error as VendorError).kind)).toBe('invalid_request');
+    }
+    expect(vendor.keys()).toEqual(['orgs/b']);
+    expect(await store.head('orgs/a..b/..c')).toBeNull();
+  });
+});

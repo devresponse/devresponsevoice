@@ -5,7 +5,8 @@ Amazon S3 is the object storage fallback (7.1). New writes go to the active stor
 ## The API check fails with `auth`
 
 1. The message names missing settings: set them (`S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) in the hosting platform's secret store for the edge and the runner, never the parser, and redeploy.
-2. Otherwise the key was refused: check it still exists and is allowed on the bucket in the AWS console (S3, the bucket). Rotate it by saving the new pair, redeploying, then deleting the old one.
+2. The message says the bucket does not exist: the bucket setting is mistyped or the bucket was deleted. Fix the setting and redeploy; until then the store answers nothing, not empty.
+3. Otherwise the key was refused: check it still exists and is allowed on the bucket in the AWS console (S3, the bucket). Rotate it by saving the new pair, redeploying, then deleting the old one.
 
 ## `quota`
 
