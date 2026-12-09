@@ -278,6 +278,20 @@ describe('what an organization may change', () => {
         .where('id', '=', B)
         .execute(),
     );
+    // Its outbound settings too (contracts Q252).
+    await withOrg(database.db, B, (tx) =>
+      orgDb(tx)
+        .updateTable('orgs')
+        .set({
+          outbound_window: JSON.stringify({ weekdays: { start: '10:00', end: '17:00' }, weekends: null }),
+          outbound_calls_at_once: 1,
+          outbound_calls_per_day: 20,
+          outbound_minutes_percent: 25,
+          outbound_leave_voicemail: false,
+        })
+        .where('id', '=', B)
+        .execute(),
+    );
     for (const set of [
       { operator_suspended_at: null },
       { kit_status: 'active' as const },
