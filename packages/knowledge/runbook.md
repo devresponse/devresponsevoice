@@ -40,6 +40,14 @@ Make the adapter Ready in the `search.index` binding (QUESTIONS.md Q39: W1-FAIL'
 
 `POST /v1/ops/search-index/orgs/{id}/resync` (QUESTIONS.md Q40) rebuilds the organization's space in each external index from Postgres: Postgres answers it until the index verifies the new space. It also queues the organization's re-embed run, which gives any chunk without the active embedder's vector its vector; while Postgres is the only index, that run is all it does. The daily drift job does the same on its own for a space that differs from Postgres (`knowledge.index_drift`).
 
+## A dead man's switch pages
+
+The package reports three switches (13.4 "Detection"; QUESTIONS.md Q41). W1-OPS pages on a report too old (no report for 5 minutes, 26 hours for `storage_reconciler`) or an age too high.
+
+- `search_outbox`: the age of the oldest index outbox row not applied passed 15 minutes. See "The search index outbox is behind". A stale report means `knowledge.dead_mans_switches`, every minute, isn't running: check the runners and the job's failures in `GET /v1/ops/jobs`.
+- `queued_document`: a document has waited in `queued` more than 30 minutes, which is the `knowledge.process` queue not keeping up or not running: check its age and the runners in `GET /v1/ops/jobs`, and the parser's health. A document whose job went to the dead letters stays queued until the drift job fails it after a day; retry the job by ID to process it sooner. A stale report: as for `search_outbox`, the same job reports both.
+- `storage_reconciler`: no daily drift run has finished every organization for 26 hours. Find the run's `knowledge.drift_org` jobs in `GET /v1/ops/jobs` (keyed by organization): one that failed for good holds the beat back, and its error says which step (an orphan a store refused, `knowledge.orphan_delete_failed`; an external index that failed the comparison, `knowledge.index_drift_unchecked`). Retry it by ID once the cause is fixed; its run beats when it finishes. One that is still waiting from an earlier run takes the new run's place, so that day's run never beats: the next day's does, once the queue keeps up. If `knowledge.drift` itself failed (it tries twice more, 15 minutes apart), the next day's run at 04:13 UTC starts afresh.
+
 ## A document deletion stays `running`
 
 `GET /v1/deletions/{id}` shows each store the deletion reached, with `verified_at` null on the one it couldn't finish. The job (`knowledge.delete_document`, keyed by the deletion) retries for about a day and the hourly sweep queues it again after that, so a deletion resumes on its own once the store answers. A day after the request the sweep logs `knowledge.deletion_overdue` (error) every hour: the privacy notice promises active systems purged within 24 hours. The job's failure says what is left (QUESTIONS.md Q25):
@@ -71,3 +79,5 @@ The restore runbook's replay writes every deletion logged after the restore poin
 - `knowledge.index_unverified` (warn), with the counts: a building space took all its rows but differs from Postgres (`expected`, `counted`, `missing` of the sampled IDs). It stays building, Postgres answers, and it is compared again every 5 minutes; the daily drift job rebuilds it. Many point at the index losing writes.
 - `knowledge.index_verify_failed`, `knowledge.index_confirm_failed`, `knowledge.index_drift_unchecked` (warn): the index failed while a space was compared, documents were confirmed, or the drift job compared it. Each is tried again by the next run.
 - `knowledge.index_drift` (warn), with the counts: the drift job found a space that differs from Postgres and rebuilt it (QUESTIONS.md Q38).
+- `knowledge drift run finished` (info), with the run and its organization count: the last organization of a daily drift run finished, and `storage_reconciler` beat.
+- `knowledge.switch_unreported` (warn), with the switch: a report couldn't be saved (the database refused it). The switch goes stale and pages if the next ones fail too.

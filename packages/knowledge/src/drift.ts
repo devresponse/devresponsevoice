@@ -16,6 +16,9 @@
 //    Postgres by count and a sample of IDs, and rebuilt from Postgres when it differs; an external index
 //    Ready or Live without a space of the organization gets one (src/outbox.ts; Q38, Q39). While
 //    Postgres is the only index there is nothing to compare (the brief, "Drift and orphans").
+// The daily job visits every organization but those whose purge has started; once every step of an
+// organization is done, its job records the run, and the run's last organization beats the
+// `storage_reconciler` dead man's switch (src/switches.ts; Q41).
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import {
@@ -280,8 +283,18 @@ export async function driftOrg(s: Services, orgId: string, options: DriftOptions
   };
 }
 
-/** Every organization the drift job visits, in ID order. */
+/**
+ * Every organization the drift job visits, in ID order: all but those whose purge has started, whose
+ * rows and objects are the purge's to delete and check (7.7 "Organization purge"), so no step races it
+ * and no run writes a row of the organization after it.
+ */
 export async function driftOrgs(s: Services): Promise<string[]> {
-  const rows = await withPlatform(s.db, (tx) => platformDb(tx).selectFrom('orgs').select('id').orderBy('id').execute());
-  return rows.map((row) => row.id);
+  const rows = await withPlatform(s.db, (tx) =>
+    sql<{ id: string }>`
+      SELECT o.id FROM orgs o
+      WHERE NOT EXISTS (SELECT 1 FROM deletions d WHERE d.org_id = o.id AND d.subject = 'org')
+      ORDER BY o.id
+    `.execute(platformDb(tx)),
+  );
+  return rows.rows.map((row) => row.id);
 }

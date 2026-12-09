@@ -1,10 +1,10 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
 // (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), a document's
 // deletion with its recheck and hourly sweep (7.7 "Deletion"), the re-embed after an embeddings switch
-// (7.6 "Generations"), the index outbox's sync with its sweep (7.6 "Writes"; src/outbox.ts), and the
-// daily drift job (7.6 "Drift", 7.7 "Orphans"). Each is sent in the transaction that makes its work
-// exist, keyed by the document, the fact, the deletion or the organization, so a resend while one waits
-// is dropped.
+// (7.6 "Generations"), the index outbox's sync with its sweep (7.6 "Writes"; src/outbox.ts), the
+// daily drift job (7.6 "Drift", 7.7 "Orphans"), and the per-minute report of two dead man's switches
+// (13.4; src/switches.ts). Each is sent in the transaction that makes its work exist, keyed by the
+// document, the fact, the deletion or the organization, so a resend while one waits is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { BINDING_LOOKUP, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
@@ -16,6 +16,7 @@ import { embedFactChunk, type FactRef } from './fact-chunks.ts';
 import { indexSyncJob, orgsBehind } from './outbox.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
 import { reembedOrg, reembedOrgs } from './reembed.ts';
+import { beatStorageReconciler, finishDriftRun, reportWaits } from './switches.ts';
 
 const DocumentJobData = z.strictObject({ orgId: z.string().min(1), documentId: z.string().min(1) });
 
@@ -303,18 +304,27 @@ export const indexSweepJob: JobDefinition<typeof SweepJobData> = defineJob({
  */
 export const ORPHAN_AFTER_MS = LONGEST_PROCESSING_MS + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS;
 
+const DriftOrgJobData = z.strictObject({
+  orgId: z.string().min(1),
+  /** The daily run that queued it (src/switches.ts `DriftRun`); none when queued outside one. */
+  run: z.strictObject({ id: z.string().min(1), orgs: z.number().int().min(1) }).optional(),
+});
+
 /**
  * The drift job's work for one organization (src/drift.ts), keyed by the organization so one run of it
- * waits or works at a time. Every step is safe to run twice; a failed run is tried again.
+ * waits or works at a time. Every step is safe to run twice; a failed run is tried again. Once every
+ * step is done, it records the daily run that queued it, and the last organization of the run to finish
+ * beats the `storage_reconciler` switch (src/switches.ts).
  */
-export const driftOrgJob: JobDefinition<typeof OrgJobData> = defineJob({
+export const driftOrgJob: JobDefinition<typeof DriftOrgJobData> = defineJob({
   name: 'knowledge.drift_org',
-  data: OrgJobData,
+  data: DriftOrgJobData,
   policy: 'exclusive',
   timeoutSeconds: 1_800,
   retry: { limit: 3, delaySeconds: 300, backoff: true, maxDelaySeconds: 3_600 },
   async run(job) {
-    const counts = await driftOrg(jobServices(job), job.data.orgId, {
+    const s = jobServices(job);
+    const counts = await driftOrg(s, job.data.orgId, {
       orphanAfterMs: ORPHAN_AFTER_MS,
       queueEmbedding: (tx, ref) => queueFactEmbedding(job.send, tx, ref),
       queueReembed: async (orgId) => {
@@ -322,10 +332,15 @@ export const driftOrgJob: JobDefinition<typeof OrgJobData> = defineJob({
       },
     });
     job.logger.info('knowledge drift done', { org: job.data.orgId, ...counts });
+    if (job.data.run !== undefined) await finishDriftRun(s, job.data.orgId, job.data.run);
   },
 });
 
-/** Every day at 04:13 UTC: queues the drift job of every organization. A failed run is tried twice more. */
+/**
+ * Every day at 04:13 UTC: queues the drift job of every organization (`driftOrgs`), each with the run,
+ * whose ID is this job's, so a retry continues the same run. A failed run is tried twice more. A run
+ * with no organization to visit is done at once, and beats `storage_reconciler` itself.
+ */
 export const driftJob: JobDefinition<typeof SweepJobData> = defineJob({
   name: 'knowledge.drift',
   data: SweepJobData,
@@ -334,9 +349,33 @@ export const driftJob: JobDefinition<typeof SweepJobData> = defineJob({
   retry: { limit: 2, delaySeconds: 900, backoff: false },
   schedules: [{ cron: '13 4 * * *', tz: 'UTC', data: {} }],
   async run(job) {
-    const orgs = await driftOrgs(jobServices(job));
-    for (const orgId of orgs) await job.send(driftOrgJob, { orgId }, { singletonKey: orgId });
+    const s = jobServices(job);
+    const orgs = await driftOrgs(s);
+    for (const orgId of orgs) {
+      await job.send(driftOrgJob, { orgId, run: { id: job.id, orgs: orgs.length } }, { singletonKey: orgId });
+    }
     job.logger.info('knowledge drift queued', { orgs: orgs.length });
+    if (orgs.length === 0) await beatStorageReconciler(s, { id: job.id, orgs: 0 });
+  },
+});
+
+// Dead man's switches (13.4 "Detection"; src/switches.ts) -------------------------------------------
+
+/**
+ * Every minute, as the platform: reports `search_outbox`, the age of the oldest index outbox row not
+ * applied, and `queued_document`, the wait of the oldest document queued for processing, each 0 when
+ * none waits, by the database's clock. No retries: the next minute is the retry, and a switch with no
+ * report for 5 minutes pages.
+ */
+export const deadMansSwitchesJob: JobDefinition<typeof SweepJobData> = defineJob({
+  name: 'knowledge.dead_mans_switches',
+  data: SweepJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 50,
+  retry: { limit: 0 },
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    await reportWaits(jobServices(job));
   },
 });
 
@@ -353,4 +392,5 @@ export const jobs = [
   indexSweepJob,
   driftJob,
   driftOrgJob,
+  deadMansSwitchesJob,
 ];

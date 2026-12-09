@@ -9,6 +9,7 @@ export * from './facts.ts';
 export * from './hours.ts';
 export {
   DELETION_RECHECK_AFTER_MS,
+  deadMansSwitchesJob,
   deleteDocumentJob,
   driftJob,
   driftOrgJob,
@@ -42,4 +43,5 @@ export { createKnowledgePurge, PgKnowledgePurge } from './purge.ts';
 export { FILL_PASSES, REEMBED_BATCH, RETIRED_VECTORS_BATCH, type ReembedOutcome } from './reembed.ts';
 export { QUERY_EMBEDDING_CACHE_MAX, QUERY_EMBEDDING_WAIT_MS } from './search.ts';
 export * from './service.ts';
+export { type DriftRun, measureWaits, type Waits } from './switches.ts';
 export type { KnowledgeDatabase, KnowledgeTables } from './tables.ts';

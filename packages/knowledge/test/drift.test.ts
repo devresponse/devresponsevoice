@@ -2,7 +2,9 @@
 // QUESTIONS.md Q18, Q21, Q30 to Q32): documents no job is working on fail and may be reprocessed; FAQs
 // and services without a chunk get theirs; unanswered questions past the transcript retention go; and
 // objects no upload or document owns are deleted from every store once they are old enough. Each
-// organization's run touches its own rows and objects only.
+// organization's run touches its own rows and objects only. The daily run skips organizations whose
+// purge has started, and beats the storage reconciler's dead man's switch once its last organization
+// has finished (Q41).
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { type OrgId, uploadFolder } from '@devresponse/voice-contracts';
@@ -16,10 +18,18 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import {
+  FakeNotifications,
+  orgDb,
+  platformDb,
+  readDeadMansSwitches,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import type { z } from 'zod';
 import { STUCK_DOCUMENT_MS } from '../src/drift.ts';
 import { FactStore } from '../src/facts.ts';
@@ -46,6 +56,9 @@ afterEach(async () => {
     await db.deleteFrom('org_facts').where('org_id', 'like', 'org_drift_%').execute();
     await db.deleteFrom('kb_unanswered_questions').where('org_id', 'like', 'org_drift_%').execute();
     await db.updateTable('orgs').set({ transcript_retention_days: null }).where('id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('kb_drift_state').execute();
+    await db.deleteFrom('deletions').where('subject', '=', 'org').execute();
+    await sql`DELETE FROM dead_mans_switches`.execute(db);
   });
 });
 
@@ -60,7 +73,7 @@ class Clock {
 
 interface Sent {
   name: string;
-  data: Record<string, string>;
+  data: { orgId?: string } & Record<string, unknown>;
   key: string | undefined;
   inTx: boolean;
 }
@@ -91,7 +104,7 @@ beforeEach(() => {
   const send: JobSender = async (definition, data, options) => {
     sent.push({
       name: definition.name,
-      data: data as Record<string, string>,
+      data: data as Sent['data'],
       key: options?.singletonKey,
       inTx: options?.tx !== undefined,
     });
@@ -115,9 +128,9 @@ beforeEach(() => {
   };
 });
 
-function job<S extends z.ZodType>(definition: JobDefinition<S>, data: z.output<S>) {
+function job<S extends z.ZodType>(definition: JobDefinition<S>, data: z.output<S>, id = 'job_1') {
   return definition.run({
-    id: 'job_1',
+    id,
     name: definition.name,
     data,
     orgId: (data as { orgId?: string }).orgId ?? null,
@@ -355,13 +368,113 @@ describe('objects no upload or document owns', () => {
 });
 
 describe('the daily job', () => {
-  it('queues the drift of every organization, one at a time each', async () => {
+  /** The drift jobs the run queued. */
+  function queuedDrifts(): Sent[] {
+    return sent.filter((s) => s.name === 'knowledge.drift_org');
+  }
+
+  function dataOf(orgId: string): z.output<typeof driftOrgJob.data> {
+    const found = queuedDrifts().find((s) => s.data.orgId === orgId);
+    if (found === undefined) throw new Error(`no drift queued for ${orgId}`);
+    return found.data as z.output<typeof driftOrgJob.data>;
+  }
+
+  async function reconcilerBeat() {
+    return (await readDeadMansSwitches(database.db)).find((report) => report.name === 'storage_reconciler');
+  }
+
+  /** Starts the purge of each organization given, as far as the drift job can see: its `deletions` row. */
+  async function purgeStarted(orgIds: readonly string[]): Promise<void> {
+    await withPlatform(database.db, async (tx) => {
+      for (const orgId of orgIds) {
+        await platformDb(tx)
+          .insertInto('deletions')
+          .values({ id: `del_${orgId}`, org_id: orgId, subject: 'org', subject_id: orgId, actor: 'operator' })
+          .execute();
+      }
+    });
+  }
+
+  it('queues the drift of every organization, one at a time each, with its run', async () => {
     await job(driftJob, {});
-    const queued = sent.filter((s) => s.data.orgId?.startsWith('org_drift_'));
-    expect(queued).toEqual([
-      { name: 'knowledge.drift_org', data: { orgId: ORG_A }, key: ORG_A, inTx: false },
-      { name: 'knowledge.drift_org', data: { orgId: ORG_B }, key: ORG_B, inTx: false },
+    const run = { id: 'job_1', orgs: queuedDrifts().length };
+    expect(queuedDrifts().filter((s) => s.data.orgId?.startsWith('org_drift_'))).toEqual([
+      { name: 'knowledge.drift_org', data: { orgId: ORG_A, run }, key: ORG_A, inTx: false },
+      { name: 'knowledge.drift_org', data: { orgId: ORG_B, run }, key: ORG_B, inTx: false },
     ]);
     expect(driftJob.schedules).toEqual([{ cron: '13 4 * * *', tz: 'UTC', data: {} }]);
+  });
+
+  it('beats the storage reconciler once the last organization of the run has finished', async () => {
+    await job(driftJob, {});
+    const queued = queuedDrifts();
+    expect(queued.length).toBeGreaterThanOrEqual(2);
+    for (const drift of queued) {
+      expect(await reconcilerBeat()).toBeUndefined();
+      await job(driftOrgJob, drift.data as z.output<typeof driftOrgJob.data>);
+    }
+    const beat = await reconcilerBeat();
+    expect(beat?.ageMs).toBe(0);
+    expect(lines.filter((line) => line.msg === 'knowledge drift run finished')).toHaveLength(1);
+    // Each organization records the last run it finished, as itself.
+    const recorded = await withOrg(database.db, ORG_A, (tx) =>
+      orgDb<KnowledgeDatabase>(tx).selectFrom('kb_drift_state').select(['org_id', 'run_id']).execute(),
+    );
+    expect(recorded).toEqual([{ org_id: ORG_A, run_id: 'job_1' }]);
+  });
+
+  it('a drift queued outside a run records nothing and beats nothing', async () => {
+    await drift(ORG_A);
+    expect(await reconcilerBeat()).toBeUndefined();
+    const recorded = await withPlatform(database.db, (tx) =>
+      platformDb<KnowledgeDatabase>(tx).selectFrom('kb_drift_state').selectAll().execute(),
+    );
+    expect(recorded).toEqual([]);
+  });
+
+  it('an organization whose drift fails holds the beat back until its retry finishes', async () => {
+    r2.seed(`${uploadFolder(ORG_A, 'upl_gone')}original`, 'bytes');
+    clock.advance(ORPHAN_AFTER_MS + HOUR);
+    await job(driftJob, {});
+    r2.failNext('unavailable', { method: 'delete' });
+    await expect(job(driftOrgJob, dataOf(ORG_A))).rejects.toThrow(/could not be deleted/);
+    for (const drift of queuedDrifts()) {
+      if (drift.data.orgId !== ORG_A) await job(driftOrgJob, drift.data as z.output<typeof driftOrgJob.data>);
+    }
+    expect(await reconcilerBeat()).toBeUndefined();
+    await job(driftOrgJob, dataOf(ORG_A));
+    expect((await reconcilerBeat())?.ageMs).toBe(0);
+  });
+
+  it('an organization that finished an earlier run counts only for that run', async () => {
+    await job(driftJob, {}, 'job_1');
+    await job(driftOrgJob, dataOf(ORG_A));
+    sent = [];
+    await job(driftJob, {}, 'job_2');
+    // The new run's organizations finish, but ORG_A only the old one: the new run isn't done.
+    for (const drift of queuedDrifts()) {
+      if (drift.data.orgId !== ORG_A) await job(driftOrgJob, drift.data as z.output<typeof driftOrgJob.data>);
+    }
+    expect(await reconcilerBeat()).toBeUndefined();
+    await job(driftOrgJob, dataOf(ORG_A));
+    expect((await reconcilerBeat())?.ageMs).toBe(0);
+  });
+
+  it('skips an organization whose purge has started; a run with none to visit beats at once', async () => {
+    await purgeStarted([ORG_B]);
+    await job(driftJob, {});
+    const visited = queuedDrifts().map((s) => s.data.orgId);
+    expect(visited).toContain(ORG_A);
+    expect(visited).not.toContain(ORG_B);
+    expect(await reconcilerBeat()).toBeUndefined();
+
+    sent = [];
+    const left = await withPlatform(database.db, (tx) =>
+      platformDb(tx).selectFrom('orgs').select('id').where('id', '!=', ORG_B).execute(),
+    );
+    await purgeStarted(left.map((row) => row.id));
+    await job(driftJob, {}, 'job_2');
+    expect(queuedDrifts()).toEqual([]);
+    expect((await reconcilerBeat())?.ageMs).toBe(0);
   });
 });

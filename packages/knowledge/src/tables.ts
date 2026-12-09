@@ -110,6 +110,14 @@ export interface KbIndexOutboxTable {
   applied_at: Timestamp | null;
 }
 
+/** The last daily drift run each organization finished (the `storage_reconciler` switch; QUESTIONS.md Q41). */
+export interface KbDriftStateTable {
+  org_id: string;
+  /** The `knowledge.drift` job's ID: the same across its retries. */
+  run_id: string;
+  finished_at: TimestampDefault;
+}
+
 export interface KnowledgeTables {
   org_facts: OrgFactsTable;
   kb_unanswered_questions: KbUnansweredQuestionsTable;
@@ -118,6 +126,7 @@ export interface KnowledgeTables {
   kb_vectors: KbVectorsTable;
   kb_index_state: KbIndexStateTable;
   kb_index_outbox: KbIndexOutboxTable;
+  kb_drift_state: KbDriftStateTable;
 }
 
 export type KnowledgeDatabase = KnowledgeTables & VoiceDatabase;
