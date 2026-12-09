@@ -8,6 +8,8 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 **Reading.** The xid horizon alone doesn't make an ID cursor safe: a transaction can take its xid early and write its event late, so a lower ID can come from a higher xid. Transaction A (xid 100) writes event 5 and commits while B (xid 101), which wrote event 4, is still open: the horizon is 101, event 5 is read, an ID cursor moves to 5, and event 4 is skipped for good when B commits. So the reader walks rows in `(xid, id)` order with a cursor of that pair: every transaction still running or yet to start has an xid at or above the horizon, so nothing can appear behind the cursor. The stream may therefore send a higher ID before a lower one; 10.5 already tells receivers to expect that. A test reproduces the case above (`test/stream.test.ts`). Each stream keeps its own cursor in memory; the client's `Last-Event-ID` is turned back into one (Q2).
 
+**Decided** (Yuri, 9 December 2026): the stream may send a higher ID before a lower one, and clients drop an ID they already have. Design 10.9 "Ordering" and "Reconnect" say so, and the Voice UI keeps the IDs it has seen.
+
 ### Q2. How does Last-Event-ID resume?
 
 **Reading.** The stream looks the ID up in its own scope (as the organization for `/v1/events/stream`) and resumes from that row's `(xid, id)`. When the row is gone (older than 24 hours) or isn't the organization's, it resends every kept row with a higher ID that the stream may see. Another organization's ID therefore reveals nothing.
