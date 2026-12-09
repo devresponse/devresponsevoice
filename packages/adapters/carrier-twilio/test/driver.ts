@@ -9,6 +9,7 @@ import type {
   CredentialBinding,
   E164,
   OrgId,
+  ProbeStep,
   RawRequest,
   TwilioCredential,
   WebhookResponse,
@@ -285,6 +286,22 @@ export async function setup(): Promise<TwilioSetup> {
         statusUrl: call.statusCallback ?? '',
         amdUrl: call.url ?? '',
       })),
+    probeCalls: () =>
+      vendor.probeCalls.map((call) => ({
+        carrierCallId: call.sid,
+        from: call.from as E164,
+        to: call.to as E164,
+        script: probeSteps(call.twiml ?? ''),
+        ringSeconds: call.timeout ?? 0,
+        maxDurationSeconds: call.timeLimit ?? 0,
+        amd: call.machineDetection !== null,
+      })),
+    settleProbeCall: (input: CarrierCallStatusInput) => {
+      const status = { answered: 'in-progress', no_answer: 'no-answer' }[input.status as string] ?? input.status;
+      vendor.setCallStatus(input.carrierCallId, status);
+      // Twilio's call resource holds the billed duration, but no SIP code.
+      vendor.setCallDuration(input.carrierCallId, input.durationSeconds ?? null);
+    },
     callIsUp: (sid) => {
       const status = vendor.call(sid)?.call.status;
       return status === 'queued' || status === 'ringing' || status === 'in-progress';
@@ -346,6 +363,27 @@ export function readTwiml(response: WebhookResponse): CarrierAmdAction {
   const play = body.match(/<Play>([^<]*)<\/Play>/);
   if (play !== null) return { action: 'voicemail', audioUrl: unescapeXml(play[1] ?? '') };
   return { action: 'none' };
+}
+
+/** A probe's inline TwiML read back as ProbeSteps (13.4): Pause by length, Say by language, Hangup ends it. */
+export function probeSteps(twiml: string): ProbeStep[] {
+  const steps: ProbeStep[] = [];
+  const body = twiml.match(/<Response>([\s\S]*)<\/Response>/)?.[1] ?? '';
+  const pattern =
+    /<Pause length="(\d+)"\/>|<Say language="([a-z]{2})-CA"(?: voice="[^"]*")?>([^<]*)<\/Say>|<Hangup\/>/g;
+  let consumed = 0;
+  for (const match of body.matchAll(pattern)) {
+    if (match.index !== consumed) throw new Error(`unexpected TwiML at ${consumed}: ${body.slice(consumed)}`);
+    consumed = match.index + match[0].length;
+    if (match[1] !== undefined) steps.push({ kind: 'pause', seconds: Number(match[1]) });
+    else if (match[2] !== undefined) {
+      const language = match[2];
+      if (language !== 'en' && language !== 'fr') throw new Error(`a probe speaks en or fr, not ${language}`);
+      steps.push({ kind: 'say', text: unescapeXml(match[3] ?? ''), language });
+    } else if (consumed !== body.length) throw new Error('the script goes on after its Hangup');
+  }
+  if (consumed !== body.length || !body.endsWith('<Hangup/>')) throw new Error('a probe script ends with Hangup');
+  return steps;
 }
 
 function unescapeXml(text: string): string {

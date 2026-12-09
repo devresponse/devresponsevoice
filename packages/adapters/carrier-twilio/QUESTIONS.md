@@ -91,3 +91,13 @@ Questions the design didn't answer while building the Twilio adapter, with the r
 **Design.** `hangUp` is idempotent (9.2, 10.4).
 
 **Reading.** It reads the call first and does nothing when it is already over; otherwise it sets `Status=completed`, which Twilio applies to a queued, ringing or connected call. Twilio's error 21220 (no longer in progress), from a call that ended in between, counts as done.
+
+### Q14. Probe calls: script, voices and status
+
+**Design.** 13.4 synthetic probe calls; contracts Q270 (`placeProbeCall`, `probeCallStatus`).
+
+**Reading.**
+
+- The script is sent inline as `Twiml` on `POST Calls.json`: per step a `<Pause length>` or a `<Say>`, then `<Hangup/>`. Every line is XML-escaped, though `ProbeLineSchema` already keeps markup out. `Timeout` is the ring limit and `TimeLimit` the duration limit; no `MachineDetection`, no `Url`, no status callback.
+- Voices: French lines use `language="fr-CA"` with `voice="Polly.Gabrielle-Neural"`, a Canadian French neural voice in Twilio's text-to-speech list. Twilio lists no Polly or Google voice for `en-CA`, so English lines use `language="en-CA"` with no voice, and Twilio speaks them in the voice the account's Text-to-Speech Language Mapping gives en-CA (runbook) *(phase 0: confirm en-CA is accepted and which voice it gets)*.
+- `probeCallStatus` reads `GET Calls/{sid}.json` with the bound credential: `queued`, `initiated` to queued, `ringing`, `in-progress` to answered, `completed`, `busy`, `no-answer` to no_answer, `failed`, `canceled`. `durationSeconds` is the call's `duration`, null while Twilio gives none. `sipCode` is always null: the call resource holds none. A 404, another account's call included, and an ID that can't be a Twilio SID are `not_found`.

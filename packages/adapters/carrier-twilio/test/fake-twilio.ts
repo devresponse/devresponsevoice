@@ -76,6 +76,13 @@ export interface FakeCall {
   /** Set on a caller-ID verification call: the code the owner must enter. */
   validationCode: string | null;
   sequence: number;
+  /** Inline TwiML the call runs once answered (a probe call), or null. */
+  twiml: string | null;
+  /** Seconds it may ring (Timeout), and seconds it may last once answered (TimeLimit). */
+  timeout: number | null;
+  timeLimit: number | null;
+  /** Billed seconds, once Twilio reports them. */
+  duration: number | null;
 }
 
 interface Account {
@@ -319,8 +326,23 @@ export class FakeTwilio {
   get dials(): FakeCall[] {
     return [...this.#accounts.values()]
       .flatMap((account) => [...account.calls.values()])
-      .filter((call) => call.validationCode === null)
+      .filter((call) => call.validationCode === null && call.twiml === null)
       .sort((a, b) => a.order - b.order);
+  }
+
+  /** The calls placed with inline TwiML (probe calls), oldest first. */
+  get probeCalls(): FakeCall[] {
+    return [...this.#accounts.values()]
+      .flatMap((account) => [...account.calls.values()])
+      .filter((call) => call.twiml !== null)
+      .sort((a, b) => a.order - b.order);
+  }
+
+  /** Sets a call's billed duration, as Twilio does once it is over. */
+  setCallDuration(sid: string, seconds: number | null): void {
+    const found = this.call(sid);
+    if (found === null) throw new Error(`no call ${sid}`);
+    found.call.duration = seconds;
   }
 
   /** The next status-callback sequence number of a call (Twilio's SequenceNumber). */
@@ -509,12 +531,18 @@ export class FakeTwilio {
           return twilioError(400, 21210, 'The source phone number provided is not yet verified for your account');
         }
         const url = form.get('Url');
-        if (url === null) return twilioError(400, 21205, 'Url parameter is required');
+        const twiml = form.get('Twiml');
+        if (url === null && twiml === null) return twilioError(400, 21205, 'Url parameter is required');
+        if (twiml !== null && twiml.length > 4000) return twilioError(400, 21201, 'Twiml is too long');
+        const whole = (name: string): number | null => (form.get(name) === null ? null : Number(form.get(name)));
         const call = this.#newCall(account, {
           to: form.get('To') ?? '',
           from,
           status: 'queued',
           url,
+          twiml,
+          timeout: whole('Timeout'),
+          timeLimit: whole('TimeLimit'),
           statusCallback: form.get('StatusCallback'),
           machineDetection: form.get('MachineDetection'),
         });
@@ -814,6 +842,10 @@ export class FakeTwilio {
       machineDetection: null,
       validationCode: null,
       sequence: 0,
+      twiml: null,
+      timeout: null,
+      timeLimit: null,
+      duration: null,
       ...init,
     };
     account.calls.set(call.sid, call);
@@ -868,7 +900,15 @@ function messageJson(account: Account, message: FakeMessage, status: string): Re
 }
 
 function callJson(account: Account, call: FakeCall): Record<string, unknown> {
-  return { sid: call.sid, account_sid: account.sid, to: call.to, from: call.from, status: call.status };
+  return {
+    sid: call.sid,
+    account_sid: account.sid,
+    to: call.to,
+    from: call.from,
+    status: call.status,
+    // Twilio gives the duration as a string, null until the call is over.
+    duration: call.duration === null ? null : String(call.duration),
+  };
 }
 
 function credentialListJson(list: FakeCredentialList): Record<string, unknown> {

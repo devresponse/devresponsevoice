@@ -40,3 +40,7 @@ Twilio calls the owner's number and asks for the code shown in the Voice UI. A c
 ## Checking keys against Twilio
 
 See the README, "Running against Twilio": a read-only check with keys from the shell.
+
+## Probe calls speak English in the wrong voice
+
+English probe lines use `en-CA` with no named voice (QUESTIONS.md Q14). Set the voice for English (Canada) in Twilio's console, Voice > Text-to-Speech Language Mapping, in the account that places the probes.

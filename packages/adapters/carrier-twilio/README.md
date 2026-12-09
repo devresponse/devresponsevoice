@@ -37,13 +37,14 @@ It reads no environment variable itself: the operator's default comes from the r
 - **Numbers.** Searched local numbers with voice and SMS; bought onto the trunk (`TrunkSid`) with the SMS URL; released.
 - **Texts.** Only from a number the bound account holds, checked before sending (contracts Q199); segments from Twilio's answer, and settled on each status (QUESTIONS.md Q7).
 - **Out-B** (9.2, Wave 2). Only with a caller ID the account holds or has verified. The call is placed with synchronous AMD (`DetectMessageEnd`); the AMD webhook's reply bridges a human to the engine's SIP address with the `X-DR-Task` header, or plays the voicemail after the beep, `unknown` included (QUESTIONS.md Q8). `hangUp` is idempotent.
+- **Probe calls** (13.4; contracts Q270). `placeProbeCall` checks the input against `ProbeCallInputSchema` and the caller ID as for Out-B, then places a call with its script as inline TwiML (pauses, lines in en-CA or fr-CA, then a hang-up), `Timeout` as the ring limit and `TimeLimit` as the duration limit, with no AMD and no webhooks. `probeCallStatus` reads the call back (QUESTIONS.md Q14). `hangUp` ends a probe call too.
 - **Caller IDs** (11.3). Twilio's verified caller IDs: Twilio calls the owner, who enters the code `verifyCallerId` returns (QUESTIONS.md Q6). Trust Hub registration is not built yet (QUESTIONS.md Q9).
 - **Webhooks** (10.1). `X-Twilio-Signature` checked with the auth token of the route token's credential, over the full public URL and the form parameters. Twilio signs no time, so `signedAt` is null and the event ID (QUESTIONS.md Q2) is what de-duplicates.
 - **Failures** are `VendorError`s: Twilio error 20005 (account not active) or a suspended account is `quota` whatever the status, 20429 or a plain 429 `rate_limited`, 401 and 403 `auth`, 404 `not_found`, 5xx and network errors `unavailable`, no answer in time `timeout`, other 4xx `invalid_request` (contracts Q6, Q194).
 
 ## Tests
 
-`bun test packages/adapters/carrier-twilio`, and on Node 24 `node toolchain/testing/src/run-node.ts packages/adapters/carrier-twilio`. The suite runs against the HTTP fake with every feature but `outbound-registration` (QUESTIONS.md Q9) and `probe-calls` (13.4's synthetic probe calls, contracts QUESTIONS.md Q270, not built yet): `failures` and `clock` run. Every key and token is a made-up value built at run time; numbers are fictional `+1 NPA 555 01xx`.
+`bun test packages/adapters/carrier-twilio`, and on Node 24 `node toolchain/testing/src/run-node.ts packages/adapters/carrier-twilio`. The suite runs against the HTTP fake with every feature but `outbound-registration` (QUESTIONS.md Q9): `failures`, `clock` and `probe-calls` run. Every key and token is a made-up value built at run time; numbers are fictional `+1 NPA 555 01xx`.
 
 ## Running against Twilio
 
