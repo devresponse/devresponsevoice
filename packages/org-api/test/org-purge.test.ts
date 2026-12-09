@@ -47,13 +47,13 @@ let credentials: FakeCredentialResolver;
 let carrier: FakeCarrier;
 let sent: Array<{ name: string; data: unknown; inTx: boolean; key: string | undefined }>;
 
-function services() {
+function services(storage = fakeBinding('storage', ['r2', 's3'])) {
   const send: JobSender = async (definition, data, options) => {
     sent.push({ name: definition.name, data, inTx: options?.tx !== undefined, key: options?.singletonKey });
     return 'job_1';
   };
   const adapters = new FakeAdapterLookup({
-    bindings: [fakeBinding('storage', ['r2', 's3']), fakeBinding('carrier.numbers', ['twilio'])],
+    bindings: [storage, fakeBinding('carrier.numbers', ['twilio'])],
     adapters: {
       storage: { r2: () => r2, s3: () => s3 },
       'carrier.numbers': { twilio: (bind) => carrier.bound(bind) },
@@ -301,6 +301,22 @@ describe('purging an organization (7.7)', () => {
     expect(statuses[0]).toBe('running');
     expect(statuses.at(-1)).toBe('verified');
     expect(await runningPurges(services())).toEqual([]);
+  });
+
+  it('leaves a Coded store alone: it never held an object and has no settings to reach it with (contracts Q268)', async () => {
+    await seedContent(ORG);
+    const deletionId = await started();
+    // As the real bindings start: S3 is Coded, and every call to it fails until it is made Ready.
+    s3.failAlways('auth');
+    const coded = services(fakeBinding('storage', ['r2', 's3'], { levels: { s3: 'coded' } }));
+    expect(await purgeOrg(coded, { orgId: ORG, deletionId })).toBe('verified');
+    expect(r2.keys().filter((k) => k.startsWith(`orgs/${ORG}/`))).toEqual([]);
+    const stores = ((await deletionOf(ORG))?.stores ?? []) as Array<{ store: string; adapter: string }>;
+    expect(stores.map((store) => `${store.store}:${store.adapter}`)).toEqual([
+      'search_index:turbopuffer',
+      'object_storage:r2',
+      'database:postgres',
+    ]);
   });
 
   it('keeps each store’s counts across a retried attempt when a store fails', async () => {

@@ -11,9 +11,9 @@
 // 2. every external search index holding a space of the organization removes the document's
 //    entries, checked by a count of zero (Postgres, the index that answers today, is step 3);
 // 3. its vectors, then its chunks, in batches, each table counted first and checked empty after;
-// 4. its file prefix (the original, the extracted text and the OCR output) in every store
-//    `adapters('storage')` lists, in a loop until a pass deletes nothing, then listed to check nothing
-//    is left;
+// 4. its file prefix (the original, the extracted text and the OCR output) in every store that may
+//    hold it (contracts `storesThatMayHold`, Q268), in a loop until a pass deletes nothing, then listed
+//    to check nothing is left;
 // 5. the record `verified`, the document a tombstone with IDs only, and `knowledge_document.deleted`,
 //    in one transaction that also queues the recheck.
 // Each store's counts are saved on the record as its step finishes, summed over attempts, and every
@@ -29,6 +29,7 @@ import {
   type DeletionStoreRecord,
   type IndexSpace,
   type OrgTransaction,
+  storesThatMayHold,
   type UploadId,
   uploadFolder,
 } from '@devresponse/voice-contracts';
@@ -331,12 +332,12 @@ async function deleteRows(s: Services, task: DocumentDeletionTask, save: Save): 
 }
 
 /**
- * Step 4: the document's file prefix in every store `adapters('storage')` lists, whatever the upload
- * said, because reads try each (7.7 step 4): passes until one deletes nothing, reading each pass's
+ * Step 4: the document's file prefix in every store that may hold it (`storesThatMayHold`: all but a
+ * Coded one, which never held an object), whatever the upload said, because reads try each (7.7 step 4): passes until one deletes nothing, reading each pass's
  * failed keys (R2 answers 200 even then), and a listing that finds nothing left.
  */
 async function deleteFiles(s: Services, prefix: string, save: Save): Promise<void> {
-  for (const { id, adapter } of s.adapters.adapters('storage')) {
+  for (const { id, adapter } of storesThatMayHold(s.adapters)) {
     let objects = 0;
     for (;;) {
       const pass = await adapter.deletePrefix(prefix);

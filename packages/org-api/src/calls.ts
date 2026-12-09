@@ -6,7 +6,7 @@
 // (`calls.delete_recording`, jobs.ts), which pg-boss retries while a store fails (QUESTIONS.md Q25).
 
 import type { Services } from '@devresponse/voice-api-kit';
-import { DomainError, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
+import { DomainError, type OrgTransaction, storesThatMayHold, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { type CallsTable, orgDb, withOrg } from '@devresponse/voice-db';
 import { type Kysely, type Selectable, sql } from 'kysely';
 
@@ -161,7 +161,7 @@ export async function callDetail(tx: OrgTransaction, id: string) {
 export async function recordingUrl(s: Services, orgId: string, id: string): Promise<string> {
   const row = await withOrg(s.db, orgId, (tx) => requireCall(tx, id));
   if (row.recording_key === null) throw new DomainError('not_found', 'This call has no recording.');
-  for (const { adapter } of s.adapters.adapters('storage')) {
+  for (const { adapter } of storesThatMayHold(s.adapters)) {
     if ((await adapter.head(row.recording_key)) !== null) {
       return adapter.signGet(row.recording_key, UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
     }
@@ -185,7 +185,7 @@ export async function archiveCall(s: Services, tx: OrgTransaction, id: string): 
 /** Deletes every copy of an object, in every store; answers the stores that failed. */
 export async function deleteEverywhere(s: Services, key: string): Promise<string[]> {
   const failed: string[] = [];
-  for (const { id, adapter } of s.adapters.adapters('storage')) {
+  for (const { id, adapter } of storesThatMayHold(s.adapters)) {
     try {
       await adapter.delete(key);
     } catch (error) {

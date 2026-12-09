@@ -3,7 +3,7 @@
 // under the upload's folder, so deletion step 4 and the drift job treat it with the original.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
-import { UPLOAD_LIMITS } from '@devresponse/voice-contracts';
+import { storesThatMayHold, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { z } from 'zod';
 
 /** What a document's extraction file holds (QUESTIONS.md Q15). */
@@ -60,7 +60,7 @@ export async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8
  * earlier files in the other store (7.7 step 4). Null when no store has it. `maxBytes` caps the read.
  */
 export async function readFromStores(s: Services, key: string, maxBytes: number): Promise<Uint8Array | null> {
-  for (const { adapter } of s.adapters.adapters('storage')) {
+  for (const { adapter } of storesThatMayHold(s.adapters)) {
     const stream = await adapter.get(key, maxBytes);
     if (stream !== null) return readAll(stream);
   }

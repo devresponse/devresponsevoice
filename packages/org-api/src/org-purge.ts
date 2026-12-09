@@ -29,6 +29,7 @@ import {
   type DeletionStoreRecord,
   type OrgId,
   RETENTION_DEFAULTS,
+  storesThatMayHold,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { type DeletionsTable, type PlatformTransaction, platformDb, withPlatform } from '@devresponse/voice-db';
@@ -221,7 +222,7 @@ async function releaseNumbers(s: Services, orgId: string): Promise<{ released: n
 /** Step 3: `orgs/{org}/` in every store, until a pass deletes nothing and a listing finds nothing. */
 async function purgeObjects(s: Services, deletionId: string, orgId: string): Promise<void> {
   const prefix = orgPrefix(orgId);
-  for (const { id, adapter } of s.adapters.adapters('storage')) {
+  for (const { id, adapter } of storesThatMayHold(s.adapters)) {
     let objects = 0;
     for (;;) {
       const pass = await adapter.deletePrefix(prefix);
