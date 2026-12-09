@@ -19,8 +19,10 @@ import type {
  * 8 `consents.source_kind`, `consents.source_ref`, `do_not_call.source`):
  * - `call`: said on a call, through recordPreference; `ref` is the call ID.
  * - `message`: given in a message, such as a reply to a text; `ref` is that message's ID.
- * - `api`: recorded by a person through `/v1` (10.4 `POST /v1/consents`, `POST /v1/do-not-call`);
- *   `ref` is their kit user ID.
+ * - `api`: recorded through `/v1` (10.4). For a consent (`POST /v1/consents`), `ref` is the
+ *   organization's own reference for it (`source_ref`); for a do-not-call entry
+ *   (`POST /v1/do-not-call`), the kit user ID of the caller. The audit log records who made each
+ *   request (QUESTIONS.md Q271).
  * - `import`: came with an imported list (`POST /v1/campaigns/{id}/contacts` with `consent_source`);
  *   `ref` is the campaign's ID.
  */

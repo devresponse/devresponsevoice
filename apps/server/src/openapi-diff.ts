@@ -172,12 +172,22 @@ function content(value: Json): Record<string, Json> {
 }
 
 /** Every breaking change from `base` to `head`, as one line each; empty when there is none. */
-export function breakingChanges(base: OpenApiLike, head: OpenApiLike): string[] {
+export interface BreakingChangeOptions {
+  /**
+   * Whether an operation of the base document is compared; default: every one. The server's check
+   * compares only the operations a router implements: one that has only ever answered 501 has no
+   * client a change could break (QUESTIONS.md Q9).
+   */
+  compares?: (method: string, path: string) => boolean;
+}
+
+export function breakingChanges(base: OpenApiLike, head: OpenApiLike, options: BreakingChangeOptions = {}): string[] {
   const ctx: Context = { base, head, out: [], seen: new Set() };
   for (const [path, baseItem] of Object.entries(base.paths ?? {})) {
     for (const method of METHODS) {
       const baseOp = baseItem[method];
       if (!isObject(baseOp)) continue;
+      if (options.compares !== undefined && !options.compares(method, path)) continue;
       const where = `${method.toUpperCase()} ${path}`;
       const headOp = head.paths?.[path]?.[method];
       if (!isObject(headOp)) {

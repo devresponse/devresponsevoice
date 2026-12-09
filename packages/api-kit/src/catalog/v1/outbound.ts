@@ -184,6 +184,13 @@ export const deleteContactPin = defineRoute(
 
 // Consents (L-1) -----------------------------------------------------------------------------------
 
+/** Where a consent record or a do-not-call entry came from (contracts `ConsentSourceSchema`). */
+const ConsentSourceSchema = z.object({ kind: ConsentSourceKindSchema, ref: Id }).meta({
+  id: 'ConsentSource',
+  description:
+    "`call`: the call's ID. `message`: the message's ID. `api`: for a consent, the organization's own reference; for a do-not-call entry, the kit user who added it. `import`: the campaign's ID.",
+});
+
 export const ConsentSchema = z
   .object({
     id: Id,
@@ -192,8 +199,11 @@ export const ConsentSchema = z
     channel: ConsentChannelSchema,
     purpose: ConsentPurposeSchema,
     status: ConsentStatusSchema,
-    source: z.object({ kind: ConsentSourceKindSchema, ref: Id }),
-    wording: z.string().nullable().meta({ description: 'What the person agreed to, word for word.' }),
+    source: ConsentSourceSchema,
+    wording: z.string().meta({ description: 'What the person agreed to or refused, word for word: the proof (L-1).' }),
+    in_writing: z.boolean().meta({
+      description: 'Given in writing (L-6): never for a call, always for a text reply, and as attested for the rest.',
+    }),
     at: Timestamp,
   })
   .meta({ id: 'Consent', description: 'One consent record. Records are never changed; a withdrawal is a new record.' });
@@ -202,10 +212,15 @@ export const ConsentCreateSchema = z
   .object({
     contact_id: Id,
     channel: ConsentChannelSchema,
-    purpose: ConsentPurposeSchema,
+    purpose: ConsentPurposeSchema.meta({ description: '`any` only for a withdrawal.' }),
     status: ConsentStatusSchema,
-    wording: text(2000).nullable().optional(),
-    source_ref: text(200).meta({ description: "Where the consent was given, in the organization's own records." }),
+    wording: text(2000).meta({
+      description: 'The consent text the person agreed to or refused, word for word: the proof (L-1).',
+    }),
+    source_ref: text(128).meta({ description: "Where the consent was given, in the organization's own records." }),
+    in_writing: z.boolean().optional().meta({
+      description: 'The organization attests it was given in writing, on a form whose text is the wording (L-6).',
+    }),
     at: Timestamp.optional().meta({ description: 'When it was given; defaults to now.' }),
   })
   .meta({ id: 'ConsentCreate' });
@@ -240,10 +255,9 @@ export const createConsent = defineRoute(
 
 export const DoNotCallEntrySchema = z
   .object({
-    id: Id,
-    source: z.string().meta({ description: 'How the number came onto the list, such as `api` or `call`.' }),
-    at: Timestamp,
-    expires_at: Timestamp.nullable(),
+    source: ConsentSourceSchema,
+    at: Timestamp.meta({ description: 'When the number was last added.' }),
+    expires_at: Timestamp.meta({ description: 'One calendar year later (L-2); from then on it no longer counts.' }),
   })
   .meta({
     id: 'DoNotCallEntry',
@@ -309,13 +323,15 @@ export const CallTaskSchema = z
   .object({
     id: Id,
     contact_id: Id,
+    phone: E164.meta({ description: "The number to call: the contact's when the task was made." }),
     purpose: OutboundPurposeSchema,
     goal: z.string(),
     subject: CallTaskSubjectSchema.nullable(),
     campaign_id: Id.nullable(),
     status: CallTaskStatusSchema,
     not_before: Timestamp,
-    not_after: Timestamp,
+    not_after: Timestamp.nullable().meta({ description: 'When it expires; null for none, as a callback has.' }),
+    allow_transfer: z.boolean(),
     attempts: z.number().int().nonnegative(),
     next_attempt_at: Timestamp.nullable(),
     last_reason: CallTaskReasonSchema.nullable(),
@@ -331,7 +347,11 @@ export const CallTaskCreateSchema = z
     goal: text(1000),
     subject: CallTaskSubjectSchema.nullable().optional(),
     not_before: Timestamp.optional(),
-    not_after: Timestamp,
+    not_after: Timestamp.nullable().optional().meta({ description: 'When it expires; none when absent.' }),
+    allow_transfer: z
+      .boolean()
+      .optional()
+      .meta({ description: 'Offer the transfer tool on its calls; false when absent.' }),
   })
   .meta({ id: 'CallTaskCreate' });
 

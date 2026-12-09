@@ -1861,6 +1861,12 @@ W1-OPS's brief takes it from here: the SDK, `/v1/ops/slos`, burn-rate alerts and
 
 The prober learns what the agent did from Voice's own records of the call (the `calls` row, its turns), not from the carrier: the carrier can only say whether the call was answered and how long it lasted. Telling a carrier fault (the call never answered) from an engine or Voice fault (answered, but no greeting) is why the status is there. A probe can ring a number any carrier holds, so a carrier without the methods (Telnyx until W3-TX adds them) leaves its numbers to probes placed from another carrier's account. The suite tests them under the feature `probe-calls`; `FakeCarrier` implements them, and the Twilio adapter lists the feature in `skip` until W1-TW adds them (inline TwiML: `<Pause>`, `<Say>`, `<Hangup>`, with `Timeout` and `TimeLimit`). Which test numbers, scripts and checks the probes use is W1-OPS's brief.
 
+### Q271. What is the reference of a consent or a do-not-call entry recorded through the API?
+
+**Design.** L-1: each consent record keeps its "source, wording, call or message". 8 gives `consents.source_ref` and the do-not-call entry's source; 10.4 lists `POST /v1/consents` and `POST /v1/do-not-call`. The contract said the `api` reference was the kit user ID of whoever recorded it, for both.
+
+**Reading (integrator, 9 December 2026).** Two different references. A consent recorded with `POST /v1/consents` keeps the organization's own reference for it, the body's `source_ref` (such as the ID of the signed form in their records), because L-1's proof is the document the person signed, and an ID only the organization can look up is the useful one. A do-not-call entry added with `POST /v1/do-not-call` keeps the kit user ID of the caller (the token's subject), because the entry's proof is who asked for it. The audit log records who made each request, so a consent's recorder is still known. `ConsentSourceSchema` is unchanged (`kind` and `ref`); only its documentation says which reference each route stores.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

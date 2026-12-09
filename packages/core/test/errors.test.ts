@@ -51,6 +51,19 @@ describe('problem+json (RFC 9457, design 10.4)', () => {
     expect(await response.json()).toMatchObject({ code: 'rate_limited', status: 429 });
   });
 
+  it('answers a number that may not be called as a 422 with its reason (10.4 POST /v1/call-tasks)', () => {
+    const body = problem('not_callable', { reason: 'do_not_call' });
+    expect(body).toEqual({
+      type: problemType('not_callable'),
+      title: 'The number may not be called',
+      status: 422,
+      code: 'not_callable',
+      reason: 'do_not_call',
+    });
+    expect(ProblemSchema.safeParse(body).success).toBe(true);
+    expect('reason' in problem('conflict')).toBe(false);
+  });
+
   it('escapes JSON Pointer segments', () => {
     expect(jsonPointer(['a~b', 'c/d', 0])).toBe('/a~0b/c~1d/0');
     expect(jsonPointer([])).toBe('');

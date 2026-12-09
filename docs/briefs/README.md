@@ -32,7 +32,9 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [W1-TOOLS.md](W1-TOOLS.md) | Tool server | Merged (Wave 1, fourth batch) |
 | [W1-SAFE.md](W1-SAFE.md) | Safety net | Merged (Wave 1, fifth batch) |
 | [W1-UI.md](W1-UI.md) | Voice UI shell and first screens, in `devresponse/devresponseapps` | In review (Wave 1, fifth batch): pull requests #36 to #44 there. A merge to that repository's `main` redeploys the demo apps, so merging waits on Yuri |
-| [W1-OPS.md](W1-OPS.md) | Observability and probes | Ready to hand out (Wave 1, fifth batch) |
+| [W1-OPS.md](W1-OPS.md) | Observability and probes | Building (Wave 1, fifth batch): telemetry, the dead man's switches, probe calls and API checks are merged (#143 to #145) |
+| [W2-CONS.md](W2-CONS.md) | Consent and do-not-call | Ready to hand out (Wave 2, started with Wave 1 for the pilot) |
+| [W2-TASK.md](W2-TASK.md) | Call tasks, the held callbacks first | Ready to hand out (Wave 2, started with Wave 1 for the pilot) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 
