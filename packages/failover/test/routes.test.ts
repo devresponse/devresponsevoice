@@ -1,0 +1,272 @@
+// /v1/ops/vendors (10.4 "Vendors"; 7.2 to 7.4) through the API kit's app: the list with levels,
+// health and breakers; an operator's failover, switch-back and prepare, their events and refusals;
+// and a dependency with no binding row yet.
+
+import { createApiApp, KitTokenError, type KitTokenVerifier } from '@devresponse/voice-api-kit';
+import {
+  BREAKER_RULE,
+  type KitCaller,
+  VENDOR_SWITCHING,
+  VendorError,
+  type VoicePermission,
+} from '@devresponse/voice-contracts';
+import { FakeVoiceEngine, fakeBinding } from '@devresponse/voice-contracts/fakes';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import type { AdapterFactories } from '@devresponse/voice-jobs';
+import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
+import { createVendorRoutes, routes as discoveredRoutes } from '../src/routes.ts';
+import { VendorOps } from '../src/vendors.ts';
+import { contractAdapters, createHarness, type Harness, silentLogger, writeBinding } from './helpers.ts';
+
+const database = useTestDatabase();
+const OPERATOR_ORG = 'org_devresponse';
+const SWITCH_BACK_MS = VENDOR_SWITCHING.SWITCH_BACK_AFTER_PROBES_PASS_MS;
+
+function caller(permissions: VoicePermission[], userId = 'user_operator'): KitCaller {
+  return {
+    userId,
+    orgId: OPERATOR_ORG,
+    permissions,
+    source: { kind: 'api_key', id: `key_${userId}` },
+    tokenId: `tok_${userId}`,
+    issuedAt: new Date('2026-12-09T08:00:00Z'),
+    expiresAt: new Date('2026-12-09T23:00:00Z'),
+  };
+}
+
+const CALLERS: Record<string, KitCaller> = {
+  manager: caller(['voice.ops.read', 'voice.ops.manage']),
+  billing: caller(['voice.ops.read', 'voice.ops.manage', 'voice.billing.manage'], 'user_billing'),
+  reader: caller(['voice.ops.read'], 'user_reader'),
+};
+
+const verifier: KitTokenVerifier = {
+  verify: async (token) => {
+    const found = CALLERS[token];
+    if (found === undefined) throw new KitTokenError('bad_signature', 'unknown test token');
+    return found;
+  },
+};
+
+/** Engines from the contracts' fake, so `prepare` is the engine's own (10.6). */
+function adaptersWithEngines(): AdapterFactories {
+  const engines = {
+    'gpt-live': new FakeVoiceEngine({ engine: 'gpt-live' }),
+    ultravox: new FakeVoiceEngine({ engine: 'ultravox' }),
+  };
+  return {
+    ...contractAdapters().adapters,
+    'voice.outbound': { 'gpt-live': () => engines['gpt-live'], ultravox: () => engines.ultravox },
+  };
+}
+
+let harness: Harness | null = null;
+afterEach(() => {
+  harness?.dispose();
+  harness = null;
+});
+
+let keys = 0;
+
+async function setup() {
+  const adapters = adaptersWithEngines();
+  harness = await createHarness(database, { adapters });
+  const h = harness;
+  const { db } = await database.ready();
+  await writeBinding(db, fakeBinding('email', ['alpha', 'beta', 'gamma'], { levels: { gamma: 'coded' } }));
+  await writeBinding(db, fakeBinding('voice.outbound', ['gpt-live', 'ultravox'], { levels: { ultravox: 'coded' } }));
+  await writeBinding(db, fakeBinding('payments', ['polar', 'paddle']));
+  await writeBinding(
+    db,
+    fakeBinding('search.index', ['postgres', 'turbopuffer'], { levels: { turbopuffer: 'coded' } }),
+  );
+  await h.lookup.refresh();
+  const ops = new VendorOps({
+    db,
+    failover: h.failover,
+    lookup: h.lookup,
+    credentials: h.credentials,
+    events: h.events,
+    logger: silentLogger,
+    now: h.clock.now,
+  });
+  const { app } = createApiApp({
+    verifier,
+    routers: [createVendorRoutes(() => ops)],
+    logger: silentLogger,
+    now: h.clock.now,
+  });
+  const call = async (method: 'GET' | 'POST', path: string, token: string, body?: unknown) => {
+    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (method === 'POST') {
+      keys += 1;
+      headers['idempotency-key'] = `idem-${keys}`;
+    }
+    const response = await app.fetch(
+      new Request(`http://voice.test${path}`, {
+        method,
+        headers,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+  };
+  return { h, call, adapters };
+}
+
+type Listed = { dependency: string; active_adapter: string; adapters: Array<Record<string, unknown>> };
+
+describe('GET /v1/ops/vendors', () => {
+  it('lists every binding with each adapter level, breaker, health and last check; no row, no entry', async () => {
+    const { h, call } = await setup();
+    await h.failover.withFailover('email', async () => 'sent');
+    const { status, body } = await call('GET', '/v1/ops/vendors', 'reader');
+    expect(status).toBe(200);
+    const items = body.items as Listed[];
+    expect(items.map((item) => item.dependency)).toEqual(['email', 'payments', 'search.index', 'voice.outbound']);
+    const email = items.find((item) => item.dependency === 'email');
+    expect(email?.active_adapter).toBe('alpha');
+    expect(email?.adapters).toEqual([
+      { id: 'alpha', level: 'live', healthy: true, breaker: 'closed', checked_at: h.clock.now().toISOString() },
+      { id: 'beta', level: 'ready', healthy: false, breaker: 'closed', checked_at: null },
+      { id: 'gamma', level: 'coded', healthy: false, breaker: 'closed', checked_at: null },
+    ]);
+  });
+
+  it('shows an open breaker as unhealthy', async () => {
+    const { h, call } = await setup();
+    for (let i = 0; i < BREAKER_RULE.MIN_ATTEMPTS; i += 1) {
+      await h.failover
+        .withFailover('payments', async (adapter) => {
+          throw new VendorError({ kind: 'unavailable', adapter: adapter.id, message: 'down' });
+        })
+        .catch(() => undefined);
+    }
+    const items = (await call('GET', '/v1/ops/vendors', 'reader')).body.items as Listed[];
+    const polar = items.find((item) => item.dependency === 'payments')?.adapters[0];
+    expect(polar).toMatchObject({ id: 'polar', breaker: 'open', healthy: false });
+  });
+});
+
+describe('POST /v1/ops/vendors/{dependency}/failover', () => {
+  it('moves new work to the next Ready adapter, records the operator and emits vendor.failover', async () => {
+    const { h, call } = await setup();
+    const { status, body } = await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'drill' });
+    expect(status).toBe(200);
+    expect(body.active_adapter).toBe('beta');
+    expect(h.events.ofType('vendor.failover').map((event) => event.data)).toEqual([
+      { dependency: 'email', from_adapter: 'alpha', to_adapter: 'beta', switched_by: 'user_operator' },
+    ]);
+    await h.advance(5_000);
+    expect(await h.failover.withFailover('email', async (adapter) => adapter.id)).toBe('beta');
+  });
+
+  it('refuses a Coded target, the active adapter, the primary, an unknown adapter and a dependency with no row', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/v1/ops/vendors/email/failover', 'manager', { to: 'gamma', reason: 'x' })).status).toBe(
+      409,
+    );
+    expect((await call('POST', '/v1/ops/vendors/email/failover', 'manager', { to: 'alpha', reason: 'x' })).status).toBe(
+      409,
+    );
+    expect((await call('POST', '/v1/ops/vendors/email/failover', 'manager', { to: 'delta', reason: 'x' })).status).toBe(
+      404,
+    );
+    const missing = await call('POST', '/v1/ops/vendors/storage/failover', 'manager', { reason: 'x' });
+    expect(missing.status).toBe(404);
+    expect(missing.body.code).toBe('not_found');
+    await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'x' });
+    const toPrimary = await call('POST', '/v1/ops/vendors/email/failover', 'manager', { to: 'alpha', reason: 'x' });
+    expect(toPrimary.status).toBe(409);
+    expect(String(toPrimary.body.detail)).toContain('switch-back');
+  });
+
+  it('needs voice.billing.manage to switch payments, and lets an operator switch it although it never switches by itself', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/v1/ops/vendors/payments/failover', 'manager', { reason: 'x' })).status).toBe(403);
+    const switched = await call('POST', '/v1/ops/vendors/payments/failover', 'billing', { reason: 'polar outage' });
+    expect(switched.status).toBe(200);
+    expect(switched.body.active_adapter).toBe('paddle');
+  });
+
+  it('is refused to a reader', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/v1/ops/vendors/email/failover', 'reader', { reason: 'x' })).status).toBe(403);
+  });
+});
+
+describe('POST /v1/ops/vendors/{dependency}/switch-back', () => {
+  it("switches back only once the primary's probes have passed for 15 minutes, and emits vendor.switched_back", async () => {
+    const { h, call } = await setup();
+    await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'drill' });
+    const probe = async (ok: boolean) => {
+      const base = {
+        dependency: 'email' as const,
+        adapter: 'alpha',
+        account: { kind: 'default' as const },
+        latencyMs: 1,
+        probe: true,
+        at: h.clock.now(),
+      };
+      await h.failover.record(ok ? { ...base, ok: true } : { ...base, ok: false, failure: 'timeout' });
+    };
+    expect((await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { reason: 'x' })).status).toBe(409);
+    await probe(false);
+    for (let elapsed = 0; elapsed < SWITCH_BACK_MS; elapsed += 60_000) {
+      await h.advance(60_000);
+      await probe(true);
+    }
+    const early = await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { reason: 'x' });
+    expect(early.status).toBe(409);
+    await h.advance(60_000);
+    await probe(true);
+    const back = await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { reason: 'primary healthy' });
+    expect(back.status).toBe(200);
+    expect(back.body.active_adapter).toBe('alpha');
+    expect(h.events.ofType('vendor.switched_back').map((event) => event.data)).toEqual([
+      { dependency: 'email', from_adapter: 'beta', to_adapter: 'alpha', switched_by: 'user_operator' },
+    ]);
+  });
+
+  it('refuses when the primary is already active, or when `to` names another adapter', async () => {
+    const { call } = await setup();
+    expect((await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { reason: 'x' })).status).toBe(409);
+    await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'x' });
+    expect(
+      (await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { to: 'gamma', reason: 'x' })).status,
+    ).toBe(422);
+  });
+});
+
+describe('POST /v1/ops/vendors/{dependency}/prepare', () => {
+  it("runs the engine's prepare with the operator's default credential, then marks it Ready", async () => {
+    const { call, adapters } = await setup();
+    const prepared = await call('POST', '/v1/ops/vendors/voice.outbound/prepare', 'manager', { reason: 'phase 3' });
+    expect(prepared.status).toBe(200);
+    expect(
+      (prepared.body.adapters as Array<{ id: string; level: string }>).find((a) => a.id === 'ultravox')?.level,
+    ).toBe('ready');
+    const engine = adapters['voice.outbound']?.ultravox?.(undefined) as FakeVoiceEngine;
+    expect(engine.prepared.map((credential) => credential.id)).toEqual(['env:ultravox']);
+  });
+
+  it('marks an adapter with nothing to create Ready, and refuses search.index, whose backfill is elsewhere', async () => {
+    const { call } = await setup();
+    const email = await call('POST', '/v1/ops/vendors/email/prepare', 'manager', { reason: 'x' });
+    expect((email.body.adapters as Array<{ id: string; level: string }>).find((a) => a.id === 'gamma')?.level).toBe(
+      'ready',
+    );
+    expect((await call('POST', '/v1/ops/vendors/search.index/prepare', 'manager', { reason: 'x' })).status).toBe(409);
+  });
+});
+
+describe('the discovered router', () => {
+  it('answers 503 unavailable until the composition root installs the vendor actions', async () => {
+    const { app } = createApiApp({ verifier, routers: [discoveredRoutes], logger: silentLogger });
+    const response = await app.fetch(
+      new Request('http://voice.test/v1/ops/vendors', { headers: { authorization: 'Bearer reader' } }),
+    );
+    expect(response.status).toBe(503);
+  });
+});
