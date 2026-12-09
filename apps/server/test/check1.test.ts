@@ -3,18 +3,23 @@
 // routers, buildEdgeApp, createCallRunner), each with its own database pool, jobs and LISTEN, over one
 // test database. Only what lies outside Voice is replaced: every vendor by the contracts' fakes under
 // the adapter IDs the first bindings name (one vendor side for both roles, as one vendor serves both
-// processes), and the kit's token check by a verifier that knows three callers. The organizations are
-// set up through /v1 and /v1/ops: an agent, a service with weekly availability, a managed plan and a
-// number bought at the carrier.
+// processes), and the kit's token check by a verifier that knows three callers. The parser role is
+// Voice's own, so it runs for real in this process, behind the `local` extractor's client: each file
+// in a child process of its own, with its limits, as on Railway. The organizations are set up through
+// /v1 and /v1/ops: an agent, a service with weekly availability, a managed plan and a number bought
+// at the carrier.
 //
 // Covered here: an answered call followed by the runner, a booking through the tools over /mcp as
 // GPT-Live calls them, the turns on /v1/events/stream, the hang-up the agent asks for, and the call
 // in /v1/calls with its recording and summary; a callback request held for the staff and "stop
 // calling me"; an organization out of minutes refused with 503, which sends the call to the
-// carrier's safety net; a runner copy killed mid-call, whose call another copy takes over and carries
-// on; and a deploy, whose draining copy keeps its call to the end while the new copy takes the next
-// one (9.3). Each runner copy in those two is a process of its own: its own composition, pool, LISTEN
-// and jobs. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs elsewhere or later.
+// carrier's safety net; a document with a scanned page, uploaded, read by the parser (its OCR for
+// that page), found by a call's search, then deleted with every store checked empty and the deletion
+// logged outside the database (7.7); a runner copy killed mid-call, whose call another copy takes
+// over and carries on; and a deploy, whose draining copy keeps its call to the end while the new copy
+// takes the next one (9.3). Each runner copy in those two is a process of its own: its own
+// composition, pool, LISTEN and jobs. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs
+// elsewhere or later.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -27,13 +32,14 @@ import {
   type KitCaller,
   OPERATOR_PERMISSIONS,
   type SessionPlan,
+  type UploadId,
+  uploadFolder,
   VOICE_PERMISSIONS,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import {
   FakeBlobStore,
   FakeCarrier,
-  FakeDocumentExtractor,
   FakeEmbedder,
   FakeMailer,
   FakeTextModel,
@@ -44,7 +50,9 @@ import { createLogger, findRepoRoot, newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
+import { createLocalDocumentExtractor, createParserApp, type ParserApp } from '@devresponse/voice-parser';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import type { CodedAdaptersOptions } from '../src/adapters.ts';
 import { buildEdgeApp } from '../src/app.ts';
 import { type ComposedServices, composeServices } from '../src/compose.ts';
@@ -123,9 +131,20 @@ interface Vendors {
 let vendors: Vendors | undefined;
 
 /**
- * compose.ts's `adapters`: the contracts' fakes under the coded adapters' IDs. The first composition
- * makes them with its credential resolver; the second gets the same ones, so the runner follows the
- * calls the edge answered.
+ * The deletion log's own bucket at R2 (7.7 "Restores"), apart from the files' (`storage`): compose.ts's
+ * `deletionLogStore`.
+ */
+const deletionLogBucket = new FakeBlobStore({ id: 'r2', now: () => new Date() });
+
+/** The parser role's private origin. Its requests go straight to its app, in this process. */
+const PARSER_ORIGIN = 'http://parser.check1.test';
+let parser: ParserApp | undefined;
+
+/**
+ * compose.ts's `adapters`: the contracts' fakes under the coded adapters' IDs, and the parser role
+ * behind its `local` client. The first composition makes them with its credential resolver; the
+ * others get the same ones, so the runner follows the calls the edge answered and every role reaches
+ * one parser.
  */
 function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
   const now = () => new Date();
@@ -139,7 +158,12 @@ function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
   const { engine, carrier, mailer, textModel, storage } = vendors;
   const embedder = new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials: context.credentials });
   const search = createPostgresSearchIndex({ db: context.db });
-  const extractor = new FakeDocumentExtractor({ id: 'local' });
+  parser ??= createParserApp({ logger: quiet });
+  const parserRole = parser;
+  const extractor = createLocalDocumentExtractor({
+    url: PARSER_ORIGIN,
+    fetch: async (input, init) => parserRole.app.fetch(new Request(input, init)),
+  });
   return {
     'voice.inbound': { 'gpt-live': (bind) => engine.bound(bind) },
     'voice.outbound': { 'gpt-live': (bind) => engine.bound(bind) },
@@ -173,6 +197,8 @@ const RUNNER_TIMINGS = { leaseMs: 60_000, agentQuietMs: 50, turnGapMs: 200 };
 const TAKEOVER_LEASE_MS = 1_500;
 /** Each test runs whole calls on real time, the runner's jobs included: Bun's default 5 s is short on a busy CI runner. */
 const CALL_TEST = { timeout: 60_000 };
+/** The document test adds the parser's child processes and OCR, and the deletion's job, to a call. */
+const DOCUMENT_TEST = { timeout: 180_000 };
 
 async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
   const composed = composeServices({
@@ -181,6 +207,7 @@ async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
     version: 'check1',
     connectionString: database.url,
     adapters: fakeAdapters,
+    deletionLogStore: deletionLogBucket,
     // Two roles in one process: the telemetry and the evaluator are W1-OPS's own tests'.
     observability: false,
   });
@@ -301,17 +328,21 @@ async function openStream(who: keyof typeof CALLERS) {
       }
     }
   })().catch(() => undefined);
+  /** The events whose `field` names `id`, once each (10.9: clients drop a repeated ID). */
+  const about = (field: 'call_id' | 'document_id', id: string): StreamedEvent[] => {
+    const seen = new Set<string>();
+    return events.filter((event) => {
+      if (event.data[field] !== id || seen.has(event.id)) return false;
+      seen.add(event.id);
+      return true;
+    });
+  };
   return {
     events,
-    /** The events of one call, once each (10.9: clients drop a repeated ID). */
-    ofCall(callId: string): StreamedEvent[] {
-      const seen = new Set<string>();
-      return events.filter((event) => {
-        if (event.data.call_id !== callId || seen.has(event.id)) return false;
-        seen.add(event.id);
-        return true;
-      });
-    },
+    /** The events of one call. */
+    ofCall: (callId: string): StreamedEvent[] => about('call_id', callId),
+    /** The events of one knowledge document. */
+    ofDocument: (documentId: string): StreamedEvent[] => about('document_id', documentId),
     async close(): Promise<void> {
       await reader.cancel().catch(() => undefined);
       await pumping;
@@ -420,6 +451,49 @@ async function leaseOf(callId: CallId): Promise<{ holder: string | null; epoch: 
     orgDb(tx).selectFrom('call_state').select(['holder', 'epoch']).where('call_id', '=', callId).executeTakeFirst(),
   );
   return row === undefined ? undefined : { holder: row.holder, epoch: Number(row.epoch) };
+}
+
+// A knowledge document ----------------------------------------------------------------------------
+
+/** The scanned-page PDF (fixtures/scanned-page.pdf): page 1 has a text layer; page 2 is only an image of text. */
+const SCANNED_PAGE_PDF = new Uint8Array(
+  readFileSync(join(findRepoRoot(), 'apps/server/test/fixtures/scanned-page.pdf')),
+);
+
+/** A document's text as GET /v1/knowledge/documents/{id}/text gives it: plain text, not JSON. */
+async function documentText(documentId: string): Promise<string> {
+  const res = await fetchEdge(
+    new Request(`${EDGE}/v1/knowledge/documents/${documentId}/text`, { headers: { authorization: 'Bearer a' } }),
+  );
+  const text = await res.text();
+  if (res.status !== 200) throw new Error(`the text answered ${res.status}: ${text}`);
+  return text;
+}
+
+/** The IDs of a first-organization document's chunks, read as that organization. */
+async function chunksOf(documentId: string): Promise<string[]> {
+  const { rows } = await withOrg(database.db, ORG_A, (tx) =>
+    sql<{ id: string }>`select id from kb_chunks where doc_id = ${documentId} order by id`.execute(orgDb(tx)),
+  );
+  return rows.map((row) => row.id);
+}
+
+/** How many vectors those chunks have, in every generation, read as the first organization. */
+async function vectorsOf(chunkIds: string[]): Promise<number> {
+  if (chunkIds.length === 0) return 0;
+  const { rows } = await withOrg(database.db, ORG_A, (tx) =>
+    sql<{ n: string }>`select count(*) as n from kb_vectors where chunk_id in (${sql.join(chunkIds)})`.execute(
+      orgDb(tx),
+    ),
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** The keys under a folder of the files' bucket. */
+function filesUnder(folder: string): string[] {
+  return fakes()
+    .storage.keys()
+    .filter((key) => key.startsWith(folder));
 }
 
 // Setting up an organization ----------------------------------------------------------------------
@@ -544,6 +618,7 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
     await runner?.stop();
     await runnerSide?.stop();
     await edge?.stop();
+    await parser?.drain();
     for (const undo of restore.splice(0).reverse()) undo();
   });
 
@@ -707,6 +782,180 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
       expect(runner.held).not.toContain(calls[0]?.id);
     },
     CALL_TEST,
+  );
+
+  it(
+    "reads a document with a scanned page, finds it in a call's search, and deletes it from every store",
+    async () => {
+      const stream = await openStream('a');
+      try {
+        // The Voice UI's upload (7.7): a signed PUT straight to storage, the upload completed, then
+        // the document made from it.
+        const target = await api('a', 'POST', '/v1/uploads', {
+          kind: 'knowledge_document',
+          file_name: 'before-your-visit.pdf',
+          content_type: 'application/pdf',
+          size_bytes: SCANNED_PAGE_PDF.byteLength,
+        });
+        expectStatus(target, 201);
+        const uploadId = target.body.upload.id as UploadId;
+        const put = await fakes().storage.uploadThroughSignedUrl(
+          target.body.put_url,
+          SCANNED_PAGE_PDF,
+          'application/pdf',
+        );
+        expect(put.status).toBe(200);
+        expectStatus(await api('a', 'POST', `/v1/uploads/${uploadId}/complete`), 200);
+        const created = await api('a', 'POST', '/v1/knowledge/documents', {
+          upload_id: uploadId,
+          title: 'Before your visit',
+        });
+        expectStatus(created, 201);
+        expect(created.body).toMatchObject({ upload_id: uploadId, status: 'queued' });
+        const documentId = created.body.id as string;
+
+        // The runner's jobs process it: the parser reads page 1's text layer and finds none on page
+        // 2, which its OCR then reads; the chunks are embedded and saved in the search index.
+        const ready = await eventually(
+          'the document to be processed',
+          async () => (await api('a', 'GET', `/v1/knowledge/documents/${documentId}`)).body,
+          (document) => document.status === 'ready' || document.status === 'failed',
+          90_000,
+        );
+        expect(ready).toMatchObject({ status: 'ready', stage: null, error: null, counts: { pages: 2, ocr_pages: 1 } });
+        const text = await documentText(documentId);
+        expect(text).toContain('Bring your health card to every appointment.');
+        expect(text).toContain('Free parking behind the clinic');
+        const chunkIds = await chunksOf(documentId);
+        expect(chunkIds).toHaveLength(ready.counts.chunks);
+        const vectors = await vectorsOf(chunkIds);
+        expect(vectors).toBeGreaterThanOrEqual(chunkIds.length);
+        const found = await api('a', 'POST', '/v1/knowledge/search', {
+          query: 'Is there free parking behind the clinic?',
+        });
+        expectStatus(found, 200);
+        expect(found.body.results[0]).toMatchObject({ document_id: documentId, page: 2 });
+        expect(found.body.results[0].text).toContain('Free parking behind the clinic');
+
+        // What the Voice UI shows live: the document queued, processing, then ready.
+        await eventually(
+          'knowledge_document.ready on the stream',
+          () => stream.ofDocument(documentId).map((event) => event.type),
+          (types) => types.includes('knowledge_document.ready'),
+        );
+        const processed = stream.ofDocument(documentId);
+        expect(processed[0]?.type).toBe('knowledge_document.created');
+        expect(processed.at(-1)?.type).toBe('knowledge_document.ready');
+        expect(
+          processed.filter((event) => event.type === 'knowledge_document.progress').map((event) => event.data.stage),
+        ).toContain('extracting');
+
+        // A caller asks; the model searches the organization's knowledge over /mcp and finds the
+        // scanned page's answer.
+        const { status, engineCallId, plan } = await ring(CALLER, numberA);
+        expect(status).toBe(200);
+        if (plan === null) throw new Error('the engine got no plan');
+        expect(plan.tools.allowedTools).toContain('searchKnowledge');
+        await followed(plan.callId, engineCallId);
+        say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+        say(engineCallId, 'caller', 'Is there somewhere to park at the clinic?');
+        await runnerStep();
+        const searched = (await tool(plan, 'searchKnowledge', {
+          query: 'Is there free parking behind the clinic?',
+        })) as {
+          passages: Array<{ text: string; kind: string; document_id: string | null }>;
+        };
+        const passage = searched.passages.find((candidate) => candidate.kind === 'document');
+        expect(passage?.document_id).toBe(documentId);
+        expect(passage?.text).toContain('Free parking behind the clinic');
+        say(engineCallId, 'agent', 'Yes, there is free parking behind the clinic.');
+        say(engineCallId, 'caller', 'Great, thanks. Goodbye.');
+        await runnerStep();
+        expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+        await hangUpAsAsked(plan.callId);
+
+        // The deletion (7.7 "Deletion"): accepted at once, then each store emptied and checked by the
+        // runner's job, and the record verified.
+        const folder = uploadFolder(ORG_A, uploadId);
+        const files = filesUnder(folder);
+        expect(files).toContain(`${folder}original`);
+        const deletion = await api('a', 'DELETE', `/v1/knowledge/documents/${documentId}`);
+        expectStatus(deletion, 202);
+        const deletionId = deletion.body.deletion_id as string;
+        const record = await eventually(
+          'the deletion to be verified',
+          async () => (await api('a', 'GET', `/v1/deletions/${deletionId}`)).body,
+          (answer) => answer.status === 'verified' || answer.status === 'failed',
+          60_000,
+        );
+        expect(record).toMatchObject({
+          id: deletionId,
+          org_id: ORG_A,
+          subject: 'knowledge_document',
+          subject_id: documentId,
+          status: 'verified',
+        });
+        expect(record.verified_at).not.toBeNull();
+        const stores = record.stores as Array<{
+          store: string;
+          adapter: string;
+          counts: Record<string, number>;
+          verified_at: string | null;
+        }>;
+        expect(stores.filter((store) => store.verified_at === null)).toEqual([]);
+        expect(stores.find((store) => store.store === 'database')).toMatchObject({
+          adapter: 'postgres',
+          counts: { kb_chunks: chunkIds.length, kb_vectors: vectors },
+        });
+        expect(stores.find((store) => store.store === 'object_storage')).toMatchObject({
+          adapter: 'r2',
+          counts: { objects: files.length },
+        });
+
+        // Each store checked again from outside: nothing of the document is left.
+        expect(await chunksOf(documentId)).toEqual([]);
+        expect(await vectorsOf(chunkIds)).toBe(0);
+        expect(filesUnder(folder)).toEqual([]);
+        expect((await api('a', 'GET', `/v1/knowledge/documents/${documentId}`)).status).toBe(404);
+        const after = await api('a', 'POST', '/v1/knowledge/search', {
+          query: 'Is there free parking behind the clinic?',
+        });
+        expectStatus(after, 200);
+        expect(
+          (after.body.results as Array<{ document_id: string }>).filter((result) => result.document_id === documentId),
+        ).toEqual([]);
+
+        // The deletion log, outside the database, which a restore replays: the record running at
+        // first, verified last, IDs only.
+        const logged = deletionLogBucket
+          .keys()
+          .filter((key) => key.includes(`.${deletionId}.`))
+          .sort();
+        expect(logged[0]?.endsWith('.running.json')).toBe(true);
+        const last = logged.at(-1);
+        if (last === undefined) throw new Error('the deletion was not logged');
+        expect(last.endsWith('.verified.json')).toBe(true);
+        const entry = JSON.parse(new TextDecoder().decode(deletionLogBucket.bytesOf(last) ?? new Uint8Array())) as {
+          record: Record<string, unknown>;
+        };
+        expect(entry.record).toEqual(record);
+
+        // And the stream: the deletion accepted, then done.
+        const gone = await eventually(
+          'knowledge_document.deleted on the stream',
+          () => stream.ofDocument(documentId),
+          (events) => events.some((event) => event.type === 'knowledge_document.deleted'),
+        );
+        expect(gone.find((event) => event.type === 'knowledge_document.updated')?.data.status).toBe('deleting');
+        expect(gone.at(-1)).toMatchObject({
+          type: 'knowledge_document.deleted',
+          data: { document_id: documentId, deletion_id: deletionId },
+        });
+      } finally {
+        await stream.close();
+      }
+    },
+    DOCUMENT_TEST,
   );
 
   it(
