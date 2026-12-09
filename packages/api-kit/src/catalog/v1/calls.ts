@@ -17,7 +17,7 @@ import {
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse, redirectResponse } from '../../route.ts';
-import { E164, Id, IdParams, Stamps, Timestamp, text } from '../shared.ts';
+import { E164, Id, IdParams, SIGNED_URL_DESCRIPTION, SignedUrlSchema, Stamps, Timestamp, text } from '../shared.ts';
 
 // Numbers ----------------------------------------------------------------------------------------
 
@@ -301,8 +301,12 @@ export const getCallRecording = defineRoute(
     operationId: 'getCallRecording',
     tags: ['Calls'],
     summary: 'The recording: a redirect to a signed URL valid 5 minutes, as an attachment',
+    description: SIGNED_URL_DESCRIPTION,
     request: { params: IdParams },
-    responses: { 302: redirectResponse('Redirect to the recording.') },
+    responses: {
+      200: jsonResponse(SignedUrlSchema, 'The signed URL, when asked with `Accept: application/json`.'),
+      302: redirectResponse('Redirect to the recording.'),
+    },
   },
 );
 
@@ -553,10 +557,12 @@ export const getMessageRecording = defineRoute(
     operationId: 'getMessageRecording',
     tags: ['Messages'],
     summary: "A voicemail's recording: a redirect to a signed URL valid 5 minutes, as an attachment",
-    description:
-      'Only a message whose `source` is `voicemail` has one (9.1 "Safety net"), until the organization\'s recording retention deletes it (12). Any other message answers 404.',
+    description: `Only a message whose \`source\` is \`voicemail\` has one (9.1 "Safety net"), until the organization's recording retention deletes it (12). Any other message answers 404. ${SIGNED_URL_DESCRIPTION}`,
     request: { params: IdParams },
-    responses: { 302: redirectResponse('Redirect to the recording.') },
+    responses: {
+      200: jsonResponse(SignedUrlSchema, 'The signed URL, when asked with `Accept: application/json`.'),
+      302: redirectResponse('Redirect to the recording.'),
+    },
   },
 );
 

@@ -2,7 +2,15 @@
 // counts per status, read, read the extracted text, download the original, reprocess after a
 // retryable failure, and search as the agent does. Delete is in deletion-routes.ts.
 
-import { type createRouter, domain, encodeCursor, files, services } from '@devresponse/voice-api-kit';
+import {
+  answerSignedUrl,
+  type createRouter,
+  domain,
+  encodeCursor,
+  files,
+  services,
+  signedUrlExpiry,
+} from '@devresponse/voice-api-kit';
 import {
   DomainError,
   KNOWLEDGE_SEARCH,
@@ -127,9 +135,8 @@ export function registerDocumentRoutes(routes: Router): void {
     const key = uploadFinalKey(orgId, row.upload_id);
     for (const { adapter } of storesThatMayHold(s.adapters)) {
       if ((await adapter.head(key)) !== null) {
-        const url = await adapter.signGet(key, UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
-        c.header('cache-control', 'no-store');
-        return c.redirect(url, 302);
+        const expiresAt = signedUrlExpiry(s.now(), UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
+        return answerSignedUrl(c, await adapter.signGet(key, UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS), expiresAt);
       }
     }
     s.logger.warn('a knowledge document names a file that is in no store', { document: row.id });

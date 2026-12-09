@@ -19,6 +19,7 @@
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes, and the webhook and tool routes of 10.1 and 10.3 (`catalog/calls.ts`). |
 | `src/call-routes.ts` | `defineCallRoute(options, config)` for the routes a call reaches outside /v1 (below), `callTokenAuth`, which checks the call token on `/mcp` and `/tools/*`, and `callToken(c)`, its claims in a tool handler. |
 | `src/call-token.ts` | `createCallTokens({ keys })`: signs and checks the call token (6.3), HS256 with WebCrypto, with one or two keys from `CALL_TOKEN_KEYS` (`parseCallTokenKeys`). The server wires the instance as `domain(services, 'callTokens')` (contracts QUESTIONS.md Q259). |
+| `src/signed-url.ts` | `answerSignedUrl(c, url, expiresAt)`: how a route serves a stored file (10.4 "Files"), a 302 to the signed URL, or `200 { url, expires_at }` when the request's `Accept` names `application/json` (`acceptsJson`), both `no-store`; `signedUrlExpiry` (QUESTIONS.md Q17). |
 | `src/services.ts` | `Services`, what a route or a job reaches beyond its own package: `services(c)` for a route handler, `jobServices(job)` for a job, and `domain(services, key)` for another package's service (below). |
 | `src/env.ts` | The variables this package reads, on the edge and the runner (`env = defineEnv(...)` from core, discovered by the server): the API's limits, the kit's and Voice's own origins, which domain packages read with `env.read()` (QUESTIONS.md Q14), and the call token's keys (Q16). |
 

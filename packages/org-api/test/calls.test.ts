@@ -191,6 +191,23 @@ describe('/v1/calls', () => {
     expect((await api.call('GET', '/v1/calls/call_calls_1/recording', 'other')).status).toBe(404);
   });
 
+  it('answers the signed URL and its expiry as JSON when asked with Accept: application/json (10.4 "Files")', async () => {
+    const key = `orgs/${ORG}/recordings/call_calls_1.mp3`;
+    await s3.put(key, new Blob([new Uint8Array([1, 2, 3])]).stream(), { contentType: 'audio/mpeg' });
+    await seedCall({ id: 'call_calls_1', startedAt: '2026-12-01T10:00:00Z', recordingKey: key });
+    await seedCall({ id: 'call_calls_2', startedAt: '2026-12-01T11:00:00Z' });
+    const json = { accept: 'application/json' };
+    const res = await api.call('GET', '/v1/calls/call_calls_1/recording', 'reader', undefined, json);
+    const expiresAt = new Date((Math.floor(clock.now().getTime() / 1000) + 300) * 1000).toISOString();
+    expect([res.status, res.location, res.body]).toEqual([
+      200,
+      null,
+      { url: await s3.signGet(key, 300), expires_at: expiresAt },
+    ]);
+    expect((await api.call('GET', '/v1/calls/call_calls_2/recording', 'reader', undefined, json)).status).toBe(404);
+    expect((await api.call('GET', '/v1/calls/call_calls_1/recording', 'other', undefined, json)).status).toBe(404);
+  });
+
   it('deletes a call for good with its turns, queues its recording’s deletion, keeps its usage, and refuses one in progress', async () => {
     const key = `orgs/${ORG}/recordings/call_calls_1.mp3`;
     await r2.put(key, new Blob([new Uint8Array([1])]).stream());

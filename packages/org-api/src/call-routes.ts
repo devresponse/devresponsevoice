@@ -3,13 +3,16 @@
 // both `voice.calls.read` and `voice.agents.manage` to delete one (contracts `ROUTE_SCOPES`).
 
 import {
+  answerSignedUrl,
   calls,
   type createRouter,
   decodeCursor,
   encodeCursor,
   type Services,
   services,
+  signedUrlExpiry,
 } from '@devresponse/voice-api-kit';
+import { UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { orgDb, withOrg } from '@devresponse/voice-db';
 import {
   archiveCall,
@@ -75,9 +78,9 @@ export function registerCallRoutes(routes: ReturnType<typeof createRouter>): voi
 
   routes.openapi(calls.getCallRecording, async (c) => {
     const { id } = c.req.valid('param');
-    const url = await recordingUrl(services(c), c.get('orgId'), id);
-    c.header('cache-control', 'no-store');
-    return c.redirect(url, 302);
+    const s = services(c);
+    const expiresAt = signedUrlExpiry(s.now(), UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
+    return answerSignedUrl(c, await recordingUrl(s, c.get('orgId'), id), expiresAt);
   });
 
   routes.openapi(calls.archiveCall, async (c) => {

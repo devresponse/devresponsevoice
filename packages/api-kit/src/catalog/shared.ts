@@ -42,6 +42,24 @@ export const Stamps = {
   updated_at: Timestamp,
 };
 
+/**
+ * A signed URL to one stored file, the answer to `Accept: application/json` on the routes that
+ * otherwise redirect to it (10.4 "Files": a call's recording, a voicemail's recording, a knowledge
+ * document's original).
+ */
+export const SignedUrlSchema = z
+  .object({
+    url: z.url().meta({ description: 'The signed URL, valid 5 minutes. Storage serves the file as an attachment.' }),
+    expires_at: Timestamp.meta({
+      description: 'When the URL stops working. Ask again for a new one after it, rather than keeping it.',
+    }),
+  })
+  .meta({ id: 'SignedUrl' });
+
+/** The description of a route that serves a stored file through a signed URL (10.4 "Files"). */
+export const SIGNED_URL_DESCRIPTION =
+  'Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.';
+
 /** `202 Accepted` for work that continues in the background. */
 export const AcceptedSchema = z
   .object({ status: z.literal('accepted') })
