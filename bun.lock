@@ -505,6 +505,17 @@
         "@types/yauzl": "2.10.3",
       },
     },
+    "packages/safety-net": {
+      "name": "@devresponse/voice-safety-net",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/tools": {
       "name": "@devresponse/voice-tools",
       "version": "0.0.0",
@@ -711,6 +722,8 @@
     "@devresponse/voice-parser": ["@devresponse/voice-parser@workspace:packages/parser"],
 
     "@devresponse/voice-phase0": ["@devresponse/voice-phase0@workspace:phase0"],
+
+    "@devresponse/voice-safety-net": ["@devresponse/voice-safety-net@workspace:packages/safety-net"],
 
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
 
