@@ -6,6 +6,8 @@
 | --- | --- |
 | `migrations/` | `call_tasks` (packages/db SCHEMA.md, plus the two columns of QUESTIONS.md Q1), with forced row-level security |
 | `src/service.ts` | `PostgresTaskService`, the contracts' `TaskService`, plus `cancel`; `TaskMayCall`, and `outboundDisabledMayCall`, the Wave 1 stand-in |
+| `src/api.ts` | The task as the API answers it, one task and the list, with cursor paging |
+| `src/routes.ts` | `POST /v1/call-tasks`, `GET /v1/call-tasks`, `GET /v1/call-tasks/{id}`, `POST /v1/call-tasks/{id}/cancel` |
 | `src/deps.ts` | What the service reads from other packages, through `domain(services, key)` when a method runs |
 | `src/factories.ts` | `createTaskService(services, { callbackDelaySeconds, mayCall })` |
 | `src/tables.ts` | Kysely types of `call_tasks` |
@@ -22,6 +24,13 @@ domains.tasks = createTaskService(services, {
 ```
 
 The service reads `contacts` (W1-API), `messages` and `appointments` (W1-APPT), `consent` (W2-CONS) and `events` (W1-EVT) from `services` when a method runs, so the order of wiring doesn't matter: `messages` calls `tasks` from `takeMessage`, and `tasks` reads `messages`. Until `consent` is wired, only setTaskOutcome's `opted_out` needs it, and no call runs for a task in Wave 1.
+
+## Routes
+
+- `POST /v1/call-tasks` calls `domain(services, 'tasks').create`, so it asks the mayCall the server wired. A standing reason answers 422 `not_callable` with that `reason`; in Wave 1 always `outbound_disabled`.
+- `GET /v1/call-tasks`: newest first, filtered by `status` and `campaign_id`, with cursor paging. Staff see held callbacks with `status=held`.
+- `GET /v1/call-tasks/{id}`: 404 when it doesn't exist or is another organization's.
+- `POST /v1/call-tasks/{id}/cancel`: a `held` or `scheduled` task becomes `cancelled`; a `cancelled` one answers unchanged; any other status is a 409. Staff acting for an organization may cancel (contracts Q242); every other write under `DR-Act-As` is refused by the scope check.
 
 ## What it does
 

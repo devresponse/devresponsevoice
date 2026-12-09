@@ -23,3 +23,13 @@ Questions the design and the contracts didn't answer, with the reading this pack
 **Brief.** "the shape of the fake's `FakeTaskMayCall`, defined in your own package: `(tx, task: MayCallTask, now: Date) => Promise<MayCallResult>`".
 
 **Reading.** `TaskMayCall` accepts a plain or a promised answer, as `FakeTaskMayCall` does, so W2-RULES's synchronous mayCall fits without a wrapper. `outboundDisabledMayCall` is the Wave 1 stand-in. A callback asks mayCall only while auto-callback is on, as the fake does: with it off the callback is the staff's whatever mayCall says.
+
+### Q5. Who sees held callbacks?
+
+**Contracts.** The `call_tasks` route group needs `voice.outbound.manage` to read as well as to write (permissions.ts). Design 20.5 calls `GET /v1/call-tasks?status=held` "the staff's view" of held callbacks.
+
+**Reading.** As declared: only people with `voice.outbound.manage` list or cancel held callbacks. Staff who read messages (`voice.calls.read`) see the callback on the message (`callback: staff_will_call`, `callback_task_id`) but can't list or close the task. **For Yuri, through the integrator:** whether reading tasks should also be allowed with `voice.calls.read`, which would be a contracts change.
+
+### Q6. What does `POST /v1/call-tasks` answer before `tasks` is wired?
+
+**Reading.** The route asks `domain(services, 'tasks')`, so it uses the mayCall the server wired, and answers a logged 500 (`ServiceNotWiredError`) until the integrator wires `createTaskService`. The other three routes read and write the table directly and work as soon as the router is discovered; cancel emits through `domain(services, 'events')`.

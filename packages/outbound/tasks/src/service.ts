@@ -29,6 +29,7 @@ import {
   DomainError,
   type E164,
   E164Schema,
+  type EventSink,
   type MayCallResult,
   type MayCallStandingReason,
   MayCallStandingReasonSchema,
@@ -380,32 +381,11 @@ export class PostgresTaskService implements TaskService {
    * organization's), and `conflict` for one in progress or closed.
    */
   async cancel(tx: OrgTransaction, id: CallTaskId): Promise<CallTask> {
-    const row = await this.#lock(tx, id);
-    if (row === null) throw new DomainError('not_found', 'There is no such call task.');
-    const task = toTask(row);
-    if (task.status === 'cancelled') return task;
-    if (task.status !== 'held' && task.status !== 'scheduled') {
-      throw new DomainError(
-        'conflict',
-        task.status === 'in_progress'
-          ? 'The task is being called now: it can be cancelled once the attempt finishes.'
-          : `The task is already ${task.status.replace('_', ' ')}, so there is nothing to cancel.`,
-      );
-    }
-    end(task, 'cancelled', null);
-    await db(tx)
-      .updateTable('call_tasks')
-      .set({ status: 'cancelled', next_attempt_at: null, outcome: null })
-      .where('id', '=', id)
-      .execute();
-    await this.#updated(tx, task);
-    return task;
+    return cancelTask(tx, id, this.#deps.events());
   }
 
-  /** The task's row, locked until the transaction ends; null when it doesn't exist. */
   async #lock(tx: OrgTransaction, id: CallTaskId): Promise<TaskRow | null> {
-    const row = await db(tx).selectFrom('call_tasks').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
-    return row ?? null;
+    return lockTask(tx, id);
   }
 
   /** `orgs.auto_callback`, read from the organization's own row (8: default on). */
@@ -438,18 +418,8 @@ export class PostgresTaskService implements TaskService {
     await this.#updated(tx, task);
   }
 
-  /** `call_task.updated`: the task was made, or its status, attempts or next attempt changed (10.9). */
   async #updated(tx: OrgTransaction, task: CallTask): Promise<void> {
-    await this.#deps.events().emit(tx, {
-      type: 'call_task.updated',
-      data: {
-        task_id: task.id,
-        campaign_id: task.campaignId,
-        status: task.status,
-        attempts: task.attempts,
-        next_attempt_at: task.nextAttemptAt?.toISOString() ?? null,
-      },
-    });
+    await emitUpdated(tx, this.#deps.events(), task);
   }
 
   /**
@@ -493,6 +463,59 @@ export class PostgresTaskService implements TaskService {
 
 function db(tx: OrgTransaction) {
   return orgDb<Db>(tx);
+}
+
+/**
+ * Cancels a `held` or `scheduled` task (10.4 `POST /v1/call-tasks/{id}/cancel`): staff close a held
+ * callback this way once they have called back themselves (CallTaskStatusSchema). A `cancelled` task
+ * is answered unchanged. Refuses with `not_found` for an unknown task (or another organization's),
+ * and `conflict` for one in progress or closed.
+ */
+export async function cancelTask(
+  tx: OrgTransaction,
+  id: CallTaskId,
+  events: EventSink<OrgTransaction>,
+): Promise<CallTask> {
+  const row = await lockTask(tx, id);
+  if (row === null) throw new DomainError('not_found', 'There is no such call task.');
+  const task = toTask(row);
+  if (task.status === 'cancelled') return task;
+  if (task.status !== 'held' && task.status !== 'scheduled') {
+    throw new DomainError(
+      'conflict',
+      task.status === 'in_progress'
+        ? 'The task is being called now: it can be cancelled once the attempt finishes.'
+        : `The task is already ${task.status.replace('_', ' ')}, so there is nothing to cancel.`,
+    );
+  }
+  end(task, 'cancelled', null);
+  await db(tx)
+    .updateTable('call_tasks')
+    .set({ status: 'cancelled', next_attempt_at: null, outcome: null })
+    .where('id', '=', id)
+    .execute();
+  await emitUpdated(tx, events, task);
+  return task;
+}
+
+/** The task's row, locked until the transaction ends; null when it doesn't exist. */
+async function lockTask(tx: OrgTransaction, id: CallTaskId): Promise<TaskRow | null> {
+  const row = await db(tx).selectFrom('call_tasks').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+  return row ?? null;
+}
+
+/** `call_task.updated`: the task was made, or its status, attempts or next attempt changed (10.9). */
+async function emitUpdated(tx: OrgTransaction, events: EventSink<OrgTransaction>, task: CallTask): Promise<void> {
+  await events.emit(tx, {
+    type: 'call_task.updated',
+    data: {
+      task_id: task.id,
+      campaign_id: task.campaignId,
+      status: task.status,
+      attempts: task.attempts,
+      next_attempt_at: task.nextAttemptAt?.toISOString() ?? null,
+    },
+  });
 }
 
 /** A new task's fields; the counters and the last attempt start empty. */
