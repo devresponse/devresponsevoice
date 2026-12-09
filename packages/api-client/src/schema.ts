@@ -3567,6 +3567,8 @@ export type components = {
                 at: string;
                 carrier: string;
                 engine: string;
+                /** @description The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed. */
+                failure: string | null;
                 latency_ms: number | null;
                 ok: boolean;
             }[];

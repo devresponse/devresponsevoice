@@ -6709,6 +6709,13 @@
                 "ok": {
                   "type": "boolean"
                 },
+                "failure": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed."
+                },
                 "latency_ms": {
                   "type": [
                     "integer",
@@ -6725,6 +6732,7 @@
                 "engine",
                 "carrier",
                 "ok",
+                "failure",
                 "latency_ms",
                 "at"
               ]
