@@ -34,6 +34,24 @@ describe('FakeKnowledgePurge controls', () => {
     expect(await purge.count('turbopuffer', SPACE)).toBe(0);
   });
 
+  it('answers with one record per index, in the order first listed, timed by its clock', async () => {
+    const purge = new FakeKnowledgePurge({ now: () => new Date('2026-12-09T05:00:00Z') });
+    await purge.addSpace('kosha', SPACE, 1);
+    await purge.addSpace('turbopuffer', SPACE, 1);
+    await purge.addSpace('kosha', { ...SPACE, generation: 2 }, 1);
+    await purge.addSpace('turbopuffer', { ...SPACE, orgId: 'org_b' }, 1);
+    expect(await purge.dropSpaces('org_a')).toEqual([
+      { store: 'search_index', adapter: 'kosha', counts: { index_spaces: 2 }, verified_at: '2026-12-09T05:00:00.000Z' },
+      {
+        store: 'search_index',
+        adapter: 'turbopuffer',
+        counts: { index_spaces: 1 },
+        verified_at: '2026-12-09T05:00:00.000Z',
+      },
+    ]);
+    expect(await purge.count('turbopuffer', { ...SPACE, orgId: 'org_b' })).toBe(1);
+  });
+
   it('records afterPurge counts as given, and refuses a count that is not a whole number of rows', async () => {
     const purge = new FakeKnowledgePurge();
     await purge.afterPurge('org_a', { kb_vectors: 3 });

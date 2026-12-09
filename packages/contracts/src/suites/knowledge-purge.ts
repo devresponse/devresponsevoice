@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { OrgId } from '../common.ts';
+import { type DeletionStoreRecord, DeletionStoreRecordSchema } from '../documents.ts';
 import type { KnowledgePurge } from '../domains/knowledge-purge.ts';
 import type { IndexSpace, SearchIndex } from '../vendors/search-index.ts';
 import type { CreateInstance, SuiteInstance } from './instance.ts';
@@ -49,6 +50,23 @@ function space(orgId: OrgId, generation: number): IndexSpace {
   return { orgId, generation, fingerprint: FINGERPRINT };
 }
 
+/**
+ * Checks what `dropSpaces` answered, one deletion record entry per index (7.7 step 5), and gives each
+ * index's ID with its `index_spaces` count, in ID order.
+ */
+function evidence(records: readonly DeletionStoreRecord[]): Array<[string, number | undefined]> {
+  const found: Array<[string, number | undefined]> = [];
+  for (const record of records) {
+    const parsed = DeletionStoreRecordSchema.parse(record);
+    expect(parsed.store).toBe('search_index');
+    expect(parsed.adapter).not.toBe('postgres');
+    expect(parsed.verified_at).not.toBeNull();
+    expect(found.some(([adapter]) => adapter === parsed.adapter)).toBe(false);
+    found.push([parsed.adapter, parsed.counts.index_spaces]);
+  }
+  return found.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 export function knowledgePurgeContract(name: string, options: KnowledgePurgeContractOptions): void {
   const timeout = options.testTimeoutMs === undefined ? undefined : { timeout: options.testTimeoutMs };
   /** One test with a fresh instance, disposed of after it. */
@@ -68,8 +86,10 @@ export function knowledgePurgeContract(name: string, options: KnowledgePurgeCont
   };
 
   describe(`KnowledgePurge contract: ${name}`, () => {
-    test('does nothing for an organization with no spaces outside the database (7.7)', async ({ subject }) => {
-      await subject.dropSpaces(ORG_A);
+    test('does nothing, and answers with no index, for an organization with no spaces outside the database (7.7)', async ({
+      subject,
+    }) => {
+      expect(evidence(await subject.dropSpaces(ORG_A))).toEqual([]);
     });
 
     test("drops each of the organization's spaces in every external index, and leaves another organization's alone (7.7)", async ({
@@ -83,7 +103,11 @@ export function knowledgePurgeContract(name: string, options: KnowledgePurgeCont
       // Another organization, with the same generation and fingerprint.
       await driver.addSpace('turbopuffer', space(ORG_B, 1), 5);
 
-      await subject.dropSpaces(ORG_A);
+      // The record's evidence: each index once, with the organization's spaces in it (7.7 step 5).
+      expect(evidence(await subject.dropSpaces(ORG_A))).toEqual([
+        ['kosha', 1],
+        ['turbopuffer', 2],
+      ]);
 
       expect(await driver.count('turbopuffer', space(ORG_A, 1))).toBe(0);
       expect(await driver.count('turbopuffer', space(ORG_A, 2))).toBe(0);
@@ -107,15 +131,19 @@ export function knowledgePurgeContract(name: string, options: KnowledgePurgeCont
       await driver.failIndex('kosha', false);
       // The failing index dropped nothing: its space is still there for the next try.
       expect(await driver.count('kosha', space(ORG_A, 1))).toBe(2);
-      await subject.dropSpaces(ORG_A);
+      // The call that finishes answers for every index, the one the failed call already emptied too.
+      expect(evidence(await subject.dropSpaces(ORG_A))).toEqual([
+        ['kosha', 1],
+        ['turbopuffer', 1],
+      ]);
       expect(await driver.count('turbopuffer', space(ORG_A, 1))).toBe(0);
       expect(await driver.count('kosha', space(ORG_A, 1))).toBe(0);
     });
 
     test('runs again safely once nothing is left, as a purge that crashed does (7.7)', async ({ subject, driver }) => {
       await driver.addSpace('kosha', space(ORG_A, 3), 1);
-      await subject.dropSpaces(ORG_A);
-      await subject.dropSpaces(ORG_A);
+      expect(evidence(await subject.dropSpaces(ORG_A))).toEqual([['kosha', 1]]);
+      expect(evidence(await subject.dropSpaces(ORG_A))).toEqual([['kosha', 1]]);
       expect(await driver.count('kosha', space(ORG_A, 3))).toBe(0);
     });
 

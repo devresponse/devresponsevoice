@@ -8,10 +8,12 @@
 // implements this and passes knowledgePurgeContract; the purge reaches it with
 // `domain(services, 'knowledgePurge')`.
 //
-// The purge's order (7.7): the `deletions` record as `running`, with its log entry; `dropSpaces`; the
-// objects; the rows; `afterPurge`; the record `verified`, with each store's counts.
+// The purge's order (7.7): the `deletions` record as `running`, with its log entry; `dropSpaces`, whose
+// answer is the record's evidence for the search indexes; the objects; the rows; `afterPurge`; the
+// record `verified`, with each store's counts.
 
 import type { OrgId } from '../common.ts';
+import type { DeletionStoreRecord } from '../documents.ts';
 
 /** Implemented by W1-KNOW. */
 export interface KnowledgePurge {
@@ -22,12 +24,20 @@ export interface KnowledgePurge {
    * vectors are rows, and go with the organization's rows. Call it before the rows are deleted,
    * because the rows list the spaces.
    *
+   * Resolves to the deletion record's evidence for the indexes (7.7 step 5), which the purge adds to
+   * the record's `stores` as it is: one `DeletionStoreRecord` for each index the organization has
+   * spaces in, with `store` `search_index`, `adapter` the index's ID, `counts.index_spaces` how many of
+   * its spaces that index held, and `verified_at` when the last of them counted 0. So the record names
+   * the indexes that held the organization's chunks, whatever is bound now. Empty when the organization
+   * keeps nothing outside the database.
+   *
    * Throws while an index fails, or still counts chunks in a space it dropped, so the purge tries
-   * again later; what it dropped stays dropped. Once nothing is left it does nothing, so running it
-   * again after a crash is safe. It never touches another organization's spaces, even ones with the
-   * same generation and fingerprint.
+   * again later; what it dropped stays dropped. Dropping again what is already gone is harmless, so
+   * running it again after a crash is safe, and every call answers for every space the rows list,
+   * those an earlier call dropped included: the answer of the call that finishes is complete. It never
+   * touches another organization's spaces, even ones with the same generation and fingerprint.
    */
-  dropSpaces(orgId: OrgId): Promise<void>;
+  dropSpaces(orgId: OrgId): Promise<readonly DeletionStoreRecord[]>;
   /**
    * Once the organization's rows are gone: the upkeep the deletion calls for, such as rebuilding the
    * vector indexes of `kb_vectors` when the purge removed enough rows to slow them (7.7). `deleted` is

@@ -5,6 +5,7 @@
 
 import type { OrgId } from '../common.ts';
 import { EMBEDDING_DIMENSIONS } from '../constants.ts';
+import type { DeletionStoreRecord } from '../documents.ts';
 import type { KnowledgePurge } from '../domains/knowledge-purge.ts';
 import type { ExternalIndexId, KnowledgePurgeDriver } from '../suites/knowledge-purge.ts';
 import type { IndexedChunk, IndexSpace } from '../vendors/search-index.ts';
@@ -13,6 +14,8 @@ import { FakeSearchIndex } from './search-index.ts';
 export interface FakeKnowledgePurgeOptions {
   /** The external indexes; each defaults to a new FakeSearchIndex with that ID. */
   indexes?: Partial<Record<ExternalIndexId, FakeSearchIndex>>;
+  /** The clock for `verified_at`. Default: the system clock. */
+  now?: () => Date;
 }
 
 /** One space as `kb_index_state` lists it. */
@@ -25,13 +28,15 @@ interface ListedSpace {
  * `dropSpaces` drops every space listed for the organization, in the order they were added, and
  * checks each counts 0; the first index that fails stops it with that index's VendorError, and what it
  * dropped stays dropped. Like W1-KNOW's `kb_index_state` rows, the listing keeps a dropped space until
- * the purge deletes the organization's rows, so a second call drops it again, which an index allows.
- * `afterPurge` checks its counts and records them.
+ * the purge deletes the organization's rows, so a second call drops it again, which an index allows,
+ * and answers for it again. It answers with one record per index, in the order the indexes were first
+ * listed, timed by `options.now`. `afterPurge` checks its counts and records them.
  *
  * Test controls: `addSpace`, `count`, `failIndex`, `index`, `dropCalls`, `afterPurgeCalls`.
  */
 export class FakeKnowledgePurge implements KnowledgePurge, KnowledgePurgeDriver {
   readonly #indexes: Record<ExternalIndexId, FakeSearchIndex>;
+  readonly #now: () => Date;
   readonly #listed: ListedSpace[] = [];
   readonly #dropCalls: OrgId[] = [];
   readonly #afterPurgeCalls: Array<{ orgId: OrgId; deleted: Record<string, number> }> = [];
@@ -41,11 +46,13 @@ export class FakeKnowledgePurge implements KnowledgePurge, KnowledgePurgeDriver 
       turbopuffer: options.indexes?.turbopuffer ?? new FakeSearchIndex({ id: 'turbopuffer' }),
       kosha: options.indexes?.kosha ?? new FakeSearchIndex({ id: 'kosha' }),
     };
+    this.#now = options.now ?? (() => new Date());
   }
 
-  async dropSpaces(orgId: OrgId): Promise<void> {
+  async dropSpaces(orgId: OrgId): Promise<readonly DeletionStoreRecord[]> {
     if (orgId.length === 0) throw new TypeError('dropSpaces needs an organization');
     this.#dropCalls.push(orgId);
+    const spaces = new Map<ExternalIndexId, number>();
     for (const { index, space } of this.#listed) {
       if (space.orgId !== orgId) continue;
       const adapter = this.#indexes[index];
@@ -56,7 +63,15 @@ export class FakeKnowledgePurge implements KnowledgePurge, KnowledgePurgeDriver 
           `${index} still counts ${left} chunks in a dropped space of ${orgId}, generation ${space.generation}`,
         );
       }
+      spaces.set(index, (spaces.get(index) ?? 0) + 1);
     }
+    const verifiedAt = this.#now().toISOString();
+    return [...spaces].map(([index, count]) => ({
+      store: 'search_index',
+      adapter: index,
+      counts: { index_spaces: count },
+      verified_at: verifiedAt,
+    }));
   }
 
   async afterPurge(orgId: OrgId, deleted: Readonly<Record<string, number>>): Promise<void> {
