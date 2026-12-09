@@ -8,6 +8,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "scripts": {
+    "bench": "bun test/benchmark.ts"
+  },
   "dependencies": {
     "@devresponse/voice-api-kit": "workspace:*",
     "@devresponse/voice-contracts": "workspace:*",
