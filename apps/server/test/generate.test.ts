@@ -1,7 +1,7 @@
 // The generated client compiles (brief F4, "Done when"), the startup check, discovery, the
 // configuration and the OpenAPI breaking-change check.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRouter, defineRoute, jsonResponse } from '@devresponse/voice-api-kit';
@@ -18,6 +18,14 @@ import { breakingChanges, type OpenApiLike } from '../src/openapi-diff.ts';
 
 const silentLogger = createLogger({ write: () => {} });
 const REPO_ROOT = findRepoRoot();
+
+// The made-up values the smoke and image checks start the server with (toolchain/ci/src/env.ts).
+// A package that declares a required variable adds its placeholder there, once, and these tests
+// build on the same values, so they ask only for what each test is about.
+const CHECK_VALUES = JSON.parse(readFileSync(join(REPO_ROOT, 'apps/server/check-env.json'), 'utf8')) as Record<
+  string,
+  string
+>;
 
 const CONFIG: AppConfig = {
   KIT_URL: 'http://kit.invalid',
@@ -165,6 +173,7 @@ describe('the configuration', () => {
   it("asks the edge for the server's and the API's variables, with the API's defaults", async () => {
     const declared = await discoverEnv(REPO_ROOT);
     const values = checkEnv(declared, 'edge', {
+      ...CHECK_VALUES,
       KIT_URL: 'https://kit.example.test',
       DATABASE_URL: 'postgres://localhost:5432/voice_check',
     }) as Record<string, unknown>;
@@ -176,7 +185,11 @@ describe('the configuration', () => {
   it('names every missing or invalid variable of the edge at once', async () => {
     const declared = await discoverEnv(REPO_ROOT);
     try {
-      checkEnv(declared, 'edge', { KIT_URL: 'ftp://kit.example.test', API_RATE_LIMIT_PER_MINUTE: '0' });
+      checkEnv(declared, 'edge', {
+        ...CHECK_VALUES,
+        KIT_URL: 'ftp://kit.example.test',
+        API_RATE_LIMIT_PER_MINUTE: '0',
+      });
       throw new Error('expected a ConfigError');
     } catch (error) {
       expect(error).toBeInstanceOf(ConfigError);
@@ -189,7 +202,11 @@ describe('the configuration', () => {
   it('takes the kit over https, or over http only on this computer (QUESTIONS.md Q4)', async () => {
     const declared = await discoverEnv(REPO_ROOT);
     const edge = (kitUrl: string) => () =>
-      checkEnv(declared, 'edge', { KIT_URL: kitUrl, DATABASE_URL: 'postgres://localhost:5432/voice_check' });
+      checkEnv(declared, 'edge', {
+        ...CHECK_VALUES,
+        KIT_URL: kitUrl,
+        DATABASE_URL: 'postgres://localhost:5432/voice_check',
+      });
     expect(edge('https://kit.example.test')).not.toThrow();
     expect(edge('http://localhost:3000')).not.toThrow();
     expect(edge('http://127.0.0.1:3000')).not.toThrow();
