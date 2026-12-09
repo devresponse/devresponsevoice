@@ -2677,6 +2677,125 @@
           "query"
         ]
       },
+      "DeletionStarted": {
+        "type": "object",
+        "properties": {
+          "deletion_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Follow it with GET /v1/deletions/{id}."
+          }
+        },
+        "required": [
+          "deletion_id"
+        ]
+      },
+      "Deletion": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "subject": {
+            "type": "string",
+            "enum": [
+              "knowledge_document",
+              "org"
+            ]
+          },
+          "subject_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "actor": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "verified",
+              "failed"
+            ]
+          },
+          "requested_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "store": {
+                  "type": "string",
+                  "enum": [
+                    "search_index",
+                    "database",
+                    "object_storage"
+                  ]
+                },
+                "adapter": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64
+                },
+                "counts": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "store",
+                "adapter",
+                "counts",
+                "verified_at"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "subject",
+          "subject_id",
+          "actor",
+          "status",
+          "requested_at",
+          "verified_at",
+          "stores"
+        ],
+        "additionalProperties": false
+      },
       "ContactPage": {
         "type": "object",
         "properties": {
@@ -4797,125 +4916,6 @@
           "content_type",
           "size_bytes"
         ]
-      },
-      "DeletionStarted": {
-        "type": "object",
-        "properties": {
-          "deletion_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "Follow it with GET /v1/deletions/{id}."
-          }
-        },
-        "required": [
-          "deletion_id"
-        ]
-      },
-      "Deletion": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "org_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "subject": {
-            "type": "string",
-            "enum": [
-              "knowledge_document",
-              "org"
-            ]
-          },
-          "subject_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "actor": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "running",
-              "verified",
-              "failed"
-            ]
-          },
-          "requested_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "verified_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "stores": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "store": {
-                  "type": "string",
-                  "enum": [
-                    "search_index",
-                    "database",
-                    "object_storage"
-                  ]
-                },
-                "adapter": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 64
-                },
-                "counts": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "integer",
-                    "minimum": 0
-                  }
-                },
-                "verified_at": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                }
-              },
-              "required": [
-                "store",
-                "adapter",
-                "counts",
-                "verified_at"
-              ],
-              "additionalProperties": false
-            }
-          }
-        },
-        "required": [
-          "id",
-          "org_id",
-          "subject",
-          "subject_id",
-          "actor",
-          "status",
-          "requested_at",
-          "verified_at",
-          "stores"
-        ],
-        "additionalProperties": false
       },
       "ConsentPage": {
         "type": "object",
@@ -16381,6 +16381,123 @@
         }
       }
     },
+    "/v1/deletions/{id}": {
+      "get": {
+        "operationId": "getDeletion",
+        "tags": [
+          "Knowledge"
+        ],
+        "summary": "A deletion's evidence: each store's counts and verification times",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "deletions",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.knowledge.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The deletion.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deletion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/contacts": {
       "get": {
         "operationId": "listContacts",
@@ -21750,123 +21867,6 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/deletions/{id}": {
-      "get": {
-        "operationId": "getDeletion",
-        "tags": [
-          "Knowledge"
-        ],
-        "summary": "A deletion's evidence: each store's counts and verification times",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "deletions",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.knowledge.manage"
-            ]
-          },
-          "act_as": "read_write",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The deletion.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Deletion"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
