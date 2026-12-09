@@ -447,6 +447,7 @@ export const TABLES: readonly TableSpec[] = [
       "CHECK (type ~ '^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$')",
       'INDEX (org_id, id)',
       'INDEX (at)',
+      'INDEX (xid, id): the stream reads from a cursor in this order (packages/events QUESTIONS.md Q1, Q11)',
     ],
   },
   {
@@ -1284,6 +1285,11 @@ export const TABLES: readonly TableSpec[] = [
       orgId(true),
       col('url', 'text', ''),
       col('secret_ciphertext', 'bytea', 'The Standard Webhooks signing secret, encrypted.'),
+      col(
+        'secret_last4',
+        'text',
+        "The secret's last 4 characters, which listing shows without unwrapping it (catalog `secret_last4`; packages/events QUESTIONS.md Q4).",
+      ),
       col('event_types', 'text[]', ''),
       col('enabled', 'bool', '', { default: 'true' }),
       ...timestamps(),
@@ -1306,6 +1312,11 @@ export const TABLES: readonly TableSpec[] = [
       col('status', 'text', '`pending`, `delivered` or `failed`.'),
       col('attempts', 'int', '', { default: '0' }),
       col('next_attempt_at', 'timestamptz?', ''),
+      col(
+        'retry_until',
+        'timestamptz',
+        'When retrying stops: 72 hours after the delivery was queued, or after a replay (`EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS`; packages/events QUESTIONS.md Q6).',
+      ),
       col('last_status', 'int?', ''),
       col('delivered_at', 'timestamptz?', ''),
       ...timestamps(),

@@ -415,6 +415,7 @@ Keys and constraints:
 - `CHECK (type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$')`
 - `INDEX (org_id, id)`
 - `INDEX (at)`
+- `INDEX (xid, id): the stream reads from a cursor in this order (packages/events QUESTIONS.md Q1, Q11)`
 
 ### `audit_log`
 
@@ -1281,6 +1282,7 @@ Where outgoing webhooks go; `org_id` null for the operator's own endpoints.
 | `org_id` | `text` | yes |  | The kit's organization ID (6.4), or null for the operator's own rows. References `orgs`. |
 | `url` | `text` | no |  |  |
 | `secret_ciphertext` | `bytea` | no |  | The Standard Webhooks signing secret, encrypted. |
+| `secret_last4` | `text` | no |  | The secret's last 4 characters, which listing shows without unwrapping it (catalog `secret_last4`; packages/events QUESTIONS.md Q4). |
 | `event_types` | `text[]` | no |  |  |
 | `enabled` | `bool` | no | `true` |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
@@ -1306,6 +1308,7 @@ Each delivery holds its own payload copy and is retried for 72 hours (`EVENT_DEL
 | `status` | `text` | no |  | `pending`, `delivered` or `failed`. |
 | `attempts` | `int` | no | `0` |  |
 | `next_attempt_at` | `timestamptz` | yes |  |  |
+| `retry_until` | `timestamptz` | no |  | When retrying stops: 72 hours after the delivery was queued, or after a replay (`EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS`; packages/events QUESTIONS.md Q6). |
 | `last_status` | `int` | yes |  |  |
 | `delivered_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
