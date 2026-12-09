@@ -10,7 +10,9 @@
 // (corrupt_file: Word never writes one, and it is how billion laughs and XXE start); an external
 // relationship of any type but hyperlink, or an external hyperlink used as anything but a link
 // (unsupported_file_type; mammoth's CVE-2025-11849; QUESTIONS.md Q8); a relationship that is not
-// directly under its part's root (corrupt_file; QUESTIONS.md Q20).
+// directly under its part's root (corrupt_file; QUESTIONS.md Q20); a part that is not well-formed XML,
+// or that mammoth reads as it is and is UTF-16 (corrupt_file), or that nests elements more than 512
+// levels deep (parse_limit_exceeded; QUESTIONS.md Q23).
 
 import type { DocErrorCode } from '@devresponse/voice-contracts';
 import { DOMParser, type Document, type Element, type Node, XMLSerializer } from '@xmldom/xmldom';
@@ -69,11 +71,17 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
   }
 
   const xml = new Map<string, string>();
+  const utf16 = new Set<string>();
   for (const entry of entries) {
     if (!XML_PART.test(entry.name)) continue;
-    const text = decodeXml(readEntry(bytes, entry));
+    const raw = readEntry(bytes, entry);
+    const encoding = xmlEncoding(raw);
+    const text = new TextDecoder(encoding).decode(raw);
     if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) throw new DocxRefused('corrupt_file', 'DOCTYPE');
-    if (nestsDeeperThan(text, XML_MAX_DEPTH)) throw new DocxRefused('parse_limit_exceeded', 'XML nested too deep');
+    const shape = xmlShape(text, XML_MAX_DEPTH);
+    if (shape === 'too_deep') throw new DocxRefused('parse_limit_exceeded', 'XML nested too deep');
+    if (shape === 'not_well_formed') throw new DocxRefused('corrupt_file', 'XML not well-formed');
+    if (encoding !== 'utf-8') utf16.add(entry.name);
     xml.set(entry.name, text);
   }
   // Every relationships part, whether mammoth reads it or not (QUESTIONS.md Q8, Q20).
@@ -93,6 +101,11 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
   // The parts mammoth reads, found the way it finds them (relationships, not content types), so the
   // checks and the hidden-text cleaning cover exactly what reaches the text (QUESTIONS.md Q20).
   const parts = resolveParts(xml, relationships, byName);
+  // mammoth decodes every part it reads as UTF-8. Those it reads as they are, not rewritten below,
+  // must be UTF-8, or it would read other text than the checks above did (QUESTIONS.md Q23).
+  for (const name of ['[Content_Types].xml', ...relationships.keys(), parts.styles, parts.numbering]) {
+    if (name !== null && utf16.has(name)) throw new DocxRefused('corrupt_file', `${name} is UTF-16`);
+  }
   const hidden = hiddenStyles(parts.styles === null ? undefined : xml.get(parts.styles));
 
   const cleaned = new Map<string, Document>();
@@ -141,6 +154,8 @@ interface DocxParts {
   main: string;
   /** Styles mammoth reads, or null when the file has none. */
   styles: string | null;
+  /** Numbering mammoth reads, or null when the file has none. */
+  numbering: string | null;
   /** Footnotes, endnotes and comments that exist. */
   notes: string[];
   /** Headers and footers the main part's relationships name, in their order. */
@@ -187,12 +202,13 @@ function resolveParts(
   };
 
   const styles = related('styles');
-  related('numbering');
+  const numbering = related('numbering');
   const notes = ['footnotes', 'endnotes', 'comments'].map(related).filter((name) => name !== null);
   for (const part of notes) relationshipsOf(part);
   return {
     main,
     styles,
+    numbering,
     notes,
     headers: targets(ofMain, 'header', base).map(mustBeXml),
     footers: targets(ofMain, 'footer', base).map(mustBeXml),
@@ -329,53 +345,154 @@ function stripSlash(path: string): string {
   return path.startsWith('/') ? path.slice(1) : path;
 }
 
+/** What the shape check found in an XML part (QUESTIONS.md Q23). */
+export type XmlShape = 'ok' | 'too_deep' | 'not_well_formed';
+
 /**
- * Whether the XML nests elements deeper than `max`, read without building a tree, so a deeply nested
- * part is refused before any parser spends memory or stack on it (QUESTIONS.md Q23). Comments, CDATA,
- * processing instructions and quoted attribute values are skipped; a DOCTYPE was refused already.
+ * Elements whose content mammoth's xmldom (0.8) reads as raw text when they are in the XHTML namespace:
+ * a `</script>` inside a comment or CDATA would end them early, and the rest of that comment would be
+ * read as elements that no check here saw.
  */
-export function nestsDeeperThan(text: string, max: number): boolean {
-  const past = (token: string, from: number): number => {
-    const found = text.indexOf(token, from);
-    return found === -1 ? text.length : found + token.length;
+const RAW_TEXT_ELEMENTS = /^(?:script|textarea)$/i;
+
+/**
+ * The shape of an XML part, read without building a tree, so a deeply nested part is refused before
+ * any parser spends memory or stack on it (QUESTIONS.md Q23). It reads well-formed XML only: start and
+ * end tags with XML names and quoted attribute values, end tags that close the element open, comments,
+ * CDATA and processing instructions that are terminated, and no other `<!` (a DOCTYPE was refused
+ * already). Anything else is `not_well_formed`, since the parsers that read DOCX parts each recover
+ * from broken XML their own way (mammoth's xmldom 0.8 ignores an end tag that closes nothing, reads
+ * `<!x` as text and goes on past an unterminated CDATA), and a scan that guessed their recovery could
+ * count fewer levels than they build. `too_deep` once more than `maxDepth` elements are open.
+ */
+export function xmlShape(text: string, maxDepth: number): XmlShape {
+  const open: string[] = [];
+  const pastSpace = (from: number): number => {
+    let at = from;
+    for (let char = text.charCodeAt(at); char === 0x20 || char === 0x09 || char === 0x0a || char === 0x0d; ) {
+      at += 1;
+      char = text.charCodeAt(at);
+    }
+    return at;
   };
-  let depth = 0;
   for (let at = text.indexOf('<'); at !== -1; ) {
     let next: number;
-    if (text.startsWith('<!--', at)) next = past('-->', at + 4);
-    else if (text.startsWith('<![CDATA[', at)) next = past(']]>', at + 9);
-    else if (text.startsWith('<?', at) || text.startsWith('<!', at)) next = past('>', at + 2);
-    else if (text.startsWith('</', at)) {
-      depth -= 1;
-      next = past('>', at + 2);
-    } else {
-      // A start tag ends at the first '>' outside a quoted attribute value; '/>' ends an empty one.
-      let end = at + 1;
-      for (let quote = 0; end < text.length; end += 1) {
-        const char = text.charCodeAt(end);
-        if (quote !== 0) {
-          if (char === quote) quote = 0;
-        } else if (char === 0x22 || char === 0x27) quote = char;
-        else if (char === 0x3e) break;
-      }
-      if (text.charCodeAt(end - 1) !== 0x2f) {
-        depth += 1;
-        if (depth > max) return true;
-      }
+    const second = text.charCodeAt(at + 1);
+    if (second === 0x21 /* ! */) {
+      let close: string;
+      if (text.startsWith('<!--', at)) close = '-->';
+      else if (text.startsWith('<![CDATA[', at)) close = ']]>';
+      else return 'not_well_formed';
+      const end = text.indexOf(close, at + (close === '-->' ? 4 : 9));
+      if (end === -1) return 'not_well_formed';
+      next = end + 3;
+    } else if (second === 0x3f /* ? */) {
+      // A processing instruction ends at the first '?>' after its target, as every parser reads it.
+      if (!nameStart(text.charCodeAt(at + 2))) return 'not_well_formed';
+      const end = text.indexOf('?>', at + 2);
+      if (end === -1) return 'not_well_formed';
+      next = end + 2;
+    } else if (second === 0x2f /* / */) {
+      const name = open.pop();
+      if (name === undefined || !text.startsWith(name, at + 2)) return 'not_well_formed';
+      const end = pastSpace(at + 2 + name.length);
+      if (text.charCodeAt(end) !== 0x3e /* > */) return 'not_well_formed';
       next = end + 1;
+    } else {
+      const nameEnd = qualifiedNameEnd(text, at + 1);
+      if (nameEnd === -1) return 'not_well_formed';
+      const name = text.slice(at + 1, nameEnd);
+      if (RAW_TEXT_ELEMENTS.test(name)) return 'not_well_formed';
+      let end = nameEnd;
+      for (;;) {
+        const spaced = pastSpace(end);
+        const char = text.charCodeAt(spaced);
+        if (char === 0x3e /* > */) {
+          open.push(name);
+          if (open.length > maxDepth) return 'too_deep';
+          next = spaced + 1;
+          break;
+        }
+        if (char === 0x2f /* / */) {
+          if (text.charCodeAt(spaced + 1) !== 0x3e) return 'not_well_formed';
+          next = spaced + 2;
+          break;
+        }
+        // An attribute: white space, a name, '=' and a quoted value.
+        if (spaced === end) return 'not_well_formed';
+        const attributeEnd = qualifiedNameEnd(text, spaced);
+        if (attributeEnd === -1) return 'not_well_formed';
+        const equals = pastSpace(attributeEnd);
+        if (text.charCodeAt(equals) !== 0x3d /* = */) return 'not_well_formed';
+        const quoteAt = pastSpace(equals + 1);
+        const quote = text.charAt(quoteAt);
+        if (quote !== '"' && quote !== "'") return 'not_well_formed';
+        const closeQuote = text.indexOf(quote, quoteAt + 1);
+        if (closeQuote === -1) return 'not_well_formed';
+        end = closeQuote + 1;
+      }
     }
-    at = next >= text.length ? -1 : text.indexOf('<', next);
+    at = text.indexOf('<', next);
   }
-  return false;
+  return open.length === 0 ? 'ok' : 'not_well_formed';
 }
 
-/** XML bytes as text: UTF-8, or UTF-16 when a byte order mark or a zero byte shows it. */
-function decodeXml(bytes: Uint8Array): string {
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes);
-  if (bytes[0] === 0x3c && bytes[1] === 0x00) return new TextDecoder('utf-16le').decode(bytes);
-  if (bytes[0] === 0x00 && bytes[1] === 0x3c) return new TextDecoder('utf-16be').decode(bytes);
-  return new TextDecoder('utf-8').decode(bytes);
+/**
+ * Where the qualified name starting at `at` ends (a name, or two joined by one colon), or -1 when none
+ * starts there. Names are XML 1.0 names in the Basic Multilingual Plane, as mammoth's xmldom reads them.
+ */
+function qualifiedNameEnd(text: string, at: number): number {
+  if (!nameStart(text.charCodeAt(at))) return -1;
+  let end = at + 1;
+  let colon = false;
+  for (;;) {
+    const char = text.charCodeAt(end);
+    if (nameChar(char)) end += 1;
+    else if (char === 0x3a /* : */ && !colon && nameStart(text.charCodeAt(end + 1))) {
+      colon = true;
+      end += 2;
+    } else return end;
+  }
+}
+
+/** XML 1.0 NameStartChar without the colon (NaN, past the end, is not one). */
+function nameStart(char: number): boolean {
+  if (char < 0x80) return (char >= 0x61 && char <= 0x7a) || (char >= 0x41 && char <= 0x5a) || char === 0x5f;
+  return (
+    (char >= 0xc0 && char <= 0xd6) ||
+    (char >= 0xd8 && char <= 0xf6) ||
+    (char >= 0xf8 && char <= 0x2ff) ||
+    (char >= 0x370 && char <= 0x37d) ||
+    (char >= 0x37f && char <= 0x1fff) ||
+    char === 0x200c ||
+    char === 0x200d ||
+    (char >= 0x2070 && char <= 0x218f) ||
+    (char >= 0x2c00 && char <= 0x2fef) ||
+    (char >= 0x3001 && char <= 0xd7ff) ||
+    (char >= 0xf900 && char <= 0xfdcf) ||
+    (char >= 0xfdf0 && char <= 0xfffd)
+  );
+}
+
+/** XML 1.0 NameChar without the colon. */
+function nameChar(char: number): boolean {
+  return (
+    nameStart(char) ||
+    (char >= 0x30 && char <= 0x39) ||
+    char === 0x2d ||
+    char === 0x2e ||
+    char === 0xb7 ||
+    (char >= 0x300 && char <= 0x36f) ||
+    char === 0x203f ||
+    char === 0x2040
+  );
+}
+
+/** How XML bytes are read: UTF-8, or UTF-16 when a byte order mark or a zero byte shows it. */
+function xmlEncoding(bytes: Uint8Array): 'utf-8' | 'utf-16le' | 'utf-16be' {
+  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0x3c && bytes[1] === 0x00)) return 'utf-16le';
+  if ((bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0x00 && bytes[1] === 0x3c)) return 'utf-16be';
+  return 'utf-8';
 }
 
 function parse(text: string): Document {

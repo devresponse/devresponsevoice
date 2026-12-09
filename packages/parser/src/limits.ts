@@ -43,6 +43,6 @@ export const CHECK_TIMEOUT_MS = 5_000;
 
 /**
  * The deepest a DOCX part's elements may nest. Deeper is refused as `parse_limit_exceeded` before any
- * XML parser reads the part (QUESTIONS.md Q23).
+ * XML parser reads the part, by a scan that reads well-formed XML only (QUESTIONS.md Q23).
  */
 export const XML_MAX_DEPTH = 512;

@@ -492,6 +492,32 @@ describe('hostile files (16 "Hostile files")', () => {
       await expectRefused(deepDocx(50_000), 'docx', 'parse_limit_exceeded');
     });
 
+    it('refuses DOCX XML that hides its end tags in processing instructions, before parsing it', async () => {
+      // Each w:sdt stays open, its end tag being the instruction's data. Read as ending at the first
+      // '>', this counted one level; parsed, it took about 400 MB on Node 24 (QUESTIONS.md Q23).
+      const hidden = `${'<w:sdt><?x > </w:sdt> ?>'.repeat(50_000)}${'</w:sdt>'.repeat(50_000)}`;
+      const docx = buildDocx({ paragraphs: ['Still here'], bodyXml: hidden });
+      await expectRefused(docx, 'docx', 'parse_limit_exceeded');
+    });
+
+    it('refuses a part whose end tags close nothing, which mammoth would read nested past the limit', async () => {
+      // mammoth's xmldom skips each </zz> and nests on: 1,000 levels, in rounds no deeper than 501.
+      const rounds = `${'<a>'.repeat(500)}${'</zz>'.repeat(500)}`.repeat(2);
+      const numbering = `<w:numbering xmlns:w="${WML}">${rounds}</a></w:numbering>`;
+      const docx = buildDocx({ paragraphs: ['Still here'], extra: { 'word/numbering.xml': numbering } });
+      await expectRefused(docx, 'docx', 'corrupt_file');
+    });
+
+    it('refuses a UTF-16 part that mammoth reads as it is, since mammoth reads it as UTF-8', async () => {
+      // Read as UTF-16 these bytes hold no '<'; mammoth decodes them as UTF-8 and reads 1,000 levels.
+      const xml = `<w:numbering xmlns:w="${WML}">${'<a>'.repeat(1000)}${'</a>'.repeat(1000)}</w:numbering>`;
+      const numbering = new Uint8Array(2 + xml.length);
+      numbering.set([0xff, 0xfe]);
+      numbering.set(ascii(xml), 2);
+      const docx = buildDocx({ paragraphs: ['Still here'], extra: { 'word/numbering.xml': numbering } });
+      await expectRefused(docx, 'docx', 'corrupt_file');
+    });
+
     it('reads DOCX XML nested just under XML_MAX_DEPTH', async () => {
       const result = await extractor.extract({ bytes: deepDocx(250), type: 'docx', langs: ['en'] }, LIMITS);
       if (!result.ok) throw new Error(`refused: ${result.code}`);

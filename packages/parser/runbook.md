@@ -28,7 +28,7 @@ The document's error code says why (7.7 "Errors"):
 
 - `unsupported_file_type`: the bytes are another type than declared (a `.doc` renamed `.docx`), a macro-enabled document, or a DOCX with an external link of another kind than a web link: an external image, object, subdocument or template (QUESTIONS.md Q8). Ask for a plain PDF or DOCX.
 - `encrypted_file`: password-protected. Ask for an unlocked copy; passwords are never stored.
-- `corrupt_file`: the file can't be read as its type, holds a DOCTYPE, or its relationships are not where Word writes them (QUESTIONS.md Q20). Re-save it from its application.
+- `corrupt_file`: the file can't be read as its type, holds a DOCTYPE, has a Word part that is not well-formed XML (QUESTIONS.md Q23), or its relationships are not where Word writes them (QUESTIONS.md Q20). Re-save it from its application.
 - `parse_limit_exceeded`: too many pages, a ZIP bomb's shape, Word XML nested more than 512 levels deep (QUESTIONS.md Q23), a page too large to OCR, or killed twice.
 - `content_too_large`: more text than the per-document cap.
 - `no_extractable_text`: nothing to read. A scan becomes readable through OCR; an empty file has nothing.
