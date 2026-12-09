@@ -83,9 +83,20 @@
       "name": "@devresponse/voice-adapter-embed-cohere",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-embed-http": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
         "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/adapters/embed-http": {
+      "name": "@devresponse/voice-adapter-embed-http",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
       },
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
@@ -95,6 +106,7 @@
       "name": "@devresponse/voice-adapter-embed-openai",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-embed-http": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
       },
       "devDependencies": {
@@ -105,6 +117,7 @@
       "name": "@devresponse/voice-adapter-embed-voyage",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-embed-http": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
         "zod": "4.6.7",
@@ -160,30 +173,43 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/adapters/s3-api": {
+      "name": "@devresponse/voice-adapter-s3-api",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "aws4fetch": "1.0.20",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/storage-r2": {
       "name": "@devresponse/voice-adapter-storage-r2",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-s3-api": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
-        "aws4fetch": "1.0.20",
         "zod": "4.6.7",
       },
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
+        "aws4fetch": "1.0.20",
       },
     },
     "packages/adapters/storage-s3": {
       "name": "@devresponse/voice-adapter-storage-s3",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-s3-api": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
-        "aws4fetch": "1.0.20",
         "zod": "4.6.7",
       },
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
+        "aws4fetch": "1.0.20",
       },
     },
     "packages/api-client": {
@@ -472,6 +498,8 @@
 
     "@devresponse/voice-adapter-embed-cohere": ["@devresponse/voice-adapter-embed-cohere@workspace:packages/adapters/embed-cohere"],
 
+    "@devresponse/voice-adapter-embed-http": ["@devresponse/voice-adapter-embed-http@workspace:packages/adapters/embed-http"],
+
     "@devresponse/voice-adapter-embed-openai": ["@devresponse/voice-adapter-embed-openai@workspace:packages/adapters/embed-openai"],
 
     "@devresponse/voice-adapter-embed-voyage": ["@devresponse/voice-adapter-embed-voyage@workspace:packages/adapters/embed-voyage"],
@@ -483,6 +511,8 @@
     "@devresponse/voice-adapter-llm-anthropic": ["@devresponse/voice-adapter-llm-anthropic@workspace:packages/adapters/llm-anthropic"],
 
     "@devresponse/voice-adapter-llm-openai": ["@devresponse/voice-adapter-llm-openai@workspace:packages/adapters/llm-openai"],
+
+    "@devresponse/voice-adapter-s3-api": ["@devresponse/voice-adapter-s3-api@workspace:packages/adapters/s3-api"],
 
     "@devresponse/voice-adapter-storage-r2": ["@devresponse/voice-adapter-storage-r2@workspace:packages/adapters/storage-r2"],
 
