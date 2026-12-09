@@ -31,3 +31,21 @@ Questions the design didn't answer while the integrator filled in and corrected 
 **Design.** 20.1 row 10 says no agent waits for phase 0, and the H1 card opens the Ultravox, ElevenLabs, Telnyx and turbopuffer accounts before Wave 3. The design's principle 3 and its roadmap put the smoke tests of the fallback vendors in phase 0. The review asked Yuri whether to hold the phone-path packages and whether to open the three accounts now.
 
 **Reading.** The build plan stands: the briefs hold no package for phase 0, and the P0-1 brief asks for the fallback vendors' scripts when their accounts are open, before Waves 3 and 4. The integrator does not start the fallback adapters early. This reading awaits the owner's answers to review items 1 and 2.
+
+### Q6. Who builds the `/v1/webhooks` routes?
+
+**Design.** 10.4 lists webhooks ("CRUD; delivery log and replay"), and the catalog declares seven routes for them. W1-EVT's card builds the delivery side ("outgoing webhooks with Standard Webhooks signatures, 72-hour retries and a payload copy per delivery") and owns `webhook_endpoints` and `webhook_deliveries` (packages/db `SCHEMA.md`), but no card names the routes. W5-API's card gives whatever 501s remain to their owners, assigned by the integrator. Phase 5 of the roadmap is when customers get outgoing webhooks (17).
+
+**Reading.** W1-EVT builds the seven routes in Wave 1, because it owns both tables and its delivery tests need endpoints. When customers see them is still the roadmap's phase 5 (17). Under `DR-Act-As` they stay read-only (contracts `QUESTIONS.md` Q242).
+
+### Q7. Who keeps a trunk's termination password?
+
+**Design.** 7.3 gives trunks termination credentials, and 12 rotates them monthly. 8 gives `trunks` no column for a password. Contracts `QUESTIONS.md` Q9 has `drv ops prepare` and a monthly rotation job make the password, kept envelope-encrypted with the `KeyWrapper`, and leaves open whether W1-CRED or W1-FAIL owns it (review finding V01). 6.2 lists no rotation job.
+
+**Reading.** W1-CRED owns it, because it already owns the `KeyWrapper` and every other stored secret (7.5). It keeps the password in a table of its own keyed by trunk, encrypted as an envelope, never in a `trunks` column; it builds the rotation job (at least every `TOLL_FRAUD_CONTROLS.TERMINATION_CREDENTIAL_ROTATION_DAYS` days); and it proposes, by contract change request, the interface through which `prepare` (W1-FAIL) and `ensureTrunk` store a new password and the dialer (W2-DIAL) reads it back. Nothing dials out through a termination before Wave 2, so the change request comes first and the storage can follow in a later pull request.
+
+### Q8. Who writes the first rows of `vendor_bindings`?
+
+**Design.** 7.2 gives each dependency one row, which `adapterFor` reads, and 7.1 and 7.4 give each dependency's adapters and their order. F2 created the table with no rows, and F5's lookup answers `no vendor binding` for a dependency without one. No card writes the first rows.
+
+**Reading.** The integrator does, in a migration in `apps/server/migrations/`, when it wires the adapter lookup into the roles (STATUS.md, F5's row). Each row lists 7.1's whole order, with the live adapter `live` and the others `coded`, and mode `auto`, except `manual` for `carrier.numbers` and `payments` (`MANUAL_ONLY_DEPENDENCIES`). The lookup skips an adapter in the order that no build codes yet, so a later fallback needs no new row; `prepare` (W1-FAIL) makes one Ready. A dependency gets its row once its live adapter is coded, and the insert never replaces a row that exists, so it can't undo a switch. The adapter IDs are those the contracts fix (`EngineId`, `CarrierId`, `BlobStore.id`, `SearchIndex.id`, `DocumentExtractor.id`, `BillingProviderId`) and, where the contracts leave them open, those the briefs name, such as `openai`, `cohere` and `voyage` for embeddings (W1-SUPB). W1-FAIL's tests write their own rows.

@@ -2,7 +2,7 @@
 
 Owned by the integrator (design 20.8). One row per work package. States: not started, building, in review, merged, blocked.
 
-Last updated Dec 8, 2026: Wave 0 is merged (F1 to F5) and Check 0 passed (below), so Wave 1 can start. The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
+Last updated Dec 8, 2026: Wave 0 is merged (F1 to F5) and Check 0 passed (below), so Wave 1 can start. The briefs of its first six packages are ready in `docs/briefs/` (W1-EVT, W1-FAIL, W1-CRED, W1-INFRA, W1-KIT, W1-SUPB), and the contracts gained `PeopleDirectory`, the people lookup three of them need (#25). The 62 defects of the review of 5 December 2026 are fixed and merged. Yuri decided review items 3, 4, 6, 16, 20, 26 and 27 on 8 December, and later that day items 21, 22, 42, 45, 47, 52, 53, 54, 63, 64 and 65 and the agent rules of items 5 and 7; each is merged on its own branch (below), and the F2 and F4 briefs follow them. Work package cards, with what each one reads, owns and builds, are in design section 20.5.
 
 ## Review of 5 December 2026
 
@@ -61,10 +61,10 @@ All start together once Wave 0 is merged. W2-CONS and the held-callback half of 
 | W1-OA | GPT-Live engine adapter | | | Not started | |
 | W1-TW | Twilio carrier adapter | | | Not started | |
 | W1-SUPA | Email and LLM adapters | | | Not started | |
-| W1-SUPB | Embeddings and storage adapters | | | Not started | |
-| W1-FAIL | Failover mechanism | | | Not started | |
-| W1-CRED | Organization credentials | | | Not started | |
-| W1-EVT | Events and webhooks | | | Not started | Its event sink is what the runner role hands F5's `startJobs` for `job.dead` (F5's row) |
+| W1-SUPB | Embeddings and storage adapters | | `wp/w1-supb-adapters` | Not started: brief ready (`docs/briefs/W1-SUPB.md`) | |
+| W1-FAIL | Failover mechanism | | `wp/w1-fail-failover` | Not started: brief ready (`docs/briefs/W1-FAIL.md`) | The first `vendor_bindings` rows are the integrator's, written when it wires the adapter lookup (`docs/briefs/QUESTIONS.md` Q8) |
+| W1-CRED | Organization credentials | | `wp/w1-cred-credentials` | Not started: brief ready (`docs/briefs/W1-CRED.md`) | Owns the trunk termination password (`docs/briefs/QUESTIONS.md` Q7). Needs placeholder values for the operator's default keys in `apps/server/check-env.json`, which the integrator adds |
+| W1-EVT | Events and webhooks | | `wp/w1-evt-events` | Not started: brief ready (`docs/briefs/W1-EVT.md`) | Its event sink is what the runner role hands F5's `startJobs` for `job.dead` (F5's row). Builds the `/v1/webhooks` routes too (`docs/briefs/QUESTIONS.md` Q6) |
 | W1-UPL | Uploads | | | Not started | |
 | W1-KNOW | Facts and knowledge | | | Not started | |
 | W1-PARSE | Parser service | | | Not started | |
@@ -72,12 +72,12 @@ All start together once Wave 0 is merged. W2-CONS and the held-callback half of 
 | W1-SETUP | Call setup and call token | | | Not started | |
 | W1-RUN | Call runner | | | Not started | |
 | W1-TOOLS | Tool server | | | Not started | |
-| W1-API | Organization and operator API | | | Not started | |
+| W1-API | Organization and operator API | | | Not started | Implements `PeopleDirectory`, the people lookup W1-CRED, W1-LIM and W1-APPT use (contracts `QUESTIONS.md` Q243) |
 | W1-LIM | Managed plans and limits | | | Not started | |
 | W1-SAFE | Safety net | | | Not started | |
 | W1-OPS | Observability and probes | | | Not started | |
-| W1-INFRA | Infrastructure | | | Not started | Each deploy applies the migrations (`packages/db`) before the roles start: the job runner and the adapter lookup need them (F5's row) |
-| W1-KIT | Kit changes, in `devresponse/devresponsekit` | | | Not started | |
+| W1-INFRA | Infrastructure | | `wp/w1-infra-railway` | Not started: brief ready (`docs/briefs/W1-INFRA.md`) | Each deploy applies the migrations (`packages/db`) before the roles start: the job runner and the adapter lookup need them (F5's row) |
+| W1-KIT | Kit changes, in `devresponse/devresponsekit` | | `feat/voice-<slug>` in the kit | Not started: brief ready (`docs/briefs/W1-KIT.md`) | A merge to the kit's `main` deploys the kit to production, so each kit pull request merges only when Yuri says so |
 | W1-UI | Voice UI shell and first screens, in `devresponse/devresponseapps` | | | Not started | |
 
 ## Wave 2: Outbound (release 2)
