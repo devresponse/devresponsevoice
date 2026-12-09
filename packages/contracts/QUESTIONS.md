@@ -1879,6 +1879,14 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading (integrator, 9 December 2026).** Two different references. A consent recorded with `POST /v1/consents` keeps the organization's own reference for it, the body's `source_ref` (such as the ID of the signed form in their records), because L-1's proof is the document the person signed, and an ID only the organization can look up is the useful one. A do-not-call entry added with `POST /v1/do-not-call` keeps the kit user ID of the caller (the token's subject), because the entry's proof is who asked for it. The audit log records who made each request, so a consent's recorder is still known. `ConsentSourceSchema` is unchanged (`kind` and `ref`); only its documentation says which reference each route stores.
 
+## Breakers: a read that takes no probe place
+
+### Q272. How does work that records no outcome read an organization account's breaker?
+
+**Design.** 7.3: once a breaker has been open for 5 minutes, it lets one call through as the probe, and the first sample on the account closes or reopens it. 7.5 "Trunks" (9 December 2026): while an organization's OpenAI key can't be used, its trunks point at the operator's project, and they point back once it can. W1-API's keeper (`orgs.keep_trunks`, packages/org-api QUESTIONS.md Q34) works out each trunk's origination every minute with `credentialFor`.
+
+**Reading (integrator, 9 December 2026).** `BreakerState.orgAccountOpen` is not a pure read: once the breaker is half-open, it gives the probe place to its caller. A reader that records no outcome, such as the keeper, would take that place every few minutes, swing the trunks back to the organization's project for a minute while no sample decides, and leave the place lost to the work that would report one. So `BreakerState` gains `orgAccountClosed(credentialId)`, which reads the breaker without taking a place and answers false while it is open or half-open, and `credentialFor(orgId, vendor, { probe: false })` reads with it: a half-open account counts as open, so the answer is the default (or OwnCarrierUnavailableError for a carrier) until a sample closes the breaker. Work that reports its outcome, through `withFailover` or as a call does, keeps the default, `probe: true`, and may be the probe. W1-FAIL implements the read (`VendorFailover.orgAccountClosed`, over `Breakers.status`), W1-CRED the option, and W1-API reads the keeper's origination with it. The suites test both: `failoverContract` that the read leaves every probe place free and turns true only once a sample closes the breaker, and `credentialResolverContract` that a half-open account answers the default to `{ probe: false }` while the next caller that may probe still gets the organization's credential.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

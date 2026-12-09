@@ -4,7 +4,7 @@
 
 | Path | What |
 | --- | --- |
-| `src/failover.ts` | `VendorFailover` (`createFailover`, `createFailoverServices`): `withFailover`, `record`, `orgAccountOpen`, and the automatic switch |
+| `src/failover.ts` | `VendorFailover` (`createFailover`, `createFailoverServices`): `withFailover`, `record`, `orgAccountOpen`, `orgAccountClosed` (a read that takes no probe place, contracts Q272), and the automatic switch |
 | `src/breakers.ts` | The breakers over `vendor_health` and `failover_breakers`: the 7.3 rule, the probe after `OPEN_MS`, the gate |
 | `src/bindings.ts` | `vendor_bindings` rows as `Binding`, and `switchBinding`, which moves new work and emits its event in one transaction |
 | `src/capacity.ts` | `CapacityCheck` and `headroomCapacityCheck`: the calls at once must fit the fallback's limit with 20% headroom |
@@ -20,7 +20,9 @@ W1-FAIL implements two `DomainServices` keys, `failover` (contracts `Failover`) 
 
 ```ts
 let breakers: BreakerState;
-const credentials = createCredentialResolver({ breakers: { orgAccountOpen: (id) => breakers.orgAccountOpen(id) } }); // W1-CRED
+const credentials = createCredentialResolver({
+  breakers: { orgAccountOpen: (id) => breakers.orgAccountOpen(id), orgAccountClosed: (id) => breakers.orgAccountClosed(id) },
+}); // W1-CRED
 const fail = createFailoverServices({
   db,                                 // services.db
   lookup: adapters,                   // services.adapters: F5's createAdapterLookup
@@ -37,7 +39,7 @@ breakers = fail.breakers;
 const domains = { ...others, credentials, platformEvents, failover: fail.failover, health: fail.health };
 ```
 
-Domain code calls `domain(services, 'failover').withFailover(dependency, fn, { orgId })` for new work. Work pinned to an adapter (call setup's answer, a dialled leg, W1-OPS's probes) records its own outcome with `domain(services, 'health').record(sample)`. W1-CRED's `credentialFor` reads `breakers.orgAccountOpen(credentialId)`.
+Domain code calls `domain(services, 'failover').withFailover(dependency, fn, { orgId })` for new work. Work pinned to an adapter (call setup's answer, a dialled leg, W1-OPS's probes) records its own outcome with `domain(services, 'health').record(sample)`. W1-CRED's `credentialFor` reads `breakers.orgAccountOpen(credentialId)`, or `breakers.orgAccountClosed(credentialId)` for a caller that records no outcome (`{ probe: false }`, contracts Q272), which takes no probe place.
 
 The routes in `src/routes.ts` need no wiring of their own: each handler builds its `VendorOps` from `services(c)` (the database, `adapters`, `now`, `logger`), and reads `domain(…, 'credentials')` and `domain(…, 'platformEvents')` only when `prepare` or a switch needs them; until those are wired, that request answers a logged 500 (`ServiceNotWiredError`).
 

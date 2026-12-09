@@ -17,6 +17,7 @@ import {
   type BreakerState,
   CARRIER_VENDORS,
   type Credential,
+  type CredentialForOptions,
   type CredentialId,
   type CredentialOf,
   type CredentialResolver,
@@ -161,12 +162,21 @@ export class OrgCredentials implements CredentialResolver {
 
   // CredentialResolver ------------------------------------------------------------------------------
 
-  async credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>> {
+  async credentialFor<V extends Vendor>(
+    orgId: OrgId,
+    vendor: V,
+    options: CredentialForOptions = {},
+  ): Promise<CredentialOf<V>> {
     const current = await this.#currentOf(orgId, vendor);
     if (current !== null) {
       // The breaker is asked only about a valid credential: a half-open breaker lets a set number of
-      // callers through, and a credential that can't be used must not take one (7.3).
-      const usable = current.status === 'valid' && !(await this.#breakers.orgAccountOpen(current.id));
+      // callers through, and a credential that can't be used must not take one (7.3). A caller that
+      // records no outcome reads it without taking a probe place (`probe: false`; contracts Q272).
+      const usable =
+        current.status === 'valid' &&
+        (options.probe === false
+          ? await this.#breakers.orgAccountClosed(current.id)
+          : !(await this.#breakers.orgAccountOpen(current.id)));
       if (usable) {
         let credential: Credential | null;
         try {
@@ -191,7 +201,7 @@ export class OrgCredentials implements CredentialResolver {
         if (credential !== null && credential.vendor === vendor) return credential as CredentialOf<V>;
         // Removed or superseded since it was cached: read again once.
         this.#forget(orgId);
-        return this.credentialFor(orgId, vendor);
+        return this.credentialFor(orgId, vendor, options);
       }
       if (CARRIER_VENDORS.includes(vendor)) {
         const reason = current.status === 'valid' ? 'account_open' : current.status;

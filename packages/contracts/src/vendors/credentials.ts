@@ -171,6 +171,15 @@ export class OwnCarrierUnavailableError extends Error {
   }
 }
 
+/** How `credentialFor` reads the breaker on the organization's account (7.3; QUESTIONS.md Q272). */
+export interface CredentialForOptions {
+  /**
+   * Whether this caller may take the half-open breaker's probe place (BreakerState.orgAccountOpen).
+   * Default true. False reads it with `orgAccountClosed`, so a half-open account counts as open.
+   */
+  probe?: boolean;
+}
+
 /** `credentialFor` and the lookups around it (10.6, 7.5). Implemented by W1-CRED. */
 export interface CredentialResolver {
   /**
@@ -187,8 +196,15 @@ export interface CredentialResolver {
    * texts and outbound calls wait until its account works again. An organization with no credential at
    * the carrier gets the default, whose account holds the numbers bought for it. Whatever this answers,
    * a text goes out through the carrier and the account that hold its number (review item 65; Q199).
+   *
+   * With `{ probe: false }` it reads the breaker without taking its probe place
+   * (BreakerState.orgAccountClosed), so a half-open account counts as open: the answer is the default,
+   * or OwnCarrierUnavailableError for a carrier, until a sample on the account closes the breaker. It
+   * is for work that records no outcome on the credential, such as pointing an organization's trunks
+   * (7.5 "Trunks"; QUESTIONS.md Q272). Work that reports its outcome, through `withFailover` or as a
+   * call does, keeps the default, `probe: true`, and may be the probe.
    */
-  credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>>;
+  credentialFor<V extends Vendor>(orgId: OrgId, vendor: V, options?: CredentialForOptions): Promise<CredentialOf<V>>;
   /** The credential a webhook path names (10.1), or null when no credential has that token. */
   byRouteToken(vendor: Vendor, routeToken: string): Promise<Credential | null>;
   /**

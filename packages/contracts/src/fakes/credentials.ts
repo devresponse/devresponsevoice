@@ -5,11 +5,13 @@
 // come from counters, and alert times from the clock option.
 
 import type { CredentialId, OrgId } from '../common.ts';
+import { BREAKER_RULE } from '../constants.ts';
 import type { CredentialFailureAlert, CredentialResolverDriver, OrgCredentialSeed } from '../suites/credentials.ts';
 import {
   CARRIER_VENDORS,
   CREDENTIAL_VENDORS,
   type Credential,
+  type CredentialForOptions,
   type CredentialOf,
   type CredentialResolver,
   type CredentialStatus,
@@ -57,9 +59,12 @@ const UNVERIFIED_UNTIL_WEBHOOK_SECRET =
  * until a version with the secret is saved (7.5 "Webhooks"; Q5).
  *
  * - `credentialFor`: the organization's latest version when its status is `valid` and the breaker on
- *   its account is closed (the `breakers` option, or `setBreakerOpen`), else the default (7.5
- *   "Resolution"); for a phone carrier (CARRIER_VENDORS) it throws OwnCarrierUnavailableError instead
- *   of the default (review item 64; Q202). The breakers are asked only about a valid credential.
+ *   its account is closed (the `breakers` option, or `setBreakerOpen` and `setBreakerHalfOpen`), else
+ *   the default (7.5 "Resolution"); for a phone carrier (CARRIER_VENDORS) it throws
+ *   OwnCarrierUnavailableError instead of the default (review item 64; Q202). The breakers are asked
+ *   only about a valid credential. A half-open breaker lets PROBES_AFTER_OPEN callers through as the
+ *   probe; with `{ probe: false }` it counts as open and leaves the probe place to the next caller
+ *   (BreakerState.orgAccountClosed; Q272).
  * - `byRouteToken`: the latest version of the vendor's credential with that token, the defaults'
  *   included, whatever its status (10.1).
  * - `byId`: that version, or the latest; the default only at its own version; null otherwise, and
@@ -73,8 +78,8 @@ const UNVERIFIED_UNTIL_WEBHOOK_SECRET =
  *
  * Secrets are held in Secret, so a credential never prints them. Results are copies.
  *
- * Test controls (CredentialResolverDriver): `save`, `setStatus`, `status`, `setBreakerOpen`, `remove`,
- * `alerts`; and `defaultCredential`.
+ * Test controls (CredentialResolverDriver): `save`, `setStatus`, `status`, `setBreakerOpen`,
+ * `setBreakerHalfOpen`, `remove`, `alerts`; and `defaultCredential`.
  */
 export class FakeCredentialResolver implements CredentialResolver, CredentialResolverDriver {
   readonly #breakers: BreakerState | undefined;
@@ -82,6 +87,8 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
   readonly #rows = new Map<CredentialId, CredentialRow>();
   readonly #defaults = new Map<Vendor, Credential>();
   readonly #forcedOpen = new Set<CredentialId>();
+  /** Accounts forced half-open, with the probe places left (`setBreakerHalfOpen`). */
+  readonly #halfOpen = new Map<CredentialId, number>();
   readonly #alerts: CredentialFailureAlert[] = [];
   #count = 0;
 
@@ -91,12 +98,16 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
     for (const vendor of CREDENTIAL_VENDORS) this.#defaults.set(vendor, defaultCredentialOf(vendor));
   }
 
-  async credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>> {
+  async credentialFor<V extends Vendor>(
+    orgId: OrgId,
+    vendor: V,
+    options: CredentialForOptions = {},
+  ): Promise<CredentialOf<V>> {
     const row = this.#rowOf(orgId, vendor);
     if (row !== undefined) {
       // The breaker is read only for a valid credential, as W1-CRED does: a half-open breaker lets a
       // set number of callers through, and a credential that can't be used must not take one.
-      const usable = row.status === 'valid' && !(await this.#accountOpen(row.id));
+      const usable = row.status === 'valid' && !(await this.#accountOpen(row.id, options.probe !== false));
       const latest = row.versions.at(-1);
       if (usable && latest !== undefined && isCredentialOf(latest, vendor)) return copyCredential(latest);
       if (!usable && CARRIER_VENDORS.includes(vendor)) {
@@ -200,8 +211,19 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
    * of the `breakers` option (7.3).
    */
   setBreakerOpen(credentialId: CredentialId, open: boolean): void {
+    this.#halfOpen.delete(credentialId);
     if (open) this.#forcedOpen.add(credentialId);
     else this.#forcedOpen.delete(credentialId);
+  }
+
+  /**
+   * Test control: forces the breaker on the credential's account half-open, as once OPEN_MS has
+   * passed (7.3): the next PROBES_AFTER_OPEN callers that may probe get the organization's credential,
+   * and every other caller the default, until `setBreakerOpen` changes it.
+   */
+  setBreakerHalfOpen(credentialId: CredentialId): void {
+    this.#forcedOpen.delete(credentialId);
+    this.#halfOpen.set(credentialId, BREAKER_RULE.PROBES_AFTER_OPEN);
   }
 
   /**
@@ -230,9 +252,17 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
     return undefined;
   }
 
-  async #accountOpen(id: CredentialId): Promise<boolean> {
+  /** Whether the account counts as open for this caller; one that may probe can take a probe place. */
+  async #accountOpen(id: CredentialId, probe: boolean): Promise<boolean> {
     if (this.#forcedOpen.has(id)) return true;
-    return this.#breakers === undefined ? false : this.#breakers.orgAccountOpen(id);
+    const places = this.#halfOpen.get(id);
+    if (places !== undefined) {
+      if (!probe || places === 0) return true;
+      this.#halfOpen.set(id, places - 1);
+      return false;
+    }
+    if (this.#breakers === undefined) return false;
+    return probe ? this.#breakers.orgAccountOpen(id) : !(await this.#breakers.orgAccountClosed(id));
   }
 }
 

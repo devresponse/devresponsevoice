@@ -10,6 +10,7 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CredentialId, OrgId } from '../common.ts';
+import { BREAKER_RULE } from '../constants.ts';
 import {
   type ApiKeyCredential,
   type ApiKeyVendor,
@@ -79,6 +80,12 @@ export interface CredentialResolverDriver {
   status(id: CredentialId): Awaitable<CredentialStatus | null>;
   /** Opens or closes the breaker on the credential's own account, in the BreakerState the subject reads (7.3). */
   setBreakerOpen(credentialId: CredentialId, open: boolean): unknown;
+  /**
+   * Makes the breaker on the credential's own account half-open, as once OPEN_MS has passed since it
+   * opened (7.3): `orgAccountOpen` answers false to the next PROBES_AFTER_OPEN callers and true to the
+   * rest, and `orgAccountClosed` answers false, until `setBreakerOpen` changes it (Q272).
+   */
+  setBreakerHalfOpen(credentialId: CredentialId): unknown;
   /** Removes the credential with every version, as `DELETE /v1/credentials/{vendor}` does (10.4). */
   remove(id: CredentialId): unknown;
   /** The alerts raised for owners and the operator, oldest first (7.5 "On failure"). */
@@ -222,8 +229,42 @@ export function credentialResolverContract(subject: string, options: CredentialR
       const { id } = await driver.save(openAi(ORG_A, 1));
       await driver.setBreakerOpen(id, true);
       expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ id: 'env:openai', source: 'default' });
+      expect(await subject.credentialFor(ORG_A, 'openai', { probe: false })).toMatchObject({ source: 'default' });
       await driver.setBreakerOpen(id, false);
       expect((await subject.credentialFor(ORG_A, 'openai')).id).toBe(id);
+      expect((await subject.credentialFor(ORG_A, 'openai', { probe: false })).id).toBe(id);
+    });
+
+    // A reader that records no outcome on the account, such as the keeper that points an organization's
+    // trunks (7.5 "Trunks"), must not take the half-open breaker's probe place: the probe would never
+    // report, and the place would be lost to the work that does (QUESTIONS.md Q272).
+    test('with { probe: false }, a half-open breaker counts as open, and its probe place stays for the next caller that may probe (7.3; Q272)', async ({
+      subject,
+      driver,
+    }) => {
+      const { id } = await driver.save(openAi(ORG_A, 1));
+      await driver.setBreakerHalfOpen(id);
+      expect(await subject.credentialFor(ORG_A, 'openai', { probe: false })).toMatchObject({ source: 'default' });
+      expect(await subject.credentialFor(ORG_A, 'openai', { probe: false })).toMatchObject({ source: 'default' });
+      for (let i = 0; i < BREAKER_RULE.PROBES_AFTER_OPEN; i += 1) {
+        expect((await subject.credentialFor(ORG_A, 'openai')).id).toBe(id);
+      }
+      expect(await subject.credentialFor(ORG_A, 'openai')).toMatchObject({ source: 'default' });
+      expect(await subject.credentialFor(ORG_A, 'openai', { probe: true })).toMatchObject({ source: 'default' });
+      await driver.setBreakerOpen(id, false);
+      expect((await subject.credentialFor(ORG_A, 'openai', { probe: false })).id).toBe(id);
+    });
+
+    test("with { probe: false }, an organization's own Twilio account whose breaker is half-open throws OwnCarrierUnavailableError, as while it is open (7.3; Q202, Q272)", async ({
+      subject,
+      driver,
+    }) => {
+      const { id } = await driver.save(twilio(ORG_A, 1));
+      await driver.setBreakerHalfOpen(id);
+      const error = await refusalOf(subject.credentialFor(ORG_A, 'twilio', { probe: false }));
+      expect(error).toBeInstanceOf(OwnCarrierUnavailableError);
+      expect(error).toMatchObject({ orgId: ORG_A, vendor: 'twilio', credentialId: id, reason: 'account_open' });
+      expect((await subject.credentialFor(ORG_A, 'twilio')).id).toBe(id);
     });
 
     // 7.5 "Resolution" and NF-5 make one exception, for the phone carriers (Yuri, 8 December 2026,

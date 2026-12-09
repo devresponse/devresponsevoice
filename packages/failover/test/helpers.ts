@@ -232,6 +232,10 @@ export async function createHarness(
         if (failover === null) throw new Error('the failover is not built yet');
         return failover.orgAccountOpen(credentialId);
       },
+      orgAccountClosed: (credentialId) => {
+        if (failover === null) throw new Error('the failover is not built yet');
+        return failover.orgAccountClosed(credentialId);
+      },
     },
     now: clock.now,
   });

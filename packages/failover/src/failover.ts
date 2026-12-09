@@ -192,6 +192,15 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     return gate.gate === 'refuse';
   }
 
+  /**
+   * Whether the breaker on this organization credential's account is closed, without taking a probe
+   * place: false while it is open or half-open (7.3; contracts QUESTIONS.md Q272). For a reader that
+   * records no outcome, such as the keeper of an organization's trunks.
+   */
+  async orgAccountClosed(credentialId: CredentialId): Promise<boolean> {
+    return (await this.#breakers.status(orgBreakerKey(credentialId))) === 'closed';
+  }
+
   /** Where the platform account's breaker on this adapter stands, without taking a probe place. */
   platformBreakerStatus(dependency: Dependency, adapter: string): Promise<BreakerStatus> {
     return this.#breakers.status(platformBreakerKey(dependency, adapter));
