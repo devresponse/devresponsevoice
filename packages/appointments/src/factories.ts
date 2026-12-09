@@ -3,7 +3,7 @@
 // AppointmentService, `messages`, its MessageService, and `verification`, its CallerVerification. The tool server (W1-TOOLS) and the dialer
 // (W2-DIAL) read them as `domain(services, 'appointments')` and `domain(services, 'messages')`.
 
-import type { Services } from '@devresponse/voice-api-kit';
+import { env as apiKitEnv, type Services } from '@devresponse/voice-api-kit';
 import { PostgresAppointmentService } from './appointments.ts';
 import { depsFromServices } from './deps.ts';
 import { type CallbackFailureReport, PostgresMessageService } from './messages.ts';
@@ -35,13 +35,18 @@ export function createMessageService(
 
 /**
  * The `verification` service (CallerVerification), stateless like the others. `numberGuard` is
- * required: W2-RULES's guard, or the contracts' reference guard once the contracts export it outside
- * their fakes (QUESTIONS.md Q16). It texts codes through `services.adapters` with the credential
- * `domain(services, 'credentials').byId` reads, and asks `consent` and `limits` first.
+ * required: the contracts' `referenceNumberGuard` until W2-RULES's guard replaces it (QUESTIONS.md
+ * Q16). It texts codes through `services.adapters` with the credential
+ * `domain(services, 'credentials').byId` reads, and asks `consent` and `limits` first. Each code
+ * text's status URL starts with `publicOrigin`, or the API kit's `VOICE_PUBLIC_ORIGIN` when not given.
  */
 export function createVerificationService(
   services: Services,
   options: Omit<VerificationOptions, 'deps'>,
 ): PostgresCallerVerification {
-  return new PostgresCallerVerification({ deps: depsFromServices(services), ...options });
+  return new PostgresCallerVerification({
+    deps: depsFromServices(services),
+    ...options,
+    publicOrigin: options.publicOrigin ?? apiKitEnv.read().VOICE_PUBLIC_ORIGIN,
+  });
 }

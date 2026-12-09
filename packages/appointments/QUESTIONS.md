@@ -105,7 +105,9 @@ Reading: a PIN with scrypt (N = 2^14, r = 8, p = 1, a random 16-byte salt), stor
 
 The brief says to take the number guard as a factory option and pass `referenceNumberGuard` until W2-RULES exports its own. `referenceNumberGuard` lives in `@devresponse/voice-contracts/fakes`, which code outside tests may not import (composition check).
 
-Reading: `numberGuard` is a required option of `createVerificationService`, with no default, so nothing ships with a test double by accident. **For the integrator:** apps/server can't import it either, so either the contracts export the reference guard from their main entry (a change request), or the wiring waits for W2-RULES's guard.
+Reading: `numberGuard` is a required option of `createVerificationService`, with no default, so nothing ships with a test double by accident.
+
+**Settled (integrator, #111):** the contracts now export `referenceNumberGuard` from their main entry, and apps/server builds the service with `createVerificationService(services, { numberGuard: referenceNumberGuard })` on the edge and the runner. W2-RULES's guard replaces it when it merges. The option stays required.
 
 ## Q17. When a code can't go out
 
@@ -142,3 +144,9 @@ Reading: nothing is built for it here yet. **What W1-SAFE will call:** a W1-APPT
 `POST` and `PATCH /v1/availability-rules` take `staff_id` and `service_id`. The integrator left the answer for one that isn't this organization's to W1-APPT: a 404 or a validation problem.
 
 Reading: **a 422** (`invalid_input`) with a field error on `/body/staff_id` or `/body/service_id`. The path names the rule, so a 404 would read as "the rule is missing", and a staff member or service of another organization answers exactly as an unknown one does, so nothing about other organizations leaks. A service counts only when `KnowledgeService.findService` answers one with exactly that ID (it also matches names). A `PATCH` checks only the references it names, so a rule keeps a service that was removed since; findOpenings already skips such a rule.
+
+## Q21. Status URLs on code texts
+
+Contracts Q265 (#112): a text's status webhook is `/hooks/{carrier}/{routeToken}/sms` with the sending number as `number`, and call setup counts the text's segments only when that number is the organization's with the webhook's credential.
+
+Reading: each code text carries `${VOICE_PUBLIC_ORIGIN}/hooks/{carrier}/{routeToken}/sms?number={from}`. The route token is the credential the text is actually sent with, the one `phone_numbers.credential_id` names (`byId`), which is what call setup matches the status against; `credentialFor` would name the organization's active account, which may not hold the number. Without `VOICE_PUBLIC_ORIGIN` the code still goes out, with no status URL, and the service logs one warning: a caller proving who they are matters more than counting a text's segments.

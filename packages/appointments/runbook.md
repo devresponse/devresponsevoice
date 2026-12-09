@@ -38,6 +38,8 @@ takeMessage answers `not_arranged` when the task service failed to make the call
 
 The tool answers `unavailable` when the cap of codes per contact was reached (5 in 24 hours), when the organization's limits refuse a text, or when the code can't go out: the organization's number isn't in `phone_numbers`, its carrier isn't coded, its credential was removed or can't be read, or the send failed. A failed send logs the warning "a verification code could not be texted", with `orgId`, `callId` and `carrier`. Texts never move to another carrier or account: fix the carrier or the organization's own account (W1-CRED, W1-TW). Callers can still use the keypad PIN or leave a message.
 
+The warning "VOICE_PUBLIC_ORIGIN is not set, so code texts go out without a status URL" (once per process) means code texts carry no status webhook, so a text whose segments the carrier did not report at once is never counted (contracts Q265). Set `VOICE_PUBLIC_ORIGIN` on the edge and runner.
+
 ## A caller's PIN is locked
 
 After 5 wrong entries in a row, over all calls, the PIN is locked (`contact_pins.locked_at`). Only staff setting a new PIN unlock it; time doesn't. The digits are never stored, only a slow hash.

@@ -38,7 +38,7 @@ services.domains.messages = createMessageService(services, {
   onCallbackFailure: (error, report) => {},
 });
 services.domains.verification = createVerificationService(services, {
-  numberGuard, // W2-RULES's guard (QUESTIONS.md Q16); required
+  numberGuard: referenceNumberGuard, // until W2-RULES's guard (QUESTIONS.md Q16); required
 });
 ```
 
