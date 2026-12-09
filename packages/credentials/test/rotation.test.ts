@@ -6,8 +6,8 @@ import { TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
 import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { rotateAllTerminationsJob, rotateTerminationJob } from '../src/jobs.ts';
-import { type RotationDeps, rotateTermination } from '../src/rotation.ts';
+import { ROTATION_RESENDS, rotateAllTerminationsJob, rotateTerminationJob, rotationTiming } from '../src/jobs.ts';
+import { ENSURE_TRUNK_RETRY_DELAYS_MS, type RotationDeps, rotateTermination } from '../src/rotation.ts';
 import type { CredentialTables } from '../src/tables.ts';
 import { TerminationStore } from '../src/termination.ts';
 import { clearCredentials, type Harness, harness, servicesFor, silentLogger } from './helpers.ts';
@@ -36,7 +36,11 @@ interface Setup {
   deps: RotationDeps;
 }
 
+/** The waits of the retries within a run, as the test's `sleep` saw them. */
+let waits: number[] = [];
+
 function setUp(): Setup {
+  waits = [];
   const h = harness(database);
   const secrets = new TerminationStore({ db: database.db, keys: h.wrapper, now: h.clock.now });
   const deps: RotationDeps = {
@@ -45,6 +49,9 @@ function setUp(): Setup {
     secrets,
     account: (id) => h.service.account(id),
     logger: silentLogger,
+    sleep: async (ms) => {
+      waits.push(ms);
+    },
   };
   return { h, secrets, deps };
 }
@@ -118,12 +125,27 @@ describe('the termination rotation (12 "rotated monthly")', () => {
     expect(await s.secrets.dueForRotation(s.h.clock.now())).toEqual([]);
   });
 
-  it('keeps the old password active when the carrier refuses, and tries again after the lease', async () => {
+  it('tries ensureTrunk again within the run, and activates once the carrier answers', async () => {
+    const s = setUp();
+    await trunk(s, { id: 'trk_ops', credentialId: 'env:twilio' });
+    s.h.vendors.carriers.twilio.failNext('ensureTrunk', 'unavailable');
+    expect(await rotateTermination(s.deps, 'trk_ops')).toBe('rotated');
+    expect(waits).toEqual([ENSURE_TRUNK_RETRY_DELAYS_MS[0]]);
+    expect((await s.secrets.active('trk_ops'))?.version).toBe(2);
+    expect(atCarrier(s, 'trunk-trk_ops').termination?.password).toBe(
+      (await s.secrets.active('trk_ops'))?.password.reveal(),
+    );
+  });
+
+  it('keeps the old password active when the carrier keeps refusing, and tries again after the lease', async () => {
     const s = setUp();
     await trunk(s, { id: 'trk_ops', credentialId: 'env:twilio' });
     const before = await s.secrets.active('trk_ops');
-    s.h.vendors.carriers.twilio.failNext('ensureTrunk', 'unavailable');
+    for (let i = 0; i <= ENSURE_TRUNK_RETRY_DELAYS_MS.length; i += 1) {
+      s.h.vendors.carriers.twilio.failNext('ensureTrunk', 'unavailable');
+    }
     expect(await rotateTermination(s.deps, 'trk_ops')).toBe('carrier_failed');
+    expect(waits).toEqual([...ENSURE_TRUNK_RETRY_DELAYS_MS]);
     expect((await s.secrets.active('trk_ops'))?.password.reveal()).toBe(before?.password.reveal());
     expect(atCarrier(s, 'trunk-trk_ops').termination?.password).toBe(before?.password.reveal());
     expect(await rotateTermination(s.deps, 'trk_ops')).toBe('busy');
@@ -175,7 +197,7 @@ describe('the rotation jobs', () => {
     s.h.clock.advance(ROTATION_MS);
     const services = servicesFor(database, s.h);
     services.domains.terminationSecrets = s.secrets;
-    const sent: Array<{ data: unknown; key: string | undefined }> = [];
+    const sent: Array<{ data: unknown; key: string | undefined; startAfter?: Date }> = [];
     const context = (name: string, data: Record<string, string>) =>
       ({
         id: 'job_rotation',
@@ -186,14 +208,22 @@ describe('the rotation jobs', () => {
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db,
-        send: async (_definition: unknown, sentData: unknown, options?: { singletonKey?: string }) => {
-          sent.push({ data: sentData, key: options?.singletonKey });
+        send: async (
+          _definition: unknown,
+          sentData: unknown,
+          options?: { singletonKey?: string; startAfter?: Date },
+        ) => {
+          sent.push({
+            data: sentData,
+            key: options?.singletonKey,
+            ...(options?.startAfter === undefined ? {} : { startAfter: options.startAfter }),
+          });
           return 'sent';
         },
         services,
       }) as never;
     expect(rotateAllTerminationsJob.schedules).toHaveLength(1);
-    expect(rotateTerminationJob.policy).toBe('exclusive');
+    expect(rotateTerminationJob.policy).toBe('stately');
     await rotateAllTerminationsJob.run(context(rotateAllTerminationsJob.name, {}));
     expect(sent).toEqual([
       { data: { trunkId: 'trk_old' }, key: 'trk_old' },
@@ -201,5 +231,56 @@ describe('the rotation jobs', () => {
     ]);
     await rotateTerminationJob.run(context(rotateTerminationJob.name, { trunkId: 'trk_old' }));
     expect((await s.secrets.active('trk_old'))?.version).toBe(2);
+  });
+
+  it('sends a trunk the carrier keeps failing again once the lease has run out, a few times (Q20)', async () => {
+    const s = setUp();
+    await trunk(s, { id: 'trk_ops', credentialId: 'env:twilio' });
+    s.h.clock.advance(ROTATION_MS);
+    const services = servicesFor(database, s.h);
+    services.domains.terminationSecrets = s.secrets;
+    const sent: Array<{ data: unknown; key: string | undefined; startAfter: Date | undefined }> = [];
+    const run = async (data: Record<string, unknown>) => {
+      for (let i = 0; i <= ENSURE_TRUNK_RETRY_DELAYS_MS.length; i += 1) {
+        s.h.vendors.carriers.twilio.failNext('ensureTrunk', 'timeout');
+      }
+      await rotateTerminationJob.run({
+        id: 'job_rotation',
+        name: rotateTerminationJob.name,
+        data,
+        orgId: null,
+        attempt: 1,
+        signal: new AbortController().signal,
+        logger: silentLogger,
+        db: database.db,
+        send: async (
+          _definition: unknown,
+          sentData: unknown,
+          options?: { singletonKey?: string; startAfter?: Date },
+        ) => {
+          sent.push({ data: sentData, key: options?.singletonKey, startAfter: options?.startAfter });
+          return 'sent';
+        },
+        services,
+      } as never);
+    };
+    const timing = rotationTiming.retryDelaysMs;
+    rotationTiming.retryDelaysMs = ENSURE_TRUNK_RETRY_DELAYS_MS.map(() => 0);
+    try {
+      await run({ trunkId: 'trk_ops' });
+      expect(sent).toEqual([
+        {
+          data: { trunkId: 'trk_ops', resend: 1 },
+          key: 'trk_ops',
+          startAfter: new Date(s.h.clock.now().getTime() + TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS + 60_000),
+        },
+      ]);
+      sent.length = 0;
+      s.h.clock.advance(TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS + 60_000);
+      await run({ trunkId: 'trk_ops', resend: ROTATION_RESENDS });
+      expect(sent).toEqual([]);
+    } finally {
+      rotationTiming.retryDelaysMs = timing;
+    }
   });
 });

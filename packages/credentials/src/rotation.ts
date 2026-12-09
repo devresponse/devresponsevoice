@@ -43,7 +43,21 @@ export interface RotationDeps {
     id: CredentialId | DefaultCredentialId,
   ) => Promise<{ credential: Credential; status: CredentialStatus } | null>;
   logger: Logger;
+  /**
+   * The waits before each retry of `ensureTrunk` with the same version within the run. Default
+   * ENSURE_TRUNK_RETRY_DELAYS_MS.
+   */
+  retryDelaysMs?: readonly number[];
+  /** Waits `ms`; tests pass one that doesn't. Default: a timer. */
+  sleep?: (ms: number) => Promise<void>;
 }
+
+/**
+ * The waits before retrying `ensureTrunk` within one run: the same spec again writes only what the
+ * failed call didn't, so a transient failure after the carrier took the password is repaired and
+ * activated in seconds (QUESTIONS.md Q20).
+ */
+export const ENSURE_TRUNK_RETRY_DELAYS_MS: readonly number[] = [2_000, 8_000];
 
 export type RotationOutcome =
   | 'rotated'
@@ -127,27 +141,44 @@ export async function rotateTermination(deps: RotationDeps, trunkId: TrunkId): P
     }
     throw error;
   }
-  try {
-    await carrier.ensureTrunk({
-      name: trunk.name,
-      termination: {
-        credentialRef: trunk.termination_credential_ref,
-        username: issued.username,
-        password: issued.password,
-        geo: [...TOLL_FRAUD_CONTROLS.TERMINATION_GEO],
-      },
-    });
-  } catch (error) {
-    if (!(error instanceof VendorError)) throw error;
-    // The new version stays waiting; the next run replaces it once its lease has run out (Q16). The
-    // carrier may or may not hold it: until then the active version is what the dialer presents.
-    logger.error('the carrier refused the new termination password; the old one stays active', {
-      alert: 'termination',
-      kind: error.kind,
-      reason: message(error).slice(0, REASON_MAX),
-      version: issued.version,
-    });
-    return 'carrier_failed';
+  const spec = {
+    name: trunk.name,
+    termination: {
+      credentialRef: trunk.termination_credential_ref,
+      username: issued.username,
+      password: issued.password,
+      geo: [...TOLL_FRAUD_CONTROLS.TERMINATION_GEO],
+    },
+  };
+  const delays = deps.retryDelaysMs ?? ENSURE_TRUNK_RETRY_DELAYS_MS;
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await carrier.ensureTrunk(spec);
+      break;
+    } catch (error) {
+      if (!(error instanceof VendorError)) throw error;
+      const delay = delays[attempt];
+      if (delay !== undefined) {
+        logger.warn('the carrier failed the termination change; trying again', {
+          kind: error.kind,
+          attempt: attempt + 1,
+          version: issued.version,
+        });
+        await sleep(delay);
+        continue;
+      }
+      // The new version stays waiting. The carrier may already hold its password (the password is
+      // changed before the list's name and the geo permissions), while the dialer still presents the
+      // active one: the job sends the trunk again once the lease has run out (Q20).
+      logger.error('the carrier refused the new termination password; the old one stays active', {
+        alert: 'termination',
+        kind: error.kind,
+        reason: message(error).slice(0, REASON_MAX),
+        version: issued.version,
+      });
+      return 'carrier_failed';
+    }
   }
   await deps.secrets.activate(trunkId, issued.version);
   logger.info('termination password rotated', { version: issued.version });
