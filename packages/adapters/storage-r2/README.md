@@ -31,7 +31,8 @@ All optional, so every role starts without them (`bun run smoke`). Until they ar
 - `deletePrefix` lists page by page and deletes each page with DeleteObjects, reading the per-key errors inside the 200 answer into `failedKeys` (7.7 deletion step 4). An empty prefix is refused.
 - `signPut` signs the content type (`X-Amz-SignedHeaders=content-type;host`), so an upload with another type is refused (10.9 step 2). `signGet` asks for `response-content-disposition=attachment` (10.9 downloads; QUESTIONS.md Q5). Lifetimes run from 1 second to 7 days.
 - `check` lists at most one key: read-only (13.4).
-- Failures are `VendorError`s: 503 `SlowDown` and 429 are `rate_limited`, an account problem is `quota`, 401 and 403 `auth`, 404 `not_found`, 5xx and network errors `unavailable`, no answer within the time limit `timeout` (QUESTIONS.md Q3, Q4).
+- Failures are `VendorError`s: 503 `SlowDown` and 429 are `rate_limited`, an account problem is `quota`, 401 and 403 `auth`, 404 `not_found`, 5xx and network errors `unavailable`, no answer (or no next piece of one) within the time limit `timeout`, and a missing bucket `auth`, never a missing key (QUESTIONS.md Q3, Q4, Q10).
+- Keys have 1 to 1,024 UTF-8 bytes and no `.` or `..` segment (QUESTIONS.md Q11).
 
 ## Wiring
 

@@ -7,6 +7,10 @@ The log line `credential refused by its vendor` (error, `alert: credential`) nam
 - See all refused keys: `GET /v1/ops/credentials?status=invalid`.
 - Check one now: `POST /v1/ops/credentials/{id}/recheck`.
 
+## `organization's own carrier account is not answering`
+
+The breaker on an organization's own Twilio or Telnyx account opened for errors or timeouts (W1-FAIL). Its texts and outbound calls wait; its owners were emailed (at most once a day). Nothing to do unless the carrier is down for everyone: then the vendor status pages and W1-FAIL's runbook apply.
+
 ## `no owners to tell about a credential`
 
 The kit lists no owner for the organization (nobody holds `voice.credentials.manage` or administers its users). Tell the organization's contact by hand, and ask them to name an owner in the kit.
@@ -23,6 +27,10 @@ They are `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET`, `TWILIO
 
 Organization keys are wrapped by the KMS key in `KMS_KEY_ID` (ca-central-1, our own key material, escrowed offline). Rows name the key ARN that wrapped them, so to rotate, import new material into a new key and point the alias at it: old rows still unwrap with the old key, which must stay enabled. If KMS is down, processes keep working with the data keys they already unwrapped; a process that starts while KMS is down can't read organization keys, and their work uses the defaults (the read fails, logged). The secrets fallback is this runbook (design 7.1): restore KMS access, or the escrowed material into a new key.
 
+## Saves and KMS latency
+
+A save holds the credential's row lock and a pooled database connection while KMS wraps the new data key (one request, up to `KMS_TIMEOUT_MS`, 5 s by default). A slow KMS therefore slows saves and can hold connections, never calls: calls read keys already unwrapped. If saves time out, check KMS first (`checkKeyWrapper`, W1-OPS's API checks).
+
 ## The cache
 
-A change applies in every process at once through `NOTIFY credentials_changed`, or within 30 seconds if a process isn't listening (`credentials listener lost its connection; retrying` in its log).
+A change applies in every process at once through `NOTIFY credentials_changed`, heard on the server's notification connection, or within 30 seconds while that connection is down (packages/db runbook).

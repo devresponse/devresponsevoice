@@ -1,14 +1,16 @@
 // The credentials package's jobs (design 7.5 "Validation" and "On failure"; AGENTS.md rule 4).
 // - `credentials.recheck_all`: daily, sends one `credentials.recheck` per current credential.
-// - `credentials.recheck`: checks one credential with its vendor; also sent at once after a failure.
+// - `credentials.recheck`: checks one credential with its vendor; also sent at once after a failure,
+//   and after a save whose check got no answer. A check with no answer throws, so the job is retried.
 // - `credentials.notify_owners`: emails the organization's owners; retried while the people lookup
-//   or the email vendor can't answer (contracts Q243).
+//   or the email vendor can't answer (contracts Q243). At most one of each trouble notice per
+//   credential waits or runs at a time (policy `exclusive`, keyed by credential and notice).
 // Job data carries IDs and a notice name only.
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { defineJob, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
-import { notifyOwners, OWNER_NOTICES, type QueueOwnerNotice } from './alerts.ts';
+import { isThrottled, notifyOwners, OWNER_NOTICES, type QueueOwnerNotice } from './alerts.ts';
 import { orgCredentials } from './context.ts';
 
 export const recheckCredential = defineJob({
@@ -18,7 +20,8 @@ export const recheckCredential = defineJob({
   retry: { limit: 3, delaySeconds: 300, backoff: true },
   timeoutSeconds: 120,
   async run(job) {
-    const status = await orgCredentials(jobServices(job)).recheck(job.data.credentialId);
+    // Throws CredentialCheckUnansweredError when the vendor gave no answer: the job's retries apply.
+    const status = await orgCredentials(jobServices(job)).recheck(job.data.credentialId, { requireAnswer: true });
     job.logger.info('credential re-checked', { credential_id: job.data.credentialId, status });
   },
 });
@@ -46,6 +49,7 @@ export const notifyOwnersJob = defineJob({
     credentialId: z.string().min(1),
     notice: z.enum(OWNER_NOTICES),
   }),
+  policy: 'exclusive',
   retry: { limit: 10, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
   timeoutSeconds: 120,
   async run(job) {
@@ -66,21 +70,26 @@ export const notifyOwnersJob = defineJob({
 
 export const jobs = [recheckCredential, recheckAllCredentials, notifyOwnersJob];
 
+/** The service's `queueRecheck`: one re-check of the credential, at most one waiting or running. */
+export function queueRecheckWith(send: JobSender): (orgId: string, credentialId: string) => Promise<void> {
+  return async (orgId, credentialId) => {
+    await send(recheckCredential, { orgId, credentialId }, { singletonKey: credentialId });
+  };
+}
+
 /**
  * The service's `queueOwnerNotice`, over the jobs' sender (`Jobs.send`), with a re-check at once after
- * a refusal or a quota failure (7.5 "Re-checked daily, and at once after a failure").
+ * a refusal or a quota failure (7.5 "Re-checked daily, and at once after a failure"). A trouble notice
+ * is keyed by credential and notice, so a burst of failures queues one email; `saved` and `removed`
+ * get a key of their own each, so none is turned away.
  */
 export function queueOwnerNoticeWith(send: JobSender): QueueOwnerNotice {
+  const recheck = queueRecheckWith(send);
   return async (notice) => {
-    await send(notifyOwnersJob, notice);
-    if (notice.notice === 'invalid' || notice.notice === 'quota') {
-      await send(
-        recheckCredential,
-        { orgId: notice.orgId, credentialId: notice.credentialId },
-        {
-          singletonKey: notice.credentialId,
-        },
-      );
-    }
+    const singletonKey = isThrottled(notice.notice)
+      ? `${notice.credentialId}:${notice.notice}`
+      : `${notice.credentialId}:${notice.notice}:${crypto.randomUUID()}`;
+    await send(notifyOwnersJob, notice, { singletonKey });
+    if (notice.notice === 'invalid' || notice.notice === 'quota') await recheck(notice.orgId, notice.credentialId);
   };
 }

@@ -31,6 +31,7 @@ import type { Vendor } from '../src/vendors/credentials.ts';
 import {
   AUTO_SWITCH_TARGETS,
   autoSwitchAllowed,
+  autoSwitchCandidates,
   BindingSchema,
   type BreakerState,
   type Dependency,
@@ -296,6 +297,20 @@ describe('FakeAdapterLookup test controls', () => {
     expect(BindingSchema.safeParse({ ...manual, mode: 'auto' }).success).toBe(false);
     expect(autoSwitchAllowed('payments', 'paddle')).toBe(false);
     expect(autoSwitchAllowed('carrier.numbers', 'telnyx')).toBe(false);
+  });
+
+  it('lists where an automatic switch may go: later adapters only, and on search.index Postgres wherever it stands (7.3; Q246)', () => {
+    const order = { dependency: 'email', order: ['alpha', 'beta', 'gamma'] } as const;
+    expect(autoSwitchCandidates(order, 'alpha')).toEqual(['beta', 'gamma']);
+    expect(autoSwitchCandidates(order, 'beta')).toEqual(['gamma']);
+    expect(autoSwitchCandidates(order, 'gamma')).toEqual([]);
+    expect(autoSwitchCandidates(order, 'delta')).toEqual([]);
+    const search = { dependency: 'search.index', order: ['postgres', 'turbopuffer', 'kosha'] } as const;
+    expect(autoSwitchCandidates(search, 'turbopuffer')).toEqual(['postgres']);
+    expect(autoSwitchCandidates(search, 'kosha')).toEqual(['postgres']);
+    expect(autoSwitchCandidates(search, 'postgres')).toEqual([]);
+    expect(autoSwitchCandidates({ dependency: 'payments', order: ['polar', 'paddle'] }, 'polar')).toEqual([]);
+    expect(autoSwitchCandidates({ dependency: 'carrier.numbers', order: ['twilio', 'telnyx'] }, 'twilio')).toEqual([]);
   });
 
   it('lets an automatic switch move search.index only back to Postgres (7.1 "To an external index: operator")', async () => {

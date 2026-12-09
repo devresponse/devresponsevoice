@@ -21,7 +21,7 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle as TestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
@@ -152,6 +152,8 @@ export interface Harness {
   events: FakeEventSink;
   vendors: ReturnType<typeof vendorFakes>;
   notices: Array<{ orgId: OrgId; credentialId: CredentialId; notice: OwnerNotice }>;
+  /** The credentials whose re-check the service queued. */
+  rechecks: string[];
   alerts: CredentialAlert[];
   people: FakePeopleDirectory;
   mailer: FakeMailer;
@@ -170,6 +172,7 @@ export function harness(
   const events = new FakeEventSink({ now: clock.now });
   const vendors = vendorFakes(clock.now);
   const notices: Harness['notices'] = [];
+  const rechecks: string[] = [];
   const alerts: CredentialAlert[] = [];
   const logger = options.logger ?? silentLogger;
   const service = new OrgCredentials({
@@ -182,6 +185,9 @@ export function harness(
     queueOwnerNotice: async (notice) => {
       notices.push(notice);
     },
+    queueRecheck: async (_orgId, credentialId) => {
+      rechecks.push(credentialId);
+    },
     logger,
     now: clock.now,
     onAlert: (alert) => alerts.push(alert),
@@ -193,6 +199,7 @@ export function harness(
     events,
     vendors,
     notices,
+    rechecks,
     alerts,
     people: new FakePeopleDirectory({ now: clock.now }),
     mailer: new FakeMailer(),
@@ -218,6 +225,7 @@ export function servicesFor(
 ): Services {
   return {
     db: database.db as Kysely<VoiceDatabase>,
+    notifications: new FakeNotifications(),
     adapters: options.lookup ?? h.vendors.lookup,
     jobs: {
       send: options.send ?? (async () => null),

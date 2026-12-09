@@ -93,6 +93,11 @@ export interface OrgCredentialsOptions {
   events: EventSink<OrgTransaction>;
   /** Queues the owners' emails (the `credentials.notify_owners` job). */
   queueOwnerNotice: QueueOwnerNotice;
+  /**
+   * Queues a re-check of a credential (the `credentials.recheck` job), after a save whose check got no
+   * answer. Left out, such a credential waits for the daily re-check.
+   */
+  queueRecheck?: (orgId: OrgId, credentialId: CredentialId) => Promise<void>;
   logger: Logger;
   now?: () => Date;
   /** Default ORG_CREDENTIALS.CACHE_TTL_MS. */
@@ -106,6 +111,14 @@ interface Current {
   id: CredentialId;
   version: number;
   status: CredentialStatus;
+}
+
+/** A check of a credential got no answer from its vendor; the re-check job is retried. */
+export class CredentialCheckUnansweredError extends Error {
+  constructor(credentialId: string, reason: string) {
+    super(`credential ${credentialId} could not be checked: ${reason.slice(0, REASON_MAX)}`);
+    this.name = 'CredentialCheckUnansweredError';
+  }
 }
 
 /** A save's result: the version stored and the status its check gave. */
@@ -123,6 +136,7 @@ export class OrgCredentials implements CredentialResolver {
   readonly #lookup: AdapterLookup;
   readonly #events: EventSink<OrgTransaction>;
   readonly #queue: QueueOwnerNotice;
+  readonly #queueRecheck: ((orgId: OrgId, credentialId: CredentialId) => Promise<void>) | undefined;
   readonly #logger: Logger;
   readonly #now: () => Date;
   readonly #ttlMs: number;
@@ -138,6 +152,7 @@ export class OrgCredentials implements CredentialResolver {
     this.#lookup = options.lookup;
     this.#events = options.events;
     this.#queue = options.queueOwnerNotice;
+    this.#queueRecheck = options.queueRecheck;
     this.#logger = options.logger.child({ component: 'credentials' });
     this.#now = options.now ?? (() => new Date());
     this.#ttlMs = options.cacheTtlMs ?? ORG_CREDENTIALS.CACHE_TTL_MS;
@@ -272,7 +287,6 @@ export class OrgCredentials implements CredentialResolver {
       });
       const key = await importDataKey(dataKey);
       dataKey.fill(0);
-      this.#rememberKey(id, version, key);
       const secretCiphertext = await seal(key, fieldLabel(id, version, 'secret'), JSON.stringify(values.secrets));
       const webhookCiphertext =
         webhookSecret === null ? null : await seal(key, fieldLabel(id, version, 'webhook'), webhookSecret);
@@ -311,32 +325,78 @@ export class OrgCredentials implements CredentialResolver {
         throw error;
       }
       await notifyChanged(tx, input.orgId);
-      return { id, version };
+      return { id, version, key };
     });
+    // Remembered only once committed: a save that failed after wrapping leaves no key behind (review item 5).
+    this.#rememberKey(saved.id, saved.version, saved.key);
     this.#forget(input.orgId);
     const credential = await this.byId(saved.id, saved.version);
     if (credential === null) throw new Error(`credential ${saved.id} version ${saved.version} vanished after its save`);
-    const status = await this.#applyCheck(credential, await checkCredential(this.#lookup, credential), {
-      alertOnRefusal: false,
-    });
+    const outcome = await checkCredential(this.#lookup, credential);
+    // A refusal on save is answered to whoever saved it: no alert, no `credential.invalid` (Q5).
+    const status = await this.#applyCheck(credential, outcome, { alertOnRefusal: false });
+    if (outcome.result === 'unchecked') await this.#recheckLater(input.orgId, saved.id);
     await queueSafely(
       { logger: this.#logger, queue: this.#queue },
       { orgId: input.orgId, credentialId: saved.id, notice: 'saved' },
     );
-    return { ...saved, status: status ?? 'unverified' };
+    return { id: saved.id, version: saved.version, status: status ?? 'unverified' };
   }
 
   /**
    * Checks the credential's current version with its vendor now (7.5 "Validation"): the daily
    * re-check, the re-check after a failure, `POST …/verify` and the operator's `…/recheck`. A refusal
    * makes it `invalid`, raising `credential.invalid` and an alert when it wasn't already. Resolves to
-   * the status after the check, or null when there is no such current credential.
+   * the status after the check, or null when there is no such current credential. With
+   * `requireAnswer` (the re-check job), a check that got no answer throws
+   * CredentialCheckUnansweredError, so the job is retried.
    */
-  async recheck(id: CredentialId): Promise<CredentialStatus | null> {
+  async recheck(id: CredentialId, options: { requireAnswer?: boolean } = {}): Promise<CredentialStatus | null> {
     const row = await this.#currentRow(id);
     if (row === null) return null;
     const credential = await this.#decode(row);
-    return this.#applyCheck(credential, await checkCredential(this.#lookup, credential), { alertOnRefusal: true });
+    const outcome = await checkCredential(this.#lookup, credential);
+    const status = await this.#applyCheck(credential, outcome, { alertOnRefusal: true });
+    if (outcome.result === 'unchecked' && options.requireAnswer === true && status !== null) {
+      throw new CredentialCheckUnansweredError(id, outcome.reason);
+    }
+    return status;
+  }
+
+  /**
+   * Tells the owners that the breaker on their own carrier account opened (7.5 "also when the
+   * account's breaker opens"; contracts Q202; QUESTIONS.md Q12): their texts and outbound calls wait.
+   * The integrator forwards W1-FAIL's `alerts.breakerOpened` here. Logs for the operator, and queues
+   * the `carrier_waiting` email, at most once a day per credential. Ignores the operator's defaults,
+   * other vendors and a credential that is no longer current. Never throws.
+   */
+  async carrierWaiting(id: CredentialId | DefaultCredentialId, reason: string): Promise<void> {
+    if (isDefaultId(id)) return;
+    let row: Row | null;
+    try {
+      row = await this.#currentRow(id);
+    } catch (error) {
+      this.#logger.error('could not read the credential whose carrier breaker opened', {
+        alert: 'credential',
+        credential_id: id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (row === null) return;
+    const vendor = VendorSchema.parse(row.vendor);
+    if (!CARRIER_VENDORS.includes(vendor)) return;
+    this.#logger.error("organization's own carrier account is not answering", {
+      alert: 'credential',
+      credential_id: id,
+      org_id: row.org_id,
+      vendor,
+      reason: reason.slice(0, REASON_MAX),
+    });
+    await queueSafely(
+      { logger: this.#logger, queue: this.#queue },
+      { orgId: row.org_id, credentialId: id as CredentialId, notice: 'carrier_waiting' },
+    );
   }
 
   /** Sets the current version's status, as the checks do. `valid` is refused while an OpenAI credential awaits its webhook secret (Q5). */
@@ -346,7 +406,7 @@ export class OrgCredentials implements CredentialResolver {
     if (status === 'valid' && row.vendor === 'openai' && row.webhook_secret_ciphertext === null) {
       throw new DomainError('conflict', 'An OpenAI credential stays unverified until its webhook secret is saved.');
     }
-    await this.#writeStatus(row.org_id, id, row.version, status, null);
+    await this.#writeStatus(row.org_id, id, row.version, status, null, { event: true });
   }
 
   /** The current version's status, or null when there is none. */
@@ -573,7 +633,21 @@ export class OrgCredentials implements CredentialResolver {
     }
   }
 
+  /**
+   * Decrypts a row. A cached data key that no longer opens it (one remembered from a save that
+   * failed and was redone with the same ID and version elsewhere) is dropped and the row's own key
+   * unwrapped once more (review item 5).
+   */
   async #decode(row: Row): Promise<Credential> {
+    try {
+      return await this.#decodeWith(row);
+    } catch (error) {
+      if (!this.#dataKeys.delete(keyOf(row.id, row.version))) throw error;
+      return this.#decodeWith(row);
+    }
+  }
+
+  async #decodeWith(row: Row): Promise<Credential> {
     const key = await this.#dataKey(row);
     const secrets = JSON.parse(
       await open(key, fieldLabel(row.id, row.version, 'secret'), new Uint8Array(row.secret_ciphertext)),
@@ -639,7 +713,9 @@ export class OrgCredentials implements CredentialResolver {
     }
     const status: CredentialStatus =
       outcome.result === 'refused' ? 'invalid' : awaitsWebhookSecret(credential) ? 'unverified' : 'valid';
-    const before = await this.#writeStatus(orgId, id, credential.version, status, this.#now());
+    const before = await this.#writeStatus(orgId, id, credential.version, status, this.#now(), {
+      event: options.alertOnRefusal,
+    });
     if (before === null) return null;
     if (status === 'invalid' && before !== 'invalid' && options.alertOnRefusal && outcome.result === 'refused') {
       await this.#alert({ credentialId: id, orgId, vendor: credential.vendor, kind: 'auth', reason: outcome.reason });
@@ -648,8 +724,9 @@ export class OrgCredentials implements CredentialResolver {
   }
 
   /**
-   * Writes the status of one version while it is current; raises `credential.invalid` in the same
-   * transaction when it turns invalid. Resolves to the status before, or null when not current.
+   * Writes the status of one version while it is current; with `event`, raises `credential.invalid`
+   * in the same transaction when it turns invalid (never for a key refused on its save: Q5). Resolves
+   * to the status before, or null when not current.
    */
   async #writeStatus(
     orgId: OrgId,
@@ -657,6 +734,7 @@ export class OrgCredentials implements CredentialResolver {
     version: number,
     status: CredentialStatus,
     checkedAt: Date | null,
+    options: { event: boolean },
   ): Promise<CredentialStatus | null> {
     const before = await withOrg(this.#db, orgId, async (tx) => {
       const db = orgDb<CredentialTables>(tx);
@@ -676,7 +754,7 @@ export class OrgCredentials implements CredentialResolver {
         .where('id', '=', id)
         .where('version', '=', version)
         .execute();
-      if (status === 'invalid' && row.status !== 'invalid') {
+      if (options.event && status === 'invalid' && row.status !== 'invalid') {
         await this.#events.emit(tx, {
           type: 'credential.invalid',
           data: { credential_id: id, vendor: VendorSchema.parse(row.vendor) },
@@ -693,8 +771,23 @@ export class OrgCredentials implements CredentialResolver {
   async #markInvalid(orgId: OrgId, id: CredentialId): Promise<boolean> {
     const row = await this.#currentRow(id);
     if (row === null) return false;
-    const before = await this.#writeStatus(orgId, id, row.version, 'invalid', null);
+    const before = await this.#writeStatus(orgId, id, row.version, 'invalid', null, { event: true });
     return before !== null && before !== 'invalid';
+  }
+
+  /** Queues a re-check after a check that got no answer. Never throws. */
+  async #recheckLater(orgId: OrgId, id: CredentialId): Promise<void> {
+    if (this.#queueRecheck === undefined) return;
+    try {
+      await this.#queueRecheck(orgId, id);
+    } catch (error) {
+      this.#logger.error('could not queue a re-check of a credential', {
+        alert: 'credential',
+        credential_id: id,
+        org_id: orgId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   async #alert(alert: Omit<CredentialAlert, 'at'>): Promise<void> {

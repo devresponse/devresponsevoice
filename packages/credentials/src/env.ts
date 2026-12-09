@@ -4,6 +4,7 @@
 
 import { defineEnv } from '@devresponse/voice-core';
 import { z } from 'zod';
+import { PROJECT_ID_PATTERN } from './codec.ts';
 
 /** A secret's raw value: no surrounding blanks, so a pasted newline can't break a request. */
 function secretVar(min: number, max: number) {
@@ -21,7 +22,7 @@ export const env = defineEnv({
     // The operator's defaults (7.5): the seven names the design gives.
     OPENAI_API_KEY: secretVar(20, 512),
     /** Part of the trunk's SIP address (7.5 "Trunks"), such as `proj_…`. Not a secret. */
-    OPENAI_PROJECT_ID: z.string().regex(/^proj_[A-Za-z0-9]+$/, 'proj_ followed by letters and digits'),
+    OPENAI_PROJECT_ID: z.string().regex(PROJECT_ID_PATTERN, 'proj_ followed by letters and digits'),
     /** The `whsec_` secret of the operator project's webhook (7.5 "Webhooks"). */
     OPENAI_WEBHOOK_SECRET: z.string().regex(/^whsec_\S{16,}$/, 'whsec_ followed by the secret'),
     TWILIO_ACCOUNT_SID: sidVar('AC'),

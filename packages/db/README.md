@@ -8,6 +8,7 @@
 | `src/transactions.ts` | `withOrg`, `withPlatform`, `orgDb`, `platformDb` |
 | `src/roles.ts` | `DB_ROLES`: `voice_app`, `voice_platform`, and `voice_none`, the role every pooled connection starts in |
 | `src/migrations.ts` | `discoverMigrations`, `migrate`, `plan` |
+| `src/notifications.ts` | `createNotifications()`: LISTEN on one connection outside the pool, reopened on its own, that the server gives every route and job as `services(c).notifications`; `FakeNotifications` for tests |
 | `src/tables.ts` | Kysely types of the shared tables (`VoiceDatabase`) |
 | `src/spec/` | The schema spec of every table; [SCHEMA.md](SCHEMA.md) is generated from it |
 | `migrations/` | F2's migrations: roles and helpers, then the shared tables |

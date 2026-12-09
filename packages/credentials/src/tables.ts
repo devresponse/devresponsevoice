@@ -16,6 +16,8 @@ export interface CredentialsTable {
   status: string;
   validated_at: Date | null;
   quota_told_at: Date | null;
+  invalid_told_at: Generated<Date | null>;
+  carrier_told_at: Generated<Date | null>;
   superseded_at: Date | null;
   removed_at: Date | null;
   created_at: Generated<Date>;
