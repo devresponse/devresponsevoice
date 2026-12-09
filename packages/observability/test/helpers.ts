@@ -50,6 +50,10 @@ export function settings(values: Partial<ObservabilityEnvValues> = {}): Observab
     OBSERVABILITY_DIGEST_EMAILS: [],
     OBSERVABILITY_HEARTBEAT_URL: undefined,
     OBSERVABILITY_SWITCHES_OFF: [],
+    OBSERVABILITY_PROBE_ORG_ID: undefined,
+    OBSERVABILITY_PROBE_FROM: undefined,
+    OBSERVABILITY_PROBE_TO: undefined,
+    OBSERVABILITY_PROBE_PASSPHRASE: undefined,
     ...values,
   };
 }

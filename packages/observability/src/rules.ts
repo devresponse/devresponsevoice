@@ -5,8 +5,14 @@
 // A page rule gives the evaluator conditions, one per alert key; the evaluator keeps each alert's
 // state (alerts.ts) and sends a page when it fires and when it resolves.
 
-import { DEAD_MANS_SWITCH_NAMES, DEAD_MANS_SWITCHES, type DeadMansSwitchName } from '@devresponse/voice-contracts';
+import {
+  DEAD_MANS_SWITCH_NAMES,
+  DEAD_MANS_SWITCHES,
+  type DeadMansSwitchName,
+  SYNTHETIC_PROBES,
+} from '@devresponse/voice-contracts';
 import type { DeadMansSwitchReport } from '@devresponse/voice-db';
+import type { ProbeResult } from './probes.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -19,6 +25,8 @@ export interface EvaluationContext {
   switches: readonly DeadMansSwitchReport[];
   /** Switches this environment doesn't run (OBSERVABILITY_SWITCHES_OFF). */
   switchesOff: ReadonlySet<DeadMansSwitchName>;
+  /** The probe calls of the last 24 hours, newest first. */
+  probes: readonly ProbeResult[];
 }
 
 /** One alert's condition on this run. */
@@ -114,5 +122,43 @@ export const deadMansSwitchRule: AlertRule = {
   },
 };
 
+/** The runbook of a failed probe call. */
+export const PROBE_RUNBOOK = 'docs/runbooks/probe-failed.md';
+
+/**
+ * A probe call failed twice in a row on the same engine and carrier (13.4; SYNTHETIC_PROBES
+ * .FAILURES_IN_A_ROW_TO_PAGE). Pages. One alert per engine and carrier that probes have run on in the
+ * last 24 hours; it resolves once the newest probe on them passed (and stays so for RESOLVE_AFTER_MS).
+ */
+export const probeRule: AlertRule = {
+  name: 'probe_failed',
+  source: 'observability_probes: the probe calls of the last 24 hours, by engine and carrier',
+  delivery: 'page',
+  runbook: PROBE_RUNBOOK,
+  evaluate(context) {
+    const byPair = new Map<string, ProbeResult[]>();
+    for (const probe of context.probes) {
+      const key = `${probe.engine}:${probe.carrier}`;
+      const list = byPair.get(key) ?? [];
+      list.push(probe);
+      byPair.set(key, list);
+    }
+    const need = SYNTHETIC_PROBES.FAILURES_IN_A_ROW_TO_PAGE;
+    return [...byPair.entries()].map(([pair, probes]) => {
+      const newest = probes.slice(0, need);
+      const firing = newest.length >= need && newest.every((probe) => !probe.ok);
+      const failures = newest.map((probe) => probe.failure ?? 'passed').join(', ');
+      const [engine, carrier] = pair.split(':');
+      return {
+        key: `probe:${pair}`,
+        firing,
+        summary: firing
+          ? `The last ${need} probe calls on engine ${engine} and carrier ${carrier} failed (newest first: ${failures}); the newest was placed at ${newest[0]?.placedAt.toISOString()}.`
+          : `The newest probe call on engine ${engine} and carrier ${carrier}: ${newest[0]?.failure ?? 'passed'}.`,
+      };
+    });
+  },
+};
+
 /** Every page rule, in the order the evaluator applies them. */
-export const PAGE_RULES: readonly AlertRule[] = [deadMansSwitchRule];
+export const PAGE_RULES: readonly AlertRule[] = [deadMansSwitchRule, probeRule];

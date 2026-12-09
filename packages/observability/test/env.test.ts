@@ -59,4 +59,18 @@ describe('the settings', () => {
       expect(() => env.read({ [name]: 'ftp://localhost' })).toThrow();
     }
   });
+  it('take the probe settings, and refuse a passphrase with punctuation or a number not in E.164', () => {
+    // Fictional numbers only (+1 NPA 555 01xx).
+    const read = env.read({
+      OBSERVABILITY_PROBE_ORG_ID: 'org_probe',
+      OBSERVABILITY_PROBE_FROM: '+15145550101',
+      OBSERVABILITY_PROBE_TO: '+15145550102',
+      OBSERVABILITY_PROBE_PASSPHRASE: 'blue harbour seven',
+    });
+    expect(read.OBSERVABILITY_PROBE_PASSPHRASE).toBe('blue harbour seven');
+    expect(() => env.read({ OBSERVABILITY_PROBE_PASSPHRASE: 'blue; harbour' })).toThrow();
+    expect(() => env.read({ OBSERVABILITY_PROBE_PASSPHRASE: 'abc' })).toThrow();
+    expect(() => env.read({ OBSERVABILITY_PROBE_FROM: '5145550101' })).toThrow();
+    expect(() => env.read({ OBSERVABILITY_PROBE_ORG_ID: 'org probe' })).toThrow();
+  });
 });

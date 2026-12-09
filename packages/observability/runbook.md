@@ -23,6 +23,10 @@ The digest and the pages quote a log message and its count (`voice.log.lines`), 
 
 ## Pages and the evaluator
 
-Each alert's runbook is in `docs/runbooks/` ([index](../../docs/runbooks/README.md)): a dead man's switch, and the heartbeat gone quiet. To see what fires now, as the platform: `select key, firing, fired_at, summary from observability_alerts order by firing desc, fired_at desc;`. The evaluator's lease: `select * from observability_evaluator;`.
+Each alert's runbook is in `docs/runbooks/` ([index](../../docs/runbooks/README.md)): a dead man's switch, a probe call failed twice in a row, and the heartbeat gone quiet. To see what fires now, as the platform: `select key, firing, fired_at, summary from observability_alerts order by firing desc, fired_at desc;`. The evaluator's lease: `select * from observability_evaluator;`.
 
 Settings per environment: production sets `OBSERVABILITY_PAGE_EMAILS` and `OBSERVABILITY_HEARTBEAT_URL`; staging may page a different address; local runs and CI set `OBSERVABILITY_SWITCHES_OFF=wal_archive,backups`, and so does a staging without WAL archiving or backups. A switch left on where nothing reports it pages once the evaluator has run for its `staleAfterMs`.
+
+## Probe calls and API checks
+
+Probes off: `GET /v1/ops/probes` is empty and the runner logs nothing about them until all four `OBSERVABILITY_PROBE_*` settings are set; how to set up the test organization is in [docs/runbooks/probe-failed.md](../../docs/runbooks/probe-failed.md). A probe skipped because the active carrier can't place probe calls logs `observability.probe_unsupported`. A failed probe logs `observability.probe_failed` with its failure code. An API check skipped for lack of a default credential logs `observability.api_check_no_credential` with the dependency and adapter. As the platform: `select placed_at, engine, carrier, ok, failure, latency_ms, call_id from observability_probes order by placed_at desc limit 20;`.

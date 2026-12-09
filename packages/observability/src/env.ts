@@ -8,7 +8,7 @@
 // OTEL_EXPORTER_OTLP_HEADERS usually carries the provider's token, so the parser declares none of them
 // and gets no OTLP export unless that is decided otherwise (QUESTIONS.md Q2). The headers' token is never printed.
 
-import { DEAD_MANS_SWITCH_NAMES, type DeadMansSwitchName } from '@devresponse/voice-contracts';
+import { DEAD_MANS_SWITCH_NAMES, type DeadMansSwitchName, E164Schema } from '@devresponse/voice-contracts';
 import { defineEnv, urlVar } from '@devresponse/voice-core';
 import { z } from 'zod';
 
@@ -84,6 +84,27 @@ export const env = defineEnv({
       z.custom<DeadMansSwitchName>((value) => DEAD_MANS_SWITCH_NAMES.includes(value as DeadMansSwitchName)),
       DEAD_MANS_SWITCH_NAMES.length,
     ),
+
+    // Synthetic probe calls (docs/briefs QUESTIONS.md Q32): a real call every 5 minutes from a test
+    // number to the test organization. With any of these four unset, probe calls are off, the digest
+    // says so, and the API checks still run.
+    /** The test organization's kit ID, which the operator made and set up through Voice's API (runbook). */
+    OBSERVABILITY_PROBE_ORG_ID: z
+      .string()
+      .regex(/^[A-Za-z0-9_-]{1,128}$/, 'an organization ID')
+      .optional(),
+    /** The number probes call from: one of the operator's own account on the live carrier that no organization holds. */
+    OBSERVABILITY_PROBE_FROM: E164Schema.optional(),
+    /** The test organization's number, which probes ring. */
+    OBSERVABILITY_PROBE_TO: E164Schema.optional(),
+    /**
+     * The word or phrase the test organization's knowledge document holds, which only the knowledge
+     * search tool can give: letters, digits and spaces. Not a secret, but never logged.
+     */
+    OBSERVABILITY_PROBE_PASSPHRASE: z
+      .string()
+      .regex(/^[\p{L}\p{N} ]{4,64}$/u, '4 to 64 letters, digits and spaces')
+      .optional(),
   },
 });
 export type ObservabilityEnvValues = ReturnType<typeof env.read>;

@@ -41,7 +41,20 @@ export interface ObservabilityAlertsTable {
   updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
 }
 
+export interface ObservabilityProbesTable {
+  id: string;
+  placed_at: Timestamp;
+  engine: string;
+  carrier: string;
+  ok: boolean;
+  failure: string | null;
+  latency_ms: number | null;
+  call_id: string | null;
+  created_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface ObservabilityTables {
+  observability_probes: ObservabilityProbesTable;
   observability_metric_points: ObservabilityMetricPointsTable;
   observability_evaluator: ObservabilityEvaluatorTable;
   observability_alerts: ObservabilityAlertsTable;

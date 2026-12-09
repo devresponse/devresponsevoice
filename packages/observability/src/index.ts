@@ -13,6 +13,7 @@ export {
   pageSubject,
   readAlerts,
 } from './alerts.ts';
+export { API_CHECK_TIMEOUT_MS, type ApiCheckDeps, type ApiCheckResult, runApiChecks } from './api-checks.ts';
 export { env, type ObservabilityEnvValues } from './env.ts';
 export {
   createEvaluator,
@@ -24,13 +25,28 @@ export {
 } from './evaluator.ts';
 export { createLogTap, LOG_TAP, type LogTap } from './log-tap.ts';
 export { COUNTED_LOG_LEVELS, OBSERVABILITY_METRICS } from './metrics.ts';
-export { routes } from './routes.ts';
+export { probeTarget } from './probe-settings.ts';
+export {
+  checkRecords,
+  PROBE_FAILURES,
+  PROBE_SCRIPT,
+  type ProbeDeps,
+  type ProbeFailure,
+  type ProbeResult,
+  type ProbeTarget,
+  probeInput,
+  readProbes,
+  runProbe,
+} from './probes.ts';
+export { PROBES_LISTED_MS, routes } from './routes.ts';
 export {
   type AlertCondition,
   type AlertRule,
   deadMansSwitchRule,
   type EvaluationContext,
   PAGE_RULES,
+  PROBE_RUNBOOK,
+  probeRule,
   RESOLVE_AFTER_MS,
   SWITCHES_RUNBOOK,
   switchCondition,
