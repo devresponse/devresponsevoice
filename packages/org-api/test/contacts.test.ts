@@ -1,0 +1,229 @@
+// The ContactService (W1-API; 8 `contacts`; contracts Q24) against contactServiceContract on the test
+// database, then `/v1/contacts` through the API kit: paging, conflicts, blocking, If-Match, act-as and
+// the isolation of one organization from another.
+
+import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
+import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import type { ContactServiceDriver } from '@devresponse/voice-contracts/suites';
+import { contactServiceContract } from '@devresponse/voice-contracts/suites';
+import { newId } from '@devresponse/voice-core';
+import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { createContactService } from '../src/contacts.ts';
+import { routes } from '../src/routes.ts';
+import { ManualClock, servicesFor, silentLogger } from './helpers.ts';
+
+const database = useTestDatabase();
+const SUITE_ORGS = ['org_contacts_contract_a', 'org_contacts_contract_b'];
+const ORG = 'org_contacts_api_a';
+const OTHER = 'org_contacts_api_b';
+const OPERATOR = 'org_devresponse';
+
+beforeAll(async () => {
+  for (const id of [...SUITE_ORGS, ORG, OTHER]) await database.seedOrg(id);
+});
+
+async function clearContacts(): Promise<void> {
+  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('contacts').execute());
+}
+
+contactServiceContract('PgContactService', {
+  create: () => {
+    const clock = new ManualClock();
+    const subject = createContactService({ now: clock.now });
+    const driver: ContactServiceDriver = {
+      inTransaction: (orgId, work) => database.driver.inTransaction(orgId, work),
+      seedContact: (orgId, seed) =>
+        withOrg(database.db, orgId, async (tx) => {
+          const id = newId('contact');
+          await orgDb(tx)
+            .insertInto('contacts')
+            .values({
+              id,
+              org_id: orgId,
+              e164: seed.phone,
+              name: seed.name,
+              email: seed.email,
+              timezone: seed.timeZone,
+              locale: seed.locale,
+              blocked_at: seed.blockedAt,
+              created_at: seed.createdAt,
+            })
+            .execute();
+          return id;
+        }),
+      setNow: (at) => clock.set(at),
+    };
+    return { subject, driver, dispose: clearContacts };
+  },
+});
+
+// /v1/contacts ---------------------------------------------------------------------------------------
+
+const NOW = new Date('2026-12-09T09:00:00Z');
+
+function caller(permissions: VoicePermission[], orgId: OrgId = ORG): KitCaller {
+  return {
+    userId: 'usr_1',
+    orgId,
+    permissions,
+    source: { kind: 'session', id: 'ses_1' },
+    tokenId: 'tok_1',
+    issuedAt: new Date(NOW.getTime() - 60_000),
+    expiresAt: new Date(NOW.getTime() + 600_000),
+  };
+}
+
+const CALLERS: Record<string, KitCaller> = {
+  outbound: caller(['voice.outbound.manage']),
+  other: caller(['voice.outbound.manage'], OTHER),
+  reader: caller(['voice.calls.read']),
+  operator: caller(['voice.ops.read', 'voice.ops.manage'], OPERATOR),
+};
+
+const verifier: KitTokenVerifier = {
+  verify: async (token) => {
+    const found = CALLERS[token];
+    if (found === undefined) throw new Error('unknown test token');
+    return found;
+  },
+};
+
+function api() {
+  return createApiApp({
+    verifier,
+    routers: [routes],
+    logger: silentLogger,
+    now: () => NOW,
+    services: servicesFor(database, { now: () => NOW }),
+  }).app;
+}
+
+let keys = 0;
+function request(method: string, path: string, token: string, body?: unknown, headers: Record<string, string> = {}) {
+  keys += 1;
+  return new Request(`http://voice.test${path}`, {
+    method,
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(method === 'POST' ? { 'idempotency-key': `contacts-key-${keys}` } : {}),
+      ...headers,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+}
+
+async function call(method: string, path: string, token: string, body?: unknown, headers?: Record<string, string>) {
+  const res = await api().request(request(method, path, token, body, headers));
+  const text = await res.text();
+  return { status: res.status, body: text === '' ? null : JSON.parse(text), etag: res.headers.get('etag') };
+}
+
+describe('/v1/contacts', () => {
+  afterEach(clearContacts);
+
+  it('adds, reads, corrects and deletes a contact', async () => {
+    const made = await call('POST', '/v1/contacts', 'outbound', {
+      phone: '+15145550101',
+      name: 'Jane Doe',
+      timezone: 'America/Toronto',
+    });
+    expect(made.status).toBe(201);
+    expect(made.body).toMatchObject({
+      phone: '+15145550101',
+      name: 'Jane Doe',
+      email: null,
+      timezone: 'America/Toronto',
+      locale: null,
+      blocked_at: null,
+    });
+    const id = made.body.id as string;
+    expect(id.startsWith('con_')).toBe(true);
+    const read = await call('GET', `/v1/contacts/${id}`, 'reader');
+    expect(read.status).toBe(403);
+    const got = await call('GET', `/v1/contacts/${id}`, 'outbound');
+    expect(got.status).toBe(200);
+    const patched = await call('PATCH', `/v1/contacts/${id}`, 'outbound', { email: 'jane@example.test', name: null });
+    expect(patched.status).toBe(200);
+    expect(patched.body).toMatchObject({ email: 'jane@example.test', name: null, phone: '+15145550101' });
+    expect((await call('DELETE', `/v1/contacts/${id}`, 'outbound')).status).toBe(204);
+    expect((await call('GET', `/v1/contacts/${id}`, 'outbound')).status).toBe(404);
+  });
+
+  it('refuses a second contact with the same number, and a correction onto a taken number, with 409', async () => {
+    const jane = await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' });
+    const john = await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550102' });
+    expect((await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).status).toBe(409);
+    expect((await call('PATCH', `/v1/contacts/${john.body.id}`, 'outbound', { phone: '+15145550101' })).status).toBe(
+      409,
+    );
+    expect((await call('GET', `/v1/contacts/${jane.body.id}`, 'outbound')).body.phone).toBe('+15145550101');
+  });
+
+  it('pages newest first (by ID, which sorts by creation time), and filters by blocked', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      ids.push((await call('POST', '/v1/contacts', 'outbound', { phone: `+1514555011${i}` })).body.id);
+    }
+    await call('POST', `/v1/contacts/${ids[1]}/block`, 'outbound');
+    const pageIds = (page: { body: { items: Array<{ id: string }> } }) => page.body.items.map((item) => item.id);
+    const first = await call('GET', '/v1/contacts?limit=2', 'outbound');
+    const second = await call('GET', `/v1/contacts?limit=2&cursor=${first.body.next_cursor}`, 'outbound');
+    const third = await call('GET', `/v1/contacts?limit=2&cursor=${second.body.next_cursor}`, 'outbound');
+    expect([pageIds(first).length, pageIds(second).length, pageIds(third).length]).toEqual([2, 2, 1]);
+    expect(third.body.next_cursor).toBeNull();
+    expect([...pageIds(first), ...pageIds(second), ...pageIds(third)]).toEqual([...ids].sort().reverse());
+    const blocked = await call('GET', '/v1/contacts?blocked=true', 'outbound');
+    expect(pageIds(blocked)).toEqual([ids[1]]);
+    const open = await call('GET', '/v1/contacts?blocked=false', 'outbound');
+    expect(open.body.items).toHaveLength(4);
+  });
+
+  it('blocks and unblocks, keeping the first block time', async () => {
+    const id = (await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).body.id;
+    const blocked = await call('POST', `/v1/contacts/${id}/block`, 'outbound');
+    expect(blocked.status).toBe(200);
+    expect(blocked.body.blocked_at).toBe(NOW.toISOString());
+    const again = await call('POST', `/v1/contacts/${id}/block`, 'outbound');
+    expect(again.body.blocked_at).toBe(NOW.toISOString());
+    const unblocked = await call('POST', `/v1/contacts/${id}/unblock`, 'outbound');
+    expect(unblocked.body.blocked_at).toBeNull();
+    expect((await call('POST', '/v1/contacts/con_missing/block', 'outbound')).status).toBe(404);
+  });
+
+  it('answers 412 for a change whose If-Match names an older version', async () => {
+    const id = (await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).body.id;
+    const read = await call('GET', `/v1/contacts/${id}`, 'outbound');
+    await call('PATCH', `/v1/contacts/${id}`, 'outbound', { name: 'Jane' });
+    expect(
+      (await call('PATCH', `/v1/contacts/${id}`, 'outbound', { name: 'Janet' }, { 'if-match': read.etag as string }))
+        .status,
+    ).toBe(412);
+    const now = await call('GET', `/v1/contacts/${id}`, 'outbound');
+    expect(
+      (await call('DELETE', `/v1/contacts/${id}`, 'outbound', undefined, { 'if-match': now.etag as string })).status,
+    ).toBe(204);
+  });
+
+  it("keeps one organization from another's contacts (12)", async () => {
+    const id = (await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).body.id;
+    expect((await call('GET', `/v1/contacts/${id}`, 'other')).status).toBe(404);
+    expect((await call('PATCH', `/v1/contacts/${id}`, 'other', { name: 'X' })).status).toBe(404);
+    expect((await call('POST', `/v1/contacts/${id}/block`, 'other')).status).toBe(404);
+    expect((await call('DELETE', `/v1/contacts/${id}`, 'other')).status).toBe(404);
+    expect((await call('GET', '/v1/contacts', 'other')).body.items).toEqual([]);
+    // The same number is the other organization's own contact.
+    expect((await call('POST', '/v1/contacts', 'other', { phone: '+15145550101' })).status).toBe(201);
+  });
+
+  it('lets staff acting as the organization add and block, never unblock or delete (contracts Q242)', async () => {
+    const actAs = { 'dr-act-as': ORG };
+    const made = await call('POST', '/v1/contacts', 'operator', { phone: '+15145550101' }, actAs);
+    expect(made.status).toBe(201);
+    expect((await call('POST', `/v1/contacts/${made.body.id}/block`, 'operator', undefined, actAs)).status).toBe(200);
+    expect((await call('POST', `/v1/contacts/${made.body.id}/unblock`, 'operator', undefined, actAs)).status).toBe(403);
+    expect((await call('DELETE', `/v1/contacts/${made.body.id}`, 'operator', undefined, actAs)).status).toBe(403);
+  });
+});

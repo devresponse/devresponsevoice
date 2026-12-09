@@ -1603,9 +1603,11 @@ decided.
 
 ### Q236. Who opens the next allowance cycle?
 
-**Design.** 14.8: `billing.closeCycle` writes "the next cycle's row" (BL-6). W5-BILL owns that job (20.5), and W1-LIM, which serves the limits from wave 1, has no job on its card.
+**Design.** 14.8: `billing.closeCycle` writes "the next cycle's row" (BL-6). W4-RATE builds it (20.5, "cycle close"), and W1-LIM, which serves the limits from wave 1, had no job on its card.
 
-**Reading.** `BillingLimits.rollCycle(tx)`: it opens the next monthly cycle when the current one has ended, carries nothing over, and changes nothing otherwise, so it is safe to run as often as wanted. Until W5-BILL's closeCycle exists, a W1-LIM job calls it for every organization; afterwards closeCycle may call it. Without it a wave 1 organization would stay refused forever after its first month. Adding the job to W1-LIM's card is a design change (20.5), which needs Yuri's approval (Open items; defect 38). This replaces the part of Q159 that left every roll-over to closeCycle.
+**Reading.** `BillingLimits.rollCycle(tx)`: it opens the next monthly cycle when the current one has ended, carries nothing over, and changes nothing otherwise, so it is safe to run as often as wanted. Until W4-RATE's closeCycle exists, a W1-LIM job calls it for every organization; afterwards closeCycle may call it. Without it a wave 1 organization would stay refused forever after its first month. Adding the job to W1-LIM's card is a design change (20.5), which needs Yuri's approval (Open items; defect 38). This replaces the part of Q159 that left every roll-over to closeCycle.
+
+**Decided.** Yuri, 9 December 2026 (review defect 38): the job is on W1-LIM's card (design 20.5) and in 14.8's jobs. It runs every few minutes from phase 1, so an ended cycle is rolled within minutes (Q126), until `billing.closeCycle` exists.
 
 ### Q237. Are texts and transfers refused when nothing is left to pay for them?
 
@@ -1774,7 +1776,6 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q134: whether the words that confirmed the subject are kept as proof at all, which the design doesn't ask for (11.3 only requires the check), then how long (suggested: the transcripts' retention): Yuri.
 - Q232: the limit of attempts skipped because every route failed (`OUTBOUND_RETRIES.ROUTE_FAILED_SKIPS_PER_TASK`, read as 3), which the design doesn't give (review item 38): Yuri.
 - Q233: what counts as written consent for selling to a US number (review item 40): Yuri.
-- Q236: a roll-over job on W1-LIM's card that calls `BillingLimits.rollCycle`, until W5-BILL's closeCycle exists: Yuri approves the change to design 20.5, then the integrator adds it to the brief.
 - Q237: whether texts and transfers are refused when nothing is left to pay for them (review item 94): Yuri.
 - Q239: the PIN lock (5 wrong entries in a row), the PIN length (4 to 8 digits), the cap of 5 texted codes per contact in 24 hours, and the country and opt-out checks on texted codes (review items 92 and 95): Yuri.
 - Q240: an organization setting that turns reminder calls on for phone bookings (review item 93): Yuri.

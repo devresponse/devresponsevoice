@@ -1,0 +1,13 @@
+// W1-API's routes (design 10.4), each implemented with the catalog's own route object, so its schema
+// and scope stay as declared (packages/api-kit README, "Implementing a route"). `/v1/me` is answered
+// by the API kit itself (QUESTIONS.md Q1).
+
+import { createRouter } from '@devresponse/voice-api-kit';
+import { registerContactRoutes } from './contact-routes.ts';
+import { registerOpsOrgRoutes } from './ops-org-routes.ts';
+import { registerOrgRoutes } from './org-routes.ts';
+
+export const routes = createRouter();
+registerContactRoutes(routes);
+registerOrgRoutes(routes);
+registerOpsOrgRoutes(routes);
