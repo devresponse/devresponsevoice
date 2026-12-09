@@ -1,10 +1,11 @@
 // Card W1-INFRA's done check, as far as it holds without Railway: "a merge deploys to staging and
 // never to production" (9.3), the parser's isolation (7.7), the drain (9.3) and no secret in the file.
 import { DELETION_AND_BACKUPS, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
+import { discoverEnv, ROLES } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import program, { EDGE_DOMAINS } from '../railway/project.ts';
-import { APP_SERVICES, sourceFor } from '../src/topology.ts';
+import { APP_SERVICES, PLATFORM_VARIABLES, sourceFor } from '../src/topology.ts';
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
 const saved = process.env.PROMOTE_COMMIT;
@@ -86,9 +87,23 @@ describe('services (4.4, 7.7)', () => {
     }
   });
 
-  it('gives the parser no database URL, no storage or model keys: only its role and port', async () => {
+  it('gives the parser no database URL, no storage or model keys: only its role, port and log level', async () => {
     const parser = services(await definition('staging')).get('parser');
-    expect(Object.keys(parser?.variables ?? {}).sort()).toEqual(['NODE_ENV', 'PORT', 'ROLE']);
+    expect(Object.keys(parser?.variables ?? {}).sort()).toEqual(['LOG_LEVEL', 'NODE_ENV', 'PORT', 'ROLE']);
+  });
+
+  it("names every variable the role's packages declare, so an apply never deletes one set in Railway (Q11)", async () => {
+    const declared = await discoverEnv();
+    const all = services(await definition('staging'));
+    for (const role of ROLES) {
+      const names = declared
+        .filter((d) => d.declaration.roles.includes(role))
+        .flatMap((d) => Object.keys(d.declaration.vars));
+      expect({ role, names: Object.keys(all.get(role)?.variables ?? {}).sort() }).toEqual({
+        role,
+        names: [...new Set([...names, ...PLATFORM_VARIABLES])].sort(),
+      });
+    }
   });
 
   it('holds no secret: each secret is preserved in Railway, and literals are references or public', async () => {

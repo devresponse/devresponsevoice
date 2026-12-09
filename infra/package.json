@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
     "@devresponse/voice-db": "workspace:*",
     "kysely": "0.29.9",
     "zod": "4.6.7"

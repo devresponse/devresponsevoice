@@ -2,7 +2,8 @@
 //
 //   bun infra/src/cli.ts replay --log <folder> --after <ISO time> [--apply]
 //       Reads the copy of the deletion log in <folder> and replays, into DATABASE_URL, every deletion
-//       logged after the restore point. Without --apply it only reports (infra/runbook.md, step 6).
+//       logged after the restore point, from REPLAY_MARGIN_MS (10 minutes) before it. Without --apply
+//       it only reports (infra/runbook.md, step 6).
 //   bun infra/src/cli.ts r2
 //       Writes infra/r2/*.json from src/r2.ts.
 
@@ -10,7 +11,7 @@ import { writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createDatabase } from '@devresponse/voice-db';
-import { readDeletionLog } from './deletion-log.ts';
+import { readDeletionLog, replayFrom } from './deletion-log.ts';
 import { directoryLogSource } from './dir-store.ts';
 import { R2_FILES, renderR2 } from './r2.ts';
 import { replayDeletions } from './replay.ts';
@@ -26,7 +27,7 @@ if (command === 'replay') {
     process.stderr.write('usage: cli.ts replay --log <folder> --after 2026-12-09T14:05:00Z [--apply]\n');
     process.exit(2);
   }
-  const entries = await readDeletionLog(directoryLogSource(values.log), new Date(values.after));
+  const entries = await readDeletionLog(directoryLogSource(values.log), replayFrom(new Date(values.after)));
   const db = createDatabase();
   try {
     const report = await replayDeletions(db, entries, { apply: values.apply });

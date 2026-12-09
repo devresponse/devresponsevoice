@@ -55,6 +55,19 @@ export function loggedAtOfKey(key: string): Date | null {
   return Number.isNaN(at.getTime()) ? null : at;
 }
 
+/**
+ * How far before the restore point a replay starts reading (7.7 "Restores"). An entry is logged after
+ * its row commits, so the two can fall on either side of the restore point, and the clocks of the
+ * writer, the database and R2 differ. Replaying a deletion twice is harmless (replay.ts), so the
+ * replay reads from this much earlier.
+ */
+export const REPLAY_MARGIN_MS = 10 * 60_000;
+
+/** Where a replay for a restore to `restorePoint` starts reading the log. */
+export function replayFrom(restorePoint: Date): Date {
+  return new Date(restorePoint.getTime() - REPLAY_MARGIN_MS);
+}
+
 /** What the replay reads the log through: the contracts' `BlobStore`, or a local copy (dir-store.ts). */
 export interface DeletionLogSource {
   list(prefix: string): AsyncIterable<{ key: string }>;

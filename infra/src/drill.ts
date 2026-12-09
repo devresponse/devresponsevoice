@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import type { DeletionRecord } from '@devresponse/voice-contracts';
 import { createDatabase, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
-import { deletionLogEntry, deletionLogKey, readDeletionLog } from './deletion-log.ts';
+import { deletionLogEntry, deletionLogKey, readDeletionLog, replayFrom } from './deletion-log.ts';
 import { directoryLogSource } from './dir-store.ts';
 import { replayDeletions } from './replay.ts';
 
@@ -286,15 +286,16 @@ try {
 
   log('7. The deletion log is copied down and replayed');
   rclone(['copy', 's3:voice-deletion-log', '/log'], copied);
-  const entries = await readDeletionLog(directoryLogSource(copied), target);
+  const entries = await readDeletionLog(directoryLogSource(copied), replayFrom(target));
   check(
-    entries.length === 1 && entries[0]?.record.id === 'del_after',
-    'the log after the minute holds only the later deletion',
+    entries.map((e) => e.record.id).join() === 'del_before,del_after',
+    'the log from 10 minutes before the minute holds both deletions, oldest first',
   );
   const db2 = createDatabase({ connectionString: url2 });
   const dry = await replayDeletions(db2, entries, { apply: false });
   check(
-    dry.inserted.length === 1 && psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
+    dry.inserted.join() === 'del_after' &&
+      psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
     'a dry run writes nothing',
   );
   const report = await replayDeletions(db2, entries, { apply: true });
@@ -306,7 +307,7 @@ try {
   );
   check(
     psql(second, "SELECT status FROM deletions WHERE id = 'del_before'") === 'running',
-    'the earlier deletion is as it was',
+    'the earlier deletion, replayed again, is running too',
   );
 
   log('8. The restored server archives to its own prefix and takes a new base backup');

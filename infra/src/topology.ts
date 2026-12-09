@@ -42,11 +42,33 @@ const DATABASE_URL: VariableSpec = {
   literal: 'postgresql://voice:${{postgres.VOICE_DB_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/voice',
 };
 
+/** Variables the image and Railway read that no package declares. */
+export const PLATFORM_VARIABLES = ['ROLE', 'PORT', 'NODE_ENV'] as const;
+
 const common = (role: Role): Record<string, VariableSpec> => ({
   ROLE: { literal: role },
   PORT: { literal: String(PORT) },
   NODE_ENV: { literal: 'production' },
 });
+
+/**
+ * Every variable a role's packages declare in their `env.ts` (core's `discoverEnv`), as `'kept'`
+ * unless set here. `railway config apply` deletes a service variable the file doesn't name, so a
+ * variable someone sets in Railway must be listed or the next apply removes it.
+ * test/topology.test.ts fails while these lists and the packages' declarations differ: whoever wires
+ * a package's variables adds them here too (infra/QUESTIONS.md Q11).
+ */
+const kept = (...names: string[]): Record<string, VariableSpec> =>
+  Object.fromEntries(names.map((name) => [name, 'kept' as const]));
+
+/** Declared for the edge and the runner: core, db and jobs. */
+const SHARED_DECLARED = kept(
+  'LOG_LEVEL',
+  'DATABASE_POOL_MAX',
+  'JOBS_POOL_MAX',
+  'JOBS_POLL_INTERVAL_MS',
+  'JOBS_STOP_TIMEOUT_MS',
+);
 
 /** A margin past the longest call, for the runner to hang up, write its last rows and exit. */
 export const RUNNER_DRAIN_MARGIN_SECONDS = 60;
@@ -63,9 +85,16 @@ export const APP_SERVICES: readonly AppService[] = [
     migrates: true,
     variables: {
       ...common('edge'),
+      ...SHARED_DECLARED,
+      ...kept(
+        'KIT_URL',
+        'VOICE_OPERATOR_ORG_ID',
+        'API_RATE_LIMIT_PER_MINUTE',
+        'API_IDEMPOTENCY_WINDOW_SECONDS',
+        'API_BODY_LIMIT_BYTES',
+        'VOICE_UI_ORIGIN',
+      ),
       DATABASE_URL,
-      KIT_URL: 'kept',
-      VOICE_UI_ORIGIN: 'kept',
     },
   },
   {
@@ -77,7 +106,7 @@ export const APP_SERVICES: readonly AppService[] = [
     drainingSeconds: PLAN_CALL_LIMIT_SECONDS + RUNNER_DRAIN_MARGIN_SECONDS,
     public: false,
     migrates: true,
-    variables: { ...common('runner'), DATABASE_URL },
+    variables: { ...common('runner'), ...SHARED_DECLARED, DATABASE_URL },
   },
   {
     name: 'parser',
@@ -89,7 +118,7 @@ export const APP_SERVICES: readonly AppService[] = [
     public: false,
     migrates: false,
     // 7.7 "Where": no database URL, no storage or model keys.
-    variables: common('parser'),
+    variables: { ...common('parser'), ...kept('LOG_LEVEL') },
   },
 ];
 

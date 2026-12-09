@@ -4,7 +4,15 @@ import { dirname, join } from 'node:path';
 import type { DeletionRecord } from '@devresponse/voice-contracts';
 import { FakeBlobStore } from '@devresponse/voice-contracts/fakes';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
-import { dayPrefixes, deletionLogEntry, deletionLogKey, loggedAtOfKey, readDeletionLog } from '../src/deletion-log.ts';
+import {
+  dayPrefixes,
+  deletionLogEntry,
+  deletionLogKey,
+  loggedAtOfKey,
+  REPLAY_MARGIN_MS,
+  readDeletionLog,
+  replayFrom,
+} from '../src/deletion-log.ts';
 import { directoryLogSource } from '../src/dir-store.ts';
 
 const record = (id: string, status: DeletionRecord['status'] = 'running'): DeletionRecord => ({
@@ -75,6 +83,16 @@ describe('reading the log after a restore point', () => {
       ['del_b', 'verified'],
       ['del_c', 'running'],
     ]);
+  });
+
+  it('starts a replay 10 minutes before the restore point, so an entry logged just before its commit is kept', async () => {
+    expect(REPLAY_MARGIN_MS).toBe(600_000);
+    const blobs = await store([
+      [record('del_early'), '2026-12-09T13:54:59.999Z'],
+      [record('del_straddle'), '2026-12-09T14:04:30.000Z'],
+    ]);
+    const entries = await readDeletionLog(blobs, replayFrom(restorePoint), now);
+    expect(entries.map((e) => e.record.id)).toEqual(['del_straddle']);
   });
 
   it('stops on an object it does not know, rather than replay part of the log', async () => {
