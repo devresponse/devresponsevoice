@@ -101,7 +101,7 @@ export const METRICS = {
     name: 'voice.call_setup.duration',
     unit: 'ms',
     description:
-      "From the call-setup webhook's arrival to Voice's answer to the engine: `accepted` when the call goes to the agent, `rejected` when Voice turns it away on purpose (limits, a blocked caller), `failed` when it couldn't answer. Recorded by W1-SETUP.",
+      "From the call-setup webhook's arrival to Voice's answer to the engine, once per incoming call (a webhook repeated for a call already answered isn't another): `accepted` when the call goes to the agent, `rejected` when Voice turns it away on purpose (limits, a number it doesn't serve, a blocked caller), `failed` when it couldn't answer. Recorded by W1-SETUP.",
     attributes: { outcome: ['accepted', 'rejected', 'failed'] },
     boundaries: LATENCY_BOUNDARIES_MS,
   },
@@ -128,7 +128,7 @@ export const METRICS = {
     name: 'voice.events.stream_lag',
     unit: 'ms',
     description:
-      "From an event's time (`events.at`, its transaction's time) to its write on an open stream, once per event and stream it is written to: `org` for an organization's stream, `ops` for the operator's. Recorded by W1-EVT.",
+      "From an event's time (`events.at`, its transaction's time) to its write on an open stream, once per event and stream it is written to: `org` for an organization's stream, `ops` for the operator's. Events replayed after a reconnect (`Last-Event-ID`) aren't counted: they are old by design. Recorded by W1-EVT.",
     attributes: { stream: ['org', 'ops'] },
     boundaries: LATENCY_BOUNDARIES_MS,
   },
