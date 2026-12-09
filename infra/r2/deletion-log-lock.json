@@ -1,0 +1,13 @@
+{
+  "rules": [
+    {
+      "id": "append-only",
+      "enabled": true,
+      "prefix": "",
+      "condition": {
+        "type": "Age",
+        "maxAgeSeconds": 2592000
+      }
+    }
+  ]
+}

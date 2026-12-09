@@ -1,0 +1,63 @@
+# infra: questions
+
+Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md rule 9). Each is the most conservative reading found; the ones marked **for the integrator** or **for Yuri** need a decision.
+
+### Q1. What does the deletion log hold, where, and for how long? (for the integrator)
+
+**Design.** 7.7 "Restores": every deletion record is also written, IDs only, as an append-only object in a separate bucket, replayed after a restore. The brief: W1-KNOW and W1-API write the records; W1-INFRA provides the bucket, its retention and the replay. Nothing fixes the object's key or body.
+
+**Reading.** One object per change of a `deletions` row, never overwritten: key `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{id}.{status}.json`, body `{ logged_at, record }` with `record` checked by the contracts' `DeletionRecordSchema` (`src/deletion-log.ts`: `deletionLogKey`, `deletionLogEntry`). The bucket, `voice-deletion-log-{environment}`, has a lock rule that refuses overwrites and deletes for 30 days (`BACKUP_RETENTION_DAYS`) and a lifecycle rule that deletes entries after 37 days: any minute of the last 30 days can be restored, and its base backup can be a day older. **Change request needed:** W1-KNOW and W1-API can't import `infra/`, so the key and body belong in `packages/contracts` (for example beside `DeletionRecordSchema` in `documents.ts`), with these two functions. This PR keeps them here until the integrator moves them.
+
+### Q2. What does "replay a deletion" do to the restored database? (for the integrator: W1-KNOW and W1-API)
+
+**Design.** 7.7: the runbook "replays every deletion logged after the restore point, runs the reconciler, and only then reopens". Each step of the deletion workflow can safely run twice.
+
+**Reading.** The replay puts the restored database back into "deletion requested" and lets the owners' jobs do the work: it writes each logged deletion's row back as `running`, with `verified_at` null and no stores (inserting it if the restore rewound it), and sets a knowledge document to `deleting` when `kb_docs` exists. It touches no other table: an organization purge gets its row back only. This needs W1-KNOW's deletion job and W1-API's organization purge to pick up every `running` row when they start (a sweep), not only the rows they queued themselves. The replay runs in one transaction, refuses a log entry whose restored row names another subject, and is a dry run unless `--apply`.
+
+### Q3. How does a person promote a build to production in one step? (for Yuri)
+
+**Design.** 9.3: production gets a build only when a person promotes one that passed its checks on staging, in one step. The brief: in Railway, with no Railway token in GitHub.
+
+**Finding.** Railway can't promote the image staging built: its staff answer is to publish images to an outside registry and deploy them by digest ([Railway Central Station](https://station.railway.com/questions/promote-exact-railway-built-image-digest-36c9d47f)). Railway's "Config as Code" (`railway.json`) is deprecated, closed to new services and stops on 2027-01-01; its replacement is Infrastructure as Code, a TypeScript file applied with the Railway CLI ([docs](https://docs.railway.com/infrastructure-as-code)).
+
+**Reading.** `infra/railway/project.ts` gives staging's services the `main` branch with Railway's "wait for checks", and production's no branch, pinned to `PROMOTE_COMMIT`. Promoting is one command a person runs from their own computer: `PROMOTE_COMMIT=<the commit staging runs> railway config apply --file infra/railway/project.ts`, with production linked. It rebuilds that commit, from the same frozen lock file, rather than reusing staging's image. If Yuri wants the very same image, the alternative is a workflow that pushes each `main` build to GitHub's registry with GitHub's own token (no Railway key), with staging following the newest image and production pinned to a digest; that workflow is `.github/`'s owner's to write. The first `railway config plan` in production must show no branch and no automatic deploys on its services; if it doesn't, stop and disconnect the branch in Railway's settings.
+
+### Q4. How are the backups encrypted, and where is the key? (for Yuri)
+
+**Design.** 4.4: WAL-G, "encrypted with our own key".
+
+**Reading.** WAL-G's OpenPGP encryption (`WALG_PGP_KEY`), because it needs no C library (libsodium would), so WAL-G builds as one static binary. The database server holds only the **public** key: it can write backups but not read them. The private key stays offline with Yuri, escrowed like the KMS key material (7.1 "Secrets"), and goes into a restore service's variables only during a restore. The local drill does exactly that, with a key made for the run.
+
+### Q5. Which DNS zone, at which provider? (for Yuri)
+
+**Design.** 7.1: one DNS provider, a second from phase 3, "the zone as code"; 5 names octoDNS. No domain or provider is named; `voice.devresponse.com` appears only as an example.
+
+**Reading.** The zone is the subdomain `voice.devresponse.com`, delegated from `devresponse.com` with NS records, so octoDNS never touches the kit's records in the parent zone. Production's edge is the zone's apex, staging's `staging.voice.devresponse.com`. The provider is Cloudflare, already used for R2. The targets come from Railway when the custom domains are added, so the zone holds placeholders ending in `.invalid` until then.
+
+### Q6. Can Railway keep a deploying runner for a whole call? (for Yuri, contracts Q196)
+
+**Design.** 9.3: a deploying runner stops taking leases and stays up until its last call ends, at most the plan's call limit (30 minutes), "using Railway's deployment overlap and draining settings *(verify the maximum)*".
+
+**Finding.** Railway's documentation of overlap and draining gives no maximum ([deployment teardown](https://docs.railway.com/deployments/deployment-teardown)). Its schema takes `drainingSeconds` as a number, with no limit stated.
+
+**Reading.** The runner's draining time is 1,860 s: the 30-minute limit plus a minute. The first staging deploy checks that Railway keeps it (runbook, "First setup", last step). If Railway caps it lower, the call limit has to come down with it, which goes back to Yuri. Stopping new leases on `SIGTERM` and exiting after the last call is the runner's code (W1-RUN), not this package's.
+
+### Q7. May infra use Railway's npm package? (for the integrator, composition Q2)
+
+**Design.** Composition Q2: `infra` names no vendor SDK.
+
+**Reading.** Railway's Infrastructure as Code is written against `railway/iac` from the `railway` package, which the Railway CLI also runs. It is a dev dependency of this package only, pinned to 3.20.3: the image installs without dev dependencies, and no product code imports it. Only `infra/railway/project.ts` and its test do. It is not in the layout's vendor list, so the composition check passes; the integrator decides whether the rule should say so.
+
+### Q8. How do services reach the database, and as whom?
+
+**Reading.** Over Railway's private network only: Postgres has no public domain and no TCP proxy. The services log in as `voice`, which owns the `voice` database and may create roles (the migrations make `voice_app` and the others), and is not a superuser. The first start makes it, and creates pgvector as the superuser (`infra/postgres/initdb/10-voice.sh`). Both passwords live only in Railway. During a restore the replay needs a database connection; the runbook opens a temporary TCP proxy on the restored service for it and removes it afterwards.
+
+### Q9. Who schedules base backups, and who alerts on old ones?
+
+**Reading.** The Postgres container itself: beside the server, a loop takes a base backup when the last is a day old and then runs `wal-g delete before FIND_FULL <30 days ago> --confirm` (`infra/postgres/voice-backup.sh`). 7.7's alert on "any backup older than 30 days" is monitoring (13.4, W1-OPS); the runbook gives the command it reads.
+
+### Q10. How many parser copies?
+
+**Design.** 7.7: the parser takes "one or two files at a time"; 4.4 asks for two copies of the edge and the runner only.
+
+**Reading.** One copy in each environment. A deploy overlaps the new copy for 30 s, and a missing parser only delays documents, which the runner's job retries.

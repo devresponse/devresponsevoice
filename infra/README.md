@@ -1,5 +1,28 @@
 # infra
 
-`@devresponse/voice-infra`, owned by W1-INFRA (design 20.2, 20.5): the Railway configuration for the edge, the runner and the parser, in staging and production; the Postgres image with pgvector and WAL-G backups to R2; the deletion-log bucket; the point-in-time restore script with the deletion replay; and the DNS zone. `infra/aws/` and `infra/dns-2/` are W3-AWS's.
+`@devresponse/voice-infra`, owned by W1-INFRA (design 20.2, 20.5): what Voice runs on, as code. `infra/aws/` and `infra/dns-2/` are W3-AWS's.
 
-The integrator created this folder and listed it in the root `workspaces` so that W1-INFRA never edits a root file. W1-INFRA's brief is `docs/briefs/W1-INFRA.md`.
+| Path | What | Design |
+| --- | --- | --- |
+| `railway/project.ts` | Railway's project definition (Infrastructure as Code, applied with the Railway CLI): `postgres`, `edge`, `runner` and `parser` in `staging` and `production`. Staging follows `main` once its checks pass; production runs only the commit a person promotes (`PROMOTE_COMMIT`). No secret: each is `preserve()`d in Railway | 4.4, 9.3 |
+| `railway/migrate.sh` | The edge's and the runner's pre-deploy command: the migrations, before the new copies start | 9.3 |
+| `src/topology.ts` | The services as data: copies, overlap and draining, the only public service, each one's variables | 4.4, 7.7, 9.3 |
+| `postgres/` | Voice's Postgres image: Postgres 18 with pgvector, WAL-G built from a pinned commit, archiving at least once a minute, a daily base backup, 30 days kept, and the restore to a chosen minute | 4.4, 7.7, NF-17 |
+| `r2/` | The R2 buckets' rules: the staging prefix's backstop, and the deletion log's lock and expiry. Written by `bun run r2` from `src/r2.ts` | 7.7 |
+| `src/deletion-log.ts` | The deletion log's key layout and entry, and reading it after a restore point | 7.7 "Restores" |
+| `src/replay.ts`, `src/cli.ts` | The deletion replay: `bun infra/src/cli.ts replay --log <folder> --after <minute> [--apply]` | 7.7 "Restores" |
+| `src/drill.ts` | The restore drill, run locally in containers: restore to a minute, then the replay | NF-17 |
+| `dns/` | octoDNS: the `voice.devresponse.com` zone | 7.1 |
+
+Everything runs on Bun and Node 24. How to set it up, deploy, promote, restore and drill: [runbook.md](runbook.md). Open questions: [QUESTIONS.md](QUESTIONS.md).
+
+## Tests
+
+`bun test infra` and `node toolchain/testing/src/run-node.ts infra`, with `DATABASE_URL` as for packages/db (the replay's tests make a database of their own). They hold the Railway definition to the design (a merge reaches staging and never production; only the edge is public; the parser has no database URL or keys; the runner drains for the longest call; no secret in the file), the R2 rules and the image's settings to the contracts' numbers, and the replay to a real Postgres.
+
+The drill needs Docker and gpg, so CI doesn't run it; run it after changing `postgres/`, the replay or the deletion log:
+
+```sh
+docker build -f infra/postgres/Dockerfile -t voice-postgres:local .
+bun infra/src/drill.ts && node infra/src/drill.ts
+```
