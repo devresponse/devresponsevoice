@@ -33,7 +33,7 @@ export interface TestApi {
     body?: unknown,
     headers?: Record<string, string>,
     // biome-ignore lint/suspicious/noExplicitAny: tests read the JSON answers field by field
-  ): Promise<{ status: number; body: any; etag: string | null }>;
+  ): Promise<{ status: number; body: any; etag: string | null; location: string | null }>;
 }
 
 let keys = 0;
@@ -83,7 +83,12 @@ export function testApi(
         }),
       );
       const text = await res.text();
-      return { status: res.status, body: text === '' ? null : JSON.parse(text), etag: res.headers.get('etag') };
+      return {
+        status: res.status,
+        body: text === '' ? null : JSON.parse(text),
+        etag: res.headers.get('etag'),
+        location: res.headers.get('location'),
+      };
     },
   };
 }

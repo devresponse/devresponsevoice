@@ -1,6 +1,6 @@
 # packages/org-api
 
-`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, and `/v1/numbers`.
+`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, `/v1/numbers`, `/v1/calls`, `/v1/usage` and `/v1/audit`.
 
 | Path | What |
 | --- | --- |
@@ -16,6 +16,7 @@
 | `src/agents.ts`, `src/agent-routes.ts` | `/v1/agents` (10.4 "Agents"): a recorded greeting attached, released and queued for conversion in the agent's transaction (contracts Q186, Q201); an agent with calls only marked deleted; its numbers left without an agent (QUESTIONS.md Q13). |
 | `src/greetings.ts`, `src/jobs.ts` | Job `greetings.convert` (10.9 step 5): one clip per engine clip format, through `domain(services, 'greetings')`, stored in the upload's folder (`greetingClipKey`, QUESTIONS.md Q14); parser kills given up on (Q15). |
 | `src/numbers.ts`, `src/number-routes.ts` | `/v1/numbers` (10.4 "Numbers"): numbers on offer through `carrier.numbers` bound to the organization; buying on the platform's trunk, or on the organization's own trunk made with `ensureTrunk` (briefs Q13), within the managed allowance (QUESTIONS.md Q19); releasing in the account that holds the number (Q20). |
+| `src/calls.ts`, `src/usage-audit.ts`, `src/call-routes.ts` | `/v1/calls` (newest first, archived left out unless asked; detail with turns and legs; recording redirect to `signGet` from the store that holds it; archive; delete for good, row then recording in every store), `/v1/usage` (one month in the organization's time zone) and `/v1/audit` (with the operator's entries). The page and sum helpers take any query builder, for the operator's routes. |
 | `src/routes.ts` | This package's router. |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
