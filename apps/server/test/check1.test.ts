@@ -19,6 +19,7 @@ import { createPostgresSearchIndex } from '@devresponse/voice-adapter-search-pos
 import { env as apiKitEnv } from '@devresponse/voice-api-kit';
 import { type CallRunner, createCallRunner } from '@devresponse/voice-calls-runner';
 import {
+  type CallId,
   type E164,
   type KitCaller,
   OPERATOR_PERMISSIONS,
@@ -330,6 +331,24 @@ function say(engineCallId: string, who: 'caller' | 'agent', text: string): void 
   fakes().engine.emit(engineCallId, { type: 'said', who, text, final: true });
 }
 
+/**
+ * Waits for the runner to take the call the edge handed over and to follow it at the engine (the
+ * sideband). It holds the call first, then binds the call's engine and warms the organization's
+ * knowledge before it follows, so a turn said before then would reach nobody.
+ */
+async function followed(callId: CallId, engineCallId: string): Promise<void> {
+  await eventually(
+    'the runner to take the call',
+    () => runner.held,
+    (held) => held.includes(callId),
+  );
+  await eventually(
+    'the runner to follow the call at the engine',
+    () => fakes().engine.call(engineCallId)?.followers,
+    (followers) => followers === 1,
+  );
+}
+
 /** The runner's intervals, run once: what it read is handled, then its timers run. */
 async function runnerStep(): Promise<void> {
   await runner.poll();
@@ -492,12 +511,7 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
       const { callId } = plan;
 
       // The edge handed the call over: a runner takes it and follows it at the engine (the sideband).
-      await eventually(
-        'the runner to take the call',
-        () => runner.held,
-        (held) => held.includes(callId),
-      );
-      expect(fakes().engine.call(engineCallId)?.followers).toBe(1);
+      await followed(callId, engineCallId);
 
       say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
       say(engineCallId, 'caller', 'I would like to book a cleaning.');
@@ -581,11 +595,7 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
     const { status, engineCallId, plan } = await ring(SECOND_CALLER, numberA);
     expect(status).toBe(200);
     if (plan === null) throw new Error('the engine got no plan');
-    await eventually(
-      'the runner to take the call',
-      () => runner.held,
-      (held) => held.includes(plan.callId),
-    );
+    await followed(plan.callId, engineCallId);
     say(engineCallId, 'caller', 'Can someone call me back about my bill? And stop calling me with offers.');
     await runnerStep();
 
