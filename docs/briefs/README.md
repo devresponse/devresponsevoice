@@ -12,6 +12,12 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [F4.md](F4.md) | API skeleton | Merged. Kept as the record of what was asked |
 | [F5.md](F5.md) | Jobs and adapter lookup | Merged. Kept as the record of what was asked |
 | [P0-1.md](P0-1.md) | Phase 0 scripts | Building: the recorder and the OpenAI and Twilio checks are merged, and the brief lists the rows that remain |
+| [W1-EVT.md](W1-EVT.md) | Events and webhooks | Ready to hand out (Wave 1, first batch) |
+| [W1-FAIL.md](W1-FAIL.md) | Failover mechanism | Ready to hand out (Wave 1, first batch) |
+| [W1-CRED.md](W1-CRED.md) | Organization credentials | Ready to hand out (Wave 1, first batch) |
+| [W1-INFRA.md](W1-INFRA.md) | Infrastructure | Ready to hand out (Wave 1, first batch) |
+| [W1-KIT.md](W1-KIT.md) | Kit changes, in `devresponse/devresponsekit` | Ready to hand out (Wave 1, first batch) |
+| [W1-SUPB.md](W1-SUPB.md) | Embeddings and storage adapters | Ready to hand out (Wave 1, first batch) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 

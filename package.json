@@ -16,7 +16,8 @@
     "packages/calls/*",
     "packages/outbound/*",
     "toolchain/*",
-    "phase0"
+    "phase0",
+    "infra"
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p toolchain/testing/tsconfig.bun.json",

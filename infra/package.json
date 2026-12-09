@@ -1,0 +1,8 @@
+{
+  "name": "@devresponse/voice-infra",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Railway configuration for the edge, the runner and the parser in staging and production, the Postgres image with WAL-G backups, the restore script with the deletion replay, and the DNS zone (W1-INFRA, design 4.4, 5, 7.1, 7.7, 9.3, NF-17)."
+}
