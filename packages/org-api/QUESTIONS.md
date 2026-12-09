@@ -67,3 +67,33 @@ What the design and the brief don't answer, with the reading this package takes 
 ### Q12. Which kit client does a job use?
 
 **Reading.** The server may register one per `Services` with `useKitClient(services, client)`, so the people lookup and the sync share one token; without it, one is built from this package's settings and `KIT_URL` the first time, and kept for that `Services` object.
+
+### Q13. What happens to an agent's numbers when the agent is deleted?
+
+**Design.** 10.4 lists `DELETE /v1/agents/{id}`; `phone_numbers.agent_id` is nullable (8). Nothing says whether deleting an agent that still answers numbers is refused.
+
+**Reading.** The delete goes through, and its numbers are left without an agent in the same transaction, so call setup answers them with the safety net until the organization assigns another agent. The numbers stay bought. An agent with calls is only marked `deleted_at` (10.4); one without is removed.
+
+### Q14. Where is a greeting's converted clip stored, and how does call setup find it?
+
+**Design.** Briefs: "storing the clip in the upload's folder (`uploadFolder`), where the drift job leaves it (Q182)". `GreetingPlan.fixtureUrl` is call setup's (W1-SETUP); no contract names the clip's key.
+
+**Reading.** `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}` (`greetingClipKey` in src/greetings.ts), one per distinct `fixtureFormat` of the coded `voice.inbound` engines that play clips, in the active store. A missing clip means the engine speaks the text. W1-SETUP may not import this package, so **change request:** move `greetingClipKey` next to `uploadFolder` in `packages/contracts` (domains/uploads.ts), and this package will import it from there.
+
+### Q15. How are parser kills on a greeting counted?
+
+**Design.** Contracts: "The caller counts kills per greeting and, at PARSER_LIMITS.KILLS_BEFORE_FAILURE, rejects it as `parse_limit_exceeded` without another try" (7.7 "Limits"). No column holds a greeting's state.
+
+**Reading.** Within one run, per format: a killed conversion is tried again at once, and at the second kill that format is given up, logged, and the job completes without a retry, so a bomb is opened at most twice per format per queued conversion. Other retryable failures (the parser unreachable, a retryable code) fail the attempt and the job retries it with backoff (5 retries). A final failure is logged and the job completes; no clip is stored, so the greeting's text is spoken.
+
+### Q16. What limits does a greeting conversion run under?
+
+**Design.** Contracts Q16: the design gives no numbers for audio beyond the 5 MB upload cap.
+
+**Reading.** The contract suite's own defaults: 60 s per conversion (PARSER_LIMITS.DOCUMENT_TIMEOUT_MS), 512 MB per child (PARSER_LIMITS.CHILD_MEMORY_MIN_BYTES) and greetings of up to 60 s (`GREETING_LIMITS`).
+
+### Q17. Kysely types for `agents.voices` and `agents.transfer_targets`
+
+**Design.** F2's `AgentsTable` declares them `Generated<JSONColumnType<...>>`. Kysely leaves the select type of that wrapped, so a selected row's `voices` is typed as the column type, not the object.
+
+**Reading.** This package spells the row type out (`AgentRow` in src/agents.ts) and casts. **Change request for F2:** declare them `ColumnType<T, string | undefined, string>` so readers get `T`.

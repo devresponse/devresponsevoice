@@ -2,9 +2,11 @@
 // integrator wires `createPeopleDirectory` as `people`, `createContactService` as `contacts` and
 // `createAuditLog` as `createApiApp({ audit })` (AGENTS.md "Services"); README.md shows the wiring.
 
+export * from './agents.ts';
 export * from './audit-log.ts';
 export * from './contacts.ts';
 export { env as orgApiEnv, type OrgApiEnvValues } from './env.ts';
+export * from './greetings.ts';
 export * from './kit.ts';
 export * from './kit-client.ts';
 export * from './org-settings.ts';
