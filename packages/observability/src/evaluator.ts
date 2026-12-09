@@ -11,7 +11,13 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type { DeadMansSwitchName } from '@devresponse/voice-contracts';
-import { platformDb, readDeadMansSwitches, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import {
+  platformDb,
+  readDeadMansSwitches,
+  readVolumeReports,
+  type VoiceDatabase,
+  withPlatform,
+} from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { applyConditions, markPageSent, owedPages, pageMail } from './alerts.ts';
 import { env, type ObservabilityEnvValues } from './env.ts';
@@ -177,6 +183,7 @@ export function createEvaluator(options: EvaluatorOptions): Evaluator {
         switchesOff,
         probes: await readProbes(db, new Date(now.getTime() - 24 * 3_600_000)),
         series: seriesReader(db, now),
+        volumes: await readVolumeReports(db),
       };
       for (const rule of rules) {
         try {

@@ -3,6 +3,7 @@
 // OBSERVABILITY_DIGEST_EMAILS through `withFailover('email', …)`: what didn't page but someone should
 // read. Over the last 24 hours, unless a section says otherwise:
 //
+//   - the database volume's share of its size, or why it can't page;
 //   - each SLO this month, and slow burns (1x over 3 days and 6 hours);
 //   - probe calls placed and failed, by failure;
 //   - failed API checks, and rate limits (429s) on any account, from `vendor_health`;
@@ -17,7 +18,7 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { type DeadMansSwitchName, type Mail, SLOS } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { orgDb, platformDb, readVolumeReports, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { BURN_ALERTS, type BurnReading, burnSummary, readBurn } from './burn.ts';
 import type { ObservabilityEnvValues } from './env.ts';
@@ -27,6 +28,7 @@ import { OBSERVABILITY_METRICS } from './metrics.ts';
 import { probeTarget } from './probe-settings.ts';
 import { readProbes } from './probes.ts';
 import { currentSlos, type SloReport } from './slos.ts';
+import { volumeDigestLine } from './volume.ts';
 
 const HOUR_MS = 3_600_000;
 
@@ -48,6 +50,8 @@ export interface DigestCount {
 export interface Digest {
   from: Date;
   to: Date;
+  /** The database volume: its share of its size, or why it can't page. */
+  volume: string;
   slos: SloReport[];
   /** Each SLO's burn over the digest's pair (3 days and 6 hours). */
   burns: BurnReading[];
@@ -135,6 +139,7 @@ export async function collectDigest(deps: DigestDeps): Promise<Digest> {
   const digest: Digest = {
     from,
     to,
+    volume: '',
     slos: [],
     burns: [],
     probes: { placed: 0, failed: 0, byFailure: [] },
@@ -146,6 +151,12 @@ export async function collectDigest(deps: DigestDeps): Promise<Digest> {
     logLines: [],
     off,
   };
+
+  try {
+    digest.volume = volumeDigestLine(await readVolumeReports(db));
+  } catch (error) {
+    failedSection('Database volume', error);
+  }
 
   try {
     digest.slos = await currentSlos(db, to);
@@ -265,6 +276,7 @@ export function digestMail(digest: Digest, to: readonly string[]): Mail {
   const text = [
     `From ${digest.from.toISOString()} to ${digest.to.toISOString()}.`,
     '',
+    ...(digest.volume === '' ? [] : [digest.volume, '']),
     'SLOs this month',
     ...digest.slos.map(
       (slo) =>

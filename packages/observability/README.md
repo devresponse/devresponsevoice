@@ -12,6 +12,7 @@
 | `src/burn.ts` | SLO burn rates and the fast-burn page rule (`BURN_ALERTS`) |
 | `src/digest.ts` | `collectDigest`, `digestMail`, `sendDigest`: the daily digest |
 | `src/log-lines.ts` | The log lines watched by message (`PAGED_LOG_LINES`, `DIGEST_LOG_LINES`), which the log tap always counts |
+| `src/volume.ts` | The database volume's page at 80% and the digest's line about it |
 | `src/signals.ts` | The safety net taking calls, and the operator log lines that page (`PAGED_LOG_LINES`) |
 | `src/alerts.ts` | Alert states (`observability_alerts`), the pages owed and their mail |
 | `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls` and `call_turns` rows, recorded as health samples and in `observability_probes`; `readProbes` |
@@ -82,13 +83,14 @@ The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the f
 | `slo_fast_burn` | an SLO burns at 14.4x over 1 h and 5 min, or 6x over 6 h and 30 min, with 3 bad events or more | `docs/runbooks/slo-fast-burn.md` |
 | `safety_net_took_calls` | the safety net took a call in the last 10 minutes (not for limits), or W1-SAFE logged calls for numbers Voice doesn't hold | `docs/runbooks/safety-net-took-calls.md` |
 | `breaker_could_not_move` | W1-FAIL logged a breaker whose new work couldn't move, in the last 10 minutes | `docs/runbooks/breaker-could-not-move.md` |
+| `database_volume` | the newest report of the `postgres` volume (no older than an hour, with a size) is at 80% of its size or more | `infra/runbook.md#the-database-is-full-134` |
 | `do_not_call_unknown_key` | W2-CONS's nightly purge logged do-not-call rows under a key no longer configured, in the last 25 hours | `docs/runbooks/do-not-call-key-dropped.md` |
 
 Each resolves after its condition has been false for 5 minutes in a row (QUESTIONS.md Q5, Q9).
 
 ## The daily digest
 
-Everything that doesn't page goes to the daily digest (13.4), mailed at 12:00 UTC through `withFailover('email', …)` to `OBSERVABILITY_DIGEST_EMAILS`, one mail a day (its idempotency key is the date). Over the last 24 hours: each SLO this month and slow burns (1x over 3 days and 6 hours); probe calls placed and failed, by failure; failed API checks and rate limits from `vendor_health`; vendor events from their log lines (breakers opened, automatic switches, credentials refused, calls the safety net took for limits); jobs failed for good and still kept, by queue; knowledge documents failed, by error code, across organizations; every other warning and error line, by level and message (a paged one marked `(paged)`); and what is off for lack of a setting. A section that can't be read is listed under "Off" and the rest still go out (QUESTIONS.md Q10).
+Everything that doesn't page goes to the daily digest (13.4), mailed at 12:00 UTC through `withFailover('email', …)` to `OBSERVABILITY_DIGEST_EMAILS`, one mail a day (its idempotency key is the date). Over the last 24 hours: the database volume's share of its size, or why it can't page (no size, no report, a stale one); each SLO this month and slow burns (1x over 3 days and 6 hours); probe calls placed and failed, by failure; failed API checks and rate limits from `vendor_health`; vendor events from their log lines (breakers opened, automatic switches, credentials refused, calls the safety net took for limits); jobs failed for good and still kept, by queue; knowledge documents failed, by error code, across organizations; every other warning and error line, by level and message (a paged one marked `(paged)`); and what is off for lack of a setting. A section that can't be read is listed under "Off" and the rest still go out (QUESTIONS.md Q10).
 
 ## GET /v1/ops/slos
 

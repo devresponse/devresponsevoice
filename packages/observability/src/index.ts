@@ -108,3 +108,4 @@ export {
   type Telemetry,
   type TelemetryOptions,
 } from './telemetry.ts';
+export { VOLUME_RUNBOOK, volumeCondition, volumeDigestLine, volumeRule } from './volume.ts';
