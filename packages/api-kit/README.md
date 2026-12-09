@@ -16,6 +16,7 @@
 | `src/problem.ts` | RFC 9457 problem+json: `ApiProblem`, and the contracts' `DomainError` mapped to its HTTP status. |
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes. |
+| `src/services.ts` | `Services`, what a route or a job reaches beyond its own package: `services(c)` for a route handler, `jobServices(job)` for a job, and `domain(services, key)` for another package's service (below). |
 | `src/env.ts` | The variables this package reads, edge only (`env = defineEnv(...)` from core, discovered by the server). |
 
 ## Implementing a route
@@ -35,6 +36,37 @@ routes.openapi(org.getAgent, async (c) => {
 ```
 
 `c.get('caller')` is the verified `KitCaller`, `c.get('actAs')` says whether `DR-Act-As` was sent, and `c.get('routeGroup')` is the contracts' route group. A handler checks the extra permissions its route lists in `x-voice-extra-permissions` with the contracts' `extraPermissionAllowed`. A new endpoint that design 10.4 doesn't name needs a contract change request and a design change first.
+
+## Reaching the database and other services
+
+A handler never opens a database pool, an adapter lookup or a jobs handle, and never constructs another package's service (AGENTS.md, "Services"). The server, `apps/server`, builds one `Services` per process and passes it to `createApiApp({ services })`; every request carries it, and `services(c)` returns it:
+
+| Field | What |
+| --- | --- |
+| `db` | The Voice database. Open `withOrg` or `withPlatform` on it (`packages/db`); a bare query is refused. |
+| `adapters` | The contracts' `AdapterLookup`: the active adapter for each dependency (7.2). |
+| `jobs` | The jobs handle without `stop`: `send`, and `retry`, `cancel` and `metrics` for the operator's job routes. |
+| `now()` | The clock. Use it, not `new Date()`, so a test can fix the time. |
+| `logger` | The server's logger. |
+| `domains` | Other packages' services by contracts interface, as the server has wired them so far. Read one with `domain(services(c), key)`, which throws `ServiceNotWiredError` (a logged 500) while its package hasn't merged. |
+
+The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys` and `credentials` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
+
+```ts
+// packages/<yours>/src/routes.ts
+import { createRouter, domain, org, services } from '@devresponse/voice-api-kit';
+import { orgDb, withOrg } from '@devresponse/voice-db';
+
+export const routes = createRouter();
+routes.openapi(org.getAgent, async (c) => {
+  const { db, now } = services(c);
+  const owners = await domain(services(c), 'people').list(c.get('orgId'), 'owners');
+  const agent = await withOrg(db, c.get('orgId'), (tx) => /* orgDb(tx)… */);
+  // …
+});
+```
+
+A job's run reads the same object with `jobServices(job)`: the runner gets it as `startJobs({ services })` (`packages/jobs`). In tests, build a `Services` from the contracts' fakes and the test database (`packages/db` README, "Testing"), and pass it to `createApiApp` and `startJobs`; `test/services.test.ts` shows one.
 
 ## Configuration
 
