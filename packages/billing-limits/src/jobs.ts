@@ -5,8 +5,8 @@
 //   waits or runs per alert (policy `exclusive`, keyed by the alert).
 // - `limits.roll_cycles`: every 5 minutes, sends one `limits.roll_cycle` per organization whose
 //   cycle has ended; `limits.roll_cycle` runs BillingLimits.rollCycle for it (contracts Q236). Until
-//   W5-BILL's `billing.closeCycle` exists, this is what opens each organization's next cycle. It
-//   waits for Yuri's approval of the change to design 20.5 (review defect 38; QUESTIONS.md Q13).
+//   W5-BILL's `billing.closeCycle` exists, this is what opens each organization's next cycle
+//   (design 20.5, 14.8; review defect 38; QUESTIONS.md Q13).
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
