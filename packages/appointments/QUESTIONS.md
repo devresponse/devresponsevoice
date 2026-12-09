@@ -1,0 +1,49 @@
+# Questions: W1-APPT (appointments, messages, verification)
+
+Questions the design and the contracts don't answer, with the reading this package took (AGENTS.md rule 9). Each is flagged in the pull request that adds it.
+
+## Q1. A table for staff
+
+SCHEMA.md lists no table for the staff members appointments are with, whom findOpenings' `staff` names and `appointments.staff_id` points at (docs/briefs/W1-APPT.md).
+
+Reading: W1-APPT adds `staff` (`id` `stf_…`, `org_id`, `name`, `created_at`, `updated_at`; forced row-level security). `availability_rules.staff_id` references it with `ON DELETE CASCADE` (a removed person's windows go), and `appointments.staff_id` with `ON DELETE SET NULL (staff_id)` (their bookings stay, with nobody named). **The integrator adds it to SCHEMA.md.** Until Yuri decides on routes for staff and rules (briefs QUESTIONS.md Q17), `addStaff`, `listStaff`, `removeStaff`, `addAvailabilityRule` and `removeAvailabilityRule` (src/availability.ts) are how they are written.
+
+## Q2. How long a slot is
+
+SCHEMA.md's `availability_rules` gives a weekly window but not how it is cut into slots.
+
+Reading: a column of ours, `slot_minutes` (null or at least 1). A window is cut from its start into pieces of `slot_minutes`, else the service's `durationMinutes` (KnowledgeService.findService), else one slot for the whole window; a last piece shorter than that is dropped. A rule with `service_id` null holds for every service. Slots that two rules both make are offered once. Slots that start together are listed with nobody named first, then by staff member.
+
+## Q3. Columns of ours on `appointments` and `appointment_change_requests`
+
+- `appointments.name`: the name the appointment is under (contracts `AppointmentRecord.name`; 10.3 bookAppointment `name`), which SCHEMA.md doesn't list.
+- `appointments.slot_key`: the slot ID the appointment holds, null for one at a time of its own. A partial unique index on `(org_id, slot_key)` over live appointments is what makes two bookings of one slot end with one appointment (contracts Q137).
+- `appointments.version`: grows with every change made at once, so a retried changeAppointment is told from a new one.
+- `appointment_change_requests.seq`: insertion order, so requests made at the same instant are listed in the order they were made.
+- `appointment_change_requests` references its appointment with `ON DELETE CASCADE`, and the platform may delete from it (`voice_platform_may_purge`), so deleting an appointment or purging an organization takes its requests with it.
+
+**The integrator adds these to SCHEMA.md.**
+
+## Q4. A table for retried changes
+
+changeAppointment answers the first result when the same change is repeated on the same call. The contract says what, not where.
+
+Reading: `appointment_tool_changes` (organization, call, appointment, the input as `[action, slot, mode]`, the appointment's version after the change, the result), unique per organization, call, appointment and input, deleted with its call or its appointment. A repeat answers the stored result while the appointment's version is still the one stored; a change made since makes it a new change. Refusals aren't stored: a repeat is refused again for the same reason. **The integrator adds it to SCHEMA.md.**
+
+## Q5. Closures close the openings
+
+Whether a closure (W1-KNOW's facts, through `KnowledgeService.openingHours`) closes the openings on its days isn't in the contract (docs/briefs/W1-APPT.md).
+
+Reading, the conservative one: it does. findOpenings offers no slot on a day a closure covers, and a slot ID on such a day is unknown to bookAppointment and changeAppointment (`not_found`). The weekly opening hours don't limit the openings: availability rules may lie outside them, for a service given after hours.
+
+## Q6. The search horizon
+
+findOpenings without `date_to` searches "within the implementation's search horizon" (contracts AppointmentService).
+
+Reading: 60 days, `date_from` (or today, when `date_from` has passed) included, as the contracts' fake: `SEARCH_HORIZON_DAYS`, which the factory's caller may change.
+
+## Q7. A staff member's other bookings
+
+A slot belongs to one service, but a staff member is one person.
+
+Reading: a slot with a staff member is taken while any live appointment of that staff member overlaps it, whatever its service; bookings for one staff member take a transaction lock on them (`pg_advisory_xact_lock`), so two calls booking overlapping slots of one person at the same time end with one booking and one `conflict`. A slot with nobody named is taken only by an appointment on that very slot.
