@@ -6,13 +6,25 @@
 // no control for it. Calls are written to `calls` when a suite starts one (`startCall`).
 
 import type {
+  AdapterLookup,
+  AllowanceUseCheck,
+  AllowanceUseRefusal,
   AppointmentId,
+  BillingLimits,
+  CallbackTaskInput,
+  CallbackTaskResult,
   CallContext,
   CallId,
+  CallTask,
   CallTaskId,
+  ConsentService,
   ContactId,
   ContactRecord,
   ContactService,
+  CountableTextSegments,
+  Credential,
+  CredentialBinding,
+  CredentialResolver,
   E164,
   KnowledgeService,
   OfferedService,
@@ -21,8 +33,10 @@ import type {
   OrgTransaction,
   ServiceBooking,
   ServiceId,
+  TaskService,
   VerifyCallerMethod,
 } from '@devresponse/voice-contracts';
+import { OwnCarrierUnavailableError } from '@devresponse/voice-contracts';
 import {
   FakeAppointmentBook,
   FakeCallerVerification,
@@ -30,15 +44,24 @@ import {
   FakeKnowledgeService,
   FakeTaskService,
 } from '@devresponse/voice-contracts/fakes';
-import type { AppointmentServiceDriver, AppointmentSuiteAppointment } from '@devresponse/voice-contracts/suites';
+import type {
+  AppointmentServiceDriver,
+  AppointmentSuiteAppointment,
+  CallerVerificationDriver,
+  MessageCallbackRequest,
+  MessageServiceDriver,
+} from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { sql } from 'kysely';
 import { PostgresAppointmentService } from '../src/appointments.ts';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import type { AppointmentDeps } from '../src/deps.ts';
+import { PostgresMessageService } from '../src/messages.ts';
 import type { AppointmentTables } from '../src/tables.ts';
 import { instantsOf, parseMinutes, weekdayNumber } from '../src/time.ts';
+import { type PostgresCallerVerification, setContactPin } from '../src/verification.ts';
 
 type Db = AppointmentTables & VoiceDatabase;
 
@@ -134,6 +157,143 @@ export class KnowledgeWithBooking implements Pick<KnowledgeService, 'findService
   }
 }
 
+/**
+ * FakeTaskService as the services see it, recording each callback task made, with what it answered
+ * (MessageServiceDriver.callbackRequests), and failing the next createCallback of an organization on
+ * request with a failed SQL statement, which aborts the transaction unless the caller took a
+ * savepoint (QUESTIONS.md Q234).
+ */
+export class RecordingCallbacks implements Pick<TaskService, 'get' | 'createCallback'> {
+  readonly #tasks: FakeTaskService;
+  readonly #requests: Array<{ orgId: OrgId } & MessageCallbackRequest> = [];
+  readonly #failing = new Set<OrgId>();
+
+  constructor(tasks: FakeTaskService) {
+    this.#tasks = tasks;
+  }
+
+  get(tx: OrgTransaction, id: CallTaskId): Promise<CallTask | null> {
+    return this.#tasks.get(tx, id);
+  }
+
+  async createCallback(tx: OrgTransaction, input: CallbackTaskInput): Promise<CallbackTaskResult> {
+    if (this.#failing.delete(tx.orgId)) {
+      await sql`select 1 / 0`.execute(orgDb(tx));
+      throw new Error('unreachable: the statement above fails');
+    }
+    const made = await this.#tasks.createCallback(tx, input);
+    this.#requests.push({ orgId: tx.orgId, input, taskId: made.task.id, callback: made.callback });
+    return made;
+  }
+
+  failNext(orgId: OrgId): void {
+    this.#failing.add(orgId);
+  }
+
+  requests(orgId: OrgId): MessageCallbackRequest[] {
+    return this.#requests.flatMap(({ orgId: of, ...request }) => (of === orgId ? [request] : []));
+  }
+}
+
+/** A text the stub carrier sent, with the carrier and credential it was bound to. */
+export interface StubText {
+  carrier: string;
+  credentialId: string;
+  from: E164;
+  to: E164;
+  body: string;
+}
+
+/**
+ * What caller verification reads to text a code, in one stub: the adapter lookup's `adapter` (a
+ * carrier that records what it sends), the credentials' `byId`, consent's `optedOut`, and the
+ * limits' `checkUse` and `countTextSegments`. Test controls are its public fields and methods.
+ */
+export class TextingWorld
+  implements
+    Pick<AdapterLookup, 'adapter'>,
+    Pick<CredentialResolver, 'byId'>,
+    Pick<ConsentService, 'optedOut'>,
+    Pick<BillingLimits, 'checkUse' | 'countTextSegments'>
+{
+  readonly outbox: StubText[] = [];
+  readonly optedOutNumbers = new Set<E164>();
+  readonly textRefusals = new Map<OrgId, AllowanceUseRefusal>();
+  readonly counted: Array<{ orgId: OrgId; segments: number; paidBy: string }> = [];
+  readonly lookups: Array<{ dependency: string; id: string; credentialId: string | null }> = [];
+  /** Carriers whose sends fail, as a carrier that is down. */
+  readonly down = new Set<string>();
+  /** Credential IDs whose key can't be read (OwnCarrierUnavailableError `unreadable`). */
+  readonly unreadable = new Set<string>();
+  /** Credential IDs removed (`byId` answers null). */
+  readonly removed = new Set<string>();
+  /** Carrier adapter IDs that are coded. */
+  readonly coded = new Set<string>(['twilio', 'telnyx']);
+
+  // biome-ignore lint/suspicious/noExplicitAny: the stub stands for any dependency's adapter
+  adapter(dependency: string, id: string, bind?: CredentialBinding): any {
+    const credentialId = bind !== undefined && 'credential' in bind ? bind.credential.id : null;
+    this.lookups.push({ dependency, id, credentialId });
+    if (dependency !== 'carrier' || !this.coded.has(id)) return null;
+    return {
+      sendText: async (message: { from: E164; to: E164; body: string }) => {
+        if (this.down.has(id)) throw new Error(`carrier ${id} is down`);
+        this.outbox.push({ carrier: id, credentialId: credentialId ?? 'env:default', ...message });
+        return { id: `SM${this.outbox.length}`, segments: 1 };
+      },
+    };
+  }
+
+  async byId(id: string): Promise<Credential | null> {
+    if (this.unreadable.has(id)) {
+      throw new OwnCarrierUnavailableError({
+        orgId: 'org_x',
+        vendor: 'twilio',
+        credentialId: id,
+        reason: 'unreadable',
+      });
+    }
+    if (this.removed.has(id)) return null;
+    return {
+      id,
+      source: id.startsWith('env:') ? 'default' : 'org',
+      orgId: null,
+      routeToken: 'rt',
+      version: 1,
+      vendor: 'twilio',
+      accountSid: 'AC0',
+      apiKeySid: 'SK0',
+    } as unknown as Credential;
+  }
+
+  async optedOut(_tx: OrgTransaction, phone: E164): Promise<boolean> {
+    return this.optedOutNumbers.has(phone);
+  }
+
+  async checkUse(tx: OrgTransaction): Promise<AllowanceUseCheck> {
+    const refusal = this.textRefusals.get(tx.orgId);
+    return refusal === undefined ? { allowed: true } : { allowed: false, reason: refusal };
+  }
+
+  async countTextSegments(tx: OrgTransaction, input: CountableTextSegments): Promise<void> {
+    this.counted.push({ orgId: tx.orgId, segments: input.segments, paidBy: input.paidBy });
+  }
+
+  /** The codes texted, as the caller would read them back, to whom. */
+  codes(): Array<{ to: E164; code: string; from: E164 }> {
+    return this.outbox.map((text) => ({ to: text.to, from: text.from, code: /\d{6}/.exec(text.body)?.[0] ?? '' }));
+  }
+}
+
+/** A job a service sent through `deps.jobs()`. */
+export interface SentJob {
+  name: string;
+  data: unknown;
+  singletonKey: string | undefined;
+  /** Sent in the caller's transaction (`{ tx }`). */
+  inTx: boolean;
+}
+
 export interface Harness {
   clock: ManualClock;
   knowledge: KnowledgeWithBooking;
@@ -145,6 +305,15 @@ export interface Harness {
   tasks: FakeTaskService;
   deps: AppointmentDeps;
   appointments: PostgresAppointmentService;
+  messages: PostgresMessageService;
+  /** The TaskService the services were given: `tasks`, recording the callbacks asked for. */
+  callbacks: RecordingCallbacks;
+  /** The jobs the services sent, oldest first. */
+  sentJobs: SentJob[];
+  /** The carrier, credentials, opt-outs and text allowance the verification reads. */
+  texting: TextingWorld;
+  /** The createCallback errors `messages` reported (onCallbackFailure), oldest first. */
+  callbackFailures: Array<{ orgId: OrgId; error: unknown }>;
 }
 
 export function harness(options: { logger?: Logger } = {}): Harness {
@@ -154,7 +323,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
   const events = new FakeEventSink({ now: clock.now });
   const verificationBook = new FakeAppointmentBook({ now: clock.now });
   const verification = new FakeCallerVerification({ book: verificationBook, attemptsPerCall: 3 });
-  const holder: { appointments?: PostgresAppointmentService } = {};
+  const holder: { appointments?: PostgresAppointmentService; messages?: PostgresMessageService } = {};
   const tasks = new FakeTaskService({
     now: clock.now,
     callbackDelaySeconds: 0,
@@ -164,23 +333,81 @@ export function harness(options: { logger?: Logger } = {}): Harness {
         return holder.appointments.get(tx, id);
       },
     },
+    messages: {
+      get: (tx, id) => {
+        if (holder.messages === undefined) throw new Error('not wired');
+        return holder.messages.get(tx, id);
+      },
+    },
   });
   const logger = options.logger ?? silentLogger;
+  const callbackFailures: Array<{ orgId: OrgId; error: unknown }> = [];
+  const callbacks = new RecordingCallbacks(tasks);
+  const texting = new TextingWorld();
+  const sentJobs: SentJob[] = [];
   const deps: AppointmentDeps = {
     now: clock.now,
     logger: () => logger,
     knowledge: () => knowledge,
     contacts: () => contacts,
     verification: () => verification,
-    tasks: () => tasks,
+    tasks: () => callbacks,
     events: () => events,
+    adapters: () => texting,
+    credentials: () => texting,
+    consent: () => texting,
+    limits: () => texting,
+    jobs: () => ({
+      send: async (definition, data, sendOptions) => {
+        sentJobs.push({
+          name: definition.name,
+          data,
+          singletonKey: sendOptions?.singletonKey,
+          inTx: sendOptions?.tx !== undefined,
+        });
+        return `job_${sentJobs.length}`;
+      },
+    }),
   };
   const appointments = new PostgresAppointmentService({ deps });
   holder.appointments = appointments;
-  return { clock, knowledge, contacts, events, verification, verificationBook, tasks, deps, appointments };
+  const messages = new PostgresMessageService({
+    deps,
+    onCallbackFailure: (error, report) => callbackFailures.push({ orgId: report.orgId, error }),
+  });
+  holder.messages = messages;
+  return {
+    clock,
+    knowledge,
+    contacts,
+    events,
+    verification,
+    verificationBook,
+    tasks,
+    deps,
+    appointments,
+    messages,
+    callbacks,
+    callbackFailures,
+    texting,
+    sentJobs,
+  };
 }
 
-/** Inserts the organization's `orgs` row and its agent unless it has them. */
+const orgNumbers = new Map<OrgId, E164>();
+
+/** The organization's own number (`phone_numbers`), a fictional one per organization. */
+export function orgNumber(orgId: OrgId): E164 {
+  let number = orgNumbers.get(orgId);
+  if (number === undefined) {
+    // Area code 438, so it never equals a caller's number in 514 (fictional 555-01xx either way).
+    number = `+143855501${String(orgNumbers.size % 100).padStart(2, '0')}`;
+    orgNumbers.set(orgId, number);
+  }
+  return number;
+}
+
+/** Inserts the organization's `orgs` row, its agent and its number unless it has them. */
 export async function ensureOrg(
   database: TestDatabaseHandle,
   orgId: OrgId,
@@ -198,6 +425,19 @@ export async function ensureOrg(
       .values({ id: agentOf(orgId), org_id: orgId, name: 'Front desk' })
       .onConflict((oc) => oc.column('id').doNothing())
       .execute();
+    await db
+      .insertInto('phone_numbers')
+      .values({
+        id: `num_${orgId}`,
+        org_id: orgId,
+        agent_id: agentOf(orgId),
+        e164: orgNumber(orgId),
+        carrier: 'twilio',
+        carrier_number_id: `PN_${orgId}`,
+        credential_id: 'env:twilio',
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
   });
 }
 
@@ -210,6 +450,11 @@ export function agentOf(orgId: OrgId): string {
 export async function clearAppointments(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     const db = platformDb<Db>(tx);
+    await db.deleteFrom('call_verified_contacts').execute();
+    await db.deleteFrom('call_verifications').execute();
+    await db.deleteFrom('contact_text_codes').execute();
+    await db.deleteFrom('contact_pins').execute();
+    await db.deleteFrom('messages').execute();
     await db.deleteFrom('appointment_tool_changes').execute();
     await db.deleteFrom('appointment_change_requests').execute();
     await db.deleteFrom('appointments').execute();
@@ -231,8 +476,8 @@ export async function startCall(database: TestDatabaseHandle, ctx: CallContext):
         org_id: ctx.orgId,
         agent_id: agentOf(ctx.orgId),
         direction: ctx.direction,
-        from_number: ctx.direction === 'inbound' ? ctx.phone : '+15145550190',
-        to_number: ctx.direction === 'inbound' ? '+15145550190' : ctx.phone,
+        from_number: ctx.direction === 'inbound' ? ctx.phone : orgNumber(ctx.orgId),
+        to_number: ctx.direction === 'inbound' ? orgNumber(ctx.orgId) : ctx.phone,
         engine: 'gpt-live',
         task_id: ctx.direction === 'outbound' ? ctx.taskId : null,
         status: 'in_progress',
@@ -401,4 +646,96 @@ export async function verifyOnCall(
     h.verificationBook.addContact(orgId, { id: contact, phone, name: 'Contact' });
   }
   h.verification.markVerified(orgId, callId, contact, method);
+}
+
+/** The MessageService contract's driver over the harness (contracts suites/messages.ts). */
+export function messageDriver(database: TestDatabaseHandle, h: Harness): MessageServiceDriver {
+  return {
+    inTransaction: async (orgId, work) => {
+      await ensureOrg(database, orgId);
+      return database.driver.inTransaction(orgId, work);
+    },
+    setAutoCallback: async (orgId, on) => h.tasks.setAutoCallback(orgId, on),
+    refuseCallsTo: async (orgId, phone, reason) =>
+      h.tasks.setMayCallAnswer(orgId, phone, { allow: false, reason, nextAttemptAt: null }),
+    callbackRequests: async (orgId) => h.callbacks.requests(orgId),
+    failNextCallback: async (orgId) => h.callbacks.failNext(orgId),
+    reportedCallbackFailures: async (orgId) =>
+      h.callbackFailures.flatMap((failure) => (failure.orgId === orgId ? [failure.error] : [])),
+    startCall: (ctx) => startCall(database, ctx),
+  };
+}
+
+/** scrypt's cost in the suites' PINs: low, so the suites stay fast (the default is tested on its own). */
+export const TEST_PIN_LOG2_N = 10;
+
+/** The CallerVerification contract's driver over the harness (contracts suites/appointments.ts). */
+export function verificationDriver(
+  database: TestDatabaseHandle,
+  h: Harness,
+  verification: PostgresCallerVerification,
+): CallerVerificationDriver {
+  const inOrg = async <T>(orgId: OrgId, work: (tx: OrgTransaction) => Promise<T>): Promise<T> => {
+    await ensureOrg(database, orgId);
+    return withOrg(database.db, orgId, work);
+  };
+  return {
+    inTransaction: async (orgId, work) => {
+      await ensureOrg(database, orgId);
+      return database.driver.inTransaction(orgId, work);
+    },
+    setNow: (at) => h.clock.set(at),
+    seedContact: async (orgId, seed) => {
+      const id = await seedContact(database, orgId, { phone: seed.phone, name: seed.name });
+      if (seed.pin !== undefined && seed.pin !== null) {
+        const pin = seed.pin;
+        await inOrg(orgId, (tx) =>
+          setContactPin(tx, { contactId: id, pin, setBy: 'usr_staff', log2N: verification.pinHashLog2N }),
+        );
+      }
+      return id;
+    },
+    setPin: (orgId, contact, pin) =>
+      inOrg(orgId, (tx) =>
+        setContactPin(tx, { contactId: contact, pin, setBy: 'usr_staff', log2N: verification.pinHashLog2N }),
+      ),
+    optOut: (_orgId, phone) => h.texting.optedOutNumbers.add(phone),
+    refuseTexts: (orgId, refusal) => {
+      if (refusal === null) h.texting.textRefusals.delete(orgId);
+      else h.texting.textRefusals.set(orgId, refusal);
+    },
+    seedAppointment: (orgId, seed) =>
+      inOrg(orgId, async (tx) => {
+        const id = newId('appointment');
+        const startsAt = new Date(h.clock.now().getTime() + 2 * 86_400_000);
+        await orgDb<Db>(tx)
+          .insertInto('appointments')
+          .values({
+            id,
+            org_id: orgId,
+            contact_id: seed.contact,
+            service_id: 'svc_verification',
+            staff_id: null,
+            name: seed.name,
+            starts_at: startsAt,
+            ends_at: new Date(startsAt.getTime() + 30 * 60_000),
+            status: 'booked',
+          })
+          .execute();
+        return id;
+      }),
+    seedOutboundTask: (orgId, seed) => seedOutboundTask(database, h, orgId, seed),
+    codesSent: (orgId) =>
+      h.texting.codes().flatMap((text) => (text.from === orgNumber(orgId) ? [{ to: text.to, code: text.code }] : [])),
+    subjectProof: (orgId, callId) =>
+      inOrg(orgId, async (tx) => {
+        const row = await orgDb<Db>(tx)
+          .selectFrom('call_verifications')
+          .select('proof')
+          .where('call_id', '=', callId)
+          .executeTakeFirst();
+        return row?.proof ?? null;
+      }),
+    startCall: (ctx) => startCall(database, ctx),
+  };
 }

@@ -1,0 +1,208 @@
+// What caller verification does beyond its contract (W1-APPT brief, "Texting a code" and "Stored
+// secrets"; contracts Q199, Q202, Q247): the code goes through the carrier and account that hold the
+// organization's number, and answers `unavailable`, using no attempt and storing nothing, when either
+// can't be used; PINs and codes are kept only as hashes; a call's records go with the call.
+
+import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
+import { referenceNumberGuard } from '@devresponse/voice-contracts/fakes';
+import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { codeMatches, hashCode, hashPin, pinMatches } from '../src/secrets.ts';
+import type { AppointmentTables } from '../src/tables.ts';
+import { PostgresCallerVerification, removeContactPin, setContactPin } from '../src/verification.ts';
+import {
+  clearAppointments,
+  type Harness,
+  harness,
+  orgNumber,
+  seedContact,
+  startCall,
+  TEST_PIN_LOG2_N,
+} from './helpers.ts';
+
+type Db = AppointmentTables & VoiceDatabase;
+
+const database = useTestDatabase();
+const ORG = 'org_verification_extra';
+const PHONE = '+15145550181';
+// Made-up PIN, built at run time (AGENTS.md "Made-up secrets in tests").
+const PIN = ['3', '1', '4', '1'].join('');
+
+let h: Harness;
+let verification: PostgresCallerVerification;
+let contact: string;
+let callNo = 0;
+
+async function call(): Promise<CallContext> {
+  callNo += 1;
+  const ctx: CallContext = {
+    orgId: ORG,
+    agentId: `agt_${ORG}`,
+    callId: `call_vx_${callNo}`,
+    direction: 'inbound',
+    taskId: null,
+    phone: PHONE,
+    keypad: true,
+  };
+  await startCall(database, ctx);
+  return ctx;
+}
+
+function inOrg<T>(work: (tx: OrgTransaction) => Promise<T>): Promise<T> {
+  return withOrg(database.db, ORG, work);
+}
+
+async function setNumber(values: { carrier?: string; credential_id?: string }): Promise<void> {
+  await withPlatform(database.db, (tx) =>
+    platformDb<Db>(tx).updateTable('phone_numbers').set(values).where('org_id', '=', ORG).execute(),
+  );
+}
+
+async function refusalOf(work: Promise<unknown>): Promise<string | null> {
+  try {
+    await work;
+    return null;
+  } catch (error) {
+    return (error as { code?: string }).code ?? String(error);
+  }
+}
+
+beforeEach(async () => {
+  await database.ready();
+  await clearAppointments(database);
+  h = harness();
+  verification = new PostgresCallerVerification({
+    deps: h.deps,
+    numberGuard: referenceNumberGuard,
+    pinHashLog2N: TEST_PIN_LOG2_N,
+  });
+  contact = await seedContact(database, ORG, { phone: PHONE, name: 'Jane Doe' });
+  await setNumber({ carrier: 'twilio', credential_id: 'env:twilio' });
+});
+
+describe('texting a code', () => {
+  it("goes from the organization's number, through the carrier and account that hold it", async () => {
+    await setNumber({ carrier: 'telnyx', credential_id: 'cred_org_telnyx' });
+    const ctx = await call();
+    expect((await inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' }))).status).toBe('code_sent');
+    expect(h.texting.outbox).toHaveLength(1);
+    expect(h.texting.outbox[0]).toMatchObject({
+      carrier: 'telnyx',
+      credentialId: 'cred_org_telnyx',
+      from: orgNumber(ORG),
+      to: PHONE,
+    });
+    expect(h.texting.lookups).toEqual([{ dependency: 'carrier', id: 'telnyx', credentialId: 'cred_org_telnyx' }]);
+    // The organization's own account pays for its segments (7.5; BL-7).
+    expect(h.texting.counted).toEqual([{ orgId: ORG, segments: 1, paidBy: 'org' }]);
+  });
+
+  const cases: Array<[string, () => void | Promise<void>]> = [
+    ['the carrier that holds the number is down', () => void h.texting.down.add('twilio')],
+    ["the account's key can't be read (Q247)", () => void h.texting.unreadable.add('env:twilio')],
+    ['the credential was removed', () => void h.texting.removed.add('env:twilio')],
+    ["the number's carrier isn't coded here", () => setNumber({ carrier: 'carrier_gone' })],
+  ];
+  for (const [what, arrange] of cases) {
+    it(`answers unavailable, using no attempt and storing nothing, when ${what}`, async () => {
+      await arrange();
+      const ctx = await call();
+      expect(await refusalOf(inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' })))).toBe('unavailable');
+      expect(h.texting.outbox).toEqual([]);
+      const state = await inOrg((tx) => verification.state(tx, ctx.callId));
+      expect(state.attemptsLeft).toBe(3);
+      expect(state.pending).toBeNull();
+      const sent = await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_text_codes').selectAll().execute());
+      expect(sent).toEqual([]);
+    });
+  }
+
+  it('never moves to another carrier while the one holding the number is down', async () => {
+    h.texting.down.add('twilio');
+    const ctx = await call();
+    await refusalOf(inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' })));
+    expect(h.texting.lookups.map((lookup) => lookup.id)).toEqual(['twilio']);
+  });
+});
+
+describe('stored secrets', () => {
+  it('keeps a PIN only as a slow hash, and a texted code only as a hash', async () => {
+    await inOrg((tx) => setContactPin(tx, { contactId: contact, pin: PIN, setBy: 'usr_staff', log2N: 10 }));
+    const pin = await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_pins').selectAll().executeTakeFirstOrThrow());
+    expect(pin.pin_hash.startsWith('scrypt$10$')).toBe(true);
+    expect(pin.pin_hash).not.toContain(PIN);
+
+    const ctx = await call();
+    await inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' }));
+    const code = h.texting.codes()[0]?.code ?? '';
+    expect(code).toMatch(/^\d{6}$/);
+    const row = await inOrg((tx) =>
+      orgDb<Db>(tx).selectFrom('call_verifications').selectAll().where('call_id', '=', ctx.callId).executeTakeFirst(),
+    );
+    expect(row?.pending_code_hash?.startsWith('sha256$')).toBe(true);
+    expect(JSON.stringify(row)).not.toContain(code);
+  });
+
+  it('the default PIN cost hashes and checks, and a hash of another PIN or kind never matches', async () => {
+    const stored = await hashPin(PIN);
+    expect(stored.startsWith('scrypt$14$8$1$')).toBe(true);
+    expect(await pinMatches(PIN, stored)).toBe(true);
+    expect(await pinMatches(`${PIN}0`, stored)).toBe(false);
+    expect(await pinMatches(PIN, 'plain$whatever')).toBe(false);
+    const code = ['4', '2', '4', '2', '4', '2'].join('');
+    expect(codeMatches(`${code.slice(0, 3)} ${code.slice(3)}`, hashCode(code))).toBe(true);
+    expect(codeMatches(code, hashCode(`${code.slice(1)}0`))).toBe(false);
+  });
+
+  it('refuses a PIN of the wrong length, and an unknown contact', async () => {
+    expect(
+      await refusalOf(
+        inOrg((tx) => setContactPin(tx, { contactId: contact, pin: PIN.slice(0, 3), setBy: 'usr_staff' })),
+      ),
+    ).toBe('invalid_input');
+    expect(
+      await refusalOf(inOrg((tx) => setContactPin(tx, { contactId: 'con_missing', pin: PIN, setBy: 'usr_staff' }))),
+    ).toBe('not_found');
+  });
+
+  it('removing a PIN makes pin refused for the contact', async () => {
+    await inOrg((tx) => setContactPin(tx, { contactId: contact, pin: PIN, setBy: 'usr_staff', log2N: 10 }));
+    expect(await inOrg((tx) => removeContactPin(tx, contact))).toBe(true);
+    const ctx = await call();
+    expect(await refusalOf(inOrg((tx) => verification.verify(tx, ctx, { method: 'pin' })))).toBe('not_allowed');
+  });
+});
+
+describe("a call's records", () => {
+  it('go with the call: its verification, the contacts it verified and the codes it texted', async () => {
+    await inOrg((tx) => setContactPin(tx, { contactId: contact, pin: PIN, setBy: 'usr_staff', log2N: 10 }));
+    const ctx = await call();
+    await inOrg((tx) => verification.verify(tx, ctx, { method: 'pin' }));
+    await inOrg((tx) => verification.submitKeypad(tx, ctx, PIN));
+    await inOrg((tx) => verification.verify(tx, { ...ctx }, { method: 'text_code' }).catch(() => null));
+    const before = await counts();
+    expect(before.call_verifications).toBe(1);
+    expect(before.call_verified_contacts).toBe(1);
+    await inOrg((tx) => orgDb(tx).deleteFrom('calls').where('id', '=', ctx.callId).execute());
+    expect(await counts()).toEqual({ call_verifications: 0, call_verified_contacts: 0, contact_text_codes: 0 });
+    // The PIN is the contact's, not the call's.
+    expect(await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_pins').select('contact_id').execute())).toHaveLength(
+      1,
+    );
+  });
+});
+
+async function counts(): Promise<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const table of ['call_verifications', 'call_verified_contacts', 'contact_text_codes'] as const) {
+    const rows = await inOrg((tx) =>
+      orgDb<Db>(tx)
+        .selectFrom(table)
+        .select((eb) => eb.fn.countAll<string>().as('n'))
+        .execute(),
+    );
+    out[table] = Number(rows[0]?.n ?? -1);
+  }
+  return out;
+}

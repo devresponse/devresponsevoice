@@ -23,3 +23,29 @@ Each `conflict` means the slot was taken between the search and the booking. If 
 ## Locks
 
 A booking or reschedule with a staff member takes a transaction lock on that person (`pg_advisory_xact_lock`), and changeAppointment locks the appointment row. A slow caller transaction holds other bookings of the same person until it ends: look in `pg_stat_activity` for long transactions waiting on `advisory` locks.
+
+## Staff can't book through the API
+
+- 422 on `POST /v1/appointments`: the contact, service or staff member isn't the organization's, or the service has no duration (an appointment needs an end; set the service's duration in its facts).
+- 409: that staff member already has a live appointment overlapping that time. Move or cancel it, or book with nobody named.
+- 403 on `reminder_call: true`: the key needs `voice.outbound.manage`; operators acting for an organization can never turn reminder calls on (design 10.4).
+
+## Callers' callbacks come out `not_arranged`
+
+takeMessage answers `not_arranged` when the task service failed to make the callback task. Each one logs the error line "a callback a caller asked for could not be arranged; the message was kept", with `orgId`, `messageId`, `callId` and the error. The message is in `GET /v1/messages` with its number to call back, so staff can call by hand. Fix the task service (W2-TASK) from the error; nothing here retries the callback on its own.
+
+## Callers can't get a texted code (`unavailable`)
+
+The tool answers `unavailable` when the cap of codes per contact was reached (5 in 24 hours), when the organization's limits refuse a text, or when the code can't go out: the organization's number isn't in `phone_numbers`, its carrier isn't coded, its credential was removed or can't be read, or the send failed. A failed send logs the warning "a verification code could not be texted", with `orgId`, `callId` and `carrier`. Texts never move to another carrier or account: fix the carrier or the organization's own account (W1-CRED, W1-TW). Callers can still use the keypad PIN or leave a message.
+
+## A caller's PIN is locked
+
+After 5 wrong entries in a row, over all calls, the PIN is locked (`contact_pins.locked_at`). Only staff setting a new PIN unlock it; time doesn't. The digits are never stored, only a slow hash.
+
+## Staff say they got no email about a call
+
+Look at the job `appointments.staff_email` for the call (`/v1/ops/jobs`). Its log line `staff email` gives the outcome: `waiting_for_call` (the call hasn't ended; it looks again each minute, and gives up waiting 6 hours after the call started), `nothing_new`, `sent`, or `no_recipients`. `no_recipients` also logs the error "no call readers to tell that a call left something waiting": the organization has nobody with the call-reader role in the kit. A failed send retries with backoff. `call_staff_emails` shows what each call's email has told so far.
+
+## The nightly purge
+
+`appointments.retention` runs at 03:27 UTC. It deletes messages, and clears the proof words of `confirm_subject`, older than each organization's transcript retention (1 calendar year by default). It is safe to run again.

@@ -86,26 +86,38 @@ export class PostgresSearchIndex implements SearchIndex {
             || websearch_to_tsquery('french', ${query.text})
             || websearch_to_tsquery('simple', ${query.text}) AS query
         ),
-        cand AS (
-          SELECT c.id, c.tsv, v.embedding
+        kw AS (
+          SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.tsv, q.query) DESC, c.id) AS r
           FROM kb_vectors v
           JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+          CROSS JOIN q
           WHERE v.org_id = ${space.orgId}
             AND v.generation = ${space.generation}
+            AND c.tsv @@ q.query
             AND (${docIds}::text[] IS NULL OR coalesce(c.doc_id, c.fact_id) = ANY(${docIds}::text[]))
             AND (${lang}::text IS NULL OR c.language = ${lang}::text)
-        ),
-        kw AS (
-          SELECT cand.id, row_number() OVER (ORDER BY ts_rank_cd(cand.tsv, q.query) DESC, cand.id) AS r
-          FROM cand, q
-          WHERE cand.tsv @@ q.query
           ORDER BY r
           LIMIT ${topK}
         ),
+        -- Exact nearest neighbours over the organization's vectors of this generation (QUESTIONS.md Q3):
+        -- the cast keeps the planner off the shared HNSW index, whose filtered scans lose recall.
         vec AS (
-          SELECT cand.id, row_number() OVER (ORDER BY cand.embedding <#> ${vector}::vector, cand.id) AS r
-          FROM cand
-          WHERE ${vector}::vector IS NOT NULL AND cand.embedding IS NOT NULL
+          SELECT v.chunk_id AS id,
+            row_number() OVER (ORDER BY (v.embedding <#> ${vector}::vector)::float8, v.chunk_id) AS r
+          FROM kb_vectors v
+          WHERE ${vector}::vector IS NOT NULL
+            AND v.org_id = ${space.orgId}
+            AND v.generation = ${space.generation}
+            AND v.embedding IS NOT NULL
+            AND (
+              (${docIds}::text[] IS NULL AND ${lang}::text IS NULL)
+              OR EXISTS (
+                SELECT 1 FROM kb_chunks c
+                WHERE c.org_id = v.org_id AND c.id = v.chunk_id
+                  AND (${docIds}::text[] IS NULL OR coalesce(c.doc_id, c.fact_id) = ANY(${docIds}::text[]))
+                  AND (${lang}::text IS NULL OR c.language = ${lang}::text)
+              )
+            )
           ORDER BY r
           LIMIT ${topK}
         )

@@ -46,6 +46,7 @@ import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import type { AppointmentDeps } from './deps.ts';
 import { type AvailabilityRule, bySlotStart, parseSlotId, readRules, type Slot, slotsOn } from './slots.ts';
+import { queueStaffEmail } from './staff-emails.ts';
 import type { AppointmentTables } from './tables.ts';
 import { addDays, formatMinutes, localDateOf, startOfDay, wallClock } from './time.ts';
 
@@ -170,7 +171,9 @@ export class PostgresAppointmentService implements AppointmentService {
       .where('status', '<>', 'cancelled')
       .executeTakeFirst();
     if (retry !== undefined) {
-      return { appointment_id: retry.id, status: retry.status === 'booked' ? 'booked' : 'requested' };
+      // A row confirmed since is still booked; only a request still waiting is `requested`.
+      const booked = retry.status === 'booked' || retry.status === 'confirmed';
+      return { appointment_id: retry.id, status: booked ? 'booked' : 'requested' };
     }
     const now = this.#deps.now();
     if (slot.startsAt.getTime() < now.getTime()) {
@@ -182,7 +185,7 @@ export class PostgresAppointmentService implements AppointmentService {
         'That slot is for another service. Use a slot findOpenings gave for this one.',
       );
     }
-    await lockStaff(tx, slot.staffId);
+    await lockStaffMember(tx, slot.staffId);
     if ((await takenSlots(tx, [slot])).has(slot.id)) throw slotTaken();
     const contact = await this.#deps.contacts().findOrCreate(tx, { phone, name: input.name.trim() });
     const status: AppointmentStatus = service.booking === 'book' && input.mode === 'book' ? 'booked' : 'requested';
@@ -215,6 +218,7 @@ export class PostgresAppointmentService implements AppointmentService {
       .executeTakeFirst();
     if (inserted === undefined) throw slotTaken();
     await this.#deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status } });
+    await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { appointment_id: id, status };
   }
 
@@ -353,6 +357,8 @@ export class PostgresAppointmentService implements AppointmentService {
         oc.columns(['org_id', 'call_id', 'appointment_id', 'input_key']).doUpdateSet({ version, result }),
       )
       .execute();
+    // A confirmation leaves nothing for the staff; a move, a cancellation or a request does (10.4).
+    if (result !== 'confirmed') await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { result, reason: null };
   }
 
@@ -367,22 +373,7 @@ export class PostgresAppointmentService implements AppointmentService {
   }
 
   async changeRequests(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
-    const rows = await orgDb<Db>(tx)
-      .selectFrom('appointment_change_requests')
-      .select(['id', 'appointment_id', 'action', 'slot_id', 'call_id', 'requested_at'])
-      .where('org_id', '=', tx.orgId)
-      .where('appointment_id', '=', id)
-      .orderBy('requested_at')
-      .orderBy('seq')
-      .execute();
-    return rows.map((row) => ({
-      id: row.id,
-      appointmentId: row.appointment_id,
-      action: row.action as AppointmentChangeRequest['action'],
-      slotId: row.slot_id,
-      callId: row.call_id,
-      requestedAt: new Date(row.requested_at),
-    }));
+    return changeRequestsOf(tx, id);
   }
 
   /** Makes the change at once and answers its result (10.3 changeAppointment; Q137). */
@@ -506,7 +497,7 @@ export class PostgresAppointmentService implements AppointmentService {
     if (slot.serviceId !== row.service_id) {
       throw new DomainError('invalid_input', "That slot is for another service than the appointment's.");
     }
-    await lockStaff(tx, slot.staffId);
+    await lockStaffMember(tx, slot.staffId);
     if ((await takenSlots(tx, [slot], row.id)).has(slot.id)) throw slotTaken();
     return slot;
   }
@@ -516,6 +507,26 @@ export class PostgresAppointmentService implements AppointmentService {
     const task = await this.#deps.tasks().get(tx, taskId);
     return task?.subject?.kind === 'appointment' ? task.subject.id : null;
   }
+}
+
+/** The changes callers asked for on the appointment, oldest first (AppointmentService.changeRequests; Q241). */
+export async function changeRequestsOf(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
+  const rows = await orgDb<Db>(tx)
+    .selectFrom('appointment_change_requests')
+    .select(['id', 'appointment_id', 'action', 'slot_id', 'call_id', 'requested_at'])
+    .where('org_id', '=', tx.orgId)
+    .where('appointment_id', '=', id)
+    .orderBy('requested_at')
+    .orderBy('seq')
+    .execute();
+  return rows.map((row) => ({
+    id: row.id,
+    appointmentId: row.appointment_id,
+    action: row.action as AppointmentChangeRequest['action'],
+    slotId: row.slot_id,
+    callId: row.call_id,
+    requestedAt: new Date(row.requested_at),
+  }));
 }
 
 /** A CallContext naming another organization is the caller's bug, never a refusal (contracts Q24). */
@@ -617,7 +628,7 @@ async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: A
  * one person are decided one after the other; the lock ends with the transaction. Nothing for a slot
  * with no staff member, which only its own `slot_key` holds.
  */
-async function lockStaff(tx: OrgTransaction, staffId: StaffId | null): Promise<void> {
+export async function lockStaffMember(tx: OrgTransaction, staffId: StaffId | null): Promise<void> {
   if (staffId === null) return;
   await sql`select pg_advisory_xact_lock(hashtextextended(${`appointments:${tx.orgId}:${staffId}`}, 0))`.execute(
     orgDb(tx),

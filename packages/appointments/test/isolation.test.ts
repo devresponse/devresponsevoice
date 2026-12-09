@@ -9,6 +9,7 @@ import { beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import type { AppointmentTables } from '../src/tables.ts';
+import { setContactPin } from '../src/verification.ts';
 import { clearAppointments, ensureOrg, seedContact, startCall } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -20,7 +21,14 @@ const TABLES = [
   'appointments',
   'appointment_change_requests',
   'appointment_tool_changes',
+  'messages',
+  'contact_pins',
+  'contact_text_codes',
+  'call_verifications',
+  'call_verified_contacts',
+  'call_staff_emails',
 ] as const;
+const APPEND_ONLY = new Set<string>(['appointment_change_requests', 'contact_text_codes']);
 
 type Db = AppointmentTables & VoiceDatabase;
 
@@ -79,6 +87,41 @@ beforeAll(async () => {
         result: 'requested',
       })
       .execute();
+    await db
+      .insertInto('messages')
+      .values({
+        id: 'msg_iso_a',
+        org_id: ORG_A,
+        call_id: 'call_iso_tables_a',
+        from_number: '+15145550141',
+        callback_number: '+15145550141',
+        body: 'Please call me.',
+        callback: 'not_requested',
+      })
+      .execute();
+    await setContactPin(tx, { contactId: contact, pin: ['9', '7', '5', '3'].join(''), setBy: 'usr_staff', log2N: 10 });
+    await db
+      .insertInto('contact_text_codes')
+      .values({ org_id: ORG_A, contact_id: contact, call_id: 'call_iso_tables_a' })
+      .execute();
+    await db
+      .insertInto('call_verifications')
+      .values({ org_id: ORG_A, call_id: 'call_iso_tables_a', attempts_left: 3 })
+      .execute();
+    await db
+      .insertInto('call_verified_contacts')
+      .values({
+        org_id: ORG_A,
+        call_id: 'call_iso_tables_a',
+        contact_id: contact,
+        method: 'pin',
+        verified_at: new Date('2026-12-07T14:00:00Z'),
+      })
+      .execute();
+    await db
+      .insertInto('call_staff_emails')
+      .values({ org_id: ORG_A, call_id: 'call_iso_tables_a', messages: 1, outcome: 'sent', sent_at: new Date() })
+      .execute();
   });
 });
 
@@ -92,7 +135,7 @@ describe('tenant isolation of W1-APPT tables (12)', () => {
     it(`${table}: the owner sees its row, another organization sees none and changes none`, async () => {
       expect(await withOrg(database.db, ORG_A, (tx) => count(tx, table))).toBe(1);
       expect(await withOrg(database.db, ORG_B, (tx) => count(tx, table))).toBe(0);
-      if (table !== 'appointment_change_requests') {
+      if (!APPEND_ONLY.has(table)) {
         const updated = await withOrg(database.db, ORG_B, (tx) =>
           sql`update ${sql.table(table)} set org_id = org_id`.execute(orgDb(tx)),
         );

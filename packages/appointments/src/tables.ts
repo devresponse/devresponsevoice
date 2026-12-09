@@ -74,10 +74,95 @@ export interface AppointmentToolChangesTable {
   created_at: TimestampDefault;
 }
 
+/** packages/db SCHEMA.md `messages` (migrations/20261209190000_appointments_messages.sql). */
+export interface MessagesTable {
+  id: string;
+  org_id: string;
+  call_id: string | null;
+  contact_id: string | null;
+  from_number: string | null;
+  name: string | null;
+  callback_number: string | null;
+  body: string;
+  urgent: ColumnType<boolean, boolean | undefined, boolean>;
+  /** contracts MessageCallback. */
+  callback: string;
+  callback_task_id: string | null;
+  handled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+/** packages/db SCHEMA.md `contact_pins`. */
+export interface ContactPinsTable {
+  contact_id: string;
+  org_id: string;
+  /** A slow hash (pins.ts), never the digits. */
+  pin_hash: string;
+  wrong_entries: ColumnType<number, number | undefined, number>;
+  locked_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  set_by: string;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+/** packages/db SCHEMA.md `contact_text_codes`. */
+export interface ContactTextCodesTable {
+  id: Generated<string>;
+  org_id: string;
+  contact_id: string;
+  call_id: string;
+  sent_at: TimestampDefault;
+}
+
+/** A call's verification (QUESTIONS.md Q13). */
+export interface CallVerificationsTable {
+  org_id: string;
+  call_id: string;
+  attempts_left: number;
+  subject_confirmed: ColumnType<boolean, boolean | undefined, boolean>;
+  proof: string | null;
+  pending_method: 'pin' | 'text_code' | null;
+  pending_contact_id: string | null;
+  pending_since: Date | null;
+  pending_code_hash: string | null;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+/** Each contact a call verified, in order (`seq`; QUESTIONS.md Q13). */
+export interface CallVerifiedContactsTable {
+  seq: Generated<string>;
+  org_id: string;
+  call_id: string;
+  contact_id: string;
+  method: 'pin' | 'text_code' | 'confirm_subject';
+  verified_at: Timestamp;
+}
+
+/** What a call's staff email already told (migrations/20261209210000_appointments_staff_emails.sql). */
+export interface CallStaffEmailsTable {
+  org_id: string;
+  call_id: string;
+  messages: ColumnType<number, number | undefined, number>;
+  bookings: ColumnType<number, number | undefined, number>;
+  changes: ColumnType<number, number | undefined, number>;
+  outcome: 'sent' | 'no_recipients';
+  sent_at: Timestamp;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
 export interface AppointmentTables {
   staff: StaffTable;
   availability_rules: AvailabilityRulesTable;
   appointments: AppointmentsTable;
   appointment_change_requests: AppointmentChangeRequestsTable;
   appointment_tool_changes: AppointmentToolChangesTable;
+  messages: MessagesTable;
+  contact_pins: ContactPinsTable;
+  contact_text_codes: ContactTextCodesTable;
+  call_verifications: CallVerificationsTable;
+  call_verified_contacts: CallVerifiedContactsTable;
+  call_staff_emails: CallStaffEmailsTable;
 }
