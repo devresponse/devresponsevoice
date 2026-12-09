@@ -27,6 +27,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK,
 | [`vendor_health`](#vendor_health) | F2 | platform |
 | [`deletions`](#deletions) | F2 | org |
 | [`voice_migrations`](#voice_migrations) | F2 | platform |
+| [`dead_mans_switches`](#dead_mans_switches) | F2 | platform |
 | [`credentials`](#credentials) | W1-CRED | org |
 | [`termination_credentials`](#termination_credentials) | W1-CRED | platform |
 | [`failover_breakers`](#failover_breakers) | W1-FAIL | platform |
@@ -72,6 +73,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK,
 | [`billing_invoices`](#billing_invoices) | W4-BAPI | org |
 | [`webhook_endpoints`](#webhook_endpoints) | W1-EVT | org-or-platform |
 | [`webhook_deliveries`](#webhook_deliveries) | W1-EVT | org-or-platform |
+| [`safety_net_accounts`](#safety_net_accounts) | W1-SAFE | platform |
 | [`safety_net_voicemails`](#safety_net_voicemails) | W1-SAFE | org |
 | [`pgboss.*`](#pgboss) | F5 | library |
 
@@ -577,6 +579,24 @@ Which migration files have run, with each file's checksum, so an edited or delet
 Keys and constraints:
 
 - `PRIMARY KEY (name)`
+
+### `dead_mans_switches`
+
+Owner: **F2** (`packages/db`). Design: 13.4 "Detection"; contracts `DEAD_MANS_SWITCHES`, Q269. Access: Platform only (`voice_platform_table`).
+
+Each dead man's switch's newest report: one row per switch, written only through `voice_report_dead_mans_switch(name, age_ms)` (`reportDeadMansSwitch` in `src/switches.ts`, or the Postgres image's backup loop by SQL), timed by the database's clock. Its owner reports a beat (0) or the age of the oldest thing waiting; W1-OPS pages when a report is older than the switch's `staleAfterMs` or its age passes `maxAgeMs`.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `name` | `text` | no |  | Primary key: a name of the contracts' `DEAD_MANS_SWITCHES`. |
+| `age_ms` | `bigint` | no | `0` | The age reported, in milliseconds: 0 for a beat. |
+| `reported_at` | `timestamptz` | no | `now()` | When the newest report came, by the database's clock. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (name)`
+- `CHECK (name ~ '^[a-z][a-z0-9_]{0,62}$')`
+- `CHECK (age_ms >= 0)`
 
 ### `credentials`
 
@@ -1788,23 +1808,53 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (endpoint_id, event_id)`
 
+### `safety_net_accounts`
+
+Owner: **W1-SAFE** (`packages/safety-net`). Design: 9.1, IN-10; briefs Q24, Q25; safety-net Q6, Q8, Q11, Q14. Access: Platform only (`voice_platform_table`).
+
+One row per Twilio account that holds Voice's trunks or numbers, the operator's and each organization's own: the Functions service, environment and Function deployed there, the hash of the code deployed (a new deploy only when it changes), the Sync service holding the account's map and list, the hash of each map item last pushed, and when the map was last confirmed (13.4: the map sync's dead man's switch). The import's progress through the account's list rides on it too.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `credential_id` | `text` | no |  | Primary key: `env:twilio` for the operator's account, or the `credentials` ID of an organization's own. |
+| `sync_service_sid` | `text` | yes |  | The Sync service holding the map and the list. |
+| `service_sid` | `text` | yes |  | The Functions service. |
+| `environment_sid` | `text` | yes |  |  |
+| `function_sid` | `text` | yes |  |  |
+| `domain_name` | `text` | yes |  | The environment's domain; the Function's URL is `https://<domain_name>/safety-net`. |
+| `url` | `text` | yes |  | The Function's URL, which the account's trunks and numbers fall back to. |
+| `function_hash` | `text` | yes |  | SHA-256 of the code deployed. |
+| `deployed_at` | `timestamptz` | yes |  |  |
+| `map_item_hashes` | `jsonb` | no | `'{}'` | E.164 to SHA-256 of the item last written to the account's Sync map. |
+| `map_checked_at` | `timestamptz` | yes |  | When every item of the map was last confirmed at Twilio. |
+| `map_rewritten_at` | `timestamptz` | yes |  | The last daily rewrite of every item. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `calls_counted_through` | `bigint` | yes |  | The highest list index whose call item was counted (safety-net Q11). |
+| `reported_through` | `bigint` | yes |  | The highest list index already reported to the operator (safety-net Q14). |
+
+Keys and constraints:
+
+- `PRIMARY KEY (credential_id)`
+- `CHECK (url IS NULL OR url ~ '^https://')`
+
 ### `safety_net_voicemails`
 
-Owner: **W1-SAFE** (`packages/safety-net`). Design: 8, 9.1, IN-10. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-SAFE** (`packages/safety-net`). Design: 8, 9.1, IN-10; briefs Q26; safety-net Q10, Q12, Q13. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-Voicemails the carrier safety net recorded, imported as messages.
+Voicemails the carrier safety net recorded, imported as messages. A row is inserted before the recording is fetched, and is done once `message_id` is set, in the transaction that calls `MessageService.recordVoicemail`. `phone_number_id` and `message_id` carry no foreign key: the number may be released and the message may go with the organization's transcripts, while the row stays the record that the voicemail was imported, so it is never imported again.
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | no |  | Primary key: `vm_…` (core `newId`). |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
-| `phone_number_id` | `text` | no |  |  |
-| `from_number` | `text` | yes |  |  |
+| `phone_number_id` | `text` | no |  | The number called, one the account holds (safety-net Q13). |
+| `from_number` | `text` | yes |  | E.164, or null when the caller ID was withheld or odd. |
 | `carrier` | `text` | no |  |  |
-| `carrier_call_id` | `text` | no |  |  |
-| `recording_key` | `text` | yes |  |  |
+| `carrier_call_id` | `text` | no |  | The call's SID, or the recording's when the item has none. |
+| `recording_key` | `text` | yes |  | The MP3 in object storage; null when the carrier no longer had it (safety-net Q12), and cleared by the nightly purge once the object is gone from every store. |
 | `duration_seconds` | `int` | yes |  |  |
-| `received_at` | `timestamptz` | no |  |  |
+| `received_at` | `timestamptz` | no |  | When the carrier recorded it. |
 | `message_id` | `text` | yes |  | The message created on import. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
@@ -1813,6 +1863,10 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (carrier, carrier_call_id)`
+- `UNIQUE (org_id, id)`
+- `CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$')`
+- `CHECK (duration_seconds >= 0)`
+- `INDEX (org_id, received_at) WHERE recording_key IS NOT NULL`
 
 ### `pgboss.*`
 
