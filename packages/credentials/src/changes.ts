@@ -5,18 +5,8 @@
 // While nothing listens, the cache's ORG_CREDENTIALS.CACHE_TTL_MS bounds how stale a process can be.
 
 import type { OrgId } from '@devresponse/voice-contracts';
+import type { Notifications } from '@devresponse/voice-db';
 import { CREDENTIALS_CHANGED_CHANNEL } from './service.ts';
-
-/**
- * The server's notifications (`Services.notifications`, packages/db `Notifications`), by the shape
- * this package uses.
- */
-export interface ChangeNotifications {
-  listen(
-    channel: string,
-    handlers: { onNotify(payload: string): void; onReconnect(): void },
-  ): Promise<() => Promise<void> | void>;
-}
 
 /**
  * Clears `onChange`'s cache on each `NOTIFY credentials_changed`: one organization for a notification,
@@ -24,9 +14,9 @@ export interface ChangeNotifications {
  * Resolves to the function that stops listening.
  */
 export async function watchCredentialChanges(
-  notifications: ChangeNotifications,
+  notifications: Notifications,
   onChange: (orgId: OrgId | null) => void,
-): Promise<() => Promise<void> | void> {
+): Promise<() => Promise<void>> {
   const stop = await notifications.listen(CREDENTIALS_CHANGED_CHANNEL, {
     onNotify: (payload) => onChange(payload === '' ? null : payload),
     onReconnect: () => onChange(null),

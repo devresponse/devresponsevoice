@@ -82,7 +82,7 @@ What the design and the contracts left open while building `packages/credentials
 
 **Design.** 7.5: `NOTIFY credentials_changed` clears every process's cache. LISTEN needs a direct connection, and a domain package may reach the database through Kysely only (workspace-layout.json), which can't LISTEN.
 
-**Reading.** The package sends `pg_notify('credentials_changed', <org_id>)` in the transaction of every change. `watchCredentialChanges(notifications, onChange)` listens through the server's `Services.notifications` (packages/db: the process's one direct connection outside the pool, which reopens by itself), clearing one organization per notification, and everything at start and on each reconnect. The package's own connection loop (`listenForChanges`) is gone: the integrator's review of PR #28 (item 1) found it multiplied its retries and leaked connections. The package's tests drive it with a test double of `Notifications`; a test of real LISTEN is packages/db's.
+**Reading.** The package sends `pg_notify('credentials_changed', <org_id>)` in the transaction of every change. `watchCredentialChanges(notifications, onChange)` listens through the server's `Services.notifications` (packages/db: the process's one direct connection outside the pool, which reopens by itself), clearing one organization per notification, and everything at start and on each reconnect. The package's own connection loop (`listenForChanges`) is gone: the integrator's review of PR #28 (item 1) found it multiplied its retries and leaked connections. The package's tests drive it with packages/db's `FakeNotifications`; a test of real LISTEN is packages/db's.
 
 ### Q16. How do two rotations of one trunk's termination password stay apart?
 

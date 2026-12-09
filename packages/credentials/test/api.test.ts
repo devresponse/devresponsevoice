@@ -4,9 +4,10 @@
 import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { type ChangeNotifications, watchCredentialChanges } from '../src/changes.ts';
+import { watchCredentialChanges } from '../src/changes.ts';
 import { env as credentialsEnv } from '../src/env.ts';
 import { checkKeyWrapper, createKeyWrapper, createOrgCredentials } from '../src/factories.ts';
 import { notifyOwnersJob, queueOwnerNoticeWith, recheckAllCredentials, recheckCredential } from '../src/jobs.ts';
@@ -439,7 +440,7 @@ describe('wiring (AGENTS.md "Services")', () => {
   });
 
   it("clears the cache through the server's notifications: one organization, or all on a reconnect", async () => {
-    const notifications = new TestNotifications();
+    const notifications = new FakeNotifications();
     const cleared: Array<string | null> = [];
     const stop = await watchCredentialChanges(notifications, (orgId) => cleared.push(orgId));
     expect(cleared).toEqual([null]);
@@ -454,7 +455,7 @@ describe('wiring (AGENTS.md "Services")', () => {
 
   it("drops an organization's cached credential when another process changes it", async () => {
     h = harness(database);
-    const notifications = new TestNotifications();
+    const notifications = new FakeNotifications();
     await watchCredentialChanges(notifications, (orgId) => h.service.invalidate(orgId));
     const saved = await h.service.save({
       orgId: ORG,
@@ -477,25 +478,3 @@ describe('wiring (AGENTS.md "Services")', () => {
     expect((await h.service.credentialFor(ORG, 'openai')).version).toBe(newer.version);
   });
 });
-
-/** The server's notifications as a test drives them, like packages/db's FakeNotifications. */
-class TestNotifications implements ChangeNotifications {
-  readonly #listeners = new Map<string, Set<{ onNotify(payload: string): void; onReconnect(): void }>>();
-
-  async listen(channel: string, handlers: { onNotify(payload: string): void; onReconnect(): void }) {
-    const set = this.#listeners.get(channel) ?? new Set();
-    set.add(handlers);
-    this.#listeners.set(channel, set);
-    return async () => {
-      set.delete(handlers);
-    };
-  }
-
-  notify(channel: string, payload = ''): void {
-    for (const handlers of [...(this.#listeners.get(channel) ?? [])]) handlers.onNotify(payload);
-  }
-
-  drop(): void {
-    for (const set of this.#listeners.values()) for (const handlers of [...set]) handlers.onReconnect();
-  }
-}
