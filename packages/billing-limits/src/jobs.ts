@@ -27,7 +27,8 @@ export const emailAlertJob = defineJob({
       {
         db: services.db,
         people: domain(services, 'people'),
-        mailer: () => services.adapters.adapterFor('email'),
+        // Through failover, so each send records its outcome and the email fallback can switch on its own (7.3).
+        sendMail: (mail) => domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail)),
         logger: job.logger,
         now: services.now,
       },

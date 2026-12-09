@@ -5,7 +5,7 @@
 // caused it, with its event (service.ts). The emails go from jobs, never inside the organization's
 // transaction (jobs.ts): `limits.email_alerts` finds the alerts not yet emailed, and
 // `limits.email_alert` emails one to `PeopleDirectory.list(orgId, 'billing_managers')` through the
-// `email` dependency. A PeopleLookupError or a failing email vendor throws, so the job is retried,
+// `email` dependency, through W1-FAIL's `withFailover` (7.3). A PeopleLookupError or a failing email vendor throws, so the job is retried,
 // never read as "nobody to tell". An empty list alerts the operator instead: an error log line the
 // paging rules watch (13.4).
 
@@ -104,8 +104,12 @@ export function alertMail(kind: string, data: AlertData): Pick<Mail, 'subject' |
 export interface EmailAlertDeps {
   db: Kysely<VoiceDatabase> | Kysely<unknown>;
   people: PeopleDirectory;
-  /** The email dependency's active adapter (`adapterFor('email')`). */
-  mailer: () => { send(mail: Mail): Promise<void> };
+  /**
+   * Sends one mail through the `email` dependency, under W1-FAIL's failover, so every send records
+   * its outcome and the fallback vendor can take over on its own (7.3):
+   * `domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail))`.
+   */
+  sendMail: (mail: Mail) => Promise<void>;
   logger: Logger;
   now: () => Date;
 }
@@ -139,7 +143,7 @@ export async function emailAlert(
     });
     outcome = 'no_billing_managers';
   } else {
-    await deps.mailer().send({
+    await deps.sendMail({
       to: managers.map((person) => person.email),
       ...alertMail(alert.kind, alert.data as AlertData),
       idempotencyKey: `limits.email_alert:${input.alertId}`,
