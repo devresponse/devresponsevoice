@@ -48,7 +48,7 @@ describe('the DNS zone', () => {
 
   it('names the edge of each environment', () => {
     expect(EDGE_DOMAINS.production).toBe('voice.devresponse.com');
-    expect(zone).toMatch(/^'':\n {2}# .*\n {2}type: ALIAS$/m);
+    expect(zone).toMatch(/^"":\n {2}# .*\n {2}type: ALIAS$/m);
     expect(EDGE_DOMAINS.staging).toBe('staging.voice.devresponse.com');
     expect(zone).toMatch(/^staging:\n {2}type: CNAME$/m);
   });
