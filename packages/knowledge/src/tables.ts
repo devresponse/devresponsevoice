@@ -100,12 +100,22 @@ export interface KbIndexStateTable {
 export interface KbIndexOutboxTable {
   id: Int8Identity;
   org_id: string;
+  /** The external index the row is for; null on rows written before the column (QUESTIONS.md Q36). */
+  adapter: string | null;
   generation: number;
   operation: 'upsert' | 'remove' | 'drop_space';
   chunk_id: string | null;
   doc_id: string | null;
   created_at: TimestampDefault;
   applied_at: Timestamp | null;
+}
+
+/** The last daily drift run each organization finished (the `storage_reconciler` switch; QUESTIONS.md Q41). */
+export interface KbDriftStateTable {
+  org_id: string;
+  /** The `knowledge.drift` job's ID: the same across its retries. */
+  run_id: string;
+  finished_at: TimestampDefault;
 }
 
 export interface KnowledgeTables {
@@ -116,6 +126,7 @@ export interface KnowledgeTables {
   kb_vectors: KbVectorsTable;
   kb_index_state: KbIndexStateTable;
   kb_index_outbox: KbIndexOutboxTable;
+  kb_drift_state: KbDriftStateTable;
 }
 
 export type KnowledgeDatabase = KnowledgeTables & VoiceDatabase;

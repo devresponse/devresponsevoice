@@ -15,12 +15,18 @@
 // embedded by the model the switch replaced, saved after the switch: every write that leaves a chunk
 // by keyword only queues it, and so does the daily drift job (Q34). A switch back to the fingerprint of
 // the active generation retires the building one.
+//
+// External indexes follow through the outbox (src/outbox.ts): a new generation starts a building space
+// in each external index holding one of the organization's, each vector saved is upserted there, and a
+// retired generation's spaces are retired and dropped with it. An external space of n+1 is searched
+// once the sync verifies it, after the flip; Postgres answers meanwhile.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { DOC_PROGRESS_EVENT_MIN_INTERVAL_MS, type OrgTransaction } from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { POSTGRES_INDEX } from './generations.ts';
+import { type ChunkRef, queueUpserts, retireExternalSpaces, startExternalGeneration } from './outbox.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
@@ -127,7 +133,7 @@ async function emitProgress(
 
 /**
  * Retires a generation: searches stop using it at once, and its vectors go after the transaction. Its
- * row keeps the count of vectors it held.
+ * row keeps the count of vectors it held. Its external spaces are retired with it and dropped.
  */
 async function retire(s: Services, tx: OrgTransaction, row: GenerationRow, total: number): Promise<void> {
   const { embedded } = await countGeneration(tx, row.generation);
@@ -138,6 +144,7 @@ async function retire(s: Services, tx: OrgTransaction, row: GenerationRow, total
     .where('generation', '=', row.generation)
     .execute();
   await emitProgress(s, tx, { ...row, status: 'retired' }, { indexed: embedded, total });
+  await retireExternalSpaces(s, tx, row.generation);
 }
 
 /**
@@ -197,6 +204,7 @@ async function plan(s: Services, orgId: string, fingerprint: string): Promise<Pl
       { generation, fingerprint, status: 'building', verified_at: null },
       { indexed: 0, total },
     );
+    await startExternalGeneration(s, tx, generation, fingerprint);
     return { generation, status: 'building', startedAt: s.now() };
   });
 }
@@ -287,7 +295,7 @@ async function fillPass(
       db(tx)
         .selectFrom('kb_vectors as v')
         .innerJoin('kb_chunks as c', (join) => join.onRef('c.org_id', '=', 'v.org_id').onRef('c.id', '=', 'v.chunk_id'))
-        .select(['v.chunk_id', 'c.text'])
+        .select(['v.chunk_id', 'c.text', 'c.doc_id', 'c.fact_id'])
         .where('v.generation', '=', target.generation)
         .where('v.embedding', 'is', null)
         .where('v.chunk_id', '>', after)
@@ -323,7 +331,7 @@ async function fillPass(
         .where('generation', '=', target.generation)
         .executeTakeFirst();
       if (state === undefined || state.status === 'retired' || state.fingerprint !== fingerprint) return null;
-      let count = 0;
+      const filled: ChunkRef[] = [];
       for (const [i, chunk] of batch.entries()) {
         const result = await db(tx)
           .updateTable('kb_vectors')
@@ -332,10 +340,14 @@ async function fillPass(
           .where('generation', '=', target.generation)
           .where('embedding', 'is', null)
           .executeTakeFirst();
-        count += Number(result.numUpdatedRows);
+        if (Number(result.numUpdatedRows) > 0) {
+          filled.push({ chunkId: chunk.chunk_id, docKey: (chunk.doc_id ?? chunk.fact_id) as string });
+        }
       }
+      // The external spaces of the generation take each vector as it is saved.
+      await queueUpserts(s.jobs.send, tx, filled, [target.generation]);
       await progress.maybeEmit(tx);
-      return count;
+      return filled.length;
     });
     if (saved === null) return { embedded, superseded: true };
     embedded += saved;

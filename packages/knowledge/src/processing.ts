@@ -36,6 +36,7 @@ import { type Chunk, chunkPages, normalizeText } from './chunking.ts';
 import { type DocRow, emitDocument, requireDocument, updateDocument } from './documents.ts';
 import { type ExtractionFile, loadExtraction, readFromStores, saveExtraction } from './extraction-file.ts';
 import { liveGenerations } from './generations.ts';
+import { queueRemoval, queueSync, queueUpserts, waitsForExternalIndex } from './outbox.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
@@ -112,7 +113,11 @@ export interface Attempt {
   queueFill(tx: OrgTransaction): Promise<void>;
 }
 
-export type ProcessOutcome = 'ready' | 'failed' | 'ocr_queued' | 'stale';
+/**
+ * How a pass ended. `indexing`: the chunks are saved and the document waits for the active external
+ * index to confirm them, which the outbox's sync does (src/outbox.ts; QUESTIONS.md Q16).
+ */
+export type ProcessOutcome = 'ready' | 'indexing' | 'failed' | 'ocr_queued' | 'stale';
 
 /** The job's data: IDs only. */
 export interface DocumentRef {
@@ -327,6 +332,12 @@ const INSERT_BATCH = 500;
  * any an earlier run saved. Each live generation gets every chunk: with its vector when the
  * generation holds this embedder's vectors, by keyword only otherwise (7.6 "Generations"), and then
  * the organization's re-embed is queued, which fills the generation of the active embedder.
+ *
+ * External indexes get the change through the outbox, in the same transaction: the removal of the
+ * chunks an earlier run saved, then an upsert of each new chunk in every external space of a
+ * generation that holds its vector (src/outbox.ts). While an external index is the active one, the
+ * document stays `processing` at stage `indexing`, progress 100, until its sync confirms the chunks
+ * there (QUESTIONS.md Q16); the stage's event went out when indexing began, and the next is `ready`.
  */
 async function save(
   s: Services,
@@ -335,12 +346,13 @@ async function save(
   chunks: readonly Chunk[],
   embedded: { fingerprint: string; vectors: number[][] },
   queueFill: Attempt['queueFill'],
-): Promise<DocRow | null> {
+): Promise<'ready' | 'indexing' | null> {
   return withOrg(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
     if (row === null) return null;
     const db = orgDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_chunks').where('doc_id', '=', ref.documentId).execute();
+    const replaced = await db.deleteFrom('kb_chunks').where('doc_id', '=', ref.documentId).executeTakeFirst();
+    if (Number(replaced.numDeletedRows) > 0) await queueRemoval(s.jobs.send, tx, ref.documentId);
     const generations = await liveGenerations(tx, embedded.fingerprint);
     const ids = chunks.map(() => newId('chunk', s.now().getTime()));
     for (let at = 0; at < chunks.length; at += INSERT_BATCH) {
@@ -380,17 +392,30 @@ async function save(
       }
     }
     if (generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) await queueFill(tx);
+    const queued = await queueUpserts(
+      s.jobs.send,
+      tx,
+      ids.map((chunkId) => ({ chunkId, docKey: ref.documentId })),
+      generations
+        .filter((generation) => generation.fingerprint === embedded.fingerprint)
+        .map((generation) => generation.generation),
+    );
+    const counted = { error: null, warnings: file.warnings, chunk_count: chunks.length };
+    if (await waitsForExternalIndex(s, tx)) {
+      await updateDocument(tx, ref.documentId, { ...counted, stage: 'indexing', progress: 100 });
+      // The sync confirms it; the upserts queued it already unless no space holds its vectors (a re-embed).
+      if (!queued) await queueSync(s.jobs.send, tx);
+      return 'indexing';
+    }
     const ready = await updateDocument(tx, ref.documentId, {
+      ...counted,
       status: 'ready',
       stage: null,
       progress: null,
-      error: null,
-      warnings: file.warnings,
-      chunk_count: chunks.length,
       progress_event_at: null,
     });
     await emitDocument(domain(s, 'events'), tx, 'knowledge_document.ready', ready);
-    return ready;
+    return 'ready';
   });
 }
 
@@ -403,12 +428,11 @@ async function finish(s: Services, ref: DocumentRef, file: ExtractionFile, attem
   if (chunks.length > MAX_CHUNKS_PER_DOCUMENT) throw new DocFailure('content_too_large', 'chunking');
   await enterStage(s, ref, 'embedding', 0);
   const embedded = await embed(s, ref, chunks, attempt);
-  // Postgres is the index that answers today: the chunks are confirmed in it when they commit, so
-  // indexing is that commit. External indexes confirm through the outbox (7.6 "Writes"; QUESTIONS.md Q16).
+  // While Postgres is the active index, the chunks are confirmed in it when they commit, so indexing is
+  // that commit. An external active index confirms them through the outbox (7.6 "Writes"; QUESTIONS.md Q16).
   await enterStage(s, ref, 'indexing', null);
   checkSignal(attempt.signal, 'indexing');
-  const saved = await save(s, ref, file, chunks, embedded, attempt.queueFill);
-  return saved === null ? 'stale' : 'ready';
+  return (await save(s, ref, file, chunks, embedded, attempt.queueFill)) ?? 'stale';
 }
 
 // The two jobs' work ------------------------------------------------------------------------------

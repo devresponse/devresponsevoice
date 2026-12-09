@@ -669,7 +669,7 @@ describe('a deletion that fails part way', () => {
 });
 
 describe('a stale index write', () => {
-  it('gives way at step 1: pending writes of the document are replaced by one removal per external generation', async () => {
+  it('gives way at step 1: pending writes of the document are replaced by one removal per external space', async () => {
     const doc = await document();
     const other = await document();
     await indexExternally(doc);
@@ -682,38 +682,46 @@ describe('a stale index write', () => {
           { org_id: ORG_A, adapter: 'turbopuffer', generation: 3, fingerprint: 'openai:old', status: 'retired' },
         ])
         .execute();
+      const row = { org_id: ORG_A, adapter: 'turbopuffer', operation: 'upsert' as const };
       await db
         .insertInto('kb_index_outbox')
         .values([
-          { org_id: ORG_A, generation: 1, operation: 'upsert', chunk_id: 'chk_1', doc_id: doc.id },
-          { org_id: ORG_A, generation: 2, operation: 'upsert', chunk_id: 'chk_1', doc_id: doc.id },
-          {
-            org_id: ORG_A,
-            generation: 1,
-            operation: 'upsert',
-            chunk_id: 'chk_0',
-            doc_id: doc.id,
-            applied_at: clock.now(),
-          },
-          { org_id: ORG_A, generation: 1, operation: 'upsert', chunk_id: 'chk_2', doc_id: other.id },
+          { ...row, generation: 1, chunk_id: 'chk_1', doc_id: doc.id },
+          { ...row, generation: 2, chunk_id: 'chk_1', doc_id: doc.id },
+          { ...row, generation: 1, chunk_id: 'chk_0', doc_id: doc.id, applied_at: clock.now() },
+          { ...row, generation: 1, chunk_id: 'chk_2', doc_id: other.id },
+          // Written before rows named their index (QUESTIONS.md Q36): it gives way too.
+          { org_id: ORG_A, generation: 1, operation: 'upsert', chunk_id: 'chk_3', doc_id: doc.id },
         ])
         .execute();
     });
+    sent.length = 0;
     await remove(doc);
     const outbox = await withOrg(database.db, ORG_A, (tx) =>
       orgDb<KnowledgeDatabase>(tx)
         .selectFrom('kb_index_outbox')
-        .select(['generation', 'operation', 'chunk_id', 'doc_id', 'applied_at'])
+        .select(['adapter', 'generation', 'operation', 'chunk_id', 'doc_id', 'applied_at'])
         .orderBy('id')
         .execute(),
     );
     expect(
-      outbox.map((row) => [row.generation, row.operation, row.chunk_id, row.doc_id, row.applied_at !== null]),
+      outbox.map((row) => [
+        row.adapter,
+        row.generation,
+        row.operation,
+        row.chunk_id,
+        row.doc_id,
+        row.applied_at !== null,
+      ]),
     ).toEqual([
-      [1, 'upsert', 'chk_0', doc.id, true],
-      [1, 'upsert', 'chk_2', other.id, false],
-      [1, 'remove', null, doc.id, false],
-      [2, 'remove', null, doc.id, false],
+      ['turbopuffer', 1, 'upsert', 'chk_0', doc.id, true],
+      ['turbopuffer', 1, 'upsert', 'chk_2', other.id, false],
+      ['turbopuffer', 1, 'remove', null, doc.id, false],
+      ['turbopuffer', 2, 'remove', null, doc.id, false],
+    ]);
+    // The organization's sync is queued with them, in the same transaction.
+    expect(sent.filter((job) => job.name === 'knowledge.index_sync')).toEqual([
+      { name: 'knowledge.index_sync', data: { orgId: ORG_A }, key: ORG_A, inTx: true, startAfter: undefined },
     ]);
   });
 

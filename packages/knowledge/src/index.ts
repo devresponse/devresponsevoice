@@ -9,12 +9,14 @@ export * from './facts.ts';
 export * from './hours.ts';
 export {
   DELETION_RECHECK_AFTER_MS,
+  deadMansSwitchesJob,
   deleteDocumentJob,
   driftJob,
   driftOrgJob,
   type EmbeddingsSwitch,
   embeddingsSwitchEffect,
   embedFactJob,
+  indexSweepJob,
   LONGEST_PROCESSING_MS,
   ORPHAN_AFTER_MS,
   ocrDocumentJob,
@@ -25,9 +27,21 @@ export {
   reembedOrgJob,
   sweepDeletionsJob,
 } from './jobs.ts';
+export {
+  coalesce,
+  ID_SAMPLE,
+  indexSyncJob,
+  OUTBOX_BATCH,
+  PRESENT_IDS_BATCH,
+  type SearchIndexView,
+  type SpacePlan,
+  type SyncResult,
+  UPSERT_BATCH,
+} from './outbox.ts';
 export { DOCUMENT_PARSE_LIMITS, MAX_CHUNKS_PER_DOCUMENT } from './processing.ts';
 export { createKnowledgePurge, PgKnowledgePurge } from './purge.ts';
 export { FILL_PASSES, REEMBED_BATCH, RETIRED_VECTORS_BATCH, type ReembedOutcome } from './reembed.ts';
 export { QUERY_EMBEDDING_CACHE_MAX, QUERY_EMBEDDING_WAIT_MS } from './search.ts';
 export * from './service.ts';
+export { type DriftRun, measureWaits, type Waits } from './switches.ts';
 export type { KnowledgeDatabase, KnowledgeTables } from './tables.ts';
