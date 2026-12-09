@@ -61,3 +61,11 @@ Briefs Q27 has the import count the call items after each pass, then delete them
 ## Q12. A voicemail whose recording Twilio no longer has
 
 Reading: the message is still made, with no recording (`recording_key` null), and a warning line says so: a voicemail is never dropped because its audio is gone (deleted by hand at Twilio, for example).
+
+## Q13. Whose numbers an account's list may name
+
+An organization that brings its own Twilio account controls that account's Sync list, and could write an item naming another organization's number. Reading: the import, the call count and the lost-recording check find a dialled number only among the numbers that account holds (`phone_numbers.carrier` `twilio` and `credential_id` the account's). An item naming any other number is treated as a number Voice doesn't hold: left at Twilio, with the operator's line.
+
+## Q14. Repeated operator lines
+
+An item left at Twilio (a number the account doesn't hold, an import that keeps failing) is seen again every minute, and W1-OPS pages on error lines. Reading: each item is reported as an error once, at the first pass that sees it, then as a warning; `safety_net_accounts.reported_through` holds the highest list index already reported (call and recording items share the list's index space).

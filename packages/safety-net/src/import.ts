@@ -58,11 +58,25 @@ export function recordingKey(orgId: string, voicemailId: string): string {
   return `orgs/${orgId}/voicemails/${voicemailId}/recording.mp3`;
 }
 
-/** The organization and number row holding a dialled number, or null. */
-async function numberOf(deps: SafetyNetDeps, e164: string | null): Promise<{ id: string; org_id: string } | null> {
+/**
+ * The number row for a dialled number held by this account, or null. Only the account's own numbers
+ * count: an organization with its own Twilio account controls that account's list, so an item naming a
+ * number another account holds is treated as a number Voice doesn't hold (QUESTIONS.md Q13).
+ */
+async function numberOf(
+  deps: SafetyNetDeps,
+  account: AccountRow,
+  e164: string | null,
+): Promise<{ id: string; org_id: string } | null> {
   if (e164 === null) return null;
   const row = await withPlatform(deps.db, (tx) =>
-    platformTables(tx).selectFrom('phone_numbers').select(['id', 'org_id']).where('e164', '=', e164).executeTakeFirst(),
+    platformTables(tx)
+      .selectFrom('phone_numbers')
+      .select(['id', 'org_id'])
+      .where('e164', '=', e164)
+      .where('carrier', '=', CARRIER)
+      .where('credential_id', '=', account.credential_id)
+      .executeTakeFirst(),
   );
   return row ?? null;
 }
@@ -152,6 +166,8 @@ export interface AccountImport {
   reconciled: number;
 }
 
+type Report = (index: number, message: string, fields: Record<string, unknown>) => void;
+
 interface Item<T> {
   index: number;
   data: T;
@@ -165,7 +181,13 @@ export async function importAccount(deps: SafetyNetDeps, account: AccountRow): P
   const twilio = accountClient(deps, await twilioCredential(deps, account.credential_id));
   const recordings: Array<Item<SafetyNetRecordingItem>> = [];
   const calls: Array<Item<SafetyNetCallItem>> = [];
-  for (const item of await twilio.listItems(syncSid, SYNC_NAMES.list)) {
+  const items = await twilio.listItems(syncSid, SYNC_NAMES.list);
+  // An item left at Twilio is reported as an error once, at the first pass that sees it, then as a
+  // warning, so the operator's page doesn't repeat every minute (QUESTIONS.md Q14).
+  const reportedThrough = account.reported_through === null ? -1 : Number(account.reported_through);
+  const report: Report = (index, message, fields) =>
+    (index > reportedThrough ? deps.logger.error : deps.logger.warn).call(deps.logger, message, fields);
+  for (const item of items) {
     const parsed = SafetyNetListItemSchema.safeParse(item.data);
     if (!parsed.success) {
       deps.logger.warn('safety-net list item Voice does not write, deleted', {
@@ -182,10 +204,10 @@ export async function importAccount(deps: SafetyNetDeps, account: AccountRow): P
 
   for (const { index, data } of recordings) {
     try {
-      const number = await numberOf(deps, data.to);
+      const number = await numberOf(deps, account, data.to);
       if (number === null) {
         result.unknown++;
-        deps.logger.error(ALERTS.unknownVoicemail, {
+        report(index, ALERTS.unknownVoicemail, {
           credential_id: account.credential_id,
           recording: data.recordingSid,
         });
@@ -204,7 +226,7 @@ export async function importAccount(deps: SafetyNetDeps, account: AccountRow): P
       result.imported++;
     } catch (error) {
       result.failed++;
-      deps.logger.error('safety-net voicemail import failed; it is tried again next minute', {
+      report(index, 'safety-net voicemail import failed; it is tried again next minute', {
         credential_id: account.credential_id,
         recording: data.recordingSid,
         error,
@@ -213,7 +235,11 @@ export async function importAccount(deps: SafetyNetDeps, account: AccountRow): P
   }
 
   const counted = await countCalls(deps, account, calls);
-  result.reconciled = await reconcile(deps, twilio, account, counted, recordings);
+  result.reconciled = await reconcile(deps, twilio, account, counted, recordings, report);
+  if (items.length > 0) {
+    const last = Math.max(...items.map((item) => item.index));
+    if (last > reportedThrough) await saveAccountRow(deps, account.credential_id, { reported_through: last });
+  }
   return result;
 }
 
@@ -230,7 +256,7 @@ async function countCalls(
   const limited = new Map<string, number>();
   let unknown = 0;
   for (const { data } of fresh) {
-    const number = await numberOf(deps, data.to);
+    const number = await numberOf(deps, account, data.to);
     if (number === null) {
       unknown++;
       continue;
@@ -276,6 +302,7 @@ async function reconcile(
   account: AccountRow,
   calls: Array<Item<SafetyNetCallItem>>,
   recordings: Array<Item<SafetyNetRecordingItem>>,
+  report: Report,
 ): Promise<number> {
   const syncSid = account.sync_service_sid as string;
   const now = deps.now().getTime();
@@ -288,9 +315,9 @@ async function reconcile(
       if (callSid !== null && data.outcome !== 'message' && !pending.has(callSid) && !(await imported(deps, callSid))) {
         const found = await twilio.recordingsOfCall(callSid);
         if (found.length > 0) {
-          const number = await numberOf(deps, data.to);
+          const number = await numberOf(deps, account, data.to);
           if (number === null) {
-            deps.logger.error(ALERTS.unknownVoicemail, { credential_id: account.credential_id, call: callSid });
+            report(index, ALERTS.unknownVoicemail, { credential_id: account.credential_id, call: callSid });
             continue;
           }
           for (const recording of found) {
@@ -310,7 +337,7 @@ async function reconcile(
       }
       await twilio.deleteListItem(syncSid, SYNC_NAMES.list, index);
     } catch (error) {
-      deps.logger.error('safety-net call check failed; it is tried again next minute', {
+      report(index, 'safety-net call check failed; it is tried again next minute', {
         credential_id: account.credential_id,
         error,
       });

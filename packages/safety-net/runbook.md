@@ -14,7 +14,7 @@ Every pass of the import logs, per organization, `safety net took calls` (an err
 
 1. `select id, org_id, carrier_call_id, message_id, recording_key from safety_net_voicemails where carrier_call_id = '<CallSid>';` as the platform. A row with `message_id` is imported: look at the organization's messages and W1-APPT's voicemail email job.
 2. No row: look in the account's Sync list (`events`) for a `recording` item of that call. One there means the import fails on it: its error lines (`safety-net voicemail import failed`) say why; it is tried every minute.
-3. `safety-net voicemail for a number Voice does not hold, left at Twilio`: the dialled number isn't in `phone_numbers`. The recording and its item stay at Twilio. Listen to it there, pass it on by hand, then delete the item and the recording.
+3. `safety-net voicemail for a number Voice does not hold, left at Twilio`: the dialled number isn't among the numbers that Twilio account holds in `phone_numbers` (an item naming another account's number counts the same, QUESTIONS.md Q13). It is an error the first time and a warning on later passes. The recording and its item stay at Twilio. Listen to it there, pass it on by hand, then delete the item and the recording.
 4. Nothing in the list: Twilio's recording status callback failed (the account's debugger shows it). Ten minutes after the call, the import finds the recording from the call item and imports it (`safety-net voicemail imported without its list item`). If the call item is gone too, find the recording in the Twilio console by its call.
 
 ## Voicemail recordings

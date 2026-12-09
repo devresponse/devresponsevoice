@@ -35,3 +35,7 @@ SELECT voice_org_table('safety_net_voicemails');
 -- once the import has checked the call left no recording behind (QUESTIONS.md Q11): the highest list
 -- index counted so far.
 ALTER TABLE safety_net_accounts ADD COLUMN calls_counted_through bigint;
+
+-- The highest list index already reported to the operator: an item left at Twilio (a number the
+-- account doesn't hold, an import that keeps failing) is an error line once, then a warning (Q14).
+ALTER TABLE safety_net_accounts ADD COLUMN reported_through bigint;

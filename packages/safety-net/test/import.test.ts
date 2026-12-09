@@ -14,7 +14,7 @@ import { ALERTS, importPass, RECONCILE_AFTER_MS } from '../src/import.ts';
 import { purgeVoicemailRecordings } from '../src/purge.ts';
 import type { SafetyNetTables } from '../src/tables.ts';
 import type { FakeTwilioAccountState } from './fake-twilio-api.ts';
-import { clearAll, seedNumber, seedTrunk, setSafetyNet, type World, world } from './helpers.ts';
+import { clearAll, ownAccount, seedNumber, seedTrunk, setSafetyNet, type World, world } from './helpers.ts';
 
 type Db = Kysely<SafetyNetTables & VoiceDatabase>;
 
@@ -194,6 +194,64 @@ describe('the import', () => {
     expect(account.recordings.has(recordingSid)).toBe(true);
     expect(listKinds()).toContain('recording');
     expect(w.messages.messagesOf(A)).toEqual([]);
+  });
+
+  it('reports a voicemail left at Twilio once as an error, then as a warning', async () => {
+    voicemail(UNKNOWN);
+    await importPass(w.deps);
+    await importPass(w.deps);
+    await importPass(w.deps);
+    const lines = w.log.lines.filter((l) => (l.msg ?? l.message) === ALERTS.unknownVoicemail);
+    expect(lines.map((l) => l.level)).toEqual(['error', 'warn', 'warn']);
+  });
+
+  it("never files an item naming a number another account holds: an organization's own account can't write into another's messages", async () => {
+    const own = ownAccount(w, A, 7);
+    await seedTrunk(database, w, { id: 'trk_a', orgId: A, credential: own, name: 'voice-org-a' });
+    await seedNumber(database, {
+      id: 'num_a_own',
+      orgId: A,
+      e164: '+15145550113',
+      credentialId: own.id,
+      trunkId: 'trk_a',
+    });
+    await deployAccount(w.deps, own.id);
+    const ownState = w.cloud.account(own);
+    // A writes into its own account's list an item naming B's number, held by the platform account.
+    ownState.recordings.set('RE_forged', {
+      sid: 'RE_forged',
+      contentType: 'audio/mpeg',
+      body: AUDIO,
+      callSid: 'CA_forged',
+      at: w.clock.now().toISOString(),
+    });
+    ownState.sync.addListItem(SYNC_NAMES.list, {
+      kind: 'call',
+      callSid: 'CA_forged',
+      to: NUM_B,
+      from: CALLER,
+      at: w.clock.now().toISOString(),
+      mode: 'voicemail',
+      outcome: 'voicemail',
+      reason: 'mapped',
+    });
+    ownState.sync.addListItem(SYNC_NAMES.list, {
+      kind: 'recording',
+      callSid: 'CA_forged',
+      to: NUM_B,
+      from: CALLER,
+      recordingSid: 'RE_forged',
+      durationSeconds: 5,
+      at: w.clock.now().toISOString(),
+    });
+    await importPass(w.deps);
+    w.clock.advance(RECONCILE_AFTER_MS + 1);
+    await importPass(w.deps);
+    expect(await rows(B)).toEqual([]);
+    expect(w.messages.messagesOf(B)).toEqual([]);
+    expect([...w.stores.r2.keys(), ...w.stores.s3.keys()].filter((k) => k.startsWith(`orgs/${B}/`))).toEqual([]);
+    expect(ownState.recordings.has('RE_forged')).toBe(true);
+    expect(w.log.lines.some((l) => (l.msg ?? l.message) === ALERTS.tookCalls && l.org_id === B)).toBe(false);
   });
 
   it("never writes a caller's number in its log lines", async () => {

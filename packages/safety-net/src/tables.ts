@@ -21,6 +21,7 @@ export interface SafetyNetAccountsTable {
   map_checked_at: NullableTimestamp;
   map_rewritten_at: NullableTimestamp;
   calls_counted_through: ColumnType<string | null, number | null | undefined, number | null>;
+  reported_through: ColumnType<string | null, number | null | undefined, number | null>;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }

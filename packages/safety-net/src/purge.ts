@@ -48,26 +48,29 @@ export async function purgeVoicemailRecordings(deps: SafetyNetDeps): Promise<Pur
     const before = new Date(
       deps.now().getTime() - (org.recording_retention_days ?? RETENTION_DEFAULTS.RECORDINGS_DAYS) * DAY_MS,
     );
-    const kept = new Set<string>();
+    // Keyset paging: rows a store couldn't delete stay behind the cursor until the next night.
+    let after = '';
+    let kept = 0;
     for (;;) {
-      const batch = await withPlatform(deps.db, (tx) => {
-        let query = tables(tx)
+      const batch = await withPlatform(deps.db, (tx) =>
+        tables(tx)
           .selectFrom('safety_net_voicemails')
           .select(['id', 'recording_key'])
           .where('org_id', '=', org.id)
           .where('recording_key', 'is not', null)
           .where('received_at', '<', before)
+          .where('id', '>', after)
           .orderBy('id')
-          .limit(PURGE_BATCH);
-        if (kept.size > 0) query = query.where('id', 'not in', [...kept]);
-        return query.execute();
-      });
+          .limit(PURGE_BATCH)
+          .execute(),
+      );
       if (batch.length === 0) break;
+      after = batch[batch.length - 1]?.id ?? after;
       const done: string[] = [];
       for (const voicemail of batch) {
         const failed = await deleteEverywhere(deps, voicemail.recording_key as string);
         if (failed.length === 0) done.push(voicemail.id);
-        else kept.add(voicemail.id);
+        else kept++;
       }
       if (done.length > 0) {
         await withPlatform(deps.db, (tx) =>
@@ -81,7 +84,7 @@ export async function purgeVoicemailRecordings(deps: SafetyNetDeps): Promise<Pur
       }
       counts.recordings += done.length;
     }
-    counts.kept += kept.size;
+    counts.kept += kept;
   }
   if (counts.kept > 0) {
     deps.logger.error('voicemail purge left recordings a store could not delete: they are tried again tomorrow', {
