@@ -34,3 +34,7 @@ A save holds the credential's row lock and a pooled database connection while KM
 ## The cache
 
 A change applies in every process at once through `NOTIFY credentials_changed`, heard on the server's notification connection, or within 30 seconds while that connection is down (packages/db runbook).
+
+## Trunk termination passwords
+
+Each trunk's SIP digest password for engines dialling out through it (7.3) is in `termination_credentials`, encrypted like organization keys. `drv ops prepare` and the rotation job set a new one in two steps: the new version waits until the carrier holds it, then becomes active. A `TerminationRotationBusyError` means another rotation of that trunk is in progress: try again in 10 minutes, after which a waiting version is treated as a crashed rotation and replaced. If engine-dialled calls through a trunk fail authentication, compare the active version's `activated_at` with the carrier's credential list change time, and run prepare for that trunk again.

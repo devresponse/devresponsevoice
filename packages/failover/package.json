@@ -1,0 +1,25 @@
+{
+  "name": "@devresponse/voice-failover",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "withFailover, the breakers per adapter and account, the automatic switch and /v1/ops/vendors (W1-FAIL, design 7.2, 7.3, 7.4, 13.1).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@hono/zod-openapi": "1.6.4",
+    "hono": "4.13.23",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-jobs": "workspace:*",
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

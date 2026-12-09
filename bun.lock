@@ -194,6 +194,24 @@
         "@types/pg": "8.23.1",
       },
     },
+    "packages/failover": {
+      "name": "@devresponse/voice-failover",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@hono/zod-openapi": "1.6.4",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-jobs": "workspace:*",
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/jobs": {
       "name": "@devresponse/voice-jobs",
       "version": "0.0.0",
@@ -339,6 +357,8 @@
     "@devresponse/voice-credentials": ["@devresponse/voice-credentials@workspace:packages/credentials"],
 
     "@devresponse/voice-db": ["@devresponse/voice-db@workspace:packages/db"],
+
+    "@devresponse/voice-failover": ["@devresponse/voice-failover@workspace:packages/failover"],
 
     "@devresponse/voice-infra": ["@devresponse/voice-infra@workspace:infra"],
 
