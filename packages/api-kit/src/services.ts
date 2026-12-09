@@ -80,8 +80,8 @@ export interface Services {
   /** The active adapter for each dependency (7.2). Code never names a vendor. */
   adapters: AdapterLookup;
   /**
-   * The jobs (packages/jobs): `send` from a route, and `retry`, `cancel` and `metrics` for the operator's
-   * job routes. A job's run may also use its own `job.send`.
+   * The jobs (packages/jobs): `send` from a route, and `list`, `get`, `retry`, `cancel` and `metrics`
+   * for the operator's job routes. A job's run may also use its own `job.send`.
    */
   jobs: Omit<Jobs, 'stop'>;
   /**

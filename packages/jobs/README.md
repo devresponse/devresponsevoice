@@ -5,7 +5,7 @@
 | Path | What |
 | --- | --- |
 | `src/definition.ts` | `defineJob`, `collectJobs`, the job name rule, retry defaults, `checkData` (IDs only) |
-| `src/runner.ts` | `startJobs`: the pg-boss wrapper (retries, backoff, cron, singleton policies, dead letters with `job.dead`, metrics, retry and cancel by ID) |
+| `src/runner.ts` | `startJobs`: the pg-boss wrapper (retries, backoff, cron, singleton policies, dead letters with `job.dead`, metrics, the operator's job list, and retry and cancel by ID) |
 | `src/lookup.ts` | `createAdapterLookup` and `bindingStore`: the contracts' `AdapterLookup` over `vendor_bindings` |
 | `src/env.ts` | `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` (edge and runner) |
 | `migrations/` | The `voice_jobs` role and the `pgboss` schema it owns |
@@ -74,6 +74,8 @@ await jobs.stop();
 ```
 
 The edge passes `work: false` and no `events`: it creates any missing queue and sends, and never works, schedules or maintains. `jobs.retry(id)`, `jobs.cancel(id)` and `jobs.metrics()` back `POST /v1/ops/jobs/{id}/retry|cancel` and the queue-age dead man's switch (10.4, 13.4).
+
+`jobs.list({ status, limit, after })` and `jobs.get(id)` back `GET /v1/ops/jobs` and the job each of those `POST`s answers (QUESTIONS.md Q9). Both read pg-boss's table through pg-boss's own pool, since the service roles can't (Q1), and only the queues of the definitions `startJobs` was given: the dead letters' copies aren't listed. A page is newest first, by creation time then ID; its `next` holds the last job's creation time to the microsecond, so pass it back unchanged (the API wraps it in its own cursor). A `JobRecord` carries the job's ID, name, organization (its data's `orgId`), state, attempts started, the last failure's error name (`timeout` when an attempt ran past its time) and when pg-boss last changed it. Its data is never shown: only `orgId` is read from it.
 
 ## The adapter lookup
 

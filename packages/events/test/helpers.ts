@@ -63,7 +63,14 @@ export function testServices(
   const services: Services = {
     db,
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
-    jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
+    jobs: {
+      send: async () => null,
+      retry: async () => false,
+      cancel: async () => false,
+      metrics: async () => [],
+      list: async () => ({ items: [], next: null }),
+      get: async () => null,
+    },
     notifications: options.notifications ?? new FakeNotifications(),
     now: options.now ?? (() => new Date()),
     logger: silentLogger,

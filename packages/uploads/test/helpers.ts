@@ -71,6 +71,8 @@ export function servicesFor(database: TestDatabaseHandle, h: Harness): Services 
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],
+      list: async () => ({ items: [], next: null }),
+      get: async () => null,
     },
     now: h.clock.now,
     logger: h.logger,

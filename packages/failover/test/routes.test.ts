@@ -108,7 +108,14 @@ async function setup(options: { wired?: boolean } = {}) {
     db,
     adapters: h.lookup,
     notifications: new FakeNotifications(),
-    jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
+    jobs: {
+      send: async () => null,
+      retry: async () => false,
+      cancel: async () => false,
+      metrics: async () => [],
+      list: async () => ({ items: [], next: null }),
+      get: async () => null,
+    },
     now: h.clock.now,
     logger: silentLogger,
     domains:

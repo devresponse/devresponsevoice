@@ -13,7 +13,16 @@ import { sql } from 'kysely';
 import pg from 'pg';
 import { z } from 'zod';
 import { defineJob, type JobDefinition } from '../src/definition.ts';
-import { DEAD_LETTER_QUEUE, JOBS_ROLE, JOBS_SCHEMA, type Jobs, startJobs } from '../src/runner.ts';
+import {
+  DEAD_LETTER_QUEUE,
+  JOB_LIST_LIMIT_MAX,
+  JOBS_ROLE,
+  JOBS_SCHEMA,
+  type JobListPosition,
+  type JobStatus,
+  type Jobs,
+  startJobs,
+} from '../src/runner.ts';
 
 const database = useTestDatabase();
 const logger = createLogger({ level: 'error', write: () => undefined });
@@ -108,7 +117,27 @@ const fanOut = defineJob({
   },
 });
 
-const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut];
+/** Fails its first attempt, then waits an hour for its retry: a job that stays in `retry`. */
+const broken = defineJob({
+  name: 'sample.broken',
+  data: IdData,
+  retry: { limit: 1, delaySeconds: 3_600, backoff: false },
+  async run() {
+    throw new RangeError('out of range');
+  },
+});
+
+/** Fails its only attempt: a job that ends `failed` (and is dead-lettered). */
+const hopeless = defineJob({
+  name: 'sample.hopeless',
+  data: IdData,
+  retry: { limit: 0 },
+  async run() {
+    throw new TypeError('never works');
+  },
+});
+
+const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless];
 
 let runner: Jobs;
 let edge: Jobs;
@@ -254,6 +283,111 @@ describe('jobs on pg-boss', () => {
     if (id === null) throw new Error('not sent');
     expect(await edge.cancel(id)).toBe(true);
     expect(await edge.cancel(id)).toBe(false);
+  });
+});
+
+/** Reads until `done` holds, or fails after `ms`. */
+async function eventually<T>(
+  what: string,
+  read: () => Promise<T>,
+  done: (value: T) => boolean,
+  ms = 15_000,
+): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const value = await read();
+    if (done(value)) return value;
+    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
+describe("the operator's job list (10.4 `/v1/ops/jobs`; Q9)", () => {
+  it('lists the defined jobs newest first, in pages that later jobs never shift', async () => {
+    const later = new Date(Date.now() + 3_600_000);
+    const ids: string[] = [];
+    for (const ref of ['l1', 'l2', 'l3']) {
+      const id = await edge.send(echo, { orgId: ORG, ref }, { startAfter: later });
+      if (id === null) throw new Error('not sent');
+      ids.push(id);
+    }
+    // Page through every waiting job one at a time; the schedule keeps adding jobs meanwhile.
+    const seenIds: string[] = [];
+    let after: JobListPosition | undefined;
+    for (let page = 0; page < 1_000; page += 1) {
+      const result = await edge.list({ status: 'created', limit: 1, ...(after === undefined ? {} : { after }) });
+      expect(result.items.length).toBeLessThanOrEqual(1);
+      for (const item of result.items) {
+        expect(item.status).toBe('created');
+        seenIds.push(item.id);
+      }
+      if (result.next === null) break;
+      expect(result.next.at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/);
+      after = result.next;
+    }
+    expect(new Set(seenIds).size).toBe(seenIds.length);
+    const mine = seenIds.filter((id) => ids.includes(id));
+    expect(mine).toEqual([...ids].reverse());
+    const first = await edge.get(ids[0] as string);
+    expect(first).toMatchObject({ id: ids[0], name: 'sample.echo', orgId: ORG, status: 'created', attempts: 0 });
+    expect(first?.lastError).toBeNull();
+    for (const id of ids) expect(await edge.cancel(id)).toBe(true);
+    expect((await edge.get(ids[1] as string))?.status).toBe('cancelled');
+  });
+
+  it('shows the attempts and the last error of a job waiting for its retry, and of a failed one', async () => {
+    const waiting = await runner.send(broken, { orgId: ORG, ref: 'b1' });
+    const failed = await runner.send(hopeless, { orgId: ORG, ref: 'h1' });
+    if (waiting === null || failed === null) throw new Error('not sent');
+    const retry = await eventually(
+      'the retry',
+      () => runner.get(waiting),
+      (job) => job?.status === 'retry',
+    );
+    expect(retry).toMatchObject({ name: 'sample.broken', orgId: ORG, attempts: 1, lastError: 'RangeError' });
+    expect((retry?.updatedAt.getTime() ?? 0) >= (retry?.createdAt.getTime() ?? 1)).toBe(true);
+    const dead = await eventually(
+      'the failure',
+      () => runner.get(failed),
+      (job) => job?.status === 'failed',
+    );
+    expect(dead).toMatchObject({ name: 'sample.hopeless', orgId: ORG, attempts: 1, lastError: 'TypeError' });
+    const failures = await runner.list({ status: 'failed', limit: 500 });
+    expect(failures.items.some((job) => job.id === failed)).toBe(true);
+    // The dead letters' copies aren't listed, whatever their state: each is a copy of a failed job
+    // that is. pg-boss made this one's copy when it failed.
+    const everything = await runner.list({ limit: JOB_LIST_LIMIT_MAX });
+    expect(everything.items.some((job) => job.id === failed)).toBe(true);
+    expect(everything.items.some((job) => job.name === DEAD_LETTER_QUEUE)).toBe(false);
+    expect(await runner.cancel(waiting)).toBe(true);
+  });
+
+  it('shows a finished job with its attempts and no error, and a job whose data names no organization', async () => {
+    const id = await edge.send(echo, { orgId: ORG, ref: 'done1' });
+    if (id === null) throw new Error('not sent');
+    const done = await eventually(
+      'the completion',
+      () => edge.get(id),
+      (job) => job?.status === 'completed',
+    );
+    expect(done).toMatchObject({ orgId: ORG, attempts: 1, lastError: null });
+    const ticks = await eventually(
+      'a scheduled run',
+      () => edge.list({ status: 'completed', limit: 500 }),
+      (page) => page.items.some((job) => job.name === 'sample.tick'),
+    );
+    expect(ticks.items.find((job) => job.name === 'sample.tick')?.orgId).toBeNull();
+  });
+
+  it('answers null for an ID that is no defined job, and refuses a bad page', async () => {
+    expect(await edge.get('not-a-job')).toBeNull();
+    expect(await edge.get('00000000-0000-0000-0000-000000000000')).toBeNull();
+    await expect(edge.list({ limit: 0 })).rejects.toThrow(TypeError);
+    await expect(edge.list({ limit: JOB_LIST_LIMIT_MAX + 1 })).rejects.toThrow(TypeError);
+    await expect(edge.list({ limit: 1, status: 'lost' as JobStatus })).rejects.toThrow(TypeError);
+    await expect(
+      edge.list({ limit: 1, after: { at: '2026-12-09T00:00:00Z', id: '00000000-0000-0000-0000-000000000000' } }),
+    ).rejects.toThrow(TypeError);
   });
 });
 

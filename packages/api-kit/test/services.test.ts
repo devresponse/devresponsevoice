@@ -28,6 +28,8 @@ function testServices(domains: Services['domains'] = {}): Services {
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],
+      list: async () => ({ items: [], next: null }),
+      get: async () => null,
     },
     notifications: new FakeNotifications(),
     now: () => NOW,
