@@ -13,5 +13,6 @@ export * from './factories.ts';
 export { queueOwnerNoticeWith } from './jobs.ts';
 export * from './local-wrapper.ts';
 export * from './service.ts';
-export type { CredentialsTable, CredentialTables } from './tables.ts';
+export type { CredentialsTable, CredentialTables, TerminationCredentialsTable } from './tables.ts';
+export * from './termination.ts';
 export * from './validation.ts';
