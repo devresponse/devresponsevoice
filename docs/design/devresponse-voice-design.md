@@ -925,7 +925,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Consents | `GET /v1/contacts/{id}/consents`; `POST /v1/consents` |
 | Do-not-call | `GET/POST/DELETE /v1/do-not-call` |
 | Calls | `GET /v1/calls?direction=&outcome=&engine=&carrier=`; `GET /v1/calls/{id}` (with turns and legs); `GET /v1/calls/{id}/recording` (redirects to a signed URL valid 5 minutes); archive; delete |
-| Call tasks | `POST/GET /v1/call-tasks`; `GET /v1/call-tasks/{id}`; `POST …/cancel`. Reading them needs `voice.calls.read` or `voice.outbound.manage`, so the staff who read messages see the callbacks held for them; creating and cancelling need `voice.outbound.manage` (Dec 9, 2026) |
+| Call tasks | `POST/GET /v1/call-tasks`; `GET /v1/call-tasks/{id}`; `POST …/cancel`. Reading them needs `voice.calls.read`, `voice.calls.manage` or `voice.outbound.manage`, so the staff who read messages see the callbacks held for them; creating and cancelling need `voice.outbound.manage` (Dec 9, 2026) |
 | Campaigns | `POST/GET /v1/campaigns`; `POST …/contacts` (with `consent_source`); `POST …/start\|pause\|cancel`; `GET …/results` |
 | Appointments | CRUD; `reminder_call: true`; `GET /v1/appointments/{id}` also lists the changes callers asked for that wait for the staff (`change_requests`) |
 | Messages | List; update status; `GET /v1/messages/{id}/recording` (a safety-net voicemail's recording: redirects to a signed URL valid 5 minutes) |
