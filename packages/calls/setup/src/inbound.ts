@@ -1,0 +1,330 @@
+// An inbound call (9.1 steps 3 to 5; IN-1, IN-7, IN-10; briefs QUESTIONS.md Q19 to Q21).
+//
+// 1. The dialled number names the organization: a platform read of `phone_numbers` by `e164`, the
+//    only read outside the organization. A number not served (none, no agent, a deleted agent or
+//    organization), or a webhook through another organization's own credential: 404, and no row.
+// 2. In the organization's transaction, in order: a blocked caller (603), then the limits (503 when
+//    out of minutes or suspended). Each refusal leaves an ended row and raises `call.ended` (Q20).
+//    Otherwise the call row is written `ringing` and committed before the answer (Q21).
+// 3. The plan: the fixed notice first, the greeting, the instructions with the date, time and hours,
+//    the call token and the plan's call limit. Then `answer`. On `ok`, one transaction records the
+//    answer, raises `call.started` and hands the call to the runners (contracts Q258). On `ok: false`,
+//    or anything else failing before the answer, the row ends `failed` (`engine_failed`) and the call
+//    is passed on (contracts Q7).
+
+import { domain } from '@devresponse/voice-api-kit';
+import {
+  type AnswerResult,
+  checkSessionPlan,
+  E164Schema,
+  type InboundLimitReason,
+  type IncomingCall,
+  inboundGreetingText,
+  inboundNotice,
+  isVendorError,
+  type OrgTransaction,
+  type PaidBy,
+  SIP_REJECT_STATUS,
+  type WebhookResponse,
+} from '@devresponse/voice-contracts';
+import { newId } from '@devresponse/voice-core';
+import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { boundEngine, type EngineHook, rejectCall } from './engine.ts';
+import { errorFields, isUniqueViolation } from './errors.ts';
+import { greetingClipUrl } from './greeting.ts';
+import { hoursAt } from './hours.ts';
+import { callTokenClaims, inboundInstructions, inboundTools, sessionPlan } from './plan.ts';
+import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
+
+const DEPENDENCY = 'voice.inbound';
+
+/** Who pays for the call's engine: the organization's own key, or the platform's (7.5; BL-7). */
+export function paidByOf(credential: { source: 'org' | 'default' }): PaidBy {
+  return credential.source === 'org' ? 'org' : 'deployment';
+}
+
+type Decision =
+  | { kind: 'not_served' }
+  | { kind: 'refused'; status: 503 | 603 }
+  | {
+      kind: 'accepted';
+      callId: string;
+      orgId: string;
+      agentId: string;
+      startedAt: Date;
+      callLimitSeconds: number;
+      orgName: string;
+      language: string;
+      voice: string | undefined;
+      greeting: string | null;
+      greetingUploadId: string | null;
+      instructions: string;
+      hasTransferTargets: boolean;
+    };
+
+export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promise<WebhookResponse> {
+  const { services: s, hook } = ctx;
+  const credential = hook.credential;
+  const notServed = () => rejectCall(ctx, call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED, DEPENDENCY);
+  if (call.to === null) return notServed();
+
+  const to = call.to;
+  const number = await withPlatform(s.db, (tx) =>
+    platformDb(tx)
+      .selectFrom('phone_numbers')
+      .select(['id', 'org_id', 'agent_id'])
+      .where('e164', '=', to)
+      .executeTakeFirst(),
+  );
+  if (number === undefined || number.agent_id === null) return notServed();
+  // An organization's own credential starts calls only on its own numbers; the operator's default on
+  // any organization's (7.5 "Resolution"; briefs W1-SETUP "Whose organization").
+  if (credential.source === 'org' && credential.orgId !== number.org_id) {
+    s.logger.warn('call_setup.foreign_credential', { adapter: call.engine, event_id: hook.eventId });
+    return notServed();
+  }
+  const agentId = number.agent_id;
+
+  let decision: Decision;
+  try {
+    decision = await withOrg(s.db, number.org_id, (tx) => decide(ctx, call, to, tx, number.id, agentId));
+  } catch (error) {
+    // Two copies of the same webhook at once: the other wrote the row and answers the call.
+    if (isUniqueViolation(error)) {
+      s.logger.info('call_setup.retry', { adapter: call.engine, event_id: hook.eventId });
+      return EMPTY_OK;
+    }
+    throw error;
+  }
+  if (decision.kind === 'not_served') return notServed();
+  if (decision.kind === 'refused') return rejectCall(ctx, call, decision.status, DEPENDENCY);
+
+  let plan: ReturnType<typeof sessionPlan>;
+  try {
+    if (decision.voice === undefined || decision.voice.trim() === '') {
+      throw new TypeError(`agent ${decision.agentId} has no voice for ${call.engine} (QUESTIONS.md Q5)`);
+    }
+    const tools = inboundTools(decision.hasTransferTargets);
+    const callToken = await domain(s, 'callTokens').sign(
+      callTokenClaims({
+        orgId: decision.orgId,
+        agentId: decision.agentId,
+        callId: decision.callId,
+        startedAt: decision.startedAt,
+        issuedAt: s.now(),
+        callLimitSeconds: decision.callLimitSeconds,
+        tools,
+        task: null,
+      }),
+    );
+    plan = sessionPlan({
+      orgId: decision.orgId,
+      agentId: decision.agentId,
+      callId: decision.callId,
+      direction: 'inbound',
+      instructions: decision.instructions,
+      greeting: {
+        notice: inboundNotice(decision.orgName, decision.language),
+        text: inboundGreetingText(decision.greeting, decision.language),
+        fixtureUrl: await greetingClipUrl(s, ctx.engine, decision.orgId, decision.greetingUploadId),
+      },
+      voice: decision.voice,
+      language: decision.language,
+      edgeUrl: publicOrigin(s, ctx.requestUrl),
+      callToken,
+      tools,
+      callLimitSeconds: decision.callLimitSeconds,
+    });
+    checkSessionPlan(plan);
+  } catch (error) {
+    s.logger.error('call_setup.plan_failed', { call_id: decision.callId, ...errorFields(error) });
+    return failCall(ctx, call, decision.orgId, decision.callId, decision.agentId);
+  }
+
+  const engine = boundEngine(ctx, DEPENDENCY);
+  const startedAt = performance.now();
+  let result: AnswerResult;
+  try {
+    result = await engine.answer(call, plan);
+  } catch (error) {
+    if (!isVendorError(error)) {
+      s.logger.error('call_setup.answer_threw', { call_id: decision.callId, ...errorFields(error) });
+      return failCall(ctx, call, decision.orgId, decision.callId, decision.agentId);
+    }
+    result = { ok: false, failure: error.kind, detail: error.message };
+  }
+  await recordHealth(s, {
+    dependency: DEPENDENCY,
+    adapter: engine.id,
+    credential,
+    startedAt,
+    failure: result.ok ? null : result.failure,
+  });
+  if (!result.ok) {
+    s.logger.warn('call_setup.answer_failed', { call_id: decision.callId, code: result.failure });
+    return failCall(ctx, call, decision.orgId, decision.callId, decision.agentId);
+  }
+
+  const { callId, orgId } = decision;
+  try {
+    await withOrg(s.db, orgId, async (tx) => {
+      await orgDb(tx)
+        .updateTable('calls')
+        .set({ status: 'in_progress', answered_at: s.now() })
+        .where('id', '=', callId)
+        .where('status', '=', 'ringing')
+        .execute();
+      await domain(s, 'events').emit(tx, {
+        type: 'call.started',
+        data: { call_id: callId, agent_id: decision.agentId, direction: 'inbound', task_id: null },
+      });
+      await domain(s, 'handoff').handOff(tx, callId);
+    });
+  } catch (error) {
+    // The engine has the call: the caller talks to the agent and the tools work. Without the hand-over
+    // no runner follows it, so the operator hears of it here (runbook "A call no runner followed").
+    s.logger.error('call_setup.handoff_failed', { call_id: callId, ...errorFields(error) });
+  }
+  s.logger.info('call_setup.answered', { call_id: callId, adapter: engine.id });
+  return result.webhookResponse;
+}
+
+/**
+ * The decision, in the organization's transaction: who the number and the agent are, the block and
+ * the limits, and the call row. Refusals write their ended row here (Q20).
+ */
+async function decide(
+  ctx: EngineHook,
+  call: IncomingCall,
+  to: string,
+  tx: OrgTransaction,
+  phoneNumberId: string,
+  agentId: string,
+): Promise<Decision> {
+  const { services: s, hook } = ctx;
+  const db = orgDb(tx);
+  const org = await db
+    .selectFrom('orgs')
+    .select(['name', 'timezone', 'locale', 'kit_status'])
+    .where('id', '=', tx.orgId)
+    .executeTakeFirst();
+  const agent = await db
+    .selectFrom('agents')
+    .select(['id', 'voices', 'languages', 'greeting', 'greeting_upload_id', 'extra_instructions', 'transfer_targets'])
+    .where('id', '=', agentId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst();
+  if (org === undefined || org.kit_status === 'deleted' || agent === undefined) return { kind: 'not_served' };
+
+  const now = s.now();
+  const from = E164Schema.safeParse(call.from).success ? call.from : null;
+  const row = {
+    org_id: tx.orgId,
+    agent_id: agentId,
+    direction: 'inbound' as const,
+    from_number: from,
+    to_number: to,
+    phone_number_id: phoneNumberId,
+    engine: call.engine,
+    engine_call_id: call.engineCallId,
+    credential_id: hook.credential.id,
+    credential_version: hook.credential.version,
+    started_at: now,
+  };
+  const refuse = async (status: 503 | 603, outcome: 'blocked' | InboundLimitReason): Promise<Decision> => {
+    const id = newId('call');
+    await db
+      .insertInto('calls')
+      .values({ ...row, id, status: 'ended', outcome, ended_at: now, billed_seconds: 0 })
+      .execute();
+    await domain(s, 'events').emit(tx, {
+      type: 'call.ended',
+      data: { call_id: id, agent_id: agentId, direction: 'inbound', task_id: null, outcome, billed_seconds: 0 },
+    });
+    s.logger.info('call_setup.refused', { call_id: id, outcome, sip_status: status });
+    return { kind: 'refused', status };
+  };
+
+  if (from !== null) {
+    const contact = await domain(s, 'contacts').findByNumber(tx, from);
+    if (contact?.blockedAt != null) return refuse(SIP_REJECT_STATUS.BLOCKED_CALLER, 'blocked');
+  }
+  const limits = domain(s, 'limits');
+  const check = await limits.checkInbound(tx, { paidBy: paidByOf(hook.credential) });
+  if (!check.allowed) return refuse(SIP_REJECT_STATUS.PASS_ON, check.reason);
+  const effect = await limits.effect(tx);
+
+  const hours = hoursAt(await domain(s, 'knowledge').openingHours(tx), now);
+  // W2-TASK's service, once it is wired: until then the line about open tasks is left out.
+  const tasks = s.domains.tasks;
+  const openTasks = from !== null && tasks !== undefined ? await tasks.listOpenForNumber(tx, from) : [];
+
+  const callId = newId('call');
+  await db
+    .insertInto('calls')
+    .values({ ...row, id: callId, status: 'ringing' })
+    .execute();
+
+  const language = agent.languages[0] ?? org.locale;
+  return {
+    kind: 'accepted',
+    callId,
+    orgId: tx.orgId,
+    agentId,
+    startedAt: now,
+    callLimitSeconds: effect.callLimitSeconds,
+    orgName: org.name,
+    language,
+    voice: agent.voices[call.engine],
+    greeting: agent.greeting,
+    greetingUploadId: agent.greeting_upload_id,
+    instructions: inboundInstructions({
+      orgName: org.name,
+      timeZone: org.timezone,
+      now,
+      hours,
+      extraInstructions: agent.extra_instructions,
+      openTasks,
+    }),
+    hasTransferTargets: agent.transfer_targets.length > 0,
+  };
+}
+
+/**
+ * Ends a call row that couldn't be answered (`failed`, `engine_failed`), raises `call.ended`, and passes
+ * the call on (contracts Q7; briefs QUESTIONS.md Q21). A call a fallback engine then answers is a new row.
+ */
+async function failCall(
+  ctx: EngineHook,
+  call: IncomingCall,
+  orgId: string,
+  callId: string,
+  agentId: string,
+): Promise<WebhookResponse> {
+  const { services: s } = ctx;
+  try {
+    await withOrg(s.db, orgId, async (tx) => {
+      const ended = await orgDb(tx)
+        .updateTable('calls')
+        .set({ status: 'failed', outcome: 'engine_failed', ended_at: s.now() })
+        .where('id', '=', callId)
+        .where('ended_at', 'is', null)
+        .executeTakeFirst();
+      if (ended.numUpdatedRows === 0n) return;
+      await domain(s, 'events').emit(tx, {
+        type: 'call.ended',
+        data: {
+          call_id: callId,
+          agent_id: agentId,
+          direction: 'inbound',
+          task_id: null,
+          outcome: 'engine_failed',
+          billed_seconds: 0,
+        },
+      });
+    });
+  } catch (error) {
+    s.logger.error('call_setup.end_failed', { call_id: callId, ...errorFields(error) });
+  }
+  return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, DEPENDENCY);
+}

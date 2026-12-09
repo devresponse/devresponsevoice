@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-calls-setup",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Call setup: every webhook of design 10.1. The engines' incoming calls and Out-B bridges (number or task to organization, block, minutes, the call row, the call token and the session plan, the hand-over to the runners) and their call events, and the carriers' leg statuses, answering machine replies, text segments and opt-outs (W1-SETUP, design 6.2, 6.3, 9.1, 9.2, 10.1).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "hono": "4.13.23",
+    "kysely": "0.29.9"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

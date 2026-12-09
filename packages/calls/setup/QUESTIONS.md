@@ -1,0 +1,63 @@
+# Questions: W1-SETUP (call setup)
+
+Questions the design, the contracts and the brief don't answer, with the reading this package took (AGENTS.md rule 9). Each is flagged in the pull request that adds it.
+
+## Q1. What does a retried engine webhook answer?
+
+10.1: every handler is idempotent on the provider's event ID; the brief: "the same incoming call twice answers as the first did and writes nothing more". The first answer was a vendor request (GPT-Live's accept or reject) followed by an empty 200, or, on engines that take their answer in the webhook's response (Ultravox, ElevenLabs, phase 3), a body with the plan or the rejection. Call setup keeps no copy of that body, and asking the vendor again would accept or reject the call a second time.
+
+Reading: once a call row exists for the engine and its call ID (`calls` unique on `engine, engine_call_id`), a retry answers an empty 200 and calls nothing: on GPT-Live that is exactly what the first answer returned. That covers a retry that arrives while the first is still answering (its row is `ringing`): the first answers the call, and nothing answers it twice. A refusal that leaves no row (404) is rejected again, and when the vendor refuses that second reject the webhook still answers an empty 200 (Q7 of the contracts: the carrier moves on after its no-answer timeout). **Open for phase 3:** an engine that takes its plan in the response gets an empty 200 on a retry, so its adapter (W3-UV, W3-EL) must say whether its vendor retries a webhook whose first response it received, or call setup must keep the first body.
+
+## Q2. Which organization deletion makes a number not served?
+
+The brief: a number "whose agent or organization was deleted" is not served (404). `orgs.kit_status` is `deleted` once the kit says so (6.4), and the limits treat `suspended` and `deleted` alike as suspended (contracts Q255), which passes the call on (503).
+
+Reading: `kit_status` `deleted` is a number not served (404, no row): the organization is gone and its data waits for the purge. A suspension (by the operator, or the kit's `suspended`) is the limits' refusal: 503 to the safety net, with a row.
+
+## Q3. The URL a signature is checked over, without VOICE_PUBLIC_ORIGIN
+
+`RawRequest.url`: "Behind a proxy the edge rebuilds it from the configured public origin." api-kit's `VOICE_PUBLIC_ORIGIN` is optional.
+
+Reading: the configured origin when it is set, the request's own origin otherwise (right only without a proxy, as on a developer's computer). The same origin is the plan's `ToolAccess.edgeUrl`. Nothing is refused when it is unset: a vendor whose signature covers the URL (Twilio) then fails verification (401) behind a proxy, which the runbook explains. `usePublicOrigin(services, origin)` sets it for one `Services`.
+
+## Q4. The hours check repeats a contracts reading
+
+6.2 and the brief have call setup tell the agent whether the organization is open now and when it next opens. The contracts give the reading only in a fake (`referenceOpenAt` in `src/fakes/rules.ts`), which product code may not import, and W1-KNOW keeps its own copy (`packages/knowledge/src/hours.ts`).
+
+Reading: `src/hours.ts` applies the same reading (OrgOpeningInterval and OrgClosure, contracts Q153: a skipped time moves forward, a repeated one is its first pass), and adds the next opening within 15 days. **Change request, for the integrator:** move `referenceOpenAt` into the contracts' main entry with a next-opening helper, as appointments Q16 does for `referenceNumberGuard`, so that call setup, W1-KNOW and the dialer can't drift apart; this package then drops its copy.
+
+## Q5. An agent with no voice for the engine
+
+8: `agents.voices` maps each engine to a voice, and may be empty; `SessionPlan.voice` is required. No contract gives a default voice per engine.
+
+Reading: a call whose agent has no voice for the engine the webhook came from can't be answered as designed: the row ends `failed` (`engine_failed`) and the call is passed on (503), as any plan that can't be built is (briefs QUESTIONS.md Q21), with the log line `call_setup.plan_failed`. The carrier then tries the next engine, where the agent may have one, and finally the safety net. **For W1-API and Yuri:** require a voice for every `voice.inbound` engine on save, or give each engine a default voice in the contracts.
+
+## Q6. Offering transferCall to an agent with no transfer target
+
+10.3 offers transferCall on every inbound call (and on outbound calls whose task allows transfers). An agent whose `transfer_targets` is empty can only fail with it.
+
+Reading: transferCall is minted into the token only when the agent has at least one transfer target. The ToolDispatcher's gates are unchanged.
+
+## Q7. An Out-B bridge's rows and events
+
+9.2 step 3: call setup "recognises the task and accepts with the outbound plan". The row is the dialer's (W2-DIAL), and the dialer raises `call.started` when it places the call (the event's description: "an outbound call was placed").
+
+Reading: call setup writes only `engine_call_id` on the dialer's row (so a retried bridge answers as the first did), raises no event and changes no status: whether the leg was answered reaches the dialer through the carrier's statuses (DialerProgress). Once the engine accepts, it hands the call to the runners (contracts Q258; a call already waiting is left as it is). When the engine refuses the answer, the bridge is passed on (503), the health sample is recorded, and the row stays the dialer's to end. A bridge is accepted only when the call is outbound, not ended, not bridged yet, on the webhook's engine, on a route whose method is `carrier-dials`, with the webhook's credential the engine credential the dialer resolved for the call (`calls.credential_id`, which also keeps an organization's own credential to its own tasks), and its task, read in the organization's transaction, is `in_progress`. Until W2-TASK's service is wired, no task can be confirmed and every bridge is a number not served.
+
+## Q8. The outbound opening without a first name, and in French
+
+9.2 "Opening": "Hello, this is the automated assistant for {organization}. This call is recorded. Am I speaking with {first name}?". A contact may have no name (8 `contacts.name`), and the design gives no French wording. No contract builds the opening, which the dialer (W2-DIAL) needs too.
+
+Reading: the first name is the first word of the contact's name. Without a name, the question is left out. In French (the language the callee prefers, else the agent's first): "Bonjour, ici l'assistant automatisé de {organization}. Cet appel est enregistré. Est-ce que je parle à {first name}?", a draft beside the inbound notice's for Yuri (review item 104). **Change request, for the integrator:** an `outboundOpening` helper in the contracts, beside `inboundNotice`, which call setup and the dialer both use.
+
+## Q9. The language of a call whose agent lists none
+
+8: `agents.languages` may be empty; the plan's language is "the agent's first".
+
+Reading: the organization's `locale` when the agent lists none.
+
+## Q10. A hand-over that fails after the engine accepted
+
+Contracts Q258: the answer, `call.started` and the hand-over commit in one transaction once the engine accepted. If that transaction fails, the engine already has the call.
+
+Reading: the caller keeps the agent (the tools work, since the row was committed before the answer), the webhook returns the engine's answer, and the error line `call_setup.handoff_failed` names the call, so the operator knows no runner followed it (runbook). The row stays `ringing` until the operator ends it (runbook).
