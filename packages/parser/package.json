@@ -1,0 +1,34 @@
+{
+  "name": "@devresponse/voice-parser",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The parser role: opens untrusted uploads (documents and greeting audio), each in a child process with time, memory and output limits, behind private endpoints; plus the `local` DocumentExtractor and GreetingConverter clients that call them (W1-PARSE, design 7.7, 12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@firecrawl/pdf-inspector": "1.27.2",
+    "@hono/zod-openapi": "1.6.4",
+    "@napi-rs/canvas": "1.2.1",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/fra": "1.0.0",
+    "@xmldom/xmldom": "0.9.12",
+    "hono": "4.13.23",
+    "mammoth": "1.13.1",
+    "tesseract.js": "7.0.0",
+    "turndown": "7.2.5",
+    "unpdf": "3.0.0",
+    "yauzl": "3.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "@hono/node-server": "2.1.11",
+    "@types/turndown": "5.0.6",
+    "@types/yauzl": "2.10.3"
+  }
+}

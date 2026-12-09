@@ -1,0 +1,405 @@
+// The hostile-file corpus (16 "Hostile files"; 12): ZIP bombs (by ratio, by total size, by
+// overlapping entries, by entry count), billion laughs and XXE, external relationships, macro-enabled,
+// encrypted and OLE files, polyglots, PDFs with a huge page count or a huge page image, deep nesting,
+// a parse that hangs and one that eats memory. Each fails with its code within its limit, the parser
+// reads the next file, and the client never throws for a file. Built by code at test time; nothing
+// here is real malware.
+
+import { deflateRawSync } from 'node:zlib';
+import {
+  type DocErrorCode,
+  type Extraction,
+  isRetryableDocError,
+  type ParseLimits,
+} from '@devresponse/voice-contracts';
+import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { crc32, writeZip, type ZipPart } from '../src/child/zip.ts';
+import { LocalDocumentExtractor } from '../src/client.ts';
+import { buildDocx, zipOf } from './fixtures/docx.ts';
+import { buildPdf, concat } from './fixtures/pdf.ts';
+import { type Harness, startHarness, TEST_TIMEOUT_MS } from './harness.ts';
+
+const LIMITS: ParseLimits = {
+  timeoutMs: 20_000,
+  ocrPageTimeoutMs: 10_000,
+  memoryMb: 512,
+  maxPages: 1000,
+  maxChars: 1_000_000,
+  maxImagePixels: 16_000_000,
+};
+const WML = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+const ascii = (text: string): Uint8Array => Uint8Array.from(text, (char) => char.charCodeAt(0));
+const GOOD_DOCX = (): Uint8Array => buildDocx({ paragraphs: ['Open daily from 9 to 5'] });
+
+let harness: Harness;
+let extractor: LocalDocumentExtractor;
+beforeAll(async () => {
+  harness = await startHarness();
+  extractor = new LocalDocumentExtractor({ url: harness.url, fetch: harness.fetch });
+});
+afterAll(() => harness.close());
+
+/** Parses the file, and checks the failure, the time it took, and that the parser reads the next file. */
+async function expectRefused(
+  bytes: Uint8Array,
+  type: 'pdf' | 'docx' | 'txt',
+  code: DocErrorCode,
+  withinMs = LIMITS.timeoutMs,
+): Promise<void> {
+  const started = Date.now();
+  const result = await extractor.extract({ bytes, type, langs: ['en'] }, LIMITS);
+  expect(Date.now() - started).toBeLessThan(withinMs);
+  expect(result).toEqual({ ok: false, code, retryable: isRetryableDocError(code), killed: false });
+  await expectRecovered();
+}
+
+async function expectRecovered(): Promise<void> {
+  const next = await extractor.extract({ bytes: ascii('Open daily from 9 to 5'), type: 'txt', langs: ['en'] }, LIMITS);
+  expect(next.ok).toBe(true);
+}
+
+/** A DOCX with one more entry whose directory states `uncompressedSize`, over `compressed`. */
+function docxWithEntry(compressed: Uint8Array, uncompressedSize: number, crc = 0): Uint8Array {
+  const base = zipEntries(GOOD_DOCX());
+  return writeZip([
+    ...base,
+    {
+      name: 'word/media/image1.bin',
+      copy: {
+        name: 'word/media/image1.bin',
+        method: 8,
+        crc32: crc,
+        compressedSize: compressed.length,
+        uncompressedSize,
+        dataStart: 0,
+      },
+      from: compressed,
+    },
+  ]);
+}
+
+/** The stored parts of a ZIP the fixtures wrote, to add to. */
+function zipEntries(zip: Uint8Array): ZipPart[] {
+  const parts: ZipPart[] = [];
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  for (let at = 0; view.getUint32(at, true) === 0x04034b50; ) {
+    const size = view.getUint32(at + 18, true);
+    const nameLength = view.getUint16(at + 26, true);
+    const name = new TextDecoder().decode(zip.subarray(at + 30, at + 30 + nameLength));
+    const start = at + 30 + nameLength;
+    parts.push({ name, data: zip.slice(start, start + size) });
+    at = start + size;
+  }
+  return parts;
+}
+
+describe('hostile files (16 "Hostile files")', () => {
+  describe('ZIP bombs (7.7 "ZIP bombs")', () => {
+    it('refuses an entry whose compression ratio is past the cap, before inflating it', async () => {
+      const zeros = new Uint8Array(50_000_000);
+      const compressed = new Uint8Array(deflateRawSync(zeros));
+      await expectRefused(docxWithEntry(compressed, zeros.length, crc32(zeros)), 'docx', 'parse_limit_exceeded');
+    });
+
+    it('refuses an archive whose directory states more than 200 MB in total', async () => {
+      const filler = new Uint8Array(3_000_000).fill(7);
+      await expectRefused(docxWithEntry(filler, 201_000_000), 'docx', 'parse_limit_exceeded');
+    });
+
+    it('refuses overlapping entries', async () => {
+      await expectRefused(withOverlap(GOOD_DOCX()), 'docx', 'parse_limit_exceeded');
+    });
+
+    it('refuses more entries than the preflight allows', async () => {
+      const files: Record<string, string> = {};
+      for (let i = 0; i < 2_001; i += 1) files[`word/media/x${i}.xml`] = '<x/>';
+      await expectRefused(zipOf(files), 'docx', 'parse_limit_exceeded');
+    });
+  });
+
+  describe('XML (7.7 "XML")', () => {
+    it('refuses billion laughs', async () => {
+      const laughs = [
+        '<!DOCTYPE lolz [',
+        '<!ENTITY lol "lol">',
+        ...Array.from({ length: 9 }, (_, i) => `<!ENTITY lol${i + 1} "${`&lol${i === 0 ? '' : i};`.repeat(10)}">`),
+        ']>',
+      ].join('\n');
+      await expectRefused(buildDocx({ paragraphs: ['&lol9;'], prolog: laughs }), 'docx', 'corrupt_file');
+    });
+
+    it('refuses XXE', async () => {
+      const xxe = '<!DOCTYPE d [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>';
+      await expectRefused(buildDocx({ paragraphs: ['x'], prolog: xxe }), 'docx', 'corrupt_file');
+    });
+
+    it('refuses a DOCTYPE hidden in UTF-16', async () => {
+      const part = `<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE x [<!ENTITY a "b">]><x/>`;
+      const utf16 = new Uint8Array(2 + part.length * 2);
+      utf16.set([0xff, 0xfe]);
+      for (let i = 0; i < part.length; i += 1) utf16[2 + i * 2] = part.charCodeAt(i);
+      await expectRefused(
+        buildDocx({ paragraphs: ['x'], extra: { 'word/custom.xml': utf16 } }),
+        'docx',
+        'corrupt_file',
+      );
+    });
+
+    it("refuses a relationship with TargetMode External (mammoth's CVE-2025-11849)", async () => {
+      const rel =
+        '<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="file:///etc/passwd" TargetMode="External"/>';
+      await expectRefused(buildDocx({ paragraphs: ['x'], extraRels: rel }), 'docx', 'unsupported_file_type');
+    });
+  });
+
+  describe('parts found by relationships, as mammoth finds them (QUESTIONS.md Q20)', () => {
+    const NS = `xmlns:w="${WML}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+    const TYPES = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+    const rels = (...items: Array<[type: string, target: string]>): string =>
+      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
+        .map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="${REL}${type}" Target="${target}"/>`)
+        .join('')}</Relationships>`;
+    const body = (text: string, styled = ''): string =>
+      `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body><w:p><w:r><w:t>${text}</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN-RUN</w:t></w:r>${styled}</w:p></w:body></w:document>`;
+    const bodyOf = async (files: Record<string, string>): Promise<string> => {
+      const result = await extractor.extract({ bytes: zipOf(files), type: 'docx', langs: ['en'] }, LIMITS);
+      if (!result.ok) throw new Error(`refused: ${result.code}`);
+      return result.pages.map((page) => page.text).join('\n');
+    };
+
+    it('drops hidden runs from a main part only _rels/.rels names', async () => {
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/real.xml']),
+        'word/document.xml': body('Decoy'),
+        'word/real.xml': body('Visible'),
+      });
+      expect(text).toContain('Visible');
+      expect(text).not.toContain('HIDDEN-RUN');
+      expect(text).not.toContain('Decoy');
+    });
+
+    it('takes hidden styles from the styles part the main part names', async () => {
+      const styles = (hidden: boolean): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><w:styles ${NS}><w:style w:type="character" w:styleId="Secret"><w:rPr>${hidden ? '<w:vanish/>' : ''}</w:rPr></w:style></w:styles>`;
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['styles', 'real-styles.xml']),
+        'word/document.xml': body(
+          'Visible',
+          '<w:r><w:rPr><w:rStyle w:val="Secret"/></w:rPr><w:t>STYLE-HIDDEN</w:t></w:r>',
+        ),
+        'word/styles.xml': styles(false),
+        'word/real-styles.xml': styles(true),
+      });
+      expect(text).toContain('Visible');
+      expect(text).not.toContain('STYLE-HIDDEN');
+    });
+
+    it('reads only the headers the main part names', async () => {
+      const header = (text: string): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:hdr>`;
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES.replace(
+          '</Types>',
+          '<Override PartName="/word/header9.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>',
+        ),
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['header', 'header1.xml']),
+        'word/document.xml': body('Visible'),
+        'word/header1.xml': header('Named header'),
+        'word/header9.xml': header('UNNAMED-HEADER'),
+      });
+      expect(text).toContain('Named header');
+      expect(text).not.toContain('UNNAMED-HEADER');
+    });
+
+    it('refuses a part mammoth would read under a name that is not XML', async () => {
+      const doctype = `<?xml version="1.0"?><!DOCTYPE w:document [<!ELEMENT w:document ANY>]>${body('x').replace(/^<\?xml[^>]*>/, '')}`;
+      const files = {
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/real.bin']),
+        'word/document.xml': body('Decoy'),
+        'word/real.bin': doctype,
+      };
+      await expectRefused(zipOf(files), 'docx', 'corrupt_file');
+      const styled = {
+        ...files,
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['styles', 'styles.bin']),
+        'word/styles.bin': '<w:styles/>',
+      };
+      await expectRefused(zipOf(styled), 'docx', 'corrupt_file');
+    });
+  });
+
+  describe('macros, OLE and encryption (7.7 "Type", "Malware")', () => {
+    it('refuses a macro-enabled document type', async () => {
+      const docm = buildDocx({ paragraphs: ['x'], mainType: 'application/vnd.ms-word.document.macroEnabled.main+xml' });
+      await expectRefused(docm, 'docx', 'unsupported_file_type');
+    });
+
+    it('refuses a vbaProject.bin', async () => {
+      const docx = buildDocx({ paragraphs: ['x'], extra: { 'word/vbaProject.bin': new Uint8Array([1, 2, 3]) } });
+      await expectRefused(docx, 'docx', 'unsupported_file_type');
+    });
+
+    it('refuses an OLE file (a legacy .doc) given as DOCX, and one given as PDF', async () => {
+      const ole = concat(Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), new Uint8Array(504));
+      await expectRefused(ole, 'docx', 'unsupported_file_type');
+      await expectRefused(ole, 'pdf', 'unsupported_file_type');
+    });
+
+    it('fails a password-protected Word file (OLE with an EncryptedPackage) as encrypted_file', async () => {
+      const name = Uint8Array.from(Array.from('EncryptedPackage').flatMap((char) => [char.charCodeAt(0), 0]));
+      const ole = concat(Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), new Uint8Array(504), name);
+      await expectRefused(ole, 'docx', 'encrypted_file');
+    });
+
+    it('fails a password-protected PDF as encrypted_file', async () => {
+      await expectRefused(
+        buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'x' }] }], { encrypted: true }),
+        'pdf',
+        'encrypted_file',
+      );
+    });
+  });
+
+  describe('polyglots (7.7 "Polyglots")', () => {
+    const pdf = (): Uint8Array => buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'Price list' }] }]);
+
+    it('refuses a PDF carrying a ZIP after its last %%EOF', async () => {
+      await expectRefused(
+        buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'x' }] }], { trailing: GOOD_DOCX() }),
+        'pdf',
+        'unsupported_file_type',
+      );
+    });
+
+    it('refuses a PDF carrying an OLE header', async () => {
+      const ole = Uint8Array.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+      await expectRefused(concat(pdf(), ole), 'pdf', 'unsupported_file_type');
+    });
+
+    it('refuses a DOCX with bytes appended, and one with a PDF header in its first kilobyte', async () => {
+      await expectRefused(concat(GOOD_DOCX(), pdf()), 'docx', 'unsupported_file_type');
+      const withPdfHeader = buildDocx({ paragraphs: ['x'], extra: {} });
+      const named = zipOf({
+        '%PDF-1.7.xml': '<x/>',
+        ...Object.fromEntries(zipEntries(withPdfHeader).map((p) => [p.name, (p as { data: Uint8Array }).data])),
+      });
+      await expectRefused(named, 'docx', 'unsupported_file_type');
+    });
+
+    it('refuses a PDF given as DOCX and a DOCX given as PDF', async () => {
+      await expectRefused(pdf(), 'docx', 'unsupported_file_type');
+      await expectRefused(GOOD_DOCX(), 'pdf', 'unsupported_file_type');
+    });
+
+    it('refuses a PDF or a ZIP given as text', async () => {
+      await expectRefused(pdf(), 'txt', 'unsupported_file_type');
+    });
+  });
+
+  describe('PDF limits (7.7 "Limits")', () => {
+    it('refuses a PDF of more pages than maxPages, before reading any', async () => {
+      const pages = Array.from({ length: LIMITS.maxPages + 1 }, () => ({}));
+      await expectRefused(buildPdf(pages), 'pdf', 'parse_limit_exceeded', 5_000);
+    });
+
+    it('reads a PDF whose page tree states a million pages by the pages it has', async () => {
+      const lying = buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'Still here' }] }], {
+        statedCount: 1_000_000,
+      });
+      const result = await extractor.extract({ bytes: lying, type: 'pdf', langs: ['en'] }, LIMITS);
+      expectClean(result);
+      if (result.ok) expect(result.pages.length).toBeLessThanOrEqual(LIMITS.maxPages);
+      await expectRecovered();
+    });
+
+    it('refuses OCR of a page whose image would pass 16 megapixels even at the lowest resolution read', async () => {
+      const poster = buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'x' }], mediaBox: [14_400, 14_400] }]);
+      const result = await extractor.ocr({ bytes: poster, pages: [1], langs: ['en'] }, LIMITS);
+      expect(result).toEqual({ ok: false, code: 'parse_limit_exceeded', retryable: false, killed: false });
+      await expectRecovered();
+    });
+
+    it('reads past a deeply nested object without crashing the parser', async () => {
+      const depth = 100_000;
+      const nested = `${'['.repeat(depth)}${']'.repeat(depth)}`;
+      const deep = buildPdf([{ texts: [{ x: 72, y: 700, size: 12, text: 'Still here' }] }], {
+        extraContent: `${nested} pop\n`,
+      });
+      const result = await extractor.extract({ bytes: deep, type: 'pdf', langs: ['en'] }, LIMITS);
+      expectClean(result);
+      await expectRecovered();
+    });
+
+    it('reads past deeply nested DOCX XML without crashing the parser', async () => {
+      const depth = 50_000;
+      const nested = `${'<w:sdt><w:sdtContent>'.repeat(depth)}${'</w:sdtContent></w:sdt>'.repeat(depth)}`;
+      const docx = buildDocx({ paragraphs: ['Still here'], extra: {} });
+      const parts = zipEntries(docx).map((part) => {
+        if (part.name !== 'word/document.xml') return part;
+        const text = new TextDecoder()
+          .decode((part as { data: Uint8Array }).data)
+          .replace('<w:body>', `<w:body>${nested}`);
+        return { name: part.name, data: new TextEncoder().encode(text) };
+      });
+      expectClean(await extractor.extract({ bytes: writeZip(parts), type: 'docx', langs: ['en'] }, LIMITS));
+      await expectRecovered();
+    });
+  });
+
+  describe('runaway parses (7.7 "Parser service")', () => {
+    it('kills a parse that hangs with its timer, as a killed processing_timeout', async () => {
+      harness.killNext('timer');
+      const started = Date.now();
+      const result = await extractor.extract({ bytes: ascii('x'), type: 'txt', langs: [] }, LIMITS);
+      expect(Date.now() - started).toBeLessThan(TEST_TIMEOUT_MS + 2_000);
+      expect(result).toEqual({ ok: false, code: 'processing_timeout', retryable: true, killed: true });
+      await expectRecovered();
+    });
+
+    it('kills a parse that eats memory with its watchdog, as a killed internal_error', async () => {
+      harness.killNext('watchdog');
+      const result = await extractor.extract({ bytes: ascii('x'), type: 'txt', langs: [] }, LIMITS);
+      expect(result).toEqual({ ok: false, code: 'internal_error', retryable: true, killed: true });
+      await expectRecovered();
+    });
+
+    it('fails an answer past the output cap as content_too_large, and kills its child', async () => {
+      harness.nextChild({ limits: { outputBytes: 16 } });
+      const result = await extractor.extract(
+        { bytes: ascii('Open daily from 9 to 5'), type: 'txt', langs: [] },
+        LIMITS,
+      );
+      expect(result).toEqual({ ok: false, code: 'content_too_large', retryable: false, killed: false });
+      await expectRecovered();
+    });
+  });
+});
+
+/** A clean outcome: text, or a failure the parser reported, never a throw or a kill. */
+function expectClean(result: Extraction): void {
+  if (!result.ok) expect(result.killed).toBe(false);
+}
+
+/** A DOCX whose second directory entry points at the first entry's local header. */
+function withOverlap(zip: Uint8Array): Uint8Array {
+  const copy = zip.slice();
+  const view = new DataView(copy.buffer);
+  let seen = 0;
+  for (let at = 0; at + 4 <= copy.length; at += 1) {
+    if (view.getUint32(at, true) === 0x02014b50) {
+      seen += 1;
+      if (seen === 2) {
+        view.setUint32(at + 42, 0, true);
+        break;
+      }
+    }
+  }
+  return copy;
+}

@@ -1,0 +1,114 @@
+# W1-PARSE questions
+
+Questions the design (7.7, 12, 16) and the contracts don't answer, with the reading this package takes (AGENTS.md rule 9). The most conservative reading is built; anything marked **For Yuri** needs a decision.
+
+### Q1. What do the parser's private endpoints look like?
+
+**Design.** 7.7 "Where": "reachable only over the private network". The brief: the wire format is W1-PARSE's, JSON in camelCase, checked with `ExtractionSchema` on the client's side; the routes never join `/v1/openapi.json` (briefs QUESTIONS.md Q16).
+
+**Reading.** `GET /check`, `POST /extract` and `POST /ocr`, declared with `@hono/zod-openapi` in `src/app.ts` (not `routes.ts`, which the edge would discover). The file is the body, as `application/octet-stream`; the parameters are one JSON header, `x-voice-parse`, so the file is never base64-encoded. 400 for parameters the schemas refuse, before the file is read; 429 when too many files wait (Q6); 503 while draining.
+
+### Q2. What is the per-page OCR timeout?
+
+**Design.** 7.7 "a per-page timeout for OCR", no number (`PARSER_LIMITS` header).
+
+**Reading.** The caller passes it (`ParseLimits.ocrPageTimeoutMs`); the parser recommends 30 s (`OCR_PAGE_TIMEOUT_MS`, the suite's default too). A clean page reads in about 0.4 s (12 "Parser"), so 30 s only stops a pathological page. A page that runs past it ends its tesseract worker and comes back with empty text, confidence 0 and a warning; the call still succeeds (7.7 "Partial success"). **For Yuri:** confirm 30 s, or set a number in `PARSER_LIMITS`.
+
+### Q3. At what resolution are pages rendered for OCR, and when is a page image too big?
+
+**Design.** 7.7: "images up to about 16 megapixels". Contracts Q95: in `ocr`, a page image over `maxImagePixels` is `parse_limit_exceeded`.
+
+**Reading.** Pages render at 300 dpi, Tesseract's best, or lower so the image fits `maxImagePixels`. A page that would need less than 100 dpi to fit (a poster-sized page) fails the whole call as `parse_limit_exceeded`, final. A US Letter page at 300 dpi is 8.4 megapixels.
+
+### Q4. What is a low OCR confidence?
+
+**Design.** 7.7: "low-confidence pages add a warning", no threshold. Contracts Q97: the fake warns below 60.
+
+**Reading.** Below 60, the fake's number (`LOW_OCR_CONFIDENCE`). A page where OCR reads nothing also gets a warning. **For Yuri**, with contracts Q97's open item.
+
+### Q5. Which ZIP entries are "large", what ratio is the cap, and what code does the preflight fail with?
+
+**Design.** 7.7 "ZIP bombs": "a ratio of 100–200:1 for large entries", no size for "large".
+
+**Reading.** An entry of 1 MB or more uncompressed (`LARGE_ZIP_ENTRY_BYTES`) may not exceed 100:1 (`COMPRESSION_RATIO_LIMIT_MIN`, the stricter end). Every preflight limit (entries, total, ratio, overlapping entries) fails as `parse_limit_exceeded`, final (contracts Q16). An archive yauzl can't read, duplicate names, or an entry past the end are `corrupt_file`; an encrypted entry is `encrypted_file`.
+
+### Q6. What happens to a third file while two are being parsed?
+
+**Design.** 7.7 "one or two files at a time".
+
+**Reading.** It waits; up to 8 files wait (`QUEUE_MAX`), and past that the parser answers 429, which the client throws as VendorError `rate_limited` (capacity, never a breaker). The default is two at a time (`PARSER_LIMITS.FILES_AT_ONCE_MAX`); `createParserApp({ filesAtOnce: 1 })` gives one.
+
+### Q7. How large is a child's output cap, and what is overrunning it?
+
+**Design.** 7.7 "JSON on stdout up to a byte cap", no number. Contracts Q16: overrunning `maxChars` is `content_too_large`.
+
+**Reading.** Six bytes per character of `maxChars` (JSON escaping of the worst character) plus 1 MB for page records and warnings. A child past it is killed and the file fails as `content_too_large`, final and not `killed`: it is the output cap, not a runaway parse.
+
+### Q8. External relationships: refuse every DOCX with a hyperlink? **For Yuri**
+
+**Design.** 7.7 "XML": "any relationship with `TargetMode="External"` (mammoth's CVE-2025-11849)" is refused.
+
+**Reading.** Built as written: any external relationship refuses the file as `unsupported_file_type`. But Word writes every web link in a document as an external `hyperlink` relationship, so most real price lists with a website or email link will be refused. The CVE is about relationships mammoth follows (images, and in general targets read from disk); mammoth never follows a hyperlink. **Proposal:** refuse external relationships of every type except `hyperlink`, whose target mammoth only copies into an `<a href>` that turndown turns into Markdown text. Needs a design change (7.7 "XML") before it is built.
+
+Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is `corrupt_file`, since Word never writes one; macro-enabled types, `vbaProject.bin`, OLE files (legacy `.doc`) and archives with no Word main document are `unsupported_file_type`; an OLE file whose directory names `EncryptedPackage` (a password-protected Word file) is `encrypted_file`. XML parts are checked in UTF-8 and UTF-16.
+
+### Q9. What is a child that dies by itself?
+
+**Design.** Contracts Q16 names three ways a parse is lost: the timer, the watchdog and the container.
+
+**Reading.** A child that exits without an answer (a crash in a native module, a signal other than ours) is reported as a killed `internal_error`, retryable, so W1-KNOW counts it with the kills and stops at `PARSER_LIMITS.KILLS_BEFORE_FAILURE`: a file that crashes the parser can't be retried forever. A child that answers `internal_error` itself (an exception it caught) is not killed.
+
+### Q10. What memory cap does a child get?
+
+**Design.** 7.7 "512 MB–1 GB per child"; the caller passes `ParseLimits.memoryMb`.
+
+**Reading.** `memoryMb`, never above `PARSER_LIMITS.CHILD_MEMORY_MAX_BYTES`. The watchdog reads the child's resident memory (`VmRSS`) every 20 ms, so a child allocating very fast can pass the cap by a few tens of megabytes before it is killed; the container's own limit stays the backstop (7.7, *verify*). The parser's container needs room for two children at the cap plus the parent.
+
+### Q11. What does the client do with an answer that fails `ExtractionSchema`?
+
+**Design.** 7.7 "Accepted risk"; contracts Q16: the runner validates what crosses the boundary.
+
+**Reading.** It returns a killed `internal_error`, never the answer: a compromised or broken parser is treated like a lost file, counted, and final after `KILLS_BEFORE_FAILURE`. A connection that drops after the request reached the parser is the same (contracts Q16, the container case); a refused connection or an unknown host is VendorError `unavailable`.
+
+### Q12. What does the parser do for a PDF page pdf-inspector flags?
+
+**Design.** 7.7 "Scanned PDF pages": pdf-inspector "flags pages without a usable text layer".
+
+**Reading.** pdf-inspector's `extractPagesMarkdown` reads every page (there is no sample to configure in its Node API). A page it flags, or whose text layer pdf.js finds empty, is `needsOcr`; its pdf.js text is still returned (a broken font encoding is flagged with text). If pdf-inspector itself fails on a file pdf.js reads, only the empty-text rule applies. A PDF whose page tree states more pages than it has is read by the pages pdf.js finds.
+
+### Q13. How is a DOCX returned, page by page?
+
+**Design.** `Extraction.pages` is per page; a DOCX has no pages until Word lays it out.
+
+**Reading.** One page, `n: 1`: header paragraphs, then the body as Markdown, then footer paragraphs, each distinct header and footer paragraph once. Footnotes and endnotes come from mammoth. Hidden text dropped (contracts Q94): runs with `w:vanish`, runs of a character style that sets it, and runs in paragraphs of a paragraph style that sets it, following `basedOn`. Text hidden by other means (white on white, a 1-point font) is not detected.
+
+### Q14. What exactly is a polyglot?
+
+**Design.** 7.7 "Polyglots": "The whole file is scanned for a second container signature, and a PDF carrying a ZIP or OLE structure after its last %%EOF is refused."
+
+**Reading.** A PDF is refused when an OLE header appears anywhere, or a ZIP, OLE or PDF signature after its last `%%EOF`. A DOCX must start with a ZIP local header at byte 0, its end-of-directory record must end exactly at the file's end, and its first kilobyte (where pdf.js looks for a header) may not hold `%PDF-`. A TXT or MD file that starts with a PDF, ZIP or OLE signature is that container: `unsupported_file_type`. A ZIP signature inside a PDF's own streams is not refused, since compressed data matches four bytes by chance about once per 4 GB scanned.
+
+### Q15. Where does OCR's language data live at run time?
+
+**Design.** 7.7: English and French data "built into the image", never fetched.
+
+**Reading.** From the npm packages `@tesseract.js-data/eng` and `/fra` (the `4.0.0_best_int` LSTM models), installed with this package. tesseract.js 7.0.0 wants both in one folder, and its way of passing data in memory puts the bytes into the language name, so the child links both files into a temporary folder of its own for the call and removes it after. The image needs a writable temporary directory. With no language asked for, both are read.
+
+### Q16. pdf.js 6.5.438 has no `isEvalSupported` option
+
+**Design.** 7.7 "Versions": pdf.js 6.2.108 or later "with `isEvalSupported: false`".
+
+**Reading.** unpdf 3.0.0 bundles pdf.js 6.5.438, which no longer has the option: its font code never calls `eval` or `new Function` (the bundle holds neither). The parser still passes it, harmlessly, and `test/role.test.ts` checks the version and that no older pdf.js copy is in `node_modules`.
+
+### Q20. Which parts of a DOCX are checked and cleaned?
+
+**Design.** 7.7 "XML", "Every file": no DOCTYPE, no external relationship, no hidden Word text.
+
+**Reading.** Exactly the parts mammoth reads, found as mammoth 1.13.1 finds them (`findPartPaths`): the main part is the first existing `officeDocument` target of `_rels/.rels`, else `word/document.xml`; styles, numbering, footnotes, endnotes and comments are the first existing target of their type in the main part's relationships, else `word/<name>.xml`. Headers and footers are the ones the main part's relationships name; a header the content types declare but nothing links is not read. Each of these parts, and the relationships mammoth reads for them, must have an XML part name (`.xml`, `.rels`, `.vml`), so the DOCTYPE and external checks have read it; otherwise the file is `corrupt_file`. Hidden styles come from the styles part mammoth uses. mammoth's embedded style map (`mammoth/style-map` in the file) is turned off. A mammoth upgrade must re-check `findPartPaths` (role.test.ts pins mammoth 1.11.0 or later).
+
+### Q21. How much of an answer does the client read?
+
+**Design.** 7.7 accepts that the parser container may be taken over.
+
+**Reading.** The local clients read answers through a byte cap and cancel the rest: a 200 up to the child's output cap for the request's limits (`maxChars` times 6 plus 1 MB) plus 16 KB, and any other answer up to 4 KB. A larger answer is a lost file (a killed `internal_error`); a `check()` past its cap is VendorError `unavailable`.
+
