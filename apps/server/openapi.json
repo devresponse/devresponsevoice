@@ -156,6 +156,229 @@
           "code"
         ]
       },
+      "OpsBillingAccount": {
+        "type": "object",
+        "properties": {
+          "plan_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null on Free limits with no plan."
+          },
+          "price_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "exclusiveMinimum": 0
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "managed",
+              "active",
+              "past_due",
+              "canceled"
+            ]
+          },
+          "currency": {
+            "type": "string",
+            "pattern": "^[A-Z]{3}$"
+          },
+          "cycle_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cycle_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "included_seconds": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "used_seconds": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "outbound_seconds": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "overage_amount": {
+                "type": "object",
+                "properties": {
+                  "amount_minor": {
+                    "type": "integer"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount_minor",
+                  "currency"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "included_seconds",
+              "used_seconds",
+              "outbound_seconds",
+              "overage_amount"
+            ]
+          },
+          "cap": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "amount_minor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "The most overage a cycle may cost; null for no cap."
+          },
+          "call_limit_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "The longest one call may last (14.3)."
+          },
+          "grace_ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "paid_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "allowances": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "voice_minutes": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "text_segments": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transfers": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "phone_numbers": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "voice_minutes",
+              "text_segments",
+              "transfers",
+              "phone_numbers"
+            ],
+            "description": "Set on a managed account; null otherwise."
+          }
+        },
+        "required": [
+          "plan_key",
+          "price_key",
+          "price_version",
+          "state",
+          "currency",
+          "cycle_start",
+          "cycle_end",
+          "usage",
+          "cap",
+          "call_limit_seconds",
+          "grace_ends_at",
+          "paid_until",
+          "org_id",
+          "allowances"
+        ]
+      },
+      "ManagedAccountPut": {
+        "type": "object",
+        "properties": {
+          "allowances": {
+            "$ref": "#/components/schemas/ManagedAllowances"
+          },
+          "call_limit_seconds": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "The longest one call may last. 1800 seconds (30 minutes) when left out (14.3)."
+          }
+        },
+        "required": [
+          "allowances"
+        ]
+      },
+      "ManagedAllowances": {
+        "type": "object",
+        "properties": {
+          "voice_minutes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text_segments": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "transfers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "phone_numbers": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "voice_minutes",
+          "text_segments",
+          "transfers",
+          "phone_numbers"
+        ]
+      },
       "Credentials": {
         "type": "object",
         "properties": {
@@ -1494,135 +1717,6 @@
           "reason"
         ]
       },
-      "UploadTarget": {
-        "type": "object",
-        "properties": {
-          "upload": {
-            "$ref": "#/components/schemas/Upload"
-          },
-          "put_url": {
-            "type": "string",
-            "description": "Send the file here with PUT, straight to storage, within 10 minutes."
-          },
-          "put_headers": {
-            "type": "object",
-            "additionalProperties": {
-              "type": "string"
-            },
-            "description": "Headers the PUT must carry, such as Content-Type, which the signature fixes."
-          },
-          "put_expires_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "upload",
-          "put_url",
-          "put_headers",
-          "put_expires_at"
-        ]
-      },
-      "Upload": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "description": "The `upload_id` a document or an agent attaches."
-          },
-          "kind": {
-            "type": "string",
-            "enum": [
-              "knowledge_document",
-              "greeting"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "ready",
-              "rejected",
-              "attached"
-            ]
-          },
-          "file_name": {
-            "type": "string"
-          },
-          "content_type": {
-            "type": "string",
-            "description": "Declared at creation; the checked type once ready."
-          },
-          "size_bytes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "expires_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time",
-            "description": "When an upload not yet attached is deleted."
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "status",
-          "file_name",
-          "content_type",
-          "size_bytes",
-          "expires_at",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "UploadCreate": {
-        "type": "object",
-        "properties": {
-          "kind": {
-            "type": "string",
-            "enum": [
-              "knowledge_document",
-              "greeting"
-            ]
-          },
-          "file_name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255
-          },
-          "content_type": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 255,
-            "example": "application/pdf"
-          },
-          "size_bytes": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "maximum": 25000000,
-            "description": "The file's size. Documents up to 25 MB, greetings up to 5 MB."
-          }
-        },
-        "required": [
-          "kind",
-          "file_name",
-          "content_type",
-          "size_bytes"
-        ]
-      },
       "AgentPage": {
         "type": "object",
         "properties": {
@@ -1881,6 +1975,135 @@
             "maxItems": 20
           }
         }
+      },
+      "UploadTarget": {
+        "type": "object",
+        "properties": {
+          "upload": {
+            "$ref": "#/components/schemas/Upload"
+          },
+          "put_url": {
+            "type": "string",
+            "description": "Send the file here with PUT, straight to storage, within 10 minutes."
+          },
+          "put_headers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Headers the PUT must carry, such as Content-Type, which the signature fixes."
+          },
+          "put_expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "upload",
+          "put_url",
+          "put_headers",
+          "put_expires_at"
+        ]
+      },
+      "Upload": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The `upload_id` a document or an agent attaches."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "knowledge_document",
+              "greeting"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "ready",
+              "rejected",
+              "attached"
+            ]
+          },
+          "file_name": {
+            "type": "string"
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Declared at creation; the checked type once ready."
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When an upload not yet attached is deleted."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "status",
+          "file_name",
+          "content_type",
+          "size_bytes",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "UploadCreate": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "knowledge_document",
+              "greeting"
+            ]
+          },
+          "file_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "content_type": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "example": "application/pdf"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 25000000,
+            "description": "The file's size. Documents up to 25 MB, greetings up to 5 MB."
+          }
+        },
+        "required": [
+          "kind",
+          "file_name",
+          "content_type",
+          "size_bytes"
+        ]
       },
       "Hours": {
         "type": "object",
@@ -6474,229 +6697,6 @@
           "next_cursor"
         ]
       },
-      "OpsBillingAccount": {
-        "type": "object",
-        "properties": {
-          "plan_key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Null on Free limits with no plan."
-          },
-          "price_key": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "price_version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "exclusiveMinimum": 0
-          },
-          "state": {
-            "type": "string",
-            "enum": [
-              "free",
-              "managed",
-              "active",
-              "past_due",
-              "canceled"
-            ]
-          },
-          "currency": {
-            "type": "string",
-            "pattern": "^[A-Z]{3}$"
-          },
-          "cycle_start": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "cycle_end": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "usage": {
-            "type": "object",
-            "properties": {
-              "included_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "used_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "outbound_seconds": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "overage_amount": {
-                "type": "object",
-                "properties": {
-                  "amount_minor": {
-                    "type": "integer"
-                  },
-                  "currency": {
-                    "type": "string",
-                    "pattern": "^[A-Z]{3}$"
-                  }
-                },
-                "required": [
-                  "amount_minor",
-                  "currency"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "included_seconds",
-              "used_seconds",
-              "outbound_seconds",
-              "overage_amount"
-            ]
-          },
-          "cap": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "properties": {
-              "amount_minor": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "currency": {
-                "type": "string",
-                "pattern": "^[A-Z]{3}$"
-              }
-            },
-            "required": [
-              "amount_minor",
-              "currency"
-            ],
-            "additionalProperties": false,
-            "description": "The most overage a cycle may cost; null for no cap."
-          },
-          "call_limit_seconds": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "description": "The longest one call may last (14.3)."
-          },
-          "grace_ends_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "paid_until": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "org_id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "allowances": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "properties": {
-              "voice_minutes": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "text_segments": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "transfers": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "phone_numbers": {
-                "type": "integer",
-                "minimum": 0
-              }
-            },
-            "required": [
-              "voice_minutes",
-              "text_segments",
-              "transfers",
-              "phone_numbers"
-            ],
-            "description": "Set on a managed account; null otherwise."
-          }
-        },
-        "required": [
-          "plan_key",
-          "price_key",
-          "price_version",
-          "state",
-          "currency",
-          "cycle_start",
-          "cycle_end",
-          "usage",
-          "cap",
-          "call_limit_seconds",
-          "grace_ends_at",
-          "paid_until",
-          "org_id",
-          "allowances"
-        ]
-      },
-      "ManagedAccountPut": {
-        "type": "object",
-        "properties": {
-          "allowances": {
-            "$ref": "#/components/schemas/ManagedAllowances"
-          },
-          "call_limit_seconds": {
-            "type": "integer",
-            "exclusiveMinimum": 0,
-            "description": "The longest one call may last. 1800 seconds (30 minutes) when left out (14.3)."
-          }
-        },
-        "required": [
-          "allowances"
-        ]
-      },
-      "ManagedAllowances": {
-        "type": "object",
-        "properties": {
-          "voice_minutes": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "text_segments": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "transfers": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "phone_numbers": {
-            "type": "integer",
-            "minimum": 0
-          }
-        },
-        "required": [
-          "voice_minutes",
-          "text_segments",
-          "transfers",
-          "phone_numbers"
-        ]
-      },
       "Credit": {
         "type": "object",
         "properties": {
@@ -7023,6 +7023,249 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/accounts/{org}/managed": {
+      "put": {
+        "operationId": "putManagedAccount",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Put an organization on a managed plan, with its allowances and call limit",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedAccountPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsBillingAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteManagedAccount",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "End a managed plan; Free limits apply",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Ended."
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11304,311 +11547,6 @@
         }
       }
     },
-    "/v1/uploads": {
-      "post": {
-        "operationId": "createUpload",
-        "tags": [
-          "Uploads"
-        ],
-        "summary": "Start an upload: a signed PUT URL for one file",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "uploads",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.agents.manage",
-              "voice.knowledge.manage"
-            ]
-          },
-          "act_as": "read_write",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "x-voice-extra-permissions": [
-          {
-            "table": "UPLOAD_KIND_PERMISSIONS",
-            "when": "`kind` is `knowledge_document`",
-            "permission": "voice.knowledge.manage"
-          },
-          {
-            "table": "UPLOAD_KIND_PERMISSIONS",
-            "when": "`kind` is `greeting`",
-            "permission": "voice.agents.manage"
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UploadCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Where to send the file.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UploadTarget"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/uploads/{id}/complete": {
-      "post": {
-        "operationId": "completeUpload",
-        "tags": [
-          "Uploads"
-        ],
-        "summary": "Check the uploaded file and mark it ready",
-        "description": "Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write. A refused file is marked rejected and answered 422 with the reason; start a new upload for it. Completing a ready upload again answers it unchanged (packages/uploads QUESTIONS.md Q8).",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "uploads",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.agents.manage",
-              "voice.knowledge.manage"
-            ]
-          },
-          "act_as": "read_write",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "x-voice-extra-permissions": [
-          {
-            "table": "UPLOAD_KIND_PERMISSIONS",
-            "when": "`kind` is `knowledge_document`",
-            "permission": "voice.knowledge.manage"
-          },
-          {
-            "table": "UPLOAD_KIND_PERMISSIONS",
-            "when": "`kind` is `greeting`",
-            "permission": "voice.agents.manage"
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The upload, ready.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Upload"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/agents": {
       "get": {
         "operationId": "listAgents",
@@ -12226,6 +12164,311 @@
           },
           "412": {
             "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uploads": {
+      "post": {
+        "operationId": "createUpload",
+        "tags": [
+          "Uploads"
+        ],
+        "summary": "Start an upload: a signed PUT URL for one file",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "uploads",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.agents.manage",
+              "voice.knowledge.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "x-voice-extra-permissions": [
+          {
+            "table": "UPLOAD_KIND_PERMISSIONS",
+            "when": "`kind` is `knowledge_document`",
+            "permission": "voice.knowledge.manage"
+          },
+          {
+            "table": "UPLOAD_KIND_PERMISSIONS",
+            "when": "`kind` is `greeting`",
+            "permission": "voice.agents.manage"
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Where to send the file.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadTarget"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/uploads/{id}/complete": {
+      "post": {
+        "operationId": "completeUpload",
+        "tags": [
+          "Uploads"
+        ],
+        "summary": "Check the uploaded file and mark it ready",
+        "description": "Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write. A refused file is marked rejected and answered 422 with the reason; start a new upload for it. Completing a ready upload again answers it unchanged (packages/uploads QUESTIONS.md Q8).",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "uploads",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.agents.manage",
+              "voice.knowledge.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "x-voice-extra-permissions": [
+          {
+            "table": "UPLOAD_KIND_PERMISSIONS",
+            "when": "`kind` is `knowledge_document`",
+            "permission": "voice.knowledge.manage"
+          },
+          {
+            "table": "UPLOAD_KIND_PERMISSIONS",
+            "when": "`kind` is `greeting`",
+            "permission": "voice.agents.manage"
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The upload, ready.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Upload"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23735,249 +23978,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/billing/accounts/{org}/managed": {
-      "put": {
-        "operationId": "putManagedAccount",
-        "tags": [
-          "Operator billing"
-        ],
-        "summary": "Put an organization on a managed plan, with its allowances and call limit",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.billing.accounts",
-          "rule": {
-            "kind": "all",
-            "permissions": [
-              "voice.ops.manage",
-              "voice.billing.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "org",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ManagedAccountPut"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The account.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OpsBillingAccount"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "operationId": "deleteManagedAccount",
-        "tags": [
-          "Operator billing"
-        ],
-        "summary": "End a managed plan; Free limits apply",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.billing.accounts",
-          "rule": {
-            "kind": "all",
-            "permissions": [
-              "voice.ops.manage",
-              "voice.billing.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "org",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Ended."
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
             "content": {
               "application/problem+json": {
                 "schema": {
