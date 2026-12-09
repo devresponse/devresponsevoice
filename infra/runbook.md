@@ -17,7 +17,7 @@ Do it for staging first, then production.
    ```
    No lifecycle rule on the backups bucket: WAL-G alone deletes there, and only what is older than 30 days. Its lock refuses any delete before then, so a compromised database server can't wipe the backups with its own token. Make two R2 API tokens per environment: one with object read and write on `voice-backups-<env>` only (for Postgres), one with read on `voice-deletion-log-<env>` only (for restores). W1-SUPB's adapters get their own tokens for the files and the log.
 2. **Backup key.** On your computer: `gpg --quick-gen-key 'Voice backups <env>' rsa3072 sign never`, add an encryption subkey (`gpg --quick-add-key <fingerprint> rsa3072 encr never`), export the public key (`gpg --armor --export`) for Railway, and keep the private key offline with the KMS key material (QUESTIONS.md Q4). Without it no backup can be read.
-3. **Railway project.** Create the project with environments `staging` and `production`, and connect Railway's GitHub app to `devresponse/devresponsevoice` (its own connection: no Railway token in GitHub). Then:
+3. **Railway project.** Create the project with environments `staging` and `production`, and connect Railway's GitHub app to `devresponse/devresponsevoice` (its own connection: no Railway token in GitHub). The CLI runs the file with Node 24 and reads every package's `env.ts`, so run it from a checkout of `main` with `bun install` done. Then:
    ```sh
    railway link            # the project, environment staging
    railway config plan --file infra/railway/project.ts
@@ -32,7 +32,7 @@ Do it for staging first, then production.
 
 `railway config apply` makes the environment match the file: what the file doesn't name, it deletes. Read the plan (`railway config plan`) first, and **stop, applying nothing,** when it:
 
-- **deletes a variable.** Every variable a package declares is in the file (`src/topology.ts`; a test compares them with the packages' `env.ts`), so a deletion means someone set one by hand, or a package added one that the file doesn't list yet. Add it to `src/topology.ts` through a pull request, then plan again.
+- **deletes a variable.** The file keeps every variable a package declares, read from the packages' `env.ts` when the CLI runs it, so a deletion means someone set a variable no package declares, or the checkout is behind the commit being deployed. Plan from an up-to-date checkout (`git pull`, `bun install`); if the variable is still deleted, it belongs in a package's `env.ts`, through that package's pull request.
 - **creates or changes a kept variable's value.** A kept variable is `preserve()`d: the plan should leave it alone, whether or not Railway holds a value. Railway's documentation doesn't say what a plan shows for a kept variable Railway doesn't hold yet (QUESTIONS.md Q11). If the plan proposes a value or an error for one, stop and set the variable in Railway first.
 - **redeploys `postgres` when `infra/postgres/` hasn't changed** between the commit it runs and the one you apply: `git diff --quiet <running> <new> -- infra/postgres` exits 0. A new commit for Postgres's source may restart production's database on every promotion (QUESTIONS.md Q12). Until that is settled, apply production only when the plan leaves `postgres` alone or its files changed, and otherwise ask the integrator.
 - **deletes a service, a volume or a domain.**
@@ -40,7 +40,7 @@ Do it for staging first, then production.
 ## Deploys and promotion (9.3)
 
 - **Staging:** every merge to `main` deploys on its own, after the commit's GitHub checks pass. Before the new edge and runner start, `infra/railway/migrate.sh` applies the migrations. Postgres rebuilds only when `infra/postgres/` changes.
-- **Promote to production:** pick the commit staging runs and has passed its checks there (Railway, staging, any app service, the deployment's commit). Check the release gates of design 20.4. Then, linked to production:
+- **Promote to production:** pick the commit staging runs and has passed its checks there (Railway, staging, any app service, the deployment's commit). Check the release gates of design 20.4. Then, linked to production, from a checkout of that same commit (`git checkout <commit>`, `bun install`), so the file keeps exactly the variables that commit declares:
   ```sh
   PROMOTE_COMMIT=<full 40-character commit> railway config plan  --file infra/railway/project.ts
   PROMOTE_COMMIT=<full 40-character commit> railway config apply --file infra/railway/project.ts
