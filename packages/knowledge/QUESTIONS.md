@@ -67,3 +67,51 @@ No `deletions` row per document: the organization's own record covers them.
 **Design.** 4.4: Postgres 18 "pgvector included"; no F2 migration creates the extension.
 
 **Reading.** This package's first knowledge migration runs `CREATE EXTENSION IF NOT EXISTS vector`, which needs the migrating user to be allowed to (the image's Postgres superuser is).
+
+### Q11. What are the parser's page, character, chunk and per-page OCR limits?
+
+**Design.** 7.7 "Limits, to tune on real files": 60 s per document for text, a per-page timeout for OCR, 512 MB to 1 GB per child, images up to about 16 megapixels, the page count checked before extraction, and "caps on characters and chunks per document", with no numbers for the last four. Contracts Q95 and Q96 left them out of constants.ts, and the per-page OCR timeout is an open item for Yuri.
+
+**Reading.** `DOCUMENT_PARSE_LIMITS` in `src/processing.ts`: `PARSER_LIMITS.DOCUMENT_TIMEOUT_MS`, memory at the upper bound (1,000 MB, so a legitimate large file isn't killed; the container is the backstop), `PARSER_LIMITS.MAX_IMAGE_PIXELS`, and this package's own 1,000 pages, 2,000,000 characters and 30,000 ms per OCR page (the extractor suite's default, Q96). `MAX_CHUNKS_PER_DOCUMENT` is 5,000, past which the document fails as `content_too_large` at the chunking stage. A 25 MB PDF of text is far under all of them. To tune on real files with Yuri.
+
+### Q12. How does the OCR queue get "lower priority than first passes"?
+
+**Design.** 7.7: scanned pages "go to a separate OCR queue with low concurrency". The brief: "a job of its own with lower priority than first passes". pg-boss priorities order jobs within one queue only.
+
+**Reading.** A queue of its own, `knowledge.ocr`, worked one job at a time per runner (`concurrency: 1`), next to `knowledge.process` at two (the parser's "one or two files at a time"). OCR reads one page per parser call, saving the extraction file after each page, so a retry resumes where it stopped and progress moves per page. Kills count per document across both queues.
+
+### Q13. How large is a chunk?
+
+**Design.** 7.6 searches the top 8 chunks and trims the result to 380 tokens; 7.7 keeps "one table row per line, so a price stays beside its service". No chunk size is given.
+
+**Reading.** At most `CHUNK_MAX_TOKENS` = 100 tokens by `knowledgeTokens`, so three or more of the best passages fit in a result. A chunk never crosses a page (its `page` is exact); paragraphs and lines are packed whole while they fit, and only a line over the cap is split at sentence ends, then between words. No overlap. To tune against the labelled question set (7.6 "Ranking quality").
+
+### Q14. How is a chunk's language chosen?
+
+**Design.** 8 `kb_chunks.language` (`en` or `fr`) picks the full-text configuration; 7.7 doesn't say how it is set.
+
+**Reading.** Per chunk, by counting common English and French words (accented letters count for French); a tie, or no common word, is English. Search queries match both configurations (search-postgres Q1), so a wrong guess costs stemming, not the match.
+
+### Q15. Where are the extracted text and the OCR output kept?
+
+**Design.** 7.7: "The extracted text is saved with the document's files"; deletion step 4 deletes "the original, the extracted text and the OCR output" under the file prefix.
+
+**Reading.** One object, `{file prefix}extracted.json`, under the upload's folder (`uploadFolder`), written to the active store through `withFailover('storage')` and read from each store in turn. It holds every page (text and source, OCR confidence), the warnings, the pages flagged for OCR and those still waiting. OCR rewrites it after each page, so it is also the OCR output. `GET …/text` joins its pages with blank lines. A retry or reprocess reuses it, so the parser never reads a file twice once it has answered; a stored file that doesn't parse is read again from the original.
+
+### Q16. When is a document "confirmed in the active index"?
+
+**Design.** 7.7: `ready` when "its chunks are confirmed in the active search index"; 7.6: the Postgres adapter needs no writes.
+
+**Reading.** While Postgres is the active index, the commit that saves the chunks and vectors is the confirmation, so the `indexing` stage ends with that transaction setting `ready`. With an external index live (Wave 3), the outbox (next pull request) confirms first. The chunks of every live generation are written in that transaction: with vectors where the generation holds the current embedder's fingerprint, by keyword only otherwise (Q8), so a document processed during a re-embed is searchable in both. An organization's first document creates its generation 1 (`kb_index_state`, adapter `postgres`, active).
+
+### Q17. What do `…/text` and `…/file` answer while a document is being deleted, or before its text exists?
+
+**Design.** 7.7: "calls stop using the document at that commit"; a document is gone (404) once its purge is verified. Nothing is said for the text and file routes in between.
+
+**Reading.** 404 from the commit that accepts the deletion, as the files are on their way out (the document itself still reads as `deleting`). `…/text` answers 409 `conflict` until extraction has saved the text. Reprocess is accepted only for a `failed` document whose error is retryable, and keeps the saved extraction and the kill count.
+
+### Q18. What happens when the job's last attempt dies without settling the document?
+
+**Design.** 7.7: once automatic retries are used up the document is `failed` and reprocess tries again.
+
+**Reading.** A failure the run sees settles the document: a final code fails it at once; a retryable one is kept as its last error while the job retries, and fails it on the job's last attempt (`attempt > retry.limit`). An attempt that the runner kills outright (its timeout, a crash) can't settle anything, and after the last one the document would stay `processing`. The drift job (a later pull request) fails documents left `processing` past the longest processing time with `processing_timeout`, retryable.

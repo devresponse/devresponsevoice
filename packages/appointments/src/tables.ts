@@ -74,7 +74,7 @@ export interface AppointmentToolChangesTable {
   created_at: TimestampDefault;
 }
 
-/** packages/db SCHEMA.md `messages` (migrations/20261209150000_appointments_messages.sql). */
+/** packages/db SCHEMA.md `messages` (migrations/20261209190000_appointments_messages.sql). */
 export interface MessagesTable {
   id: string;
   org_id: string;
