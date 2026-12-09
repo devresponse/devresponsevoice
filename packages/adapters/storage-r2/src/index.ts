@@ -1,11 +1,11 @@
 // Cloudflare R2, the live object storage (7.1), as a BlobStore (10.6) over R2's S3 API. W1-SUPB.
 
+import { type Fetch, S3ApiStore } from '@devresponse/voice-adapter-s3-api';
 import { type BlobStore, Secret } from '@devresponse/voice-contracts';
 import { env } from './env.ts';
-import { type Fetch, S3ApiStore } from './s3-api.ts';
 
+export { type Fetch, S3ApiStore } from '@devresponse/voice-adapter-s3-api';
 export { env } from './env.ts';
-export { type Fetch, S3ApiStore } from './s3-api.ts';
 
 /** The store's settings: the account, the bucket and its keys, read from `env` by `r2SettingsFromEnv`. */
 export interface R2StoreSettings {

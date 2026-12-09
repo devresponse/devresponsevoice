@@ -1,14 +1,12 @@
 # packages/adapters/storage-s3
 
-`@devresponse/voice-adapter-storage-s3` (W1-SUPB; design 7.1, 7.7, 10.9): Amazon S3, the object storage fallback (7.1), as the contracts' `BlobStore`, registered under the ID `s3`. It speaks the S3 API over plain `fetch`, signed with AWS Signature V4 by [aws4fetch](https://github.com/mhart/aws4fetch), at virtual-hosted style, `https://{bucket}.s3.{region}.amazonaws.com/{key}`.
+`@devresponse/voice-adapter-storage-s3` (W1-SUPB; design 7.1, 7.7, 10.9): Amazon S3, the object storage fallback (7.1), as the contracts' `BlobStore`, registered under the ID `s3`. It speaks the S3 API over plain `fetch`, signed with AWS Signature V4, through `S3ApiStore` from [`packages/adapters/s3-api`](../s3-api/README.md), which the R2 and S3 stores share (QUESTIONS.md Q1), at virtual-hosted style, `https://{bucket}.s3.{region}.amazonaws.com/{key}`.
 
 | Path | What |
 | --- | --- |
 | `src/index.ts` | `createS3Store(settings?)` and `s3SettingsFromEnv()` |
-| `src/s3-api.ts` | `S3ApiStore`: the BlobStore over the S3 API. The same file is in `storage-r2` and `storage-s3` (QUESTIONS.md Q1) |
 | `src/env.ts` | The settings below, for the edge and the runner, never the parser (7.7) |
-| `test/fake-s3.ts` | An HTTP-level fake of the S3 API that checks every request's signature and expiry |
-| `test/s3.test.ts` | `blobStoreContract` against the fake with every feature, plus the adapter's own tests |
+| `test/s3.test.ts` | `blobStoreContract` against the shared fake with every feature, plus this store's settings and URLs |
 | `test/sandbox.ts` | The suite against a real bucket, for the operator (below) |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
@@ -47,7 +45,7 @@ const adapters = { storage: { s3: () => s3 } /* , … */ };
 
 ## Testing
 
-`bun test packages/adapters/storage-s3` and `node toolchain/testing/src/run-node.ts packages/adapters/storage-s3`. No key or network is needed: the store sends every request to `test/fake-s3.ts` through its `fetch` option, and the fake checks Signature V4 with its own implementation, so signed URLs are tested in CI without an S3-compatible server (QUESTIONS.md Q8). Every feature of the suite runs; none is skipped.
+`bun test packages/adapters/storage-s3` and `node toolchain/testing/src/run-node.ts packages/adapters/storage-s3`. No key or network is needed: the store sends every request to the shared fake (`@devresponse/voice-adapter-s3-api/fake`) through its `fetch` option, and the fake checks Signature V4 with its own implementation, so signed URLs are tested in CI without an S3-compatible server (QUESTIONS.md Q8). Every feature of the suite runs; none is skipped. What the store shares with the other one (timers, failures, listing, deletion, keys) is tested in `packages/adapters/s3-api`.
 
 ## Running the suite on a sandbox
 
