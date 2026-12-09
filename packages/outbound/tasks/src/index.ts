@@ -4,6 +4,8 @@
 export * from './api.ts';
 export * from './deps.ts';
 export * from './factories.ts';
+export * from './jobs.ts';
+export * from './purge.ts';
 export * from './routes.ts';
 export * from './service.ts';
 export type * from './tables.ts';

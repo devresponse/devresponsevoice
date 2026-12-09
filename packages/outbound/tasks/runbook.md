@@ -16,4 +16,12 @@ The dialer claimed it (`claimed_at`) and never finished the attempt: it crashed 
 
 ## A contact can't be deleted
 
-`DELETE /v1/contacts/{id}` answers 409 while the contact has any call task, open or closed: `call_tasks.contact_id` has no action on delete (briefs Q41). Cancel the open ones; closed tasks are kept until the organization purge (briefs Q43).
+`DELETE /v1/contacts/{id}` answers 409 while the contact has any call task, open or closed: `call_tasks.contact_id` has no action on delete (briefs Q41). Cancel the open ones; closed tasks are kept for the organization's transcript retention, then purged (below).
+
+## The nightly purge of closed tasks
+
+`call_tasks.purge` runs at 03:43 UTC (one run at a time, 3 retries 10 minutes apart, then the dead letters). It deletes `done`, `expired`, `not_callable` and `cancelled` tasks whose `updated_at` is older than the organization's `transcript_retention_days` (null: 1 calendar year), 500 rows per transaction, organization by organization, and logs `closed call tasks purged` with the count. Open tasks are never touched.
+
+- **It failed, or was dead-lettered:** read the job's error (`GET /v1/ops/jobs`). Nothing is half done: each batch is its own transaction, and the next run picks up what is left. Retry it by ID once the cause is fixed.
+- **A message's `callback_task_id` answers 404:** the task was closed and purged after its retention. Expected; the message stays.
+- **A customer shortened their transcript retention:** the next night deletes everything now past it. A deleted task can't be brought back except from a backup.

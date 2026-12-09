@@ -10,6 +10,7 @@
 | `src/routes.ts` | `POST /v1/call-tasks`, `GET /v1/call-tasks`, `GET /v1/call-tasks/{id}`, `POST /v1/call-tasks/{id}/cancel` |
 | `src/deps.ts` | What the service reads from other packages, through `domain(services, key)` when a method runs |
 | `src/factories.ts` | `createTaskService(services, { callbackDelaySeconds, mayCall })` |
+| `src/purge.ts`, `src/jobs.ts` | `call_tasks.purge`, nightly at 03:43 UTC: deletes closed tasks past each organization's transcript retention |
 | `src/tables.ts` | Kysely types of `call_tasks` |
 
 ## Wiring
@@ -38,8 +39,8 @@ The service reads `contacts` (W1-API), `messages` and `appointments` (W1-APPT), 
 - **Wave 1.** With `outboundDisabledMayCall`, every callback is `held` for the staff (`staff_will_call`), and `create` answers `{ created: false, reason: 'outbound_disabled' }`. Nothing dials.
 - **Attempts.** `startAttempt` claims a due task in one statement, so of concurrent claims exactly one wins; `finishAttempt` locks the row. Retries are at least `OUTBOUND_RETRIES.MIN_GAP_MS` after the claim, at most `OUTBOUND_CAPS.ATTEMPTS_PER_TASK` calls, and `ROUTE_FAILED_SKIPS_PER_TASK` failed-route skips.
 - **Events**, in the change's transaction: `call_task.updated` when a task is made (held included) or its status, attempts or next attempt change; `call_task.skipped` for each skipped attempt, before its `updated`; `call_task.completed` when a task reaches `done`, after its `updated`.
-- **No jobs and no purge** in Wave 1 (briefs Q43): a held callback stays until staff cancel it.
+- **Retention** (briefs Q43, decided by Yuri): `call_tasks.purge` runs nightly at 03:43 UTC and deletes tasks that are `done`, `expired`, `not_callable` or `cancelled` once their organization's transcript retention (`orgs.transcript_retention_days`, else 1 calendar year) has passed since they closed, counted from `updated_at` (QUESTIONS.md Q7). Open tasks (`held`, `scheduled`, `in_progress`) are never purged, so a held callback stays until staff cancel it. A message keeps its `callback_task_id`, which has no foreign key: after the purge it names a task that answers 404, and the message stays.
 
 ## Tests
 
-`bun test packages/outbound/tasks` and `node toolchain/testing/src/run-node.ts packages/outbound/tasks`, with `DATABASE_URL` (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `taskServiceContract` with every feature; `test/service.test.ts` covers the Wave 1 stand-in, the events, cancel and tenant isolation.
+`bun test packages/outbound/tasks` and `node toolchain/testing/src/run-node.ts packages/outbound/tasks`, with `DATABASE_URL` (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `taskServiceContract` with every feature; `test/service.test.ts` covers the Wave 1 stand-in, the events, cancel and tenant isolation; `test/purge.test.ts` the nightly purge.
