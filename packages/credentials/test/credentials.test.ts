@@ -1,7 +1,13 @@
 // Organization credentials over Postgres 18: design section 16's "Credentials" list, one test each,
 // then storage at rest, the caches, validation, the owners' emails and tenant isolation (7.5, 12).
 
-import { type OrgId, OwnCarrierUnavailableError, PeopleLookupError, VendorError } from '@devresponse/voice-contracts';
+import {
+  type Mail,
+  type OrgId,
+  OwnCarrierUnavailableError,
+  PeopleLookupError,
+  VendorError,
+} from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
@@ -65,7 +71,13 @@ async function deliverNotices(h: Harness): Promise<string[]> {
     jobCount += 1;
     outcomes.push(
       await notifyOwners(
-        { db: database.db, people: h.people, mailer: () => h.mailer, logger: h.logger, now: h.clock.now },
+        {
+          db: database.db,
+          people: h.people,
+          sendMail: (mail: Mail) => h.mailer.send(mail),
+          logger: h.logger,
+          now: h.clock.now,
+        },
         { ...notice, idempotencyKey: `notice-${jobCount}` },
       ),
     );
@@ -410,7 +422,13 @@ describe("the owners' emails (Q74, Q209, Q243)", () => {
     });
     h.people.setUser('usr_owner', { email: 'owner@example.test', name: null });
     h.people.setKitDown(true);
-    const deps = { db: database.db, people: h.people, mailer: () => h.mailer, logger: h.logger, now: h.clock.now };
+    const deps = {
+      db: database.db,
+      people: h.people,
+      sendMail: (mail: Mail) => h.mailer.send(mail),
+      logger: h.logger,
+      now: h.clock.now,
+    };
     await expect(
       notifyOwners(deps, { orgId: ORG_A, credentialId: id, notice: 'invalid', idempotencyKey: 'k1' }),
     ).rejects.toBeInstanceOf(PeopleLookupError);
@@ -425,7 +443,13 @@ describe("the owners' emails (Q74, Q209, Q243)", () => {
     const h = harness(database, { logger });
     const { id } = await h.service.save(openAi(ORG_A, 1));
     h.people.setPeople(ORG_A, 'owners', []);
-    const deps = { db: database.db, people: h.people, mailer: () => h.mailer, logger, now: h.clock.now };
+    const deps = {
+      db: database.db,
+      people: h.people,
+      sendMail: (mail: Mail) => h.mailer.send(mail),
+      logger,
+      now: h.clock.now,
+    };
     expect(await notifyOwners(deps, { orgId: ORG_A, credentialId: id, notice: 'invalid', idempotencyKey: 'k1' })).toBe(
       'no_owners',
     );

@@ -3,7 +3,7 @@
 
 import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { FakeAdapterLookup, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeFailover, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
@@ -314,11 +314,51 @@ describe('jobs (7.5 Validation)', () => {
       adapters: { email: { fake: () => mailer } },
     });
     h.people.setPeople(ORG, 'owners', [{ userId: 'usr_owner', email: 'owner@example.test', name: 'Owner' }]);
-    services = servicesFor(database, h, { lookup });
+    const failover = new FakeFailover({ lookup, now: h.clock.now });
+    services = servicesFor(database, h, { lookup, failover });
     await notifyOwnersJob.run(
       context('credentials.notify_owners', { orgId: ORG, credentialId: id, notice: 'saved' }) as never,
     );
     expect(mailer.sentTo('owner@example.test').map((mail) => mail.tag)).toEqual(['credential.saved']);
+    // The send went through failover, which recorded it as a health sample of the email adapter (7.3).
+    expect(failover.recorder.samples.map((sample) => [sample.dependency, sample.ok])).toEqual([['email', true]]);
+  });
+
+  it('records a failed owner email as a failure sample, and the job retries (7.3)', async () => {
+    setUp();
+    const { id } = await h.service.save({
+      orgId: ORG,
+      vendor: 'openai',
+      projectId: 'proj_a',
+      apiKey: 'test-openai-key-job-d',
+      webhookSecret: 'test-webhook-job-d',
+    });
+    const mailer = new FakeMailer();
+    mailer.failNext('unavailable');
+    const lookup = new FakeAdapterLookup({
+      bindings: [fakeBinding('email', ['fake'])],
+      adapters: { email: { fake: () => mailer } },
+    });
+    const failover = new FakeFailover({ lookup, now: h.clock.now });
+    h.people.setPeople(ORG, 'owners', [{ userId: 'usr_owner', email: 'owner@example.test', name: 'Owner' }]);
+    const services = servicesFor(database, h, { lookup, failover });
+    await expect(
+      notifyOwnersJob.run({
+        id: 'job_3',
+        name: 'credentials.notify_owners',
+        data: { orgId: ORG, credentialId: id, notice: 'saved' },
+        orgId: ORG,
+        attempt: 1,
+        signal: new AbortController().signal,
+        logger: silentLogger,
+        db: database.db as never,
+        send: async () => null,
+        services,
+      } as never),
+    ).rejects.toMatchObject({ kind: 'unavailable' });
+    expect(
+      failover.recorder.samples.map((sample) => [sample.dependency, sample.ok, sample.ok ? null : sample.failure]),
+    ).toEqual([['email', false, 'unavailable']]);
   });
 
   it('queues the email, and a re-check at once after a failure (7.5)', async () => {
