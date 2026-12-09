@@ -79,8 +79,14 @@ afterEach(async () => {
   });
 });
 
+/**
+ * The code compares this clock with times the database wrote (an outbox row's `created_at`, a document's
+ * `updated_at`), as production compares the server's clock with the database's. So it starts a minute
+ * ahead of the real clock, on a whole second: a fixed date fails every run once the real clock passes it.
+ */
 class Clock {
-  at = new Date('2026-12-09T11:00:00Z');
+  readonly start = new Date(Math.ceil(Date.now() / 1_000) * 1_000 + 60_000);
+  at = this.start;
   readonly now = (): Date => new Date(this.at.getTime());
   advance(ms: number): void {
     this.at = new Date(this.at.getTime() + ms);
@@ -899,7 +905,7 @@ describe('the drift job', () => {
       got.body.orgs.find(
         (row: { org_id: string; adapter: string }) => row.org_id === ORG_A && row.adapter === 'turbopuffer',
       ),
-    ).toMatchObject({ chunk_count: 3, verified_at: '2026-12-10T11:00:00.000Z' });
+    ).toMatchObject({ chunk_count: 3, verified_at: new Date(clock.start.getTime() + 86_400_000).toISOString() });
     lookup.setBinding(fakeBinding('search.index', ['postgres']));
     clock.advance(BINDING_LOOKUP.CACHE_TTL_MS + 1);
     expect(await driftOrg(services, ORG_B, driftOptions)).toMatchObject({ spacesCompared: 0, spacesStarted: 0 });
@@ -960,7 +966,7 @@ describe('the operator’s routes', () => {
         generation: 1,
         status: 'active',
         chunk_count: 2,
-        verified_at: '2026-12-09T11:00:00.000Z',
+        verified_at: clock.start.toISOString(),
       },
       { org_id: ORG_B, adapter: 'postgres', generation: 1, status: 'active', chunk_count: 1, verified_at: null },
     ]);
