@@ -4,11 +4,12 @@
 // from another.
 
 import type { KitCaller } from '@devresponse/voice-contracts';
-import { type FixtureFormat, uploadFinalKey } from '@devresponse/voice-contracts';
+import { type FixtureFormat, greetingClipKey, uploadFinalKey } from '@devresponse/voice-contracts';
 import {
   encodeSilentWav,
   FakeAdapterLookup,
   FakeBlobStore,
+  FakeFailover,
   FakeGreetingConverter,
   FakeUploadService,
   FakeVoiceEngine,
@@ -18,7 +19,7 @@ import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db'
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { convertGreeting, greetingClipKey } from '../src/greetings.ts';
+import { convertGreeting } from '../src/greetings.ts';
 import { convertGreetingJob } from '../src/jobs.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
 import { ManualClock, memoryLogger, servicesFor } from './helpers.ts';
@@ -50,7 +51,15 @@ let r2: FakeBlobStore;
 let s3: FakeBlobStore;
 let adapters: FakeAdapterLookup;
 let sent: Sent[];
+let sentInTx: boolean[];
+let failover: FakeFailover;
 let api: TestApi;
+
+/** The other packages' services the routes and the job reach: uploads, the converter and failover. */
+function domainsFor(lookup: FakeAdapterLookup) {
+  failover = new FakeFailover({ lookup, now: clock.now });
+  return { uploads, greetings: converter, failover };
+}
 
 function lookup(engines: Record<string, FixtureFormat | null>): FakeAdapterLookup {
   const ids = Object.keys(engines);
@@ -90,12 +99,14 @@ beforeEach(async () => {
   s3 = new FakeBlobStore({ id: 's3' });
   adapters = lookup({ 'gpt-live': WAV_24K, ultravox: null });
   sent = [];
+  sentInTx = [];
   const send: JobSender = async (definition, data, options) => {
     sent.push({ name: definition.name, data, key: options?.singletonKey });
+    sentInTx.push(options?.tx !== undefined);
     return 'job_1';
   };
   const base = servicesFor(database, { send });
-  api = testApi(database, clock, CALLERS, { uploads, greetings: converter }, { adapters, jobs: base.jobs });
+  api = testApi(database, clock, CALLERS, domainsFor(adapters), { adapters, jobs: base.jobs });
 });
 
 /** A greeting upload `/complete` has checked, with its original in `store`. */
@@ -192,6 +203,7 @@ describe('/v1/agents', () => {
     expect(sent).toEqual([
       { name: 'greetings.convert', data: { orgId: ORG, agentId: res.body.id, uploadId: upload }, key: upload },
     ]);
+    expect(sentInTx).toEqual([true]);
   });
 
   it('refuses a recording without a text (Q201) and an upload that is not ready', async () => {
@@ -318,7 +330,7 @@ describe('greetings.convert', () => {
 
   it('stores one clip per format of the engines that play clips, in the upload’s folder', async () => {
     adapters = lookup({ 'gpt-live': WAV_24K, ultravox: MP3_24K, elevenlabs: WAV_24K });
-    api = testApi(database, clock, CALLERS, { uploads, greetings: converter }, { adapters, jobs: api.services.jobs });
+    api = testApi(database, clock, CALLERS, domainsFor(adapters), { adapters, jobs: api.services.jobs });
     const upload = await greetingUpload(ORG, s3);
     const agentId = await agentWith(upload);
     const result = await convertGreeting(
@@ -374,6 +386,20 @@ describe('greetings.convert', () => {
     expect(converter.taken).toHaveLength(2);
   });
 
+  it('writes clips through failover, so a store that fails the write counts toward its breaker', async () => {
+    const upload = await greetingUpload();
+    const agentId = await agentWith(upload);
+    r2.failNext('unavailable', { method: 'put' });
+    await expect(
+      convertGreeting(api.services, { orgId: ORG, agentId, uploadId: upload }, memoryLogger().logger),
+    ).rejects.toThrow('injected unavailable');
+    expect(failover.samples.map((s) => ({ dependency: s.dependency, adapter: s.adapter, ok: s.ok }))).toEqual([
+      { dependency: 'storage', adapter: 'r2', ok: false },
+    ]);
+    await convertGreeting(api.services, { orgId: ORG, agentId, uploadId: upload }, memoryLogger().logger);
+    expect(failover.samples.at(-1)).toMatchObject({ dependency: 'storage', adapter: 'r2', ok: true });
+  });
+
   it('tries a killed conversion again within the run once', async () => {
     const upload = await greetingUpload();
     const agentId = await agentWith(upload);
@@ -419,7 +445,7 @@ describe('greetings.convert', () => {
   it('runs as a job through the server’s services', async () => {
     const upload = await greetingUpload();
     const agentId = await agentWith(upload);
-    const services = { ...servicesFor(database, { adapters }), domains: { uploads, greetings: converter } };
+    const services = { ...servicesFor(database, { adapters }), domains: domainsFor(adapters) };
     await convertGreetingJob.run({
       id: 'job_1',
       name: convertGreetingJob.name,

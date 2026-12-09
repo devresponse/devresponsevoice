@@ -13,19 +13,8 @@ import { newId } from '@devresponse/voice-core';
 import { type AgentsTable, orgDb } from '@devresponse/voice-db';
 import type { Selectable } from 'kysely';
 
-/**
- * An `agents` row as read. Kysely leaves a `Generated` JSON column's select type wrapped, so the two
- * JSON columns are spelled out as the driver returns them, parsed.
- */
-export type AgentRow = Omit<Selectable<AgentsTable>, 'voices' | 'transfer_targets'> & {
-  voices: Record<string, string>;
-  transfer_targets: Array<{ name: string; e164: string }>;
-};
-
-/** A JSON column's value as written: the JSON text (Kysely's `JSONColumnType` insert and update type). */
-function json(value: unknown): never {
-  return JSON.stringify(value) as never;
-}
+/** An `agents` row as read: its JSON columns come back parsed (`JsonDefault`). */
+export type AgentRow = Selectable<AgentsTable>;
 
 /** An agent's fields as the API takes them (AgentCreateSchema). */
 export interface AgentFields {
@@ -56,8 +45,14 @@ function notFound(): DomainError {
   return new DomainError('not_found', 'No agent with that ID in this organization.');
 }
 
-/** Queues a greeting's conversion; passed in so the route and tests choose the sender. */
-export type QueueGreeting = (input: { orgId: string; agentId: string; uploadId: string }) => Promise<void>;
+/**
+ * Queues a greeting's conversion in the agent's transaction, so the job exists only if that transaction
+ * commits; passed in so the route and tests choose the sender.
+ */
+export type QueueGreeting = (
+  tx: OrgTransaction,
+  input: { orgId: string; agentId: string; uploadId: string },
+) => Promise<void>;
 
 /**
  * Applies a new greeting upload in the transaction: releases the one it replaces, attaches the new one
@@ -75,7 +70,7 @@ async function swapGreeting(
   const uploads = domain(s, 'uploads');
   if (after !== null) await uploads.attach(tx, after, 'greeting');
   if (before !== null) await uploads.release(tx, before, 'greeting');
-  if (after !== null) await queue({ orgId: tx.orgId, agentId, uploadId: after });
+  if (after !== null) await queue(tx, { orgId: tx.orgId, agentId, uploadId: after });
 }
 
 function checkGreeting(text: string | null, uploadId: string | null): void {
@@ -99,18 +94,18 @@ export async function listAgents(
     .orderBy('id')
     .limit(options.limit + 1);
   if (options.after !== undefined) query = query.where('id', '>', options.after);
-  const rows = (await query.execute()) as unknown as AgentRow[];
+  const rows = await query.execute();
   const items = rows.slice(0, options.limit);
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
 
 export async function getAgent(tx: OrgTransaction, id: string): Promise<AgentRow> {
-  const row = (await orgDb(tx)
+  const row = await orgDb(tx)
     .selectFrom('agents')
     .selectAll()
     .where('id', '=', id)
     .where('deleted_at', 'is', null)
-    .executeTakeFirst()) as unknown as AgentRow | undefined;
+    .executeTakeFirst();
   if (row === undefined) throw notFound();
   return row;
 }
@@ -125,21 +120,21 @@ export async function createAgent(
   const uploadId = fields.greeting?.upload_id ?? null;
   checkGreeting(text, uploadId);
   const id = newId('agent', s.now().getTime());
-  const row = (await orgDb(tx)
+  const row = await orgDb(tx)
     .insertInto('agents')
     .values({
       id,
       org_id: tx.orgId,
       name: fields.name,
-      voices: json(fields.voices ?? {}),
+      voices: JSON.stringify(fields.voices ?? {}),
       languages: fields.languages,
       greeting: text,
       greeting_upload_id: uploadId,
       extra_instructions: fields.instructions ?? null,
-      transfer_targets: json((fields.transfer_targets ?? []).map((t) => ({ name: t.name, e164: t.phone }))),
+      transfer_targets: JSON.stringify((fields.transfer_targets ?? []).map((t) => ({ name: t.name, e164: t.phone }))),
     })
     .returningAll()
-    .executeTakeFirstOrThrow()) as unknown as AgentRow;
+    .executeTakeFirstOrThrow();
   await swapGreeting(s, tx, id, null, uploadId, queue);
   return row;
 }
@@ -156,7 +151,7 @@ export async function updateAgent(
   checkGreeting(text, uploadId);
   const changes: Record<string, unknown> = {};
   if (fields.name !== undefined) changes.name = fields.name;
-  if (fields.voices !== undefined) changes.voices = json(fields.voices);
+  if (fields.voices !== undefined) changes.voices = JSON.stringify(fields.voices);
   if (fields.languages !== undefined) changes.languages = fields.languages;
   if (fields.instructions !== undefined) changes.extra_instructions = fields.instructions;
   if (fields.transfer_targets !== undefined) {
@@ -166,12 +161,12 @@ export async function updateAgent(
   if (uploadId !== current.greeting_upload_id) changes.greeting_upload_id = uploadId;
   await swapGreeting(s, tx, current.id, current.greeting_upload_id, uploadId, queue);
   if (Object.keys(changes).length === 0) return current;
-  return (await orgDb(tx)
+  return await orgDb(tx)
     .updateTable('agents')
     .set(changes)
     .where('id', '=', current.id)
     .returningAll()
-    .executeTakeFirstOrThrow()) as unknown as AgentRow;
+    .executeTakeFirstOrThrow();
 }
 
 /**

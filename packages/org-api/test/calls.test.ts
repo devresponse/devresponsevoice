@@ -7,10 +7,12 @@ import type { KitCaller } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeBlobStore, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
+import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { apiStatus, monthAt } from '../src/index.ts';
+import { deleteRecordingJob } from '../src/jobs.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
-import { ManualClock } from './helpers.ts';
+import { ManualClock, servicesFor } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_calls_a';
@@ -31,6 +33,7 @@ const CALLERS: Record<string, KitCaller> = {
 let r2: FakeBlobStore;
 let s3: FakeBlobStore;
 let api: TestApi;
+let sent: Array<{ name: string; data: unknown; inTx: boolean }>;
 
 interface CallSeed {
   id: string;
@@ -98,7 +101,12 @@ beforeEach(async () => {
     bindings: [fakeBinding('storage', ['r2', 's3'])],
     adapters: { storage: { r2: () => r2, s3: () => s3 } },
   });
-  api = testApi(database, clock, CALLERS, {}, { adapters });
+  sent = [];
+  const send: JobSender = async (definition, data, options) => {
+    sent.push({ name: definition.name, data, inTx: options?.tx !== undefined });
+    return 'job_1';
+  };
+  api = testApi(database, clock, CALLERS, {}, { adapters, jobs: servicesFor(database, { send }).jobs });
 });
 
 describe('/v1/calls', () => {
@@ -183,7 +191,7 @@ describe('/v1/calls', () => {
     expect((await api.call('GET', '/v1/calls/call_calls_1/recording', 'other')).status).toBe(404);
   });
 
-  it('deletes a call for good with its turns and recording, keeps its usage, and refuses one in progress', async () => {
+  it('deletes a call for good with its turns, queues its recording’s deletion, keeps its usage, and refuses one in progress', async () => {
     const key = `orgs/${ORG}/recordings/call_calls_1.mp3`;
     await r2.put(key, new Blob([new Uint8Array([1])]).stream());
     await s3.put(key, new Blob([new Uint8Array([1])]).stream());
@@ -210,6 +218,21 @@ describe('/v1/calls', () => {
     expect((await api.call('DELETE', '/v1/calls/call_calls_2', 'deleter')).status).toBe(409);
     expect((await api.call('DELETE', '/v1/calls/call_calls_1', 'deleter')).status).toBe(204);
     expect((await api.call('GET', '/v1/calls/call_calls_1', 'reader')).status).toBe(404);
+    expect(sent).toEqual([
+      { name: 'calls.delete_recording', data: { orgId: ORG, callId: 'call_calls_1', key }, inTx: true },
+    ]);
+    await deleteRecordingJob.run({
+      id: 'job_1',
+      name: deleteRecordingJob.name,
+      data: { orgId: ORG, callId: 'call_calls_1', key },
+      orgId: ORG,
+      attempt: 1,
+      signal: new AbortController().signal,
+      logger: api.services.logger,
+      db: database.db,
+      send: async () => null,
+      services: api.services,
+    } as never);
     expect(await r2.head(key)).toBeNull();
     expect(await s3.head(key)).toBeNull();
     const left = await withOrg(database.db, ORG, async (tx) => ({

@@ -1,10 +1,12 @@
 // W1-API's jobs (AGENTS.md rule 4; packages/jobs README): the kit organization sync every 5 minutes
-// (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS), and the conversion of an agent's recorded greeting (10.9 step 5).
+// (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS), the conversion of an agent's recorded greeting (10.9 step 5), the
+// deletion of a deleted call's recording (10.4; QUESTIONS.md Q25) and the nightly retention purge (12).
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { KIT_SYNC } from '@devresponse/voice-contracts';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
+import { deleteRecording } from './calls.ts';
 import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
 import { syncOrganizations } from './org-sync.ts';
@@ -74,4 +76,23 @@ export const purgeRetentionJob = defineJob({
   },
 });
 
-export const jobs = [syncOrgsJob, convertGreetingJob, purgeRetentionJob];
+/**
+ * Deletes a deleted call's recording in every store (calls.ts, `deleteRecording`). Sent in the
+ * transaction that deletes the call, so it exists only once the row is gone. A run that a store fails
+ * throws and is tried again, for about a day; a job that still fails then is a dead letter
+ * (`job.dead`) and the runbook says what to do.
+ */
+export const deleteRecordingJob = defineJob({
+  name: 'calls.delete_recording',
+  data: z.strictObject({ orgId: z.string().min(1), callId: z.string().min(1), key: z.string().min(1).max(512) }),
+  policy: 'standard',
+  timeoutSeconds: 300,
+  // 60 s doubling, at most 1 hour apart: 30 retries cover about a day.
+  retry: { limit: 30, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    await deleteRecording(jobServices(job), job.data);
+    job.logger.info('recording of a deleted call deleted', { call: job.data.callId });
+  },
+});
+
+export const jobs = [syncOrgsJob, convertGreetingJob, deleteRecordingJob, purgeRetentionJob];

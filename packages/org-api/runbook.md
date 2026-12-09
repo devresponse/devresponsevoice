@@ -46,7 +46,7 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 ## Calls and recordings
 
 - `a call names a recording that is in no store`: the call's `recording_key` points at an object neither store has. The API answers 404 for its recording. Check the runner's recording upload for that call.
-- `an object could not be deleted from a store` with a `key` under `orgs/<org>/recordings/`: a call was deleted for good but its recording is still in that store. Delete the key in that store by hand; nothing else will.
+- `an object could not be deleted from a store` with a `key` under `orgs/<org>/recordings/`, from `calls.delete_recording`: a call was deleted for good and its recording is still in that store. The `calls.delete_recording` job that logged it fails and is tried again on its own (60 s doubling to an hour, for about a day), so check that store's credentials and health. A `calls.delete_recording` job that becomes a dead letter (`job.dead`) has given up: fix the store, then retry it in `/v1/ops/jobs`, or delete the key in that store by hand.
 
 ## Health and the heartbeat
 

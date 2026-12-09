@@ -1,7 +1,7 @@
 // `/v1/agents` (design 10.4 "Agents"). A recorded greeting is attached, released and queued for
-// conversion in the transaction that saves the agent (agents.ts). The conversion job is sent before
-// that transaction commits: sending isn't transactional, so a job whose transaction then rolls back
-// finds the agent without the upload and does nothing (greetings.ts, `stale`).
+// conversion in the transaction that saves the agent (agents.ts). The conversion job is sent in that
+// transaction (`{ tx }`), so it exists only once the agent does; a job that finds the agent holding
+// another upload by then does nothing (greetings.ts, `stale`).
 
 import {
   assertIfMatch,
@@ -27,9 +27,10 @@ import { convertGreetingJob } from './jobs.ts';
 type Router = ReturnType<typeof createRouter>;
 type ServicesOf = ReturnType<typeof services>;
 
-function greetingQueue(s: ServicesOf): QueueGreeting {
-  return async (input) => {
-    await s.jobs.send(convertGreetingJob, input, { singletonKey: input.uploadId });
+/** Sends `greetings.convert` in the agent's transaction, keyed by the upload. */
+export function greetingQueue(s: ServicesOf): QueueGreeting {
+  return async (tx, input) => {
+    await s.jobs.send(convertGreetingJob, input, { singletonKey: input.uploadId, tx });
   };
 }
 

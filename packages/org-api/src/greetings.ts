@@ -3,7 +3,8 @@
 // for each clip format among the coded `voice.inbound` engines that play clips (`can.fixtures`), through
 // the parser's GreetingConverter (`domain(services, 'greetings')`), and stores each clip in the upload's
 // own folder, where the drift job leaves it while the upload is live (contracts Q182). An engine that
-// plays no clips, and any engine while its clip is missing, speaks the greeting's text (Q201).
+// plays no clips, and any engine while its clip is missing, speaks the greeting's text (Q201). Clips are
+// written through `withFailover('storage')`, so a failing store counts toward its breaker (7.3).
 //
 // Kills (7.7 "Limits"): a conversion the parser lost with its child or container is tried again in the
 // same run, and after PARSER_LIMITS.KILLS_BEFORE_FAILURE kills the greeting is given up for that
@@ -15,10 +16,10 @@ import {
   GreetingConversionSchema,
   type GreetingLimits,
   type GreetingType,
+  greetingClipKey,
   isTargetFormat,
   PARSER_LIMITS,
   UPLOAD_LIMITS,
-  uploadFolder,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import { orgDb, withOrg } from '@devresponse/voice-db';
@@ -32,20 +33,6 @@ export const GREETING_LIMITS: GreetingLimits = {
   memoryMb: PARSER_LIMITS.CHILD_MEMORY_MIN_BYTES / 1_000_000,
   maxDurationMs: 60_000,
 };
-
-const EXTENSION: Readonly<Record<FixtureFormat['contentType'], string>> = {
-  'audio/wav': 'wav',
-  'audio/mpeg': 'mp3',
-};
-
-/**
- * Where a greeting's clip in `format` is stored: `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{ext}`,
- * in the upload's folder (QUESTIONS.md Q14). Call setup reads it from there to sign the plan's
- * `fixtureUrl`.
- */
-export function greetingClipKey(orgId: string, uploadId: string, format: FixtureFormat): string {
-  return `${uploadFolder(orgId, uploadId)}clip-${format.sampleRateHz}-${format.channels}.${EXTENSION[format.contentType]}`;
-}
 
 /** The distinct clip formats of the coded inbound engines that play clips, in the binding's order. */
 export function clipFormats(s: Services): FixtureFormat[] {
@@ -116,7 +103,7 @@ export async function convertGreeting(
   const bytes = await readOriginal(s, upload.finalKey);
   if (bytes === null) throw new GreetingRetryError('the greeting is in no store yet');
   const converter = domain(s, 'greetings');
-  const store = s.adapters.adapterFor('storage');
+  const failover = domain(s, 'failover');
   const stored: string[] = [];
   const failed: string[] = [];
   let retry = false;
@@ -133,7 +120,10 @@ export async function convertGreeting(
           failed.push(key);
           break;
         }
-        await store.put(key, new Blob([result.audio]).stream(), { contentType: format.contentType });
+        const audio = result.audio;
+        await failover.withFailover('storage', (store) =>
+          store.put(key, new Blob([audio]).stream(), { contentType: format.contentType }),
+        );
         stored.push(key);
         break;
       }
