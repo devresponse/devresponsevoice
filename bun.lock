@@ -184,6 +184,19 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/adapters/search-postgres": {
+      "name": "@devresponse/voice-adapter-search-postgres",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "kysely": "0.29.9",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/storage-r2": {
       "name": "@devresponse/voice-adapter-storage-r2",
       "version": "0.0.0",
@@ -229,6 +242,22 @@
         "@devresponse/voice-jobs": "workspace:*",
         "@hono/zod-openapi": "1.6.4",
         "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/appointments": {
+      "name": "@devresponse/voice-appointments",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
         "kysely": "0.29.9",
         "zod": "4.6.7",
       },
@@ -530,6 +559,8 @@
 
     "@devresponse/voice-adapter-s3-api": ["@devresponse/voice-adapter-s3-api@workspace:packages/adapters/s3-api"],
 
+    "@devresponse/voice-adapter-search-postgres": ["@devresponse/voice-adapter-search-postgres@workspace:packages/adapters/search-postgres"],
+
     "@devresponse/voice-adapter-storage-r2": ["@devresponse/voice-adapter-storage-r2@workspace:packages/adapters/storage-r2"],
 
     "@devresponse/voice-adapter-storage-s3": ["@devresponse/voice-adapter-storage-s3@workspace:packages/adapters/storage-s3"],
@@ -537,6 +568,8 @@
     "@devresponse/voice-api-client": ["@devresponse/voice-api-client@workspace:packages/api-client"],
 
     "@devresponse/voice-api-kit": ["@devresponse/voice-api-kit@workspace:packages/api-kit"],
+
+    "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:packages/appointments"],
 
     "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:packages/billing-limits"],
 
