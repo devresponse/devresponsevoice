@@ -1,0 +1,24 @@
+# octoDNS configuration for Voice's zone (design 4.4 "DNS as code", 7.1 "DNS"; NF-10). The zone is the
+# subdomain voice.devresponse.com, delegated from devresponse.com, so the kit's records in the parent
+# zone are never touched (infra/QUESTIONS.md Q5). W3-AWS adds the second provider in infra/dns-2/.
+#
+#   octodns-validate --config-file=infra/dns/config.yaml
+#   octodns-sync --config-file=infra/dns/config.yaml            (a dry run: prints the plan)
+#   octodns-sync --config-file=infra/dns/config.yaml --doit     (applies it)
+#
+# CLOUDFLARE_TOKEN is a zone-scoped API token on the computer that runs octoDNS, never in GitHub.
+providers:
+  config:
+    class: octodns.provider.yaml.YamlProvider
+    directory: ./zones
+    default_ttl: 300
+    enforce_order: true
+  cloudflare:
+    class: octodns_cloudflare.CloudflareProvider
+    token: env/CLOUDFLARE_TOKEN
+zones:
+  voice.devresponse.com.:
+    sources:
+      - config
+    targets:
+      - cloudflare

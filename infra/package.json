@@ -4,5 +4,20 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Railway configuration for the edge, the runner and the parser in staging and production, the Postgres image with WAL-G backups, the restore script with the deletion replay, and the DNS zone (W1-INFRA, design 4.4, 5, 7.1, 7.7, 9.3, NF-17)."
+  "description": "Railway configuration for the edge, the runner and the parser in staging and production, the Postgres image with WAL-G backups, the restore script with the deletion replay, and the DNS zone (W1-INFRA, design 4.4, 5, 7.1, 7.7, 9.3, NF-17).",
+  "scripts": {
+    "replay": "bun src/cli.ts replay",
+    "r2": "bun src/cli.ts r2",
+    "drill": "bun src/drill.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "railway": "3.20.3"
+  }
 }

@@ -1,0 +1,21 @@
+---
+# Voice's public names (infra/railway/project.ts, EDGE_DOMAINS). Only the edge has any: the runner,
+# the parser and Postgres are reachable only over Railway's private network (7.7).
+#
+# The targets are the values Railway shows when each custom domain is added to the edge service
+# (infra/runbook.md, "First setup"); name the TXT records as Railway names them. Until then the
+# values are placeholders ending in .invalid, infra/test/dns.test.ts lists them, and octoDNS must
+# not be applied while any is left.
+"":
+  # The apex of the subzone: Cloudflare flattens the ALIAS into addresses.
+  type: ALIAS
+  value: production-edge.railway-target.invalid.
+_railway-verify:
+  type: TXT
+  value: production-verification-token.invalid
+staging:
+  type: CNAME
+  value: staging-edge.railway-target.invalid.
+_railway-verify.staging:
+  type: TXT
+  value: staging-verification-token.invalid
