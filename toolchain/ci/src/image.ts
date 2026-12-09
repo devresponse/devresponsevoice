@@ -1,12 +1,13 @@
 // Checks a built image (F1 done-when: "an empty service builds and starts in every role on both
-// runtimes"): each role starts, answers /healthz on the expected runtime and stops cleanly on
-// SIGTERM; the image refuses to start without ROLE; the OCR data is in place; the runtime reads the
-// pinned time zone data (./tz.ts); nothing runs as root.
+// runtimes"): the image's migrations apply (Railway's pre-deploy command), then each role starts,
+// answers /healthz on the expected runtime and stops cleanly on SIGTERM; the image refuses to start
+// without ROLE; the OCR data is in place; the runtime reads the pinned time zone data (./tz.ts);
+// nothing runs as root.
 //   docker build --build-arg RUNTIME=bun -t voice:bun .  &&  bun toolchain/ci/src/image.ts voice:bun bun
 
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
-import { containerEnv, dockerRunArgs, readCheckEnv } from './env.ts';
+import { containerEnv, dockerRunArgs, migrateArgs, readCheckEnv } from './env.ts';
 import { ROLES } from './smoke.ts';
 import { CANARY_SCRIPT, TZ_CANARY, TZ_VERSION } from './tz.ts';
 
@@ -67,6 +68,15 @@ async function checkRole(image: string, runtime: string, role: string): Promise<
 
 export async function checkImage(image: string, runtime: string): Promise<string[]> {
   const failures: string[] = [];
+  // The edge and the runner open the database at start, as on Railway after its pre-deploy command.
+  const migrated = docker(migrateArgs(image, containerEnv(process.env, readCheckEnv(repo), 'migrate')));
+  if (migrated.status !== 0) {
+    failures.push(
+      `the migrations failed in the image (exit ${migrated.status}): ${migrated.stderr || migrated.stdout}`,
+    );
+    return failures;
+  }
+  console.log(`ok   migrations: ${migrated.stdout.split('\n').at(-1) ?? ''}`);
   for (const role of ROLES) {
     const failure = await checkRole(image, runtime, role);
     if (failure) failures.push(failure);

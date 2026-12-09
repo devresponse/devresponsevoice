@@ -1387,6 +1387,31 @@ export const TABLES: readonly TableSpec[] = [
     ],
   },
 
+  // W1-RUN ------------------------------------------------------------------------------------------
+  {
+    name: 'call_engine_events',
+    owner: 'W1-RUN',
+    package: 'packages/calls/runner',
+    design: '9.1 4b, 10.1; contracts QUESTIONS.md Q260',
+    access: 'org',
+    note: "Call events an engine sent by webhook, kept for the runner that follows the call: once per provider event ID within the call, in the order given. Call setup writes them in its own transaction (`CallHandoff.deliverEvents`); the runner reads those past its cursor in `call_state.state` and deletes them when it finishes the call. Deleted with their call.",
+    columns: [
+      orgId(),
+      col('call_id', 'text', ''),
+      col('event_id', 'text', "The provider's event ID, unique within the call."),
+      col('seq', 'bigint', 'Insertion order, generated; the runner reads in this order.'),
+      col('event', 'jsonb', 'The event, a JSON object.'),
+      createdAt(),
+    ],
+    keys: [
+      'PRIMARY KEY (call_id, event_id)',
+      'seq GENERATED ALWAYS AS IDENTITY',
+      'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE',
+      "CHECK (jsonb_typeof(event) = 'object')",
+      'INDEX (call_id, seq)',
+    ],
+  },
+
   // W2 ----------------------------------------------------------------------------------------------
   {
     name: 'call_tasks',

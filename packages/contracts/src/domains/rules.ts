@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import type { ContactId, E164, LocalTime, OrgId, TimeZone } from '../common.ts';
+import { NUMBER_GUARD } from '../constants.ts';
 import type { ConsentStatus } from '../tools.ts';
 import type { BillingOutboundAccess } from './billing-limits.ts';
 import type { DnclScrub } from './consent.ts';
@@ -143,9 +144,76 @@ export type MayCallStandingReason = z.infer<typeof MayCallStandingReasonSchema>;
  * a Canadian or US number that may be dialled, or the reason mayCall would give. It reads only the
  * number. W2-RULES exports the one its mayCall applies, and whatever else sends calls or texts to a
  * number a caller chose is given it: CallerVerification asks it before texting a code (12 "Toll
- * fraud"; QUESTIONS.md Q239). `referenceNumberGuard` is the reference one (fakes/rules.ts).
+ * fraud"; QUESTIONS.md Q239). `referenceNumberGuard` below is the reference one.
  */
 export type NumberGuard = (phone: E164) => Extract<MayCallReason, 'not_nanp' | 'restricted_number'> | null;
+
+/**
+ * NANP area codes outside Canada and the United States, refused as international (11.2 step 2: "a
+ * North American (NANP) number ... international numbers are refused"): the Caribbean and Atlantic
+ * countries, and the US territories (Puerto Rico, the US Virgin Islands, Guam, the Northern Mariana
+ * Islands and American Samoa), the most conservative reading (QUESTIONS.md Q155).
+ */
+export const NANP_OUTSIDE_CANADA_AND_US: ReadonlySet<string> = new Set([
+  '242', // Bahamas
+  '246', // Barbados
+  '264', // Anguilla
+  '268', // Antigua and Barbuda
+  '284', // British Virgin Islands
+  '340', // US Virgin Islands
+  '345', // Cayman Islands
+  '441', // Bermuda
+  '473', // Grenada
+  '649', // Turks and Caicos Islands
+  '658', // Jamaica
+  '664', // Montserrat
+  '670', // Northern Mariana Islands
+  '671', // Guam
+  '684', // American Samoa
+  '721', // Sint Maarten
+  '758', // Saint Lucia
+  '767', // Dominica
+  '784', // Saint Vincent and the Grenadines
+  '787', // Puerto Rico
+  '809', // Dominican Republic
+  '829', // Dominican Republic
+  '849', // Dominican Republic
+  '868', // Trinidad and Tobago
+  '869', // Saint Kitts and Nevis
+  '876', // Jamaica
+  '939', // Puerto Rico
+]);
+
+/** 11.2 step 2 "900/976": the premium-rate area codes, and the premium-rate exchanges (NXX) of every area code. */
+const BLOCKED_AREA_CODES: ReadonlySet<string> = new Set(NUMBER_GUARD.BLOCKED_AREA_CODES);
+const BLOCKED_EXCHANGES: ReadonlySet<string> = new Set(NUMBER_GUARD.BLOCKED_EXCHANGES);
+
+/**
+ * The reference NumberGuard (11.2 step 2, from `+1` on): NANP, then Canada or the US, then a
+ * dialable, non-premium number. `referenceMayCall` (fakes) applies it, and the server gives it to
+ * CallerVerification until W2-RULES exports the guard its mayCall applies (appointments QUESTIONS.md
+ * Q16). It reads only the number.
+ */
+export const referenceNumberGuard: NumberGuard = (phone) => {
+  const prefix = `+${NUMBER_GUARD.NANP_COUNTRY_CODE}`;
+  if (!phone.startsWith(prefix)) return 'not_nanp';
+  const digits = phone.slice(prefix.length);
+  // A short code, or too few or too many digits for NPA-NXX-XXXX.
+  if (!/^\d{10}$/.test(digits)) return 'restricted_number';
+  const areaCode = digits.slice(0, 3);
+  const exchange = digits.slice(3, 6);
+  if (NANP_OUTSIDE_CANADA_AND_US.has(areaCode)) return 'not_nanp';
+  const valid = /^[2-9]\d\d$/;
+  if (!valid.test(areaCode) || !valid.test(exchange)) return 'restricted_number';
+  if (isN11(areaCode) || isN11(exchange)) return 'restricted_number';
+  if (BLOCKED_AREA_CODES.has(areaCode) || BLOCKED_EXCHANGES.has(exchange)) return 'restricted_number';
+  return null;
+};
+
+/** 211, 311 ... 911: three-digit service codes, never an area code or an exchange. */
+function isN11(code: string): boolean {
+  return code[1] === '1' && code[2] === '1';
+}
 
 /**
  * The task as mayCall reads it (11.2): the call task's own fields (tasks.ts), plus whether it

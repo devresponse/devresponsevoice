@@ -188,6 +188,7 @@ jobs:
           docker build
           --build-arg RUNTIME=${{ matrix.runtime }}
           --build-arg "INSTALL_FLAGS=$INSTALL_FLAGS"
+          --build-arg "VOICE_VERSION=$GITHUB_SHA"
           --label "org.opencontainers.image.revision=$GITHUB_SHA"
           --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           --provenance=false --sbom=false

@@ -3,14 +3,22 @@
 // Refuses to start unless the runtime reads the pinned time zone data (./tz.ts), and unless the
 // environment holds every variable the role's packages declare (core `checkEnv`; the parser is asked
 // only for what it declares, 7.7). The edge also refuses an undeclared route (10.8; app.ts).
+//
+//   edge    the API, over the services of compose.ts; the jobs are sent, not worked
+//   runner  the same services, the call runner (W1-RUN) and the jobs' workers; /healthz only
+//   parser  the parser's private endpoints (W1-PARSE) and /healthz, with no database and no secret
+//
+// The edge and the runner need a migrated database to start (Railway's pre-deploy command,
+// infra/railway/migrate.sh). On SIGTERM the edge stops taking requests, the runner drains its calls
+// (9.3) and the parser its files, then each closes what it opened and exits.
 
 import { env as apiEnv } from '@devresponse/voice-api-kit';
 import { checkEnv, coreEnv, createLogger, discoverEnv } from '@devresponse/voice-core';
-import { buildEdgeApp } from './app.ts';
+import { buildEdgeApp, buildHealthOnlyApp } from './app.ts';
 import { discoverRouters, servicePackages } from './discovery.ts';
 import { env as serverEnv } from './env.ts';
 import { currentRuntime, parseRole } from './role.ts';
-import { startServer } from './server.ts';
+import { type RunningServer, startServer } from './server.ts';
 import { assertPinnedTz } from './tz.ts';
 
 const role = parseRole(process.env.ROLE);
@@ -20,28 +28,86 @@ if (!Number.isInteger(port) || port < 0 || port > 65_535) {
 }
 assertPinnedTz();
 checkEnv(await discoverEnv(), role);
-const logger = createLogger({ level: coreEnv.read().LOG_LEVEL, bindings: { role } });
+const core = coreEnv.read();
+const logger = createLogger({ level: core.LOG_LEVEL, bindings: { role } });
 
-let fetch: ((request: Request) => Response | Promise<Response>) | undefined;
-if (role === 'edge') {
-  const config = { ...serverEnv.read(), ...apiEnv.read() };
-  const routers = (await discoverRouters(servicePackages())).map((found) => found.router);
-  const api = buildEdgeApp({ config, routers, logger });
-  fetch = api.app.fetch;
+type Fetch = (request: Request) => Response | Promise<Response>;
+
+/** What a role runs: its HTTP answer, and what it does on SIGTERM before the server closes and after. */
+interface RoleParts {
+  fetch?: Fetch;
+  /** Before the server closes: the runner's and the parser's drain. */
+  drain?: () => Promise<void>;
+  /** After the server closed. */
+  close?: () => Promise<void>;
 }
 
-const server = await startServer({ role, port, ...(fetch === undefined ? {} : { fetch }) });
-logger.info('started', { runtime: currentRuntime(), port: server.port });
+async function edgeOrRunner(which: 'edge' | 'runner'): Promise<RoleParts> {
+  // Imported here, so the parser never loads the services' packages.
+  const { composeServices } = await import('./compose.ts');
+  const composed = composeServices({ role: which, logger, version: core.VOICE_VERSION });
+  await composed.start();
+  if (which === 'edge') {
+    const config = { ...serverEnv.read(), ...apiEnv.read() };
+    const routers = (await discoverRouters(servicePackages())).map((found) => found.router);
+    const api = buildEdgeApp({
+      config,
+      routers,
+      logger,
+      services: composed.services,
+      audit: composed.audit,
+      callTokens: composed.callTokens,
+    });
+    return { fetch: api.app.fetch, close: () => composed.stop() };
+  }
+  const { createCallRunner } = await import('@devresponse/voice-calls-runner');
+  const runner = createCallRunner({ services: composed.services });
+  await runner.start();
+  return {
+    drain: async () => {
+      await runner.drain();
+      await runner.stop();
+    },
+    close: () => composed.stop(),
+  };
+}
+
+async function parser(): Promise<RoleParts> {
+  const { createParserApp } = await import('@devresponse/voice-parser');
+  const parserApp = createParserApp({ logger });
+  // `/healthz` stays the server's; the parser's own check is `/check` (packages/parser README).
+  const health = buildHealthOnlyApp('parser');
+  return {
+    fetch: (request) =>
+      new URL(request.url).pathname === '/healthz' ? health.fetch(request) : parserApp.app.fetch(request),
+    drain: () => parserApp.drain(),
+  };
+}
+
+const parts = role === 'parser' ? await parser() : await edgeOrRunner(role);
+const server: RunningServer = await startServer({
+  role,
+  port,
+  ...(parts.fetch === undefined ? {} : { fetch: parts.fetch }),
+});
+logger.info('started', { runtime: currentRuntime(), port: server.port, version: core.VOICE_VERSION });
 
 let stopping = false;
-const stop = (signal: string): void => {
+async function stop(signal: string): Promise<void> {
   if (stopping) return;
   stopping = true;
   logger.info('stopping', { signal });
-  server.close().then(
-    () => process.exit(0),
-    () => process.exit(1),
-  );
-};
-process.on('SIGTERM', () => stop('SIGTERM'));
-process.on('SIGINT', () => stop('SIGINT'));
+  let failed = false;
+  for (const step of [parts.drain, () => server.close(), parts.close]) {
+    if (step === undefined) continue;
+    try {
+      await step();
+    } catch (error) {
+      failed = true;
+      logger.error('stopping failed', { signal, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  process.exit(failed ? 1 : 0);
+}
+process.on('SIGTERM', () => void stop('SIGTERM'));
+process.on('SIGINT', () => void stop('SIGINT'));

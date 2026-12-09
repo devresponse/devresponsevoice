@@ -8,6 +8,7 @@ import {
   CONTAINER_HOST,
   containerEnv,
   dockerRunArgs,
+  migrateArgs,
   readCheckEnv,
   serverEnv,
 } from '../src/env.ts';
@@ -62,9 +63,11 @@ describe('smoke', () => {
   it(
     'hands the server this environment, so the server reads the pinned time zone data',
     async () => {
-      // With nothing but PATH, Bun 1.4.4 reads its built-in time zone data and the server refuses
-      // to start. Node 24 has the pinned release built in, so there the server starts either way.
-      const bare = smokeRole('edge', process.execPath, { PATH: process.env.PATH });
+      // With nothing but PATH (and the database the edge opens), Bun 1.4.4 reads its built-in time
+      // zone data and the server refuses to start. Node 24 has the pinned release built in, so there
+      // the server starts either way.
+      const database = process.env.DATABASE_URL === undefined ? {} : { DATABASE_URL: process.env.DATABASE_URL };
+      const bare = smokeRole('edge', process.execPath, { PATH: process.env.PATH, ...database });
       if (onBun) await expect(bare).rejects.toThrow('Wrong time zone data');
       else await expect(bare).resolves.toMatchObject({ status: 'ok' });
     },
@@ -114,6 +117,24 @@ describe('the environment the checks give the server', () => {
       '-p',
       '127.0.0.1::8080',
       'voice:bun',
+    ]);
+  });
+
+  it("applies the migrations with the image's own pre-deploy command, on the same database", () => {
+    const args = migrateArgs('voice:node', { DATABASE_URL: 'postgres://x', ROLE: 'migrate' });
+    expect(args).toEqual([
+      'run',
+      '--rm',
+      '-e',
+      'DATABASE_URL=postgres://x',
+      '-e',
+      'ROLE=migrate',
+      '--add-host',
+      `${CONTAINER_HOST}:host-gateway`,
+      '--entrypoint',
+      'sh',
+      'voice:node',
+      '/app/infra/railway/migrate.sh',
     ]);
   });
 

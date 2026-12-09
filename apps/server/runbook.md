@@ -30,6 +30,14 @@ A package's `src/routes.ts`, `src/jobs.ts` or `src/env.ts` breaks the convention
 2. The service listens on all interfaces at `PORT`; publish that port (`-p 8080:8080`).
 3. Check the image itself: `bun toolchain/ci/src/image.ts <image> <bun|node>`.
 
+## The edge or the runner exits at start with a database error
+
+Both open the database at start: the adapter lookup reads `vendor_bindings`, the jobs start pg-boss, and the credentials cache listens for changes. A connection error means `DATABASE_URL` is wrong or Postgres is down. A missing relation or role (`vendor_bindings`, `pgboss`, `voice_jobs`) means the migrations didn't run: Railway runs `sh infra/railway/migrate.sh` before each deploy of the edge and the runner (packages/db runbook); run it by hand against the same database if a deploy skipped it.
+
+## Work fails with "no vendor binding" or "the ... service is not wired"
+
+"no vendor binding" for a dependency: its row is missing from `vendor_bindings`. The first rows come from `apps/server/migrations/` for every dependency whose live adapter is coded (QUESTIONS.md Q7); `outbound.routes` and `payments` have none yet, by design. "The \"consent\" service is not wired" (or `tasks`, `dialer`): that package hasn't merged yet (Wave 2), so the work that needs it answers a logged 500 (QUESTIONS.md Q6). Neither is fixed by a restart.
+
 ## A deploy hangs on stop
 
-The service closes its listener and open connections on SIGTERM, then exits 0. If the platform kills it instead, check that nothing wraps the process: the image's command must run Bun or Node directly, so the signal reaches it.
+The service closes its listener and open connections on SIGTERM, then exits 0. The runner first drains: it takes no new call and waits for the calls it holds to end (9.3), so its stop can take as long as the longest call; Railway's drain time must cover that. The parser waits for the files in hand. If the platform kills it instead, check that nothing wraps the process: the image's command must run Bun or Node directly, so the signal reaches it. A runner killed before its calls end leaves them to another copy once their leases lapse.

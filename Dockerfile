@@ -53,6 +53,10 @@ RUN apt-get update -o APT::Update::Error-Mode=any \
 COPY --from=ocr-data /ocr /opt/ocr
 COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app
+# The build's version, which the service logs at start and the operator's health shows for each copy
+# (core VOICE_VERSION). CI builds with the commit; a local build says `dev`.
+ARG VOICE_VERSION=dev
+ENV VOICE_VERSION=${VOICE_VERSION}
 USER bun
 EXPOSE 8080
 CMD ["bun", "apps/server/src/main.ts"]
@@ -73,6 +77,10 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
 COPY --from=ocr-data /ocr /opt/ocr
 COPY toolchain/ci/tz /opt/icu-tz
 COPY --from=install /app /app
+# The build's version, which the service logs at start and the operator's health shows for each copy
+# (core VOICE_VERSION). CI builds with the commit; a local build says `dev`.
+ARG VOICE_VERSION=dev
+ENV VOICE_VERSION=${VOICE_VERSION}
 USER node
 EXPOSE 8080
 CMD ["node", "apps/server/src/main.ts"]
