@@ -20,13 +20,14 @@ import {
   type IncomingCall,
   isVendorError,
   type OrgTransaction,
+  outboundOpening,
   SIP_REJECT_STATUS,
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { boundEngine, type EngineHook, rejectCall } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
-import { callTokenClaims, outboundInstructions, outboundOpening, outboundTools, sessionPlan } from './plan.ts';
+import { callTokenClaims, outboundInstructions, outboundTools, sessionPlan } from './plan.ts';
 import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
 
 const DEPENDENCY = 'voice.outbound';

@@ -24,6 +24,7 @@ import {
   isVendorError,
   type OrgTransaction,
   type PaidBy,
+  referenceOpeningAt,
   SIP_REJECT_STATUS,
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
@@ -32,7 +33,6 @@ import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db'
 import { boundEngine, type EngineHook, rejectCall } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
 import { greetingClipUrl } from './greeting.ts';
-import { hoursAt } from './hours.ts';
 import { callTokenClaims, inboundInstructions, inboundTools, sessionPlan } from './plan.ts';
 import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
 
@@ -254,7 +254,7 @@ async function decide(
   if (!check.allowed) return refuse(SIP_REJECT_STATUS.PASS_ON, check.reason);
   const effect = await limits.effect(tx);
 
-  const hours = hoursAt(await domain(s, 'knowledge').openingHours(tx), now);
+  const hours = referenceOpeningAt(await domain(s, 'knowledge').openingHours(tx), now);
   // W2-TASK's service, once it is wired: until then the line about open tasks is left out.
   const tasks = s.domains.tasks;
   const openTasks = from !== null && tasks !== undefined ? await tasks.listOpenForNumber(tx, from) : [];

@@ -10,6 +10,8 @@ import {
   callTokenExpiresAt,
   type GreetingPlan,
   type LanguageTag,
+  localDateAt,
+  type OpeningAt,
   type OrgId,
   type SessionPlan,
   TOOL_NAMES,
@@ -17,9 +19,8 @@ import {
   type ToolName,
   VENDOR_STORES_CONVERSATION_DEFAULT,
   type Weekday,
+  wallClockMs,
 } from '@devresponse/voice-contracts';
-import type { HoursNow } from './hours.ts';
-import { localDateOf, wallMsOf } from './hours.ts';
 
 const WEEKDAY_NAMES: Readonly<Record<Weekday, string>> = {
   mon: 'Monday',
@@ -87,10 +88,10 @@ export function callTokenClaims(input: {
 
 /** The local weekday, date and time at an instant in the zone. */
 function localParts(at: Date, timeZone: string): { weekday: string; date: string; time: string } {
-  const wall = new Date(wallMsOf(at.getTime(), timeZone));
+  const wall = new Date(wallClockMs(at.getTime(), timeZone));
   return {
     weekday: WEEKDAY_NAMES[WEEKDAY_BY_INDEX[wall.getUTCDay()] ?? 'sun'],
-    date: localDateOf(at.getTime(), timeZone),
+    date: localDateAt(at.getTime(), timeZone),
     time: wall.toISOString().slice(11, 16),
   };
 }
@@ -101,7 +102,7 @@ export function localNowLine(at: Date, timeZone: string): string {
   return `Today is ${weekday} ${date}. The time now is ${time} in the ${timeZone} time zone. Every date and time you say or pass to a tool is in this time zone.`;
 }
 
-function hoursLine(hours: HoursNow, timeZone: string): string {
+function hoursLine(hours: OpeningAt, timeZone: string): string {
   if (hours.open) return 'The organization is open now.';
   const offer = 'Say so, answer what you can from its facts, and offer to take a message.';
   if (hours.nextOpening === null) return `The organization is closed now. ${offer}`;
@@ -131,7 +132,7 @@ export interface InboundInstructionsInput {
   orgName: string;
   timeZone: string;
   now: Date;
-  hours: HoursNow;
+  hours: OpeningAt;
   extraInstructions: string | null;
   /** The caller's open tasks and recent outbound calls, newest first (OUT-5); empty for a withheld number. */
   openTasks: ReadonlyArray<Pick<CallTask, 'purpose' | 'status'>>;
@@ -177,23 +178,6 @@ export function outboundInstructions(input: {
   const own = input.extraInstructions?.trim() ?? '';
   if (own !== '') lines.push("The organization's own instructions follow.", own);
   return lines.join('\n');
-}
-
-/**
- * The fixed outbound opening (9.2 "Opening"): "Hello, this is the automated assistant for
- * {organization}. This call is recorded. Am I speaking with {first name}?". Without a first name the
- * question is left out (QUESTIONS.md Q8). The French wording is a draft, like the inbound notice's.
- */
-export function outboundOpening(orgName: string, contactName: string | null, language: LanguageTag): string {
-  const name = orgName.trim();
-  if (name === '') throw new TypeError('the outbound opening names the organization (9.2)');
-  const first = contactName?.trim().split(/\s+/)[0] ?? '';
-  if (/^fr(?:-|$)/i.test(language)) {
-    const opening = `Bonjour, ici l'assistant automatisé de ${name}. Cet appel est enregistré.`;
-    return first === '' ? opening : `${opening} Est-ce que je parle à ${first}?`;
-  }
-  const opening = `Hello, this is the automated assistant for ${name}. This call is recorded.`;
-  return first === '' ? opening : `${opening} Am I speaking with ${first}?`;
 }
 
 /** Everything a plan is built from. */
