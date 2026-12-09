@@ -54,6 +54,32 @@ describe('runbooks', () => {
     expect(problems).toEqual([]);
   });
 
+  it('the index links every runbook in the repository', () => {
+    const index = join(RUNBOOKS, 'README.md');
+    const linked = new Set(
+      [...readFileSync(index, 'utf8').matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map((m) =>
+        resolve(RUNBOOKS, m[1] ?? ''),
+      ),
+    );
+    const runbooks: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) walk(path);
+        else if (entry.name === 'runbook.md') runbooks.push(path);
+      }
+    };
+    for (const top of ['apps', 'packages', 'infra', 'phase0', 'toolchain']) {
+      if (existsSync(join(ROOT, top))) walk(join(ROOT, top));
+    }
+    for (const name of readdirSync(RUNBOOKS)) {
+      if (name.endsWith('.md') && name !== 'README.md') runbooks.push(join(RUNBOOKS, name));
+    }
+    expect(runbooks.length).toBeGreaterThan(30);
+    expect(runbooks.filter((file) => !linked.has(file)).map((file) => file.slice(ROOT.length + 1))).toEqual([]);
+  });
+
   it('every relative link in docs/runbooks resolves', () => {
     const problems: string[] = [];
     for (const name of readdirSync(RUNBOOKS).filter((file) => file.endsWith('.md'))) {
