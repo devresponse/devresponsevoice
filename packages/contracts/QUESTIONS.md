@@ -1669,6 +1669,20 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** The format is a contract, because the writers can't import `infra/`: `deletionLogKey`, `deletionLogEntry`, `loggedAtOfKey`, `DeletionLogEntrySchema` and `DELETION_LOG_PREFIX` (`src/documents.ts`), as W1-INFRA first wrote them. One object per change of a `deletions` row, never overwritten or deleted: key `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{id}.{status}.json`, body `{ logged_at, record }`, with the record checked by `DeletionRecordSchema`, so no title or file name can reach the log. The entry for a new deletion, `running`, is written before the transaction that inserts its row commits (7.7 step 1, and the organization purge's first step): a log write that fails fails the request or the step, and nothing commits, so no deletion is ever accepted without its entry, whatever point a restore picks. Later changes (`verified`, `failed`) are logged after their transaction commits, retried with the job, because the replay sets every logged deletion back to `running` and needs only the first entry. An entry logged just before a commit that a restore point falls between is still replayed, because the replay reads from a margin before the restore point (infra), and replaying a deletion twice is harmless (7.7: every step can safely run twice). The integrator's reading.
 
+## Credentials: readings from the review of W1-CRED's first pull request
+
+### Q247. What does `credentialFor` throw when an organization's own carrier key can't be decrypted?
+
+**Design.** 7.5 and Q202: an organization on its own carrier account never gets the operator's default, and `OwnCarrierUnavailableError` names why its own account can't be used (`unverified`, `invalid`, `account_open`). Nothing covered a stored key that can't be decrypted: the key service is down, or the row is damaged.
+
+**Reading.** A fourth reason, `unreadable`, so the jobs that keep an organization's texts and outbound calls waiting (W1-TW, W1-APPT, W2-DIAL) treat it like the others instead of seeing a plain `Error`. It is not a `VendorError`, so no carrier breaker counts it, and the operator is told through W1-CRED's log line and the key service's own check. Adding a reason is additive; a caller that switches on `reason` handles `unreadable` as it does `account_open`: wait and try again. The fake never produces it (it holds no encrypted keys); W1-CRED tests it (credentials Q18).
+
+### Q248. Which version does `reportFailure` report on?
+
+**Design.** 7.5 "On failure": a vendor refusing an organization's key makes it `invalid`, and its owners are told. `reportFailure(id, kind, reason)` named no version, and a call keeps the version it started with (7.5 "Per call").
+
+**Reading.** An optional fourth argument, `version`: the version the refused work used (`CredentialRef.version`), when the caller knows it. A report for a version older than the credential's latest changes nothing and alerts no one, for `auth` and `quota` alike: the owner has saved a new key since, and the old one being refused says nothing about it; if the new key fails too, its own report says so. Without `version` the report is about the latest version, as before. The fake applies it, and the credentials suite tests both a superseded version and the latest. W1-FAIL passes the version of the credential its work ran on (credentials Q17).
+
 ## Failover: where an automatic switch goes
 
 ### Q246. Where does an automatic switch go when the adapter it may go to comes first in the order?
@@ -1739,4 +1753,4 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q234: reporting the error behind a `not_arranged` callback to the log and the error tracker: W1-APPT.
 - Q235: the `paid_until` column of `billing_accounts` for `BillingAccount.paidUntil`: F2, by change request; W4-BAPI's `billing.reconcile` fills it.
 - Q246, and the review of W1-FAIL's first pull request: what each switch does besides moving the binding (7.3, "What switching on a fallback does"). W1-FAIL calls an `effects` hook after every switch commits and pages when one fails; the integrator wires the implementations: the trunks' origination order through `ensureTrunk` for `voice.inbound` (Q8), the route order for `voice.outbound` and `outbound.routes` (W2-DIAL), and the re-embed for `embeddings` (W1-KNOW). Paging the operator when 429s affect inbound calls, and a breaker per outbound route that W2-DIAL can read (`BreakerState` has only `orgAccountOpen`): the integrator, before W2-DIAL's brief.
-- `CredentialResolver.reportFailure` names no version, so a call still on an old key that gets `auth` marks the organization's current version invalid (review of W1-CRED's first pull request): the integrator, by contract change.
+- Q248: W1-FAIL passes the credential's version to `reportFailure`, and W1-CRED ignores a report for a superseded version. Q247: the jobs that keep an organization's texts and outbound calls waiting treat `unreadable` like `account_open` (W1-TW, W1-APPT, W2-DIAL).

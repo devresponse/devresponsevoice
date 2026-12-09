@@ -96,8 +96,12 @@ What the design and the contracts left open while building `packages/credentials
 
 **Reading.** The current version is marked, the only one `credentialFor` hands out. So a call that started on an old version and is refused after the owner saved a new key marks the new one invalid, until its next check (at once, since a refusal queues a re-check) turns it valid again; the owners may get one needless email. Open, for the integrator by contract change request: `reportFailure` given the credential's version, so a refusal of a superseded version changes nothing (integrator's review of PR #28, item 8).
 
+**Decided** (contracts Q248). `reportFailure(id, kind, reason, version?)`: a report naming a version the owner has replaced since changes nothing and alerts no one; a report for the current version, or with no version, marks the current one as before. W1-FAIL passes the version of the credential its call used.
+
 ### Q18. What does `credentialFor` throw when an organization's own carrier credential can't be read?
 
 **Design.** Contracts Q202: an organization on its own carrier account never gets the default; `OwnCarrierUnavailableError` carries a `reason` of `invalid`, `unverified` or `account_open`. Nothing covers a key that can't be decrypted (KMS down, a damaged row).
 
 **Reading.** A plain `Error` naming the organization's carrier, with the cause attached and an operator log line `credential could not be read`; its work waits, as for the other reasons. Not a `VendorError`, so the carrier's breakers don't count it. Open, for the integrator by contract change request: an `unreadable` reason on `OwnCarrierUnavailableError`, so callers can treat it like the others (integrator's review of PR #28, item 10).
+
+**Decided** (contracts Q247). `OwnCarrierUnavailableError` with reason `unreadable`, the cause logged with the operator line `credential could not be read`; the organization's carrier work waits, as for `account_open`. Still not a `VendorError`. An organization's own OpenAI key that can't be read still falls back to the defaults (7.5), logged.

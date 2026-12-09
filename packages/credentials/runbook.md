@@ -25,7 +25,7 @@ They are `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET`, `TWILIO
 
 ## KMS
 
-Organization keys are wrapped by the KMS key in `KMS_KEY_ID` (ca-central-1, our own key material, escrowed offline). Rows name the key ARN that wrapped them, so to rotate, import new material into a new key and point the alias at it: old rows still unwrap with the old key, which must stay enabled. If KMS is down, processes keep working with the data keys they already unwrapped; a process that starts while KMS is down can't read organization keys, and their work uses the defaults (the read fails, logged). The secrets fallback is this runbook (design 7.1): restore KMS access, or the escrowed material into a new key.
+Organization keys are wrapped by the KMS key in `KMS_KEY_ID` (ca-central-1, our own key material, escrowed offline). Rows name the key ARN that wrapped them, so to rotate, import new material into a new key and point the alias at it: old rows still unwrap with the old key, which must stay enabled. If KMS is down, processes keep working with the data keys they already unwrapped; a process that starts while KMS is down can't read organization keys (the read fails, logged as `credential could not be read`). Work on an organization's own OpenAI key then uses the defaults; work on an organization's own carrier account waits, reason `unreadable`, as it does while the account is open (contracts Q202, Q247), and resumes once KMS answers. The secrets fallback is this runbook (design 7.1): restore KMS access, or the escrowed material into a new key.
 
 ## Saves and KMS latency
 
