@@ -22,7 +22,7 @@ import {
   type AdapterLevel,
   type AdapterLookup,
   type AdapterOf,
-  autoSwitchAllowed,
+  autoSwitchCandidates,
   type Binding,
   type BindingMode,
   BindingSchema,
@@ -366,9 +366,10 @@ const platformGates = new WeakMap<FakeHealthRecorder, PlatformGate>();
  * no outcome for OPEN_MS frees its place.
  *
  * When the platform account's breaker opens on a dependency's active adapter, and the binding's
- * mode is `auto`, new work moves to the first later adapter in its order that is Ready with a
- * closed breaker and that an automatic switch may go to (`autoSwitchAllowed`: on `search.index` only
- * Postgres, 7.1), if the capacity check passes (7.3); otherwise the operator is paged (a
+ * mode is `auto`, new work moves to the first adapter an automatic switch may go to
+ * (`autoSwitchCandidates`: a later one in the order, or on `search.index` Postgres wherever it stands,
+ * 7.1; Q246) that is Ready with a closed breaker, if the capacity check passes (7.3); otherwise the
+ * operator is paged (a
  * FakeSwitchDecision records why). An organization account's breaker never moves a binding, and
  * nothing here switches back: that is the operator's (7.3).
  *
@@ -544,10 +545,8 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
       decide('manual_mode', null);
       return;
     }
-    const later = binding.order.slice(binding.order.indexOf(from) + 1);
-    const to = later.find(
+    const to = autoSwitchCandidates(binding, from).find(
       (id) =>
-        autoSwitchAllowed(dependency, id) &&
         binding.levels[id] === 'ready' &&
         this.breakerStatus({ dependency, adapter: id, account: { kind: 'default' } }) === 'closed',
     );

@@ -69,6 +69,28 @@ export function autoSwitchAllowed(dependency: Dependency, to: string): boolean {
   return targets === undefined || targets.includes(to);
 }
 
+/**
+ * Where an automatic switch away from `from` may go, best first (7.3; QUESTIONS.md Q246): the
+ * adapters after `from` in the binding's order, never an earlier one, because switching back is the
+ * operator's. A dependency in AUTO_SWITCH_TARGETS goes only to those targets, wherever they stand in
+ * the order: a failing external search index hands searches back to Postgres, which is first in 7.1's
+ * order (`[postgres, turbopuffer, kosha]`), so "later in the order" would never reach it. Empty for a
+ * manual-only dependency. The caller still checks that a candidate is Ready, that its platform
+ * breaker is closed, and the capacity check.
+ */
+export function autoSwitchCandidates(
+  binding: { readonly dependency: Dependency; readonly order: readonly string[] },
+  from: string,
+): string[] {
+  const { dependency, order } = binding;
+  if (AUTO_SWITCH_TARGETS[dependency] !== undefined) {
+    return order.filter((id) => id !== from && autoSwitchAllowed(dependency, id));
+  }
+  const at = order.indexOf(from);
+  if (at < 0) return [];
+  return order.slice(at + 1).filter((id) => autoSwitchAllowed(dependency, id));
+}
+
 /** The interface each dependency's adapters implement. */
 export interface AdapterMap {
   'voice.inbound': VoiceEngine;
@@ -211,10 +233,11 @@ export interface FailoverOptions<T> {
 export interface Failover {
   /**
    * Runs `fn` on the active adapter, for new work, and records one health sample. A failure that
-   * counts toward the breaker (`countsTowardBreaker`) may move later work to the next Ready adapter
-   * (7.3), where an automatic switch may go there (`autoSwitchAllowed`: never on a manual-only
-   * dependency, and on `search.index` only back to Postgres; 7.1). Results and errors pass through unchanged. Work already started is never retried on
-   * another adapter here: callers decide that.
+   * counts toward the breaker (`countsTowardBreaker`) may move later work to the first Ready adapter
+   * an automatic switch may go to (`autoSwitchCandidates`: never on a manual-only dependency, and on
+   * `search.index` only back to Postgres, wherever it stands in the order; 7.1, 7.3). Results and
+   * errors pass through unchanged. Work already started is never retried on another adapter here:
+   * callers decide that.
    *
    * While the breaker on the adapter's platform account is open and the work can't move (the binding
    * is manual, or no Ready adapter can take it), new work is refused with a VendorError `unavailable`
