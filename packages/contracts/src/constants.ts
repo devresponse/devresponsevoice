@@ -152,7 +152,10 @@ export const UPLOAD_LIMITS = {
   UNATTACHED_EXPIRY_MS: 86_400_000,
 } as const;
 
-/** 7.7 "Limits, to tune on real files" for the parser. The per-page OCR timeout has no number yet. */
+/**
+ * 7.7 "Limits, to tune on real files" for the parser. The per-page OCR timeout is not here: the caller
+ * passes it (`ParseLimits.ocrPageTimeoutMs`), 30 s as Yuri decided on 9 December 2026 (QUESTIONS.md Q65).
+ */
 export const PARSER_LIMITS = {
   /** 7.7: "60 s per document for text". */
   DOCUMENT_TIMEOUT_MS: 60_000,

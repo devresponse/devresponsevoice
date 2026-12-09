@@ -552,7 +552,7 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 **Design.** No number is given for the per-page OCR timeout (7.7), a plan's call limit (IN-6), general API rate limits, the idempotency window and page size (10.4), the server's idle timeout (10.9, "set above" the heartbeat), or a deployment-wide outbound total beyond the 60% share.
 
-**Reading.** Left out of constants.ts: no number was invented for these. A plan's call limit is plan data. The extractor suite's 30,000 ms per OCR page (Q96) is a test default, not a constant. The per-page OCR timeout is open, for Yuri (Open items).
+**Reading.** Left out of constants.ts: no number was invented for these. A plan's call limit is plan data. The extractor suite's 30,000 ms per OCR page (Q96) is a test default, not a constant. The per-page OCR timeout is the caller's to pass (`ParseLimits.ocrPageTimeoutMs`): Yuri decided 30 s on 9 December 2026, which the parser recommends (`OCR_PAGE_TIMEOUT_MS`) and knowledge passes (`packages/parser/QUESTIONS.md` Q2).
 
 **See also.** Q196: a plan's call limit is plan data (`call_limit_seconds`), 30 minutes (`PLAN_CALL_LIMIT_SECONDS`) unless the plan sets another (review item 47).
 
@@ -759,7 +759,7 @@ A reading about a fake binds no implementation: it says what the fake does, so t
 
 **Design.** 7.7: OCR records a confidence, and low-confidence pages add a warning, with no threshold. `ExtractionSchema` accepts at most 1,000 warnings of at most 500 characters each.
 
-**Reading.** `ocr` returns exactly the pages asked for, with source `ocr` and a confidence from 0 to 100. A page where OCR reads nothing is still `ok`, with a warning, because deciding a document has no text is the caller's job. A page outside the document is `invalid_request`, as the parser would answer 400. The fake warns below 60 (`lowConfidence`), its own choice rather than a design number (open, for Yuri: Open items), and past 1,000 warnings keeps 999 and adds "N more pages with warnings", so the result still parses; W1-PARSE needs the same cap.
+**Reading.** `ocr` returns exactly the pages asked for, with source `ocr` and a confidence from 0 to 100. A page where OCR reads nothing is still `ok`, with a warning, because deciding a document has no text is the caller's job. A page outside the document is `invalid_request`, as the parser would answer 400. The fake warns below 60 (`lowConfidence`), the threshold Yuri decided on 9 December 2026, which the parser uses too (`LOW_OCR_CONFIDENCE`; `packages/parser/QUESTIONS.md` Q4), and past 1,000 warnings keeps 999 and adds "N more pages with warnings", so the result still parses; W1-PARSE needs the same cap.
 
 ### Q98. How does the key wrapper fail on a context mismatch?
 
@@ -1876,7 +1876,6 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q6: an organization account's breaker opening at its first `quota` failure, without 7.3's minimum of 10 attempts within 60 s, which `BREAKER_RULE`, FakeAdapterLookup and the adapter lookup suite already apply: Yuri.
 - Q5, Q73: whether `DELETE /v1/credentials/{vendor}` waits for calls still on the credential: Yuri.
 - Q16: the greeting limits (`timeoutMs` 60,000, `memoryMb` 512, `maxDurationMs` 60,000), held only by the greeting suite's defaults: Yuri.
-- Q65, Q97: OCR's per-page timeout and low-confidence threshold, which the design leaves without numbers: Yuri.
 - Q12: the recording job's 24-hour give-up, which the design doesn't give: Yuri to confirm it, then a constant (the integrator).
 - Q12: whether the engine renders clips (`renderClip`) or a speech dependency with two adapters does: Yuri.
 - Q3, Q8, Q12, Q172: Telnyx after phase 0: a credential change request for its public-key webhooks, per-number forwarding on failure, and an equivalent of `registerOutboundNumber`: W3-TX, with W1-SAFE for the forwarding.
