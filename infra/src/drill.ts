@@ -1,0 +1,330 @@
+// The restore drill, locally (design NF-17; card W1-INFRA's done check, run here against an
+// S3-compatible store in a container until the staging accounts exist, infra/runbook.md "Drill").
+//
+//   docker build -f infra/postgres/Dockerfile -t voice-postgres:local .
+//   bun infra/src/drill.ts              (or: node infra/src/drill.ts)
+//
+// It starts an S3-compatible store and Voice's Postgres image with archiving on, takes a base backup,
+// writes rows and deletions on both sides of a chosen minute, stops the server, restores a new one to
+// that minute from the backups, replays the deletions logged after it, and checks every step. It needs
+// Docker and gpg on the computer, and nothing else: the keys are made up for the run and thrown away.
+//
+// Images, overridable: VOICE_POSTGRES_IMAGE, DRILL_S3_IMAGE, DRILL_RCLONE_IMAGE.
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { type DeletionRecord, deletionLogEntry, deletionLogKey } from '@devresponse/voice-contracts';
+import { createDatabase, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
+import { readDeletionLog, replayFrom } from './deletion-log.ts';
+import { directoryLogSource } from './dir-store.ts';
+import { replayDeletions } from './replay.ts';
+
+const IMAGES = {
+  postgres: process.env.VOICE_POSTGRES_IMAGE ?? 'voice-postgres:local',
+  s3:
+    process.env.DRILL_S3_IMAGE ??
+    'chrislusf/seaweedfs@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f',
+  rclone:
+    process.env.DRILL_RCLONE_IMAGE ??
+    'rclone/rclone@sha256:7cbeec24a44f206067597c0368be4de90ae19a64d5113c7d1938bd737a81e466',
+};
+const REPO = fileURLToPath(new URL('../../', import.meta.url));
+const RUN = `voice-drill-${process.pid}`;
+const NET = RUN;
+const S3 = `${RUN}-s3`;
+const BACKUPS = 's3://voice-backups/walg';
+const RESTORED = 's3://voice-backups/walg-restored';
+// Made-up credentials for a store that lives only during the run.
+const S3_ENV = [`AWS_ENDPOINT=http://${S3}:8333`, 'AWS_ACCESS_KEY_ID=drill', 'AWS_SECRET_ACCESS_KEY=drill'];
+const VOICE_PASSWORD = 'drill-only';
+
+function log(step: string): void {
+  process.stdout.write(`[drill ${new Date().toISOString()}] ${step}\n`);
+}
+
+function docker(...args: string[]): string {
+  return execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+async function until<T>(what: string, seconds: number, probe: () => T | null | Promise<T | null>): Promise<T> {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    try {
+      const value = await probe();
+      if (value !== null && value !== false) return value;
+    } catch (error) {
+      if (error instanceof Error && error.message.endsWith(' stopped')) throw error;
+      // not yet
+    }
+    if (Date.now() > end) throw new Error(`timed out after ${seconds} s waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
+/** rclone in a container, as the runbook uses it against R2; `mount` shares a host folder as /log. */
+function rclone(args: string[], mount?: string): string {
+  return docker(
+    'run',
+    '--rm',
+    '--network',
+    NET,
+    '-e',
+    'RCLONE_CONFIG_S3_TYPE=s3',
+    '-e',
+    'RCLONE_CONFIG_S3_PROVIDER=Other',
+    '-e',
+    `RCLONE_CONFIG_S3_ENDPOINT=http://${S3}:8333`,
+    '-e',
+    'RCLONE_CONFIG_S3_ACCESS_KEY_ID=drill',
+    '-e',
+    'RCLONE_CONFIG_S3_SECRET_ACCESS_KEY=drill',
+    ...(mount ? ['-v', `${mount}:/log`] : []),
+    IMAGES.rclone,
+    ...args,
+  );
+}
+
+function pgpKeys(dir: string): { publicKey: string; privateKey: string } {
+  const home = join(dir, 'gnupg');
+  mkdirSync(home, { mode: 0o700 });
+  const env = { ...process.env, GNUPGHOME: home };
+  const gpg = (...args: string[]) =>
+    execFileSync('gpg', ['--batch', '--pinentry-mode', 'loopback', '--passphrase', '', ...args], {
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  gpg('--quick-gen-key', 'Voice restore drill <drill@example.invalid>', 'rsa3072', 'sign', 'never');
+  const fpr = /^fpr:+([0-9A-F]{40}):/m.exec(gpg('--list-keys', '--with-colons'))?.[1];
+  if (!fpr) throw new Error('gpg made no key');
+  gpg('--quick-add-key', fpr, 'rsa3072', 'encr', 'never');
+  return { publicKey: gpg('--armor', '--export'), privateKey: gpg('--armor', '--export-secret-keys') };
+}
+
+function startPostgres(name: string, env: string[]): string {
+  docker(
+    'run',
+    '-d',
+    '--name',
+    name,
+    '--network',
+    NET,
+    '-p',
+    '127.0.0.1::5432',
+    '-e',
+    'POSTGRES_PASSWORD=drill-only',
+    '-e',
+    `VOICE_DB_PASSWORD=${VOICE_PASSWORD}`,
+    '-e',
+    'VOICE_BACKUP_CHECK_SECONDS=2',
+    ...S3_ENV.flatMap((e) => ['-e', e]),
+    ...env.flatMap((e) => ['-e', e]),
+    IMAGES.postgres,
+  );
+  const port = docker('port', name, '5432/tcp').split('\n')[0]?.split(':').pop();
+  return `postgres://voice:${VOICE_PASSWORD}@127.0.0.1:${port}/voice`;
+}
+
+function psql(name: string, query: string): string {
+  return docker('exec', name, 'psql', '-U', 'postgres', '-d', 'voice', '-Atc', query);
+}
+
+async function waitReady(name: string): Promise<void> {
+  await until(`${name} to accept connections`, 180, () => {
+    if (docker('inspect', '-f', '{{.State.Running}}', name) !== 'true') throw new Error(`${name} stopped`);
+    return psql(name, 'SELECT NOT pg_is_in_recovery()') === 't' ? true : null;
+  });
+}
+
+function backups(name: string, prefix: string): string[] {
+  return docker('exec', '-e', `WALG_S3_PREFIX=${prefix}`, name, 'wal-g', 'backup-list')
+    .split('\n')
+    .filter((line) => line.startsWith('base_'));
+}
+
+async function insertDeletion(db: Kysely<VoiceDatabase>, record: DeletionRecord): Promise<void> {
+  await withPlatform(db, async (handle) => {
+    await sql`
+      INSERT INTO deletions (id, org_id, subject, subject_id, actor, status, requested_at, verified_at, stores)
+      VALUES (${record.id}, ${record.org_id}, ${record.subject}, ${record.subject_id}, ${record.actor},
+              ${record.status}, ${record.requested_at}::timestamptz, ${record.verified_at}::timestamptz,
+              ${JSON.stringify(record.stores)}::jsonb)`.execute(platformDb(handle));
+  });
+}
+
+async function insertOrg(db: Kysely<VoiceDatabase>, id: string): Promise<void> {
+  await withPlatform(db, async (handle) => {
+    await sql`INSERT INTO orgs (id, name, timezone, locale) VALUES (${id}, ${id}, 'America/Toronto', 'en')`.execute(
+      platformDb(handle),
+    );
+  });
+}
+
+function writeLog(dir: string, record: DeletionRecord, at: Date): void {
+  const key = deletionLogKey(record, at);
+  mkdirSync(join(dir, dirname(key)), { recursive: true });
+  writeFileSync(join(dir, key), deletionLogEntry(record, at));
+}
+
+function migrate(url: string): void {
+  const result = spawnSync(process.execPath, [join(REPO, 'packages/db/src/cli.ts'), 'migrate'], {
+    env: { ...process.env, DATABASE_URL: url },
+    encoding: 'utf8',
+  });
+  if (result.status !== 0) throw new Error(`migrations failed: ${result.stderr}`);
+}
+
+function check(condition: boolean, what: string): void {
+  if (!condition) throw new Error(`drill check failed: ${what}`);
+  log(`ok: ${what}`);
+}
+
+const work = mkdtempSync(join(tmpdir(), 'voice-drill-'));
+const written = join(work, 'log-written');
+const copied = join(work, 'log-copy');
+mkdirSync(written);
+mkdirSync(copied);
+const containers: string[] = [];
+let failed = false;
+try {
+  log(`images: ${JSON.stringify(IMAGES)}`);
+  const keys = pgpKeys(work);
+  docker('network', 'create', NET);
+  docker('run', '-d', '--name', S3, '--network', NET, IMAGES.s3, 'server', '-s3', '-s3.port=8333', '-dir=/data');
+  containers.push(S3);
+  await until('the S3 store', 60, () => {
+    rclone(['mkdir', 's3:voice-backups']);
+    rclone(['mkdir', 's3:voice-deletion-log']);
+    return true;
+  });
+
+  log('1. Postgres with archiving on; the first base backup');
+  const first = `${RUN}-pg1`;
+  containers.push(first);
+  const url1 = startPostgres(first, [`WALG_S3_PREFIX=${BACKUPS}`, `WALG_PGP_KEY=${keys.publicKey}`]);
+  await waitReady(first);
+  await until('the first base backup', 120, () => (backups(first, BACKUPS).length > 0 ? true : null));
+  check(psql(first, "SELECT current_setting('archive_timeout')") === '1min', 'archive_timeout is 1 minute (NF-17)');
+  check(
+    psql(first, "SELECT rolsuper::text FROM pg_roles WHERE rolname = 'voice'") === 'false',
+    'the services log in as voice, not a superuser',
+  );
+  migrate(url1);
+  check(psql(first, "SELECT count(*) FROM pg_extension WHERE extname = 'vector'") === '1', 'pgvector is installed');
+
+  const db1 = createDatabase({ connectionString: url1 });
+  log('2. Rows and a deletion before the chosen minute');
+  await insertOrg(db1, 'org_before');
+  const before: DeletionRecord = {
+    id: 'del_before',
+    org_id: 'org_before',
+    subject: 'knowledge_document',
+    subject_id: 'doc_before',
+    actor: 'usr_drill',
+    status: 'running',
+    requested_at: new Date().toISOString(),
+    verified_at: null,
+    stores: [],
+  };
+  await insertDeletion(db1, before);
+  writeLog(written, before, new Date());
+
+  // The chosen minute: the next whole minute. Everything above happened before it.
+  const target = new Date(Math.ceil((Date.now() + 1000) / 60_000) * 60_000);
+  log(`3. Waiting for the chosen minute, ${target.toISOString()}`);
+  await new Promise((resolve) => setTimeout(resolve, target.getTime() - Date.now() + 1500));
+
+  log('4. Rows and a deletion after it');
+  await insertOrg(db1, 'org_after');
+  const after: DeletionRecord = {
+    id: 'del_after',
+    org_id: 'org_before',
+    subject: 'knowledge_document',
+    subject_id: 'doc_after',
+    actor: 'usr_drill',
+    status: 'running',
+    requested_at: new Date().toISOString(),
+    verified_at: null,
+    stores: [],
+  };
+  await insertDeletion(db1, after);
+  writeLog(written, after, new Date());
+  await db1.destroy();
+  rclone(['copy', '/log', 's3:voice-deletion-log'], written);
+
+  log('5. The old server stops; its last WAL segment is archived on the way down');
+  psql(first, 'SELECT pg_switch_wal()');
+  docker('stop', '-t', '60', first);
+
+  log('6. A new server restores to the chosen minute');
+  const second = `${RUN}-pg2`;
+  containers.push(second);
+  const minute = target.toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const url2 = startPostgres(second, [
+    `RESTORE_TARGET_TIME=${minute}`,
+    `RESTORE_FROM_PREFIX=${BACKUPS}`,
+    `WALG_S3_PREFIX=${RESTORED}`,
+    `WALG_PGP_KEY=${keys.privateKey}`,
+  ]);
+  await waitReady(second);
+  check(
+    psql(second, "SELECT count(*) FROM orgs WHERE id = 'org_before'") === '1',
+    'a row written before the minute is back',
+  );
+  check(
+    psql(second, "SELECT count(*) FROM orgs WHERE id = 'org_after'") === '0',
+    'a row written after the minute is not',
+  );
+  check(
+    psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
+    'the restore rewound the later deletion',
+  );
+
+  log('7. The deletion log is copied down and replayed');
+  rclone(['copy', 's3:voice-deletion-log', '/log'], copied);
+  const entries = await readDeletionLog(directoryLogSource(copied), replayFrom(target));
+  check(
+    entries.map((e) => e.record.id).join() === 'del_before,del_after',
+    'the log from 10 minutes before the minute holds both deletions, oldest first',
+  );
+  const db2 = createDatabase({ connectionString: url2 });
+  const dry = await replayDeletions(db2, entries, { apply: false });
+  check(
+    dry.inserted.join() === 'del_after' &&
+      psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
+    'a dry run writes nothing',
+  );
+  const report = await replayDeletions(db2, entries, { apply: true });
+  await db2.destroy();
+  log(`replay: ${JSON.stringify(report)}`);
+  check(
+    psql(second, "SELECT status FROM deletions WHERE id = 'del_after'") === 'running',
+    'the later deletion is requested again',
+  );
+  check(
+    psql(second, "SELECT status FROM deletions WHERE id = 'del_before'") === 'running',
+    'the earlier deletion, replayed again, is running too',
+  );
+
+  log('8. The restored server archives to its own prefix and takes a new base backup');
+  await until('a base backup of the restored server', 120, () => (backups(second, RESTORED).length > 0 ? true : null));
+  check(backups(second, RESTORED).length > 0, 'the restored server is backed up');
+  log('drill passed');
+} catch (error) {
+  failed = true;
+  process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+  for (const name of containers.filter((c) => c !== S3)) {
+    process.stderr.write(`--- logs of ${name}\n`);
+    const logs = spawnSync('docker', ['logs', '--tail', '40', name], { encoding: 'utf8' });
+    process.stderr.write(`${logs.stdout}${logs.stderr}`);
+  }
+} finally {
+  spawnSync('docker', ['rm', '-f', ...containers]);
+  spawnSync('docker', ['network', 'rm', NET]);
+  rmSync(work, { recursive: true, force: true });
+}
+process.exitCode = failed ? 1 : 0;
