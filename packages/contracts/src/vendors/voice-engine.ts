@@ -327,7 +327,10 @@ export interface PlaceCallInput {
 /** The carrier termination an engine dials out through (Out-A). */
 export interface TerminationRef {
   carrier: CarrierId;
-  /** The trunk's termination SIP URI. */
+  /**
+   * The trunk's termination, a `sips:` URI with its port (TrunkRef.terminationUri; QUESTIONS.md Q251).
+   * The adapter passes it on in its vendor's form.
+   */
   uri: string;
   /**
    * The SIP digest credentials the engine presents to the termination, from the trunk's credential

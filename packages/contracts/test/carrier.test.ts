@@ -96,7 +96,7 @@ describe('FakeCarrier controls', () => {
       termination: termination(1),
       disasterRecoveryUrl: SAFETY_NET,
     });
-    expect(full.terminationUri).toBe('sip:twilio-trunk-1.pstn.twilio.example.test');
+    expect(full.terminationUri).toBe('sips:twilio-trunk-1.pstn.twilio.example.test:5061');
     expect(await carrier.ensureTrunk({ name: 'org-trunk', termination: termination(2) })).toEqual(full);
     const failover = [
       { uri: 'sip:engine.example.test', priority: 20 },
@@ -117,7 +117,7 @@ describe('FakeCarrier controls', () => {
         password: 'test-sip-password-2',
         geo: ['CA'],
       },
-      terminationUri: 'sip:twilio-trunk-1.pstn.twilio.example.test',
+      terminationUri: 'sips:twilio-trunk-1.pstn.twilio.example.test:5061',
       disasterRecoveryUrl: SAFETY_NET,
     });
     const plain = await carrier.ensureTrunk({ name: 'org-trunk', termination: null, disasterRecoveryUrl: null });

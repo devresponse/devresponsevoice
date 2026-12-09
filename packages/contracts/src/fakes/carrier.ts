@@ -927,7 +927,8 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     return {
       carrier: this.id,
       carrierTrunkId: record.carrierTrunkId,
-      terminationUri: record.termination === null ? null : `sip:${record.carrierTrunkId}.pstn.${this.id}.example.test`,
+      terminationUri:
+        record.termination === null ? null : `sips:${record.carrierTrunkId}.pstn.${this.id}.example.test:5061`,
       credentialId: record.account,
     };
   }

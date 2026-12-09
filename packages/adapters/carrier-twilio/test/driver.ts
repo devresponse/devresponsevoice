@@ -327,7 +327,7 @@ export function trunkState(vendor: FakeTwilio, sid: string): CarrierTrunkState |
             password: credential.password,
             geo,
           },
-    terminationUri: list !== null && trunk.domainName !== null ? `sip:${trunk.domainName}` : null,
+    terminationUri: list !== null && trunk.domainName !== null ? `sips:${trunk.domainName}:5061` : null,
     disasterRecoveryUrl: trunk.disasterRecoveryUrl,
   };
 }
