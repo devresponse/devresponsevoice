@@ -91,9 +91,9 @@ export const completeUpload = defineRoute(
     tags: ['Uploads'],
     summary: 'Check the uploaded file and mark it ready',
     description:
-      "Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write.",
+      "Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write. A refused file is marked rejected and answered 422 with the reason; start a new upload for it. Completing a ready upload again answers it unchanged (packages/uploads QUESTIONS.md Q8).",
     request: { params: IdParams },
-    responses: { 200: jsonResponse(UploadSchema, 'The upload, ready or rejected.') },
+    responses: { 200: jsonResponse(UploadSchema, 'The upload, ready.') },
   },
 );
 

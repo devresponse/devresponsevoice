@@ -346,6 +346,11 @@ export const CALLER_VERIFICATION = {
 
 /** 12 "Toll fraud on termination trunks". The per-trunk pace is `OUTBOUND_CAPS.TRUNK_CALLS_PER_SECOND`. */
 export const TOLL_FRAUD_CONTROLS = {
+  /**
+   * 12: "Geo permissions CA and US only": where a trunk's termination may dial, for every trunk
+   * (`TrunkSpec.termination.geo`; QUESTIONS.md Q250). Copy it into the spec: `[...TERMINATION_GEO]`.
+   */
+  TERMINATION_GEO: ['CA', 'US'],
   /** 12: "termination credentials rotated monthly", read as at least every 30 days. */
   TERMINATION_CREDENTIAL_ROTATION_DAYS: 30,
   /**
