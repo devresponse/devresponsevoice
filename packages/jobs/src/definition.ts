@@ -127,6 +127,11 @@ export interface JobContext<D> {
    * pass a `singletonKey` where a second copy would do harm.
    */
   send: JobSender;
+  /**
+   * The server's services (`startJobs({ services })`): read them with `jobServices(job)` from
+   * `@devresponse/voice-api-kit` (AGENTS.md "Services"). Undefined when the runner was started without.
+   */
+  services: unknown;
 }
 
 export interface JobSpec<S extends z.ZodType> {

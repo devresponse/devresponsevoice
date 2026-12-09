@@ -32,6 +32,7 @@ import type { KitTokenVerifier } from './kit-token.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
 import { KIT_TOKEN_SECURITY_SCHEME, voiceRouteMeta } from './route.ts';
+import type { Services } from './services.ts';
 
 /** The OpenAPI 3.1 document the app serves. */
 export type OpenApiDocument = ReturnType<OpenAPIHono['getOpenAPI31Document']>;
@@ -63,6 +64,12 @@ export interface ApiAppOptions {
   corsOrigin?: string | null;
   bodyLimitBytes?: number;
   now?: () => Date;
+  /**
+   * The process's database, adapters, jobs, clock, logger and other packages' services, which every
+   * route handler reads with `services(c)` (AGENTS.md "Services"). apps/server passes the real ones; a
+   * package's tests pass fakes. Left out, `services(c)` throws, and the request answers 500.
+   */
+  services?: Services;
 }
 
 export interface ApiApp {
@@ -135,6 +142,14 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     return internalErrorResponse(c);
   });
   app.notFound((c) => problemResponse(c, new ApiProblem('not_found')));
+
+  const { services } = options;
+  if (services !== undefined) {
+    app.use('/v1/*', async (c, next) => {
+      c.set('services', services);
+      await next();
+    });
+  }
 
   if (options.corsOrigin) {
     app.use(
