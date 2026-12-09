@@ -23,6 +23,12 @@ export type CarrierId = 'twilio' | 'telnyx';
  * rotation only `termination`, and neither undoes the other or drops the safety net.
  */
 export interface TrunkSpec {
+  /**
+   * The trunk's name at the carrier, unique within the account: `ensureTrunk` creates the trunk of
+   * this name or patches it. Whoever creates a trunk keeps the name on its row (8 `trunks.name`), so
+   * a later patch (an inbound failover's `origination`, the monthly rotation's `termination`) finds
+   * the same trunk (QUESTIONS.md Q250).
+   */
   name: string;
   /**
    * Engine SIP addresses (VoiceEngine.sipUri), tried in priority order, lowest first: the carrier

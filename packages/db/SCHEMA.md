@@ -128,9 +128,9 @@ Keys and constraints:
 
 ### `trunks`
 
-Owner: **F2** (`packages/db`). Design: 8, 7.1, 7.3; contracts Q8, Q9. Access: Organization, or the operator's when `org_id` is null (`voice_org_table`).
+Owner: **F2** (`packages/db`). Design: 8, 7.1, 7.3; contracts Q8, Q9, Q244, Q250. Access: Organization, or the operator's when `org_id` is null (`voice_org_table`).
 
-A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default account, which numbers of many organizations use; set for a trunk in an organization's own carrier account (7.5 "Trunks"). The termination password is not here: where it is stored is open (contracts Q9; QUESTIONS.md).
+A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default account, which numbers of many organizations use; set for a trunk in an organization's own carrier account (7.5 "Trunks"). The termination password is not here: it is in W1-CRED's `termination_credentials`, through `TerminationSecrets` (contracts Q244).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -144,11 +144,14 @@ A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default
 | `disaster_recovery_url` | `text` | yes |  | The safety net the carrier calls when every origination address fails (9.1; `TrunkSpec.disasterRecoveryUrl`). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `name` | `text` | no |  | The trunk's name at the carrier, unique within its account (`TrunkSpec.name`): a later `ensureTrunk` patches the trunk by it (contracts Q250). |
+| `termination_credential_ref` | `text` | yes |  | The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password (contracts Q250). |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (carrier, carrier_trunk_id)`
+- `UNIQUE (carrier, credential_id, name)`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 
 ### `phone_numbers`

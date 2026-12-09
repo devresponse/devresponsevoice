@@ -138,9 +138,9 @@ export const TABLES: readonly TableSpec[] = [
   {
     name: 'trunks',
     ...F2,
-    design: '8, 7.1, 7.3; contracts Q8, Q9',
+    design: '8, 7.1, 7.3; contracts Q8, Q9, Q244, Q250',
     access: 'org-or-platform',
-    note: 'A SIP trunk at a carrier. `org_id` is null for a trunk in the operator\'s default account, which numbers of many organizations use; set for a trunk in an organization\'s own carrier account (7.5 "Trunks"). The termination password is not here: where it is stored is open (contracts Q9; QUESTIONS.md).',
+    note: "A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default account, which numbers of many organizations use; set for a trunk in an organization's own carrier account (7.5 \"Trunks\"). The termination password is not here: it is in W1-CRED's `termination_credentials`, through `TerminationSecrets` (contracts Q244).",
     columns: [
       id('trk', ''),
       orgId(true),
@@ -166,8 +166,24 @@ export const TABLES: readonly TableSpec[] = [
         'The safety net the carrier calls when every origination address fails (9.1; `TrunkSpec.disasterRecoveryUrl`).',
       ),
       ...timestamps(),
+      // Added after the first migration, so after the timestamps (contracts Q250).
+      col(
+        'name',
+        'text',
+        "The trunk's name at the carrier, unique within its account (`TrunkSpec.name`): a later `ensureTrunk` patches the trunk by it (contracts Q250).",
+      ),
+      col(
+        'termination_credential_ref',
+        'text?',
+        "The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password (contracts Q250).",
+      ),
     ],
-    keys: ['PRIMARY KEY (id)', 'UNIQUE (carrier, carrier_trunk_id)', 'FOREIGN KEY (org_id) REFERENCES orgs (id)'],
+    keys: [
+      'PRIMARY KEY (id)',
+      'UNIQUE (carrier, carrier_trunk_id)',
+      'UNIQUE (carrier, credential_id, name)',
+      'FOREIGN KEY (org_id) REFERENCES orgs (id)',
+    ],
   },
   {
     name: 'phone_numbers',

@@ -1677,6 +1677,14 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** Q197 made Postgres the only automatic target of `search.index`, but the fake and the failover suite moved work only to an adapter later in the order than the failing one, and the suite's binding put turbopuffer first. With 7.1's order a failing turbopuffer found only Kosha, which `autoSwitchAllowed` refuses, so searches never fell back (found in the review of W1-FAIL's first pull request). `autoSwitchCandidates(binding, from)` now answers where an automatic switch may go, best first: the adapters after `from` in the order, never an earlier one; and for a dependency in `AUTO_SWITCH_TARGETS`, only those targets, wherever they stand in the order. The caller still checks that a candidate is Ready, that its platform breaker is closed, and the capacity check. `FakeHealthRecorder` uses it, the failover suite tests the fallback with Postgres both first and last in the order, and W1-FAIL's automatic switch uses it too. Moving searches back to Postgres by hand stays `switch-back` (W1-FAIL's Q7).
 
+## Telephony: what a later patch of a trunk needs
+
+### Q250. Where does later work find a trunk's name, its credential list and its geo permissions?
+
+**Design.** 8 gives `trunks` the columns carrier, carrier_trunk_id, origination list, termination_uri and credential_id. `ensureTrunk` creates or patches the trunk named `TrunkSpec.name` (Q8), and its `termination` is whole: `credentialRef`, `username`, `password` and `geo` together. An inbound failover patches `origination` (7.3) and the monthly rotation patches `termination` (12) long after the trunk was made, and neither had where to read the name or the credential list from (packages/credentials QUESTIONS.md Q19). 12 allows termination to dial Canada and the US only.
+
+**Reading.** Two columns on `trunks` (packages/db, the integrator's change to F2's table): `name`, the trunk's name at the carrier, unique per carrier account (`UNIQUE (carrier, credential_id, name)`), and `termination_credential_ref`, the carrier's credential list, set when the trunk has termination. Whoever creates a trunk writes both with the row; the rotation job (W1-CRED) and the `voice.inbound` switch effect read them, bind the carrier to the row's `credential_id`, and send the same name. The geo permissions are the same for every trunk, `TOLL_FRAUD_CONTROLS.TERMINATION_GEO` (`['CA', 'US']`), not a column. The username and password come from `TerminationSecrets` (Q244). Who creates trunks and writes their rows (the platform's through `drv ops prepare carrier`, 7.3; an organization's own Twilio account's, 7.5 "Trunks") is the integrator's to assign in the briefs that need one. The integrator's reading.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
