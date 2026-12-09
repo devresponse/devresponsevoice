@@ -1,6 +1,6 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { createRouter, undeclaredRoutes } from '../src/app.ts';
-import type { AuditedRequest } from '../src/audit.ts';
+import { createRouter, honoPath, undeclaredRoutes } from '../src/app.ts';
+import { type AuditedRequest, catalogPath } from '../src/audit.ts';
 import { org } from '../src/catalog/index.ts';
 import { assertIfMatch, etagOf } from '../src/etag.ts';
 import { MemoryIdempotencyStore } from '../src/idempotency.ts';
@@ -509,5 +509,22 @@ describe('composition', () => {
     const { implemented } = testApp(CALLERS, { routers: [agentRouter({ creates: 0 })] });
     expect(implemented.has('GET /v1/agents')).toBe(true);
     expect(implemented.has('GET /v1/me')).toBe(true);
+  });
+
+  it("writes an OpenAPI path in Hono's form, the inverse of catalogPath", () => {
+    for (const path of ['/v1/me', '/v1/agents/{id}', '/hooks/openai/{routeToken}', '/v1/agents/{id}/x/{other_id}']) {
+      expect(catalogPath(honoPath(path))).toBe(path);
+    }
+    expect(honoPath('/hooks/twilio/{routeToken}/{kind}')).toBe('/hooks/twilio/:routeToken/:kind');
+    expect(honoPath('/a/{}/b')).toBe('/a/{}/b');
+    expect(honoPath('/a/{b')).toBe('/a/{b');
+    expect(honoPath('/a/{b{c}')).toBe('/a/:b{c');
+  });
+
+  it('converts a path in time linear in its length', () => {
+    // A regular expression such as /\{([^}]+)\}/g takes quadratic time here, and this test would hang.
+    const braces = '{'.repeat(200_000);
+    expect(honoPath(braces)).toBe(braces);
+    expect(honoPath(`${'{|'.repeat(100_000)}`)).toBe('{|'.repeat(100_000));
   });
 });

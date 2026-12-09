@@ -147,9 +147,22 @@ function declaredRoutes(router: OpenAPIHono<ApiEnv>): RouteConfig[] {
   return routes;
 }
 
-/** Hono's form of an OpenAPI path: `/hooks/openai/{routeToken}` is `/hooks/openai/:routeToken`. */
-function honoPath(path: string): string {
-  return path.replace(/\{([^}]+)\}/g, ':$1');
+/**
+ * Hono's form of an OpenAPI path: `/hooks/openai/{routeToken}` is `/hooks/openai/:routeToken`. A loop
+ * rather than a regular expression, so the time stays linear in the path's length.
+ */
+export function honoPath(path: string): string {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = path.indexOf('{', from);
+    const close = open === -1 ? -1 : path.indexOf('}', open + 1);
+    if (close === -1) return out + path.slice(from);
+    // `{}` names no parameter; it stays as it is.
+    out +=
+      close === open + 1 ? path.slice(from, close + 1) : `${path.slice(from, open)}:${path.slice(open + 1, close)}`;
+    from = close + 1;
+  }
 }
 
 export function createApiApp(options: ApiAppOptions): ApiApp {
@@ -303,9 +316,9 @@ export function undeclaredRoutes(
 ): string[] {
   const declared = new Set<string>();
   for (const [path, item] of Object.entries(document.paths ?? {})) {
-    const honoPath = path.replace(/\{([^}]+)\}/g, ':$1');
+    const served = honoPath(path);
     for (const method of ['get', 'head', 'post', 'put', 'patch', 'delete', 'options', 'trace']) {
-      if ((item as Record<string, unknown>)[method] !== undefined) declared.add(routeKey(method, honoPath));
+      if ((item as Record<string, unknown>)[method] !== undefined) declared.add(routeKey(method, served));
     }
   }
   const out = new Set<string>();
