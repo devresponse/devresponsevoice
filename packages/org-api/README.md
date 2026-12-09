@@ -1,6 +1,6 @@
 # packages/org-api
 
-`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org` and `/v1/ops/orgs`.
+`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, and `/v1/agents` with the greeting conversion.
 
 | Path | What |
 | --- | --- |
@@ -13,6 +13,8 @@
 | `src/org-sync.ts`, `src/jobs.ts` | The kit organization sync (6.4), job `orgs.sync` every 5 minutes: only an explicit `suspended` or `deleted` changes the status; the operator's alert after 30 minutes without a good read. |
 | `src/org-settings.ts`, `src/org-routes.ts` | `GET` and `PATCH /v1/org`: settings that only narrow the defaults (contracts Q119, Q120, Q252), retention, the safety net, act-as refused on outbound settings (Q242). |
 | `src/ops-org-routes.ts` | `/v1/ops/orgs`: enable from the kit, managed terms through `limits` (Q253), suspend and resume (Q255). |
+| `src/agents.ts`, `src/agent-routes.ts` | `/v1/agents` (10.4 "Agents"): a recorded greeting attached, released and queued for conversion in the agent's transaction (contracts Q186, Q201); an agent with calls only marked deleted; its numbers left without an agent (QUESTIONS.md Q13). |
+| `src/greetings.ts`, `src/jobs.ts` | Job `greetings.convert` (10.9 step 5): one clip per engine clip format, through `domain(services, 'greetings')`, stored in the upload's folder (`greetingClipKey`, QUESTIONS.md Q14); parser kills given up on (Q15). |
 | `src/routes.ts` | This package's router. |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
@@ -30,7 +32,7 @@ useKitClient(services, kit);   // the organization sync and PUT /v1/ops/orgs/{id
 createApiApp({ ..., audit: createAuditLog({ db: services.db }) });
 ```
 
-`/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
+`/v1/agents` needs W1-UPL's `uploads` service, and its job W1-PARSE's `greetings` converter (until then the job fails with `ServiceNotWiredError` and retries). `/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
 
 Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email through it). Without the two settings the server still starts; every lookup then throws `PeopleLookupError` with reason `not_configured`, which those jobs retry.
 

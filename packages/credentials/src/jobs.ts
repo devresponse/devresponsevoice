@@ -62,7 +62,9 @@ export const notifyOwnersJob = defineJob({
       {
         db: services.db,
         people: domain(services, 'people'),
-        mailer: () => services.adapters.adapterFor('email'),
+        // Through failover, so the send records a health sample and the email fallback switches on its
+        // own (7.3; contracts Failover, "withFailover records new work").
+        sendMail: (mail) => domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail)),
         logger: job.logger,
         now: services.now,
       },
