@@ -35,8 +35,17 @@ export async function hashPin(pin: string, log2N: number = PIN_HASH_LOG2_N): Pro
 export async function pinMatches(digits: string, stored: string): Promise<boolean> {
   const [kind, n, r, p, salt, hash] = stored.split('$');
   if (kind !== 'scrypt' || salt === undefined || hash === undefined) return false;
+  const [log2N, rounds, lanes] = [Number(n), Number(r), Number(p)];
+  const usable = (value: number) => Number.isSafeInteger(value) && value > 0;
+  // A cost it can't read, or one far above ours, answers false rather than throwing or stalling.
+  if (!usable(log2N) || !usable(rounds) || !usable(lanes) || log2N > 20 || rounds > 32 || lanes > 16) return false;
   const expected = Buffer.from(hash, 'base64url');
-  const key = await scryptAsync(digits, Buffer.from(salt, 'base64url'), Number(n), Number(r), Number(p));
+  let key: Buffer;
+  try {
+    key = await scryptAsync(digits, Buffer.from(salt, 'base64url'), log2N, rounds, lanes);
+  } catch {
+    return false;
+  }
   return key.length === expected.length && timingSafeEqual(key, expected);
 }
 

@@ -148,12 +148,17 @@ export async function sendStaffEmail(
       deps.logger.warn('VOICE_UI_ORIGIN is not set, so the staff email has no links', { call_id: input.callId });
     }
     const urgent = fresh.messages > 0 && left.urgentMessages > 0;
-    await deps.sendMail({
-      to: readers.map((person) => person.email),
-      ...staffMail(input.callId, fresh, urgent, deps.uiOrigin),
-      tag: 'staff_email',
-      idempotencyKey: `appointments.staff_email:${input.callId}:${left.messages}:${left.bookings}:${left.changes}`,
-    });
+    // One mail per reader, so no reader sees the others' addresses. A retry after a partial send
+    // repeats every reader, and each reader's own key keeps the adapter from sending twice.
+    const mail = staffMail(input.callId, fresh, urgent, deps.uiOrigin);
+    for (const person of readers) {
+      await deps.sendMail({
+        to: [person.email],
+        ...mail,
+        tag: 'staff_email',
+        idempotencyKey: `appointments.staff_email:${input.callId}:${left.messages}:${left.bookings}:${left.changes}:${person.userId}`,
+      });
+    }
     outcome = 'sent';
   }
   await withOrg(deps.db, input.orgId, (tx) =>
