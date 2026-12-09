@@ -1,17 +1,19 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
 // (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), a document's
-// deletion with its recheck and hourly sweep (7.7 "Deletion"), and the daily drift job (7.6 "Drift",
-// 7.7 "Orphans"). Each is sent in the transaction that makes its work exist, keyed by the document, the
-// fact, the deletion or the organization, so a resend while one waits is dropped.
+// deletion with its recheck and hourly sweep (7.7 "Deletion"), the re-embed after an embeddings switch
+// (7.6 "Generations"), and the daily drift job (7.6 "Drift", 7.7 "Orphans"). Each is sent in the
+// transaction that makes its work exist, keyed by the document, the fact, the deletion or the
+// organization, so a resend while one waits is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
-import { type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
+import { BINDING_LOOKUP, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { defineJob, type JobContext, type JobDefinition, type JobRetry, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { type DocumentDeletionTask, overdue, recheckDeletion, runDeletion, runningDeletions } from './deletion.ts';
 import { driftOrg, driftOrgs } from './drift.ts';
 import { embedFactChunk, type FactRef } from './fact-chunks.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
+import { reembedOrg, reembedOrgs } from './reembed.ts';
 
 const DocumentJobData = z.strictObject({ orgId: z.string().min(1), documentId: z.string().min(1) });
 
@@ -19,7 +21,12 @@ const DocumentJobData = z.strictObject({ orgId: z.string().min(1), documentId: z
 const PROCESS_RETRY: Partial<JobRetry> = { limit: 3, delaySeconds: 30, backoff: true, maxDelaySeconds: 600 };
 
 function attemptOf(job: JobContext<DocumentRef>, retry: Readonly<JobRetry>): Omit<Attempt, 'queueOcr'> {
-  return { last: job.attempt > retry.limit, signal: job.signal, logger: job.logger };
+  return {
+    last: job.attempt > retry.limit,
+    signal: job.signal,
+    logger: job.logger,
+    queueFill: (tx) => queueReembed(job.send, tx, job.data.orgId),
+  };
 }
 
 /**
@@ -84,7 +91,9 @@ export const embedFactJob: JobDefinition<typeof FactJobData> = defineJob({
   timeoutSeconds: 120,
   retry: { limit: 5, delaySeconds: 30, backoff: true, maxDelaySeconds: 900 },
   async run(job) {
-    const outcome = await embedFactChunk(jobServices(job), job.data);
+    const outcome = await embedFactChunk(jobServices(job), job.data, (tx) =>
+      queueReembed(job.send, tx, job.data.orgId),
+    );
     job.logger.info('fact chunk embedded', { fact: job.data.factId, outcome });
   },
 });
@@ -194,6 +203,73 @@ export const sweepDeletionsJob: JobDefinition<typeof SweepJobData> = defineJob({
   },
 });
 
+// Re-embed (7.1 "Embeddings", 7.6 "Generations"; src/reembed.ts) -------------------------------------
+
+const OrgJobData = z.strictObject({ orgId: z.string().min(1) });
+
+/**
+ * The organization's re-embed (src/reembed.ts): fills its generation of the active embedder with that
+ * embedder's vectors, starting one when none holds them, flips to it once complete, and deletes the
+ * vectors of retired generations. One waits and one runs per organization, so a switch or a write
+ * made while it runs gets one more run after it. A failed run resumes from its last saved batch.
+ */
+export const reembedOrgJob: JobDefinition<typeof OrgJobData> = defineJob({
+  name: 'knowledge.reembed_org',
+  data: OrgJobData,
+  policy: 'stately',
+  timeoutSeconds: 3_600,
+  retry: { limit: 10, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    const result = await reembedOrg(jobServices(job), job.data.orgId);
+    job.logger.info('knowledge re-embed done', { org: job.data.orgId, ...result });
+  },
+});
+
+/** Sends the organization's re-embed in the caller's transaction (it then exists only if that commits). */
+export async function queueReembed(send: JobSender, tx: OrgTransaction, orgId: string): Promise<void> {
+  await send(reembedOrgJob, { orgId }, { tx, singletonKey: orgId });
+}
+
+/** Queues the re-embed of every organization with knowledge, after an embeddings switch. */
+export const reembedJob: JobDefinition<typeof SweepJobData> = defineJob({
+  name: 'knowledge.reembed',
+  data: SweepJobData,
+  policy: 'stately',
+  timeoutSeconds: 900,
+  retry: { limit: 5, delaySeconds: 60, backoff: true, maxDelaySeconds: 900 },
+  async run(job) {
+    const orgs = await reembedOrgs(jobServices(job));
+    for (const orgId of orgs) await job.send(reembedOrgJob, { orgId }, { singletonKey: orgId });
+    job.logger.info('knowledge re-embed queued', { orgs: orgs.length });
+  },
+});
+
+/**
+ * How long after a switch the re-embed starts: by then every process's adapter lookup has read the new
+ * binding (BINDING_LOOKUP.CACHE_TTL_MS), so the re-embed embeds with the adapter switched to.
+ */
+export const REEMBED_AFTER_SWITCH_MS = 2 * BINDING_LOOKUP.CACHE_TTL_MS;
+
+/** What the switch effect reads of W1-FAIL's `SwitchMade` (packages/failover src/alerts.ts). */
+export interface EmbeddingsSwitch {
+  from: string;
+  to: string;
+  at: Date;
+}
+
+/**
+ * The `embeddings` entry of W1-FAIL's `SwitchEffects` (7.3: "for embeddings, queues the re-embed";
+ * packages/failover QUESTIONS.md Q14), which the integrator passes to `createFailoverServices({ effects })`:
+ * after every switch of the embeddings, automatic, an operator's failover or a switch back, it queues
+ * the re-embed of every organization, REEMBED_AFTER_SWITCH_MS after the switch. Each organization's run
+ * reads the binding then, so two switches in a row re-embed once, with the adapter switched to last.
+ */
+export function embeddingsSwitchEffect(send: JobSender): (made: EmbeddingsSwitch) => Promise<void> {
+  return async (made) => {
+    await send(reembedJob, {}, { startAfter: new Date(made.at.getTime() + REEMBED_AFTER_SWITCH_MS) });
+  };
+}
+
 // Drift (7.6 "Drift"; 7.7 "Orphans"; src/drift.ts) ---------------------------------------------------
 
 /**
@@ -202,8 +278,6 @@ export const sweepDeletionsJob: JobDefinition<typeof SweepJobData> = defineJob({
  * finished but never attached keeps its folder, UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS.
  */
 export const ORPHAN_AFTER_MS = LONGEST_PROCESSING_MS + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS;
-
-const OrgJobData = z.strictObject({ orgId: z.string().min(1) });
 
 /**
  * The drift job's work for one organization (src/drift.ts), keyed by the organization so one run of it
@@ -219,6 +293,9 @@ export const driftOrgJob: JobDefinition<typeof OrgJobData> = defineJob({
     const counts = await driftOrg(jobServices(job), job.data.orgId, {
       orphanAfterMs: ORPHAN_AFTER_MS,
       queueEmbedding: (tx, ref) => queueFactEmbedding(job.send, tx, ref),
+      queueReembed: async (orgId) => {
+        await job.send(reembedOrgJob, { orgId }, { singletonKey: orgId });
+      },
     });
     job.logger.info('knowledge drift done', { org: job.data.orgId, ...counts });
   },
@@ -246,6 +323,8 @@ export const jobs = [
   deleteDocumentJob,
   recheckDeletionJob,
   sweepDeletionsJob,
+  reembedJob,
+  reembedOrgJob,
   driftJob,
   driftOrgJob,
 ];

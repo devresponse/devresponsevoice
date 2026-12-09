@@ -13,7 +13,6 @@ import type { DomainServices } from '@devresponse/voice-api-kit';
 import {
   type AdapterLookup,
   DomainError,
-  EMBEDDING_DIMENSIONS,
   type Embedder,
   type Failover,
   type IndexHit,
@@ -32,6 +31,7 @@ import type { Logger } from '@devresponse/voice-core';
 import { orgDb } from '@devresponse/voice-db';
 import { POSTGRES_INDEX } from './generations.ts';
 import type { KnowledgeDatabase } from './tables.ts';
+import { isVector } from './vectors.ts';
 
 /**
  * How long a search waits for the question's embedding before it goes on by keyword alone
@@ -424,14 +424,6 @@ function codePointEnds(text: string): number[] {
     ends.push(offset);
   }
   return ends;
-}
-
-function isVector(vector: unknown): vector is number[] {
-  return (
-    Array.isArray(vector) &&
-    vector.length === EMBEDDING_DIMENSIONS &&
-    vector.every((x) => typeof x === 'number' && Number.isFinite(x))
-  );
 }
 
 /** A failure's kind and message for a log line. */
