@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { deleteRecording } from './calls.ts';
 import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
+import { duePurges, purgeOrg, runningPurges, startPurge } from './org-purge.ts';
 import { syncOrganizations } from './org-sync.ts';
 import { purgeExpired } from './retention.ts';
 
@@ -95,4 +96,56 @@ export const deleteRecordingJob = defineJob({
   },
 });
 
-export const jobs = [syncOrgsJob, convertGreetingJob, deleteRecordingJob, purgeRetentionJob];
+/**
+ * Purges one organization (org-purge.ts; 7.7), keyed by the organization so one purge of it waits or
+ * runs at a time. Sent with the `deletions` row that starts it, and by every sweep while it runs. Each
+ * step is safe to run twice, so a failed attempt is tried again, for about a day; one that still fails
+ * is a dead letter (`job.dead`), and the next night's sweep queues it again.
+ */
+export const purgeOrgJob = defineJob({
+  name: 'orgs.purge',
+  data: z.strictObject({ orgId: z.string().min(1), deletionId: z.string().min(1) }),
+  policy: 'exclusive',
+  timeoutSeconds: 3_600,
+  retry: { limit: 30, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    const outcome = await purgeOrg(jobServices(job), job.data);
+    job.logger.info('organization purge done', { org: job.data.orgId, deletion: job.data.deletionId, outcome });
+  },
+});
+
+/**
+ * The nightly sweep, at 03:47 UTC after the retention purge: starts the purge of every organization
+ * whose retention since the kit deleted it has ended, and queues every `running` purge again, including
+ * the ones a restore's replay wrote back (infra QUESTIONS.md Q2).
+ */
+export const sweepPurgesJob = defineJob({
+  name: 'orgs.purge_sweep',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 900,
+  retry: { limit: 2, delaySeconds: 900, backoff: false },
+  schedules: [{ cron: '47 3 * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const s = jobServices(job);
+    let started = 0;
+    for (const orgId of await duePurges(s)) {
+      const id = await startPurge(s, orgId, async (tx, task) => {
+        await s.jobs.send(purgeOrgJob, task, { tx, singletonKey: task.orgId });
+      });
+      if (id !== null) started += 1;
+    }
+    const running = await runningPurges(s);
+    for (const task of running) await s.jobs.send(purgeOrgJob, task, { singletonKey: task.orgId });
+    job.logger.info('organization purge sweep done', { started, running: running.length });
+  },
+});
+
+export const jobs = [
+  syncOrgsJob,
+  convertGreetingJob,
+  deleteRecordingJob,
+  purgeRetentionJob,
+  sweepPurgesJob,
+  purgeOrgJob,
+];

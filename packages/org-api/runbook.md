@@ -55,3 +55,14 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 ## Retention purge (`retention.purge`, 03:17 UTC)
 
 Logs `retention purge done` with its counts. `retention purge left recordings a store could not delete` means a store failed deletes: check that store's credentials and health; the keys stay on the calls and the next night tries again. To run it now, send the job from `drv` or retry its last run in `/v1/ops/jobs`.
+
+## Organization purge (`orgs.purge_sweep`, 03:47 UTC, and `orgs.purge`)
+
+An organization the kit deleted is purged once it has been deleted for its transcript retention (1 calendar year by default). The sweep logs `organization purge sweep done` with how many it `started` and how many are `running`. Each purge has a `deletions` row (subject `org`) and entries in the deletion log; `orgs.purge` logs `organization purge done` with outcome `verified`.
+
+- A purge can't start while the deletion log's bucket is down: the sweep fails and tries again (contracts Q245).
+- `orgs.purge` attempts failing with `OrgPurgeIncompleteError`: a store failed to delete objects under `orgs/<org>/`, or a table still had rows after its batches (the message names the table and its counts). Check that store's health, or for a table, whether something still writes rows for a deleted organization. Failures of the number release (Q31) or of `knowledgePurge.dropSpaces` (a search index) also fail the attempt.
+- The job retries for about a day, then becomes a dead letter (`job.dead`). The next night's sweep queues every `running` purge again, so fixing the cause is enough; to run it sooner, retry it in `/v1/ops/jobs`.
+- After a restore, the replay writes logged purges back as `running`; the next sweep finishes them (infra QUESTIONS.md Q2). To finish sooner, send `orgs.purge_sweep` from `drv`.
+- The organization's `orgs` row, its usage and its `deletions` record stay (QUESTIONS.md Q32).
+- `organization purge left a number in the organization's own carrier account`: the number is theirs and stays in their carrier account; only its row is gone (Q31). Numbers in the operator's account are released.
