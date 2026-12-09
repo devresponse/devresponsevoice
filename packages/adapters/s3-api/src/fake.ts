@@ -1,4 +1,5 @@
-// An HTTP-level fake of the S3 API, as R2 and S3 answer it, for the store's tests: the adapter's
+// An HTTP-level fake of the S3 API, as R2 and S3 answer it, for the stores' tests only (exported as
+// `@devresponse/voice-adapter-s3-api/fake`, like the contracts' `/fakes`): the store's
 // requests reach it through the `fetch` option, and the suite's browser transfers through signed URLs
 // reach it the same way. It checks AWS Signature V4 on every request with its own implementation
 // (node:crypto), independent of the signer the adapter uses, and expiry against its own clock.
@@ -114,7 +115,7 @@ export class FakeS3 {
       case 'timeout':
         return hangUntilAborted(request);
       case 'quota':
-        // An account that can't be used: S3's 403 AccountProblem (QUESTIONS.md Q3).
+        // An account that can't be used: S3's 403 AccountProblem (storage QUESTIONS.md Q3).
         return xmlError(403, 'AccountProblem', request.method);
       case 'rate_limited':
         return xmlError(429, 'TooManyRequests', request.method);

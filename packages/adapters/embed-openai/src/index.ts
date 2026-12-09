@@ -7,6 +7,15 @@
 // to `{ credential }`, it uses exactly that one; unbound, the operator's default, `byId('env:openai')`.
 
 import {
+  batches,
+  type Classify,
+  type Fetch,
+  field,
+  requestJson,
+  unitVector,
+  wordsOf,
+} from '@devresponse/voice-adapter-embed-http';
+import {
   type CredentialBinding,
   type CredentialResolver,
   EMBEDDING_DIMENSIONS,
@@ -15,9 +24,8 @@ import {
   type OpenAiCredential,
   VendorError,
 } from '@devresponse/voice-contracts';
-import { batches, type Classify, type Fetch, field, requestJson, unitVector, wordsOf } from './http.ts';
 
-export type { Fetch } from './http.ts';
+export type { Fetch } from '@devresponse/voice-adapter-embed-http';
 
 export const OPENAI_EMBEDDING_MODEL = 'text-embedding-3-small';
 /** The adapter's ID, as `vendor_bindings` names it. */
