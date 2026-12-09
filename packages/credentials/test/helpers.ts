@@ -15,6 +15,7 @@ import {
   FakeAdapterLookup,
   FakeCarrier,
   FakeEventSink,
+  FakeFailover,
   FakeMailer,
   FakePeopleDirectory,
   FakeVoiceEngine,
@@ -216,17 +217,18 @@ export async function clearCredentials(database: TestDatabase): Promise<void> {
 /**
  * The server's `Services` for a test (AGENTS.md "Services"): the test database, the harness's fakes,
  * and this package's own `keys` and `credentials`. `lookup` and `send` replace the harness's adapters
- * and a sender that keeps nothing.
+ * and a sender that keeps nothing; `failover` replaces a FakeFailover over the lookup.
  */
 export function servicesFor(
   database: TestDatabase,
   h: Harness,
-  options: { lookup?: AdapterLookup; send?: JobSender } = {},
+  options: { lookup?: AdapterLookup; send?: JobSender; failover?: FakeFailover } = {},
 ): Services {
+  const adapters = options.lookup ?? h.vendors.lookup;
   return {
     db: database.db as Kysely<VoiceDatabase>,
     notifications: new FakeNotifications(),
-    adapters: options.lookup ?? h.vendors.lookup,
+    adapters,
     jobs: {
       send: options.send ?? (async () => null),
       retry: async () => false,
@@ -237,6 +239,12 @@ export function servicesFor(
     },
     now: h.clock.now,
     logger: h.logger,
-    domains: { keys: h.wrapper, credentials: h.service, events: h.events, people: h.people },
+    domains: {
+      keys: h.wrapper,
+      credentials: h.service,
+      events: h.events,
+      people: h.people,
+      failover: options.failover ?? new FakeFailover({ lookup: adapters, now: h.clock.now }),
+    },
   };
 }

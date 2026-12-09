@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-billing-limits",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Managed plans and limits: billing accounts and allowance cycles, counters from usage, the inbound and outbound checks, 5-minute outbound reservations, the running clock and its wrap-up, allowance events and emails, and /v1/ops/billing/accounts/{org}/managed (W1-LIM, design 14.3 to 14.5).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
