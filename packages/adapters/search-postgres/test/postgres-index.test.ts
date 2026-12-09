@@ -6,11 +6,10 @@
 
 import type { IndexedChunk, IndexSpace, OrgTransaction } from '@devresponse/voice-contracts';
 import { type SearchIndexDriver, searchIndexContract } from '@devresponse/voice-contracts/suites';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { type Kysely, sql } from 'kysely';
-import pg from 'pg';
 import { createPostgresSearchIndex, vectorText } from '../src/index.ts';
 
 const database = useTestDatabase();
@@ -59,7 +58,9 @@ async function removeChunks(space: IndexSpace, by: Removal | null): Promise<void
         db,
       );
     }
-    await sql`DELETE FROM kb_chunks c WHERE NOT EXISTS (SELECT 1 FROM kb_vectors v WHERE v.chunk_id = c.id)`.execute(db);
+    await sql`DELETE FROM kb_chunks c WHERE NOT EXISTS (SELECT 1 FROM kb_vectors v WHERE v.chunk_id = c.id)`.execute(
+      db,
+    );
   });
 }
 
@@ -73,7 +74,8 @@ searchIndexContract('postgres', {
   create: async () => {
     await database.ready();
     const subject = createPostgresSearchIndex({ db: database.db });
-    let lock: pg.Client | null = null;
+    let release: (() => void) | null = null;
+    let held: Promise<void> | null = null;
     const driver: SearchIndexDriver = {
       newOrgId: async () => {
         orgs += 1;
@@ -88,20 +90,27 @@ searchIndexContract('postgres', {
       },
       // A lock on kb_vectors that every search waits on, until its statement timeout cancels it.
       slowSearches: async () => {
-        lock = new pg.Client({ connectionString: database.url });
-        await lock.connect();
-        await lock.query('BEGIN');
-        await lock.query('LOCK TABLE kb_vectors IN ACCESS EXCLUSIVE MODE');
+        let locked: () => void = () => {};
+        const taken = new Promise<void>((resolve) => {
+          locked = resolve;
+        });
+        const released = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        held = withPlatform(database.db, async (tx) => {
+          await sql`LOCK TABLE kb_vectors IN ACCESS EXCLUSIVE MODE`.execute(platformDb(tx));
+          locked();
+          await released;
+        });
+        await taken;
       },
     };
     return {
       subject,
       driver,
       dispose: async () => {
-        if (lock !== null) {
-          await lock.query('ROLLBACK');
-          await lock.end();
-        }
+        release?.();
+        await held;
       },
     };
   },
@@ -117,7 +126,14 @@ describe('PostgresSearchIndex', () => {
     vector[0] = 1;
     await writeChunks(space, [
       { id: 'chk_lang_en', docId: 'doc_lang', text: 'We are parking the cars', vector, lang: 'en', kind: 'document' },
-      { id: 'chk_lang_fr', docId: 'doc_lang', text: 'Les stationnements sont gratuits', vector, lang: 'fr', kind: 'document' },
+      {
+        id: 'chk_lang_fr',
+        docId: 'doc_lang',
+        text: 'Les stationnements sont gratuits',
+        vector,
+        lang: 'fr',
+        kind: 'document',
+      },
     ]);
     const query = { mode: 'keyword', topK: 8, timeoutMs: 5000 } as const;
     expect((await index.search(space, { ...query, text: 'park' })).map((hit) => hit.chunkId)).toEqual(['chk_lang_en']);
@@ -130,7 +146,10 @@ describe('PostgresSearchIndex', () => {
     const index = createPostgresSearchIndex({
       db: { transaction: () => ({ execute: async () => Promise.reject(new Error('down')) }) } as never,
     });
-    await expect(index.check()).rejects.toMatchObject({ name: 'VendorError', kind: 'unavailable', adapter: 'postgres' });
+    await expect(index.check()).rejects.toMatchObject({
+      name: 'VendorError',
+      kind: 'unavailable',
+      adapter: 'postgres',
+    });
   });
 });
-

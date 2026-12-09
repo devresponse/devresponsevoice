@@ -283,15 +283,21 @@ export class FactStore {
     return fact;
   }
 
+  /** Every fact of a kind, in the order the organization added them: by when each was written, then by ID. */
+  async list<K extends ListedFactKind>(tx: OrgTransaction, kind: K): Promise<Fact<K>[]> {
+    return (await this.page(tx, kind, {})).items;
+  }
+
   /**
-   * Every fact of a kind, in the order the organization added them: by when each was written, then
-   * by ID. `limit` and `after` page through them for the list routes.
+   * One page of a kind, in the order of `list`, for the list routes. The page and its next position
+   * are taken from the rows as stored, before a row that fails its check is left out, so a bad row
+   * never hides the next page.
    */
-  async list<K extends ListedFactKind>(
+  async page<K extends ListedFactKind>(
     tx: OrgTransaction,
     kind: K,
-    page: { limit?: number; after?: { position: string; id: string } } = {},
-  ): Promise<Fact<K>[]> {
+    page: { limit?: number; after?: { position: string; id: string } },
+  ): Promise<{ items: Fact<K>[]; next: { position: string; id: string } | null }> {
     let query = db(tx)
       .selectFrom('org_facts')
       .select(COLUMNS)
@@ -302,9 +308,16 @@ export class FactStore {
       const { position, id } = page.after;
       query = query.where(sql<boolean>`(created_at, id) > (${position}::timestamptz, ${id})`);
     }
-    if (page.limit !== undefined) query = query.limit(page.limit);
+    if (page.limit !== undefined) query = query.limit(page.limit + 1);
     const rows = await query.execute();
-    return rows.map((row) => this.#fact(kind, row)).filter((fact): fact is Fact<K> => fact !== null);
+    const kept = page.limit === undefined ? rows : rows.slice(0, page.limit);
+    const last = kept[kept.length - 1];
+    const next =
+      page.limit !== undefined && rows.length > page.limit && last !== undefined
+        ? { position: last.position, id: last.id }
+        : null;
+    const items = kept.map((row) => this.#fact(kind, row)).filter((fact): fact is Fact<K> => fact !== null);
+    return { items, next };
   }
 
   async get<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string): Promise<Fact<K> | null> {

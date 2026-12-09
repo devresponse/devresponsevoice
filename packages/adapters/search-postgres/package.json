@@ -15,8 +15,6 @@
     "kysely": "0.29.9"
   },
   "devDependencies": {
-    "@devresponse/voice-testing": "workspace:*",
-    "pg": "8.23.1",
-    "@types/pg": "8.23.1"
+    "@devresponse/voice-testing": "workspace:*"
   }
 }

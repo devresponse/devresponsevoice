@@ -6,7 +6,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** 10.3 `noteUnansweredQuestion` "keeps the question, with the call it was asked on, for the organization to add the answer". Design 8 and `packages/db/SCHEMA.md` give it no table, and 10.4 no endpoint to read them.
 
-**Reading.** A table of this package's own, `kb_unanswered_questions` (`org_id`, `call_id`, the question, `created_at`), with forced row-level security, IDs prefixed `unq_` (core `ID_PREFIXES` has none: `newPrefixedId`). No foreign key to `calls`, so a question survives its call's deletion like the organization's other facts; it is deleted with the organization. No route reads them yet: a list for the knowledge screen needs a catalog route (design 10.4), which is the integrator's. The db spec should list the table (integrator).
+**Reading.** A table of this package's own, `kb_unanswered_questions` (`org_id`, `call_id`, the question, `created_at`), with forced row-level security, IDs prefixed `unq_` (core `ID_PREFIXES` has none: `newPrefixedId`). It references its call on `(org_id, call_id)` with `ON DELETE CASCADE`, as F2's call child tables do (integrator's review of #79): a question is what the caller asked on that call, so deleting the call for good takes it, and the key stops a row naming another organization's call. A nightly purge by the organization's transcript retention follows (briefs QUESTIONS.md Q14). No route reads them yet: a list for the knowledge screen needs a catalog route (design 10.4), which is the integrator's. The db spec should list the table (integrator).
 
 ### Q2. How are the weekly hours stored?
 
@@ -43,3 +43,27 @@ What the design and the brief don't answer, with the reading this package takes 
 3. **Objects.** Every key under `orgs/{org_id}/` in every store `adapters('storage')` lists (the documents' folders are `uploadFolder`'s `orgs/{org}/files/{upload}/`), verified by listing nothing back.
 
 No `deletions` row per document: the organization's own record covers them.
+
+### Q7. Where do the chunks of FAQs and services live?
+
+**Design.** 7.6 indexes "the organization's documents, FAQs and services", and `IndexedChunk.kind` is `document`, `faq` or `service`; SCHEMA.md's `kb_chunks.doc_id` is required and references `kb_docs`, which only documents have.
+
+**Reading.** `kb_chunks` gets a `kind` and a `fact_id` referencing `org_facts` (`ON DELETE CASCADE`); `doc_id` is set exactly for documents and `fact_id` exactly for FAQs and services. A fact chunk's `IndexedChunk.docId` is its fact's ID, so removing a FAQ from an external index is a remove by `docId` like a document's. The db spec needs the two columns (integrator).
+
+### Q8. How does a chunk belong to an index generation?
+
+**Design.** 7.6 "Generations": generation n+1 is written while n answers, by keyword only during a re-embed; SCHEMA.md's `kb_vectors` has one row per chunk and fingerprint. Contracts Q92: the search index suite "assumes `kb_vectors` keeps one vector per generation", and its generations test writes one chunk ID in two generations with the same fingerprint.
+
+**Reading.** `kb_vectors` has one row per chunk and generation (key `(chunk_id, generation)`, with the generation's fingerprint), and a chunk is in a generation exactly when it has a row for it. The row's `embedding` may be null: a chunk written while a re-embed runs is in the old generation by keyword only, as 7.6 says that generation answers. The db spec needs the column and the nullable embedding (integrator).
+
+### Q9. One HNSW index, or one per fingerprint?
+
+**Design.** SCHEMA.md `kb_vectors`: "one partial HNSW index per active fingerprint (7.6)". A fingerprint is known only when an embedder is bound, and `voice_app` can't create indexes.
+
+**Reading.** One HNSW index on every row (`kb_vectors_hnsw`, inner product), made by the migration; searches filter by organization and generation. A partial index for a new fingerprint is a migration the integrator adds when a model change is planned, then the old one is dropped.
+
+### Q10. Does `CREATE EXTENSION vector` belong to this package?
+
+**Design.** 4.4: Postgres 18 "pgvector included"; no F2 migration creates the extension.
+
+**Reading.** This package's first knowledge migration runs `CREATE EXTENSION IF NOT EXISTS vector`, which needs the migrating user to be allowed to (the image's Postgres superuser is).
