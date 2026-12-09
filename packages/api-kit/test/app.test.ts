@@ -5,7 +5,7 @@ import { org } from '../src/catalog/index.ts';
 import { assertIfMatch, etagOf } from '../src/etag.ts';
 import { MemoryIdempotencyStore } from '../src/idempotency.ts';
 import { decodeCursor, encodeCursor } from '../src/paging.ts';
-import type { ApiProblem } from '../src/problem.ts';
+import { ApiProblem } from '../src/problem.ts';
 import { jsonResponse } from '../src/route.ts';
 import { caller, memoryLogger, NOW, OPERATOR_ORG, ORG, request, testApp } from './helpers.ts';
 
@@ -460,6 +460,18 @@ describe('paging and validation', () => {
         { pointer: '/query/cursor', detail: 'not a cursor this list wrote' },
       ]);
     }
+  });
+
+  it('carries the reason of a 422 not_callable (10.4 POST /v1/call-tasks)', () => {
+    const thrown = new ApiProblem('not_callable', { reason: 'do_not_call' });
+    expect(thrown.status).toBe(422);
+    expect(thrown.toProblem('/v1/call-tasks')).toMatchObject({
+      code: 'not_callable',
+      status: 422,
+      reason: 'do_not_call',
+      instance: '/v1/call-tasks',
+    });
+    expect('reason' in new ApiProblem('conflict').toProblem()).toBe(false);
   });
 
   it('answers 413 for a body over the limit', async () => {

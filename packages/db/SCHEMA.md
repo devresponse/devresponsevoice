@@ -6,7 +6,7 @@ Every table of design sections 8 and 14.7 (47 entries), the tables the merged co
 
 Conventions: IDs are text, made by `newId` in `@devresponse/voice-core` (`con_…`), and organizations keep the kit's IDs. Times are `timestamptz`. Money is integer minor units with its currency. Codes are text with a `CHECK`. A child references its parent on `(org_id, parent_id)`, so a row never points into another organization. Organization tables call `voice_org_table` in their migration, platform tables `voice_platform_table` (`packages/db/README.md`, "Row-level security").
 
-Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
+Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
 
 | Table | Owner | Access |
 | --- | --- | --- |
@@ -53,6 +53,10 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK,
 | [`call_verified_contacts`](#call_verified_contacts) | W1-APPT | org |
 | [`call_staff_emails`](#call_staff_emails) | W1-APPT | org |
 | [`call_engine_events`](#call_engine_events) | W1-RUN | org |
+| [`observability_metric_points`](#observability_metric_points) | W1-OPS | platform |
+| [`observability_evaluator`](#observability_evaluator) | W1-OPS | platform |
+| [`observability_alerts`](#observability_alerts) | W1-OPS | platform |
+| [`observability_probes`](#observability_probes) | W1-OPS | platform |
 | [`call_tasks`](#call_tasks) | W2-TASK | org |
 | [`consents`](#consents) | W2-CONS | org |
 | [`do_not_call`](#do_not_call) | W2-CONS | org |
@@ -1293,6 +1297,102 @@ Keys and constraints:
 - `CHECK (jsonb_typeof(event) = 'object')`
 - `INDEX (call_id, seq)`
 
+### `observability_metric_points`
+
+Owner: **W1-OPS** (`packages/observability`). Design: 13.4 "SLOs", 7.1 "Monitoring"; docs/briefs QUESTIONS.md Q30. Access: Platform only (`voice_platform_table`), append-only for `voice_app`.
+
+Voice's own store of the SLO metrics: every edge and runner copy inserts one row per metric and attribute set each minute, with delta temporality, and readers add the rows up, so copies that write the same minute never lose each other's counts. The roll-up job (`observability.roll_up`) turns minute rows older than 4 days into hour rows, kept 396 days, deleting as the platform (`voice_platform_may_purge`). Attributes are the catalog's low-cardinality codes only: no organization, call, number, name or words (12).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `period_start` | `timestamptz` | no |  | The start of the minute, or hour, the data point closed in (UTC). |
+| `span_seconds` | `int` | no |  | 60 or 3600. |
+| `metric` | `text` | no |  | A metric of the contracts' `METRICS`, or W1-OPS's own `voice.log.lines`. |
+| `attributes` | `jsonb` | no | `'{}'` | The data point's attributes, as an object. |
+| `value` | `double precision` | no |  | A counter's sum, or a histogram's count. |
+| `sum` | `double precision` | yes |  | A histogram's sum of values; null for a counter. |
+| `buckets` | `bigint[]` | yes |  | A histogram's count per bucket, on the contracts' `LATENCY_BOUNDARIES_MS`; null for a counter. |
+
+Keys and constraints:
+
+- `CHECK (span_seconds IN (60, 3600))`
+- `CHECK (metric ~ '^[a-z][a-z0-9_.]{0,127}$')`
+- `CHECK (value >= 0)`
+- `CHECK ((sum IS NULL) = (buckets IS NULL))`
+- `INDEX (metric, period_start)`
+- `INDEX (span_seconds, period_start)`
+
+### `observability_evaluator`
+
+Owner: **W1-OPS** (`packages/observability`). Design: 13.4 "Paging and response"; docs/briefs QUESTIONS.md Q31, Q36. Access: Platform only (`voice_platform_table`).
+
+The alert evaluator's lease, one row: every runner copy runs the evaluator on a timer, and only the copy holding the lease evaluates the dead man's switches and the alert rules, renewing it each minute; another copy takes over once it lapses (observability QUESTIONS.md Q4).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `smallint` | no | `1` | Primary key: always 1. |
+| `holder` | `text` | no |  | The runner copy holding the lease. |
+| `lease_expires_at` | `timestamptz` | no |  | Another copy may take the lease from then. |
+| `first_run_at` | `timestamptz` | no |  | When any evaluator first ran on this database: a switch that never reported fires once this is older than its `staleAfterMs`. |
+| `last_run_at` | `timestamptz` | no |  |  |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `CHECK (id = 1)`
+
+### `observability_alerts`
+
+Owner: **W1-OPS** (`packages/observability`). Design: 13.4 "Paging and response"; docs/briefs QUESTIONS.md Q31, Q34. Access: Platform only (`voice_platform_table`).
+
+One row per alert: it fires when its rule's condition turns true and resolves once the condition has been false for 5 minutes; a page goes out on each, under a subject that stays the same for the alert, and a page that couldn't be sent stays owed (observability QUESTIONS.md Q5). `summary` holds codes, names, counts and times only, never a caller's number, name or words (12).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `key` | `text` | no |  | Primary key: the alert, such as `switch:job_queue`; the page subject names it. |
+| `rule` | `text` | no |  | The rule that raised it (packages/observability `src/rules.ts`). |
+| `firing` | `bool` | no |  |  |
+| `fired_at` | `timestamptz` | no |  | When it last fired. |
+| `false_since` | `timestamptz` | yes |  | When its condition last turned false while firing. |
+| `resolved_at` | `timestamptz` | yes |  |  |
+| `summary` | `text` | no |  | The page's text. |
+| `runbook` | `text` | no |  | The runbook the page names: a repository path with an optional `#anchor`. |
+| `fired_page_sent_at` | `timestamptz` | yes |  |  |
+| `resolved_page_sent_at` | `timestamptz` | yes |  |  |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (key)`
+- `CHECK (key ~ '^[a-z][a-z0-9_.:-]{0,127}$')`
+- `CHECK (firing OR resolved_at IS NOT NULL)`
+
+### `observability_probes`
+
+Owner: **W1-OPS** (`packages/observability`). Design: 13.4 "Detection"; docs/briefs QUESTIONS.md Q32, Q33. Access: Platform only (`voice_platform_table`).
+
+One row per synthetic probe call placed (job `observability.probe_call`): the engine and carrier adapters, whether it passed, the first check that failed, the agent's first turn's time, and the test organization's call when Voice recorded it. Nothing said on the call is kept. Deleted by `observability.roll_up` after 30 days (observability QUESTIONS.md Q7).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key (`prb_`). |
+| `placed_at` | `timestamptz` | no |  |  |
+| `engine` | `text` | no |  | The `voice.inbound` adapter: the call's, or the active one when Voice recorded no call. |
+| `carrier` | `text` | no |  | The `carrier` adapter that placed it. |
+| `ok` | `bool` | no |  |  |
+| `failure` | `text` | yes |  | The first check that failed (`PROBE_FAILURES`); null when it passed. |
+| `latency_ms` | `int` | yes |  | The agent's first turn's `at_ms`. |
+| `call_id` | `text` | yes |  | The test organization's `calls` row. |
+| `created_at` | `timestamptz` | no | `now()` |  |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `CHECK (failure ~ '^[a-z][a-z0-9_]{0,63}$')`
+- `CHECK (latency_ms >= 0)`
+- `CHECK (ok = (failure IS NULL))`
+- `INDEX (placed_at DESC)`
+
 ### `call_tasks`
 
 Owner: **W2-TASK** (`packages/outbound/tasks`). Design: 8, 9.2, 11.2; contracts `CallTask`. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
@@ -1304,22 +1404,25 @@ An outbound call to make, with its retries; every outbound call runs for one (L-
 | `id` | `text` | no |  | Primary key: `task_…` (core `newId`). |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `contact_id` | `text` | no |  |  |
-| `phone` | `text` | no |  | E.164 to call. |
+| `phone` | `text` | no |  | E.164 to call: the contact's number when the task was made. |
 | `purpose` | `text` | no |  | `OutboundPurposeSchema`. |
 | `goal` | `text` | no |  |  |
 | `subject_ref` | `jsonb` | yes |  | What the call is about (`CallTaskSubject`). |
-| `campaign_id` | `text` | yes |  |  |
+| `campaign_id` | `text` | yes |  | No foreign key until W5-CAMP creates `campaigns`. |
 | `not_before` | `timestamptz` | no |  | The window's start. |
-| `not_after` | `timestamptz` | yes |  | The window's end. |
+| `not_after` | `timestamptz` | yes |  | The window's end; null for none, as a callback's (contracts Q111, Q114). |
 | `allow_transfer` | `bool` | no | `false` |  |
 | `status` | `text` | no |  | `CallTaskStatusSchema`. |
 | `attempts` | `int` | no | `0` |  |
 | `route_failures` | `int` | no | `0` | Attempts skipped because every route failed (contracts Q232). |
-| `next_attempt_at` | `timestamptz` | yes |  |  |
-| `last_attempt_at` | `timestamptz` | yes |  |  |
-| `last_reason` | `text` | yes |  |  |
+| `next_attempt_at` | `timestamptz` | yes |  | Set only while `scheduled`. |
+| `last_attempt_at` | `timestamptz` | yes |  | When the last attempt that placed a call was claimed. |
+| `last_attempt_outcome` | `text` | yes |  | That attempt's outcome (`TaskOutcomeSchema`). |
+| `last_reason` | `text` | yes |  | `CallTaskReasonSchema`: why the last attempt reached no phone. |
 | `last_call_id` | `text` | yes |  |  |
-| `outcome` | `text` | yes |  |  |
+| `agent_outcome` | `text` | yes |  | What the agent set with setTaskOutcome during the attempt in progress (contracts Q20). |
+| `note` | `text` | yes |  | The agent's latest note from setTaskOutcome. |
+| `outcome` | `text` | yes |  | The final outcome (`TaskOutcomeSchema`). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
@@ -1330,6 +1433,8 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
 - `CHECK (attempts >= 0 AND route_failures >= 0)`
 - `INDEX (next_attempt_at) WHERE status = 'scheduled'`
+- `INDEX (org_id, status, created_at DESC)`
+- `INDEX (org_id, phone) WHERE status IN ('held', 'scheduled', 'in_progress')`
 
 ### `consents`
 
@@ -1347,12 +1452,14 @@ Every grant and withdrawal, append-only, as the proof of consent (L-1). Kept whi
 | `status` | `text` | no |  | `granted` or `withdrawn`. |
 | `source_kind` | `text` | no |  | `call`, `message`, `api` or `import`. |
 | `source_ref` | `text` | no |  |  |
-| `wording` | `text` | yes |  |  |
+| `wording` | `text` | no |  | The question asked and the answer, or the consent text, word for word: the proof (L-1). |
 | `in_writing` | `bool` | no | `false` | Given in writing; never true for a call (contracts Q233). |
-| `at` | `timestamptz` | no | `now()` |  |
+| `at` | `timestamptz` | no |  | When it was given, from the service clock or the import; orders the records (contracts Q125). |
 
 Keys and constraints:
 
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
 - `CHECK (source_kind <> 'call' OR NOT in_writing)`
 - `INDEX (org_id, e164, channel, at DESC)`
 
@@ -1360,32 +1467,36 @@ Keys and constraints:
 
 Owner: **W2-CONS** (`packages/outbound/consent`). Design: 8, L-2, 12. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-Numbers never to call, by HMAC only, with no link to contacts so it survives their deletion. Kept 1 year for every number (Yuri, review item 42).
+Numbers never to call, by HMAC only, with no link to contacts so it survives their deletion. Kept 1 year for every number (Yuri, review item 42), then purged nightly. The keys are `DO_NOT_CALL_HMAC_KEYS`, newest first; a lookup tries every one, and adding a number again replaces its row under an older key (contracts Q161, Q162).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
-| `e164_hmac` | `bytea` | no |  | HMAC-SHA-256 of the number with a secret key. |
-| `source` | `text` | no |  |  |
-| `at` | `timestamptz` | no | `now()` |  |
-| `expires_at` | `timestamptz` | no |  |  |
+| `e164_hmac` | `bytea` | no |  | HMAC-SHA-256 of the E.164 number, under the key `key_id`. |
+| `key_id` | `text` | no |  | The kid of the key the HMAC was made with (`DO_NOT_CALL_HMAC_KEYS`). |
+| `source_kind` | `text` | no |  | `call`, `message`, `api` or `import`. |
+| `source_ref` | `text` | no |  |  |
+| `at` | `timestamptz` | no |  | When the number was last added, from the service clock. |
+| `expires_at` | `timestamptz` | no |  | 1 calendar year after `at`, in UTC (contracts Q161). |
 
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, e164_hmac)`
+- `INDEX (expires_at)`
 
 ### `dncl_scrubs`
 
 Owner: **W2-CONS** (`packages/outbound/consent`). Design: 8, L-2. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-National do-not-call list checks, by HMAC.
+National do-not-call list checks, by HMAC, under the same keys as `do_not_call`. W2-CONS reads them; the scrub that writes them comes with selling (W5-CAMP).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
-| `e164_hmac` | `bytea` | no |  |  |
+| `e164_hmac` | `bytea` | no |  | As in `do_not_call`. |
+| `key_id` | `text` | no |  | As in `do_not_call`. |
 | `checked_at` | `timestamptz` | no |  |  |
-| `result` | `text` | no |  |  |
+| `result` | `bool` | no |  | True when the number is on the National DNCL (`DnclScrub.listed`). |
 
 Keys and constraints:
 

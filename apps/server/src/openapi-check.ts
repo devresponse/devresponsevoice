@@ -2,12 +2,14 @@
 // main, apps/server/openapi.json as the merge bot last wrote it, with the one this checkout
 // generates, and fails on a breaking change inside /v1 (openapi-diff.ts). Pull requests never commit
 // the document, so in CI the file on disk is always main's. Before the merge bot first writes it
-// there is nothing to compare with, and the check passes with a note.
+// there is nothing to compare with, and the check passes with a note. Only the operations a router
+// implements are compared: one that answers 501 has never served a client (QUESTIONS.md Q9).
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { routeKey } from '@devresponse/voice-api-kit';
 import { findRepoRoot } from '@devresponse/voice-core';
-import { buildDocument, OPENAPI_FILE } from './document.ts';
+import { buildApi, OPENAPI_FILE } from './document.ts';
 import { breakingChanges, type OpenApiLike } from './openapi-diff.ts';
 
 export async function openapiCheck(root: string = findRepoRoot()): Promise<{ ok: boolean; lines: string[] }> {
@@ -21,9 +23,21 @@ export async function openapiCheck(root: string = findRepoRoot()): Promise<{ ok:
     };
   }
   const base = JSON.parse(readFileSync(file, 'utf8')) as OpenApiLike;
-  const head = (await buildDocument(root)) as unknown as OpenApiLike;
-  const changes = breakingChanges(base, head);
-  if (changes.length === 0) return { ok: true, lines: ['No breaking change to /v1 against main.'] };
+  const { document, implemented } = await buildApi(root);
+  let skipped = 0;
+  const changes = breakingChanges(base, document as unknown as OpenApiLike, {
+    compares: (method, path) => {
+      const compared = implemented.has(routeKey(method, path));
+      if (!compared) skipped += 1;
+      return compared;
+    },
+  });
+  if (changes.length === 0) {
+    return {
+      ok: true,
+      lines: [`No breaking change to /v1 against main (${skipped} operation(s) that answer 501 not compared).`],
+    };
+  }
   return {
     ok: false,
     lines: [

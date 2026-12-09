@@ -24,6 +24,7 @@ export const API_PROBLEM_CODES = [
   'payload_too_large',
   'not_implemented',
   'internal_error',
+  'not_callable',
 ] as const;
 export type ApiProblemCode = (typeof API_PROBLEM_CODES)[number];
 export type ProblemCode = DomainErrorCode | ApiProblemCode;
@@ -35,6 +36,7 @@ const API_PROBLEM_HTTP_STATUS: Readonly<Record<ApiProblemCode, number>> = {
   payload_too_large: 413,
   not_implemented: 501,
   internal_error: 500,
+  not_callable: 422,
 };
 
 const TITLES: Readonly<Record<ProblemCode, string>> = {
@@ -50,6 +52,7 @@ const TITLES: Readonly<Record<ProblemCode, string>> = {
   payload_too_large: 'The request is too large',
   not_implemented: 'Not implemented yet',
   internal_error: 'Something went wrong on our side',
+  not_callable: 'The number may not be called',
 };
 
 /** The HTTP status of a code. */
@@ -66,7 +69,7 @@ export const ProblemFieldErrorSchema = z.strictObject({
 });
 export type ProblemFieldError = z.infer<typeof ProblemFieldErrorSchema>;
 
-/** The body of every API error (RFC 9457), with Voice's two extension members, `code` and `errors`. */
+/** The body of every API error (RFC 9457), with Voice's extension members `code`, `errors` and `reason`. */
 export const ProblemSchema = z.object({
   type: z.string(),
   title: z.string(),
@@ -77,12 +80,17 @@ export const ProblemSchema = z.object({
   code: z.string(),
   /** Present on a 422 from input validation: each field and what is wrong with it. */
   errors: z.array(ProblemFieldErrorSchema).optional(),
+  /**
+   * Present on a 422 `not_callable` (design 10.4 `POST /v1/call-tasks`): why the number may not be
+   * called, a reason of the rules engine such as `do_not_call` (contracts `MayCallStandingReasonSchema`).
+   */
+  reason: z.string().optional(),
 });
 export type Problem = z.infer<typeof ProblemSchema>;
 
 export function problem(
   code: ProblemCode,
-  options: { detail?: string; instance?: string; errors?: ProblemFieldError[] } = {},
+  options: { detail?: string; instance?: string; errors?: ProblemFieldError[]; reason?: string } = {},
 ): Problem {
   return {
     type: problemType(code),
@@ -92,6 +100,7 @@ export function problem(
     ...(options.detail === undefined ? {} : { detail: options.detail }),
     ...(options.instance === undefined ? {} : { instance: options.instance }),
     ...(options.errors === undefined ? {} : { errors: options.errors }),
+    ...(options.reason === undefined ? {} : { reason: options.reason }),
   };
 }
 

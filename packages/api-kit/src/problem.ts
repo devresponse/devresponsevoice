@@ -36,10 +36,12 @@ export class ApiProblem extends Error {
   readonly detail: string | undefined;
   readonly headers: Readonly<Record<string, string>>;
   readonly errors: ProblemFieldError[] | undefined;
+  /** `not_callable`'s reason (core ProblemSchema `reason`). */
+  readonly reason: string | undefined;
 
   constructor(
     code: ProblemCode,
-    options: { detail?: string; headers?: Record<string, string>; errors?: ProblemFieldError[] } = {},
+    options: { detail?: string; headers?: Record<string, string>; errors?: ProblemFieldError[]; reason?: string } = {},
   ) {
     super(options.detail ?? code);
     this.name = 'ApiProblem';
@@ -48,6 +50,7 @@ export class ApiProblem extends Error {
     this.detail = options.detail;
     this.headers = options.headers ?? {};
     this.errors = options.errors;
+    this.reason = options.reason;
   }
 
   toProblem(instance?: string): Problem {
@@ -55,6 +58,7 @@ export class ApiProblem extends Error {
       ...(this.detail === undefined ? {} : { detail: this.detail }),
       ...(instance === undefined ? {} : { instance }),
       ...(this.errors === undefined ? {} : { errors: this.errors }),
+      ...(this.reason === undefined ? {} : { reason: this.reason }),
     });
   }
 }

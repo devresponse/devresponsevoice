@@ -10,7 +10,14 @@ import { discoverRouters, servicePackages } from './discovery.ts';
 /** Where the generated document goes; never committed by a pull request (AGENTS.md rule 6). */
 export const OPENAPI_FILE = 'apps/server/openapi.json';
 
-export async function buildDocument(root: string = findRepoRoot()): Promise<OpenApiDocument> {
+/** The API as the edge builds it: its document, and the operations a router implements (the rest answer 501). */
+export interface BuiltApi {
+  document: OpenApiDocument;
+  /** `METHOD /path/{template}` (api-kit `routeKey`). */
+  implemented: ReadonlySet<string>;
+}
+
+export async function buildApi(root: string = findRepoRoot()): Promise<BuiltApi> {
   const routers = (await discoverRouters(servicePackages(root))).map((found) => found.router);
   const api = createApiApp({
     verifier: {
@@ -19,7 +26,11 @@ export async function buildDocument(root: string = findRepoRoot()): Promise<Open
     routers,
     logger: createLogger({ write: () => {} }),
   });
-  return api.document();
+  return { document: api.document(), implemented: api.implemented };
+}
+
+export async function buildDocument(root: string = findRepoRoot()): Promise<OpenApiDocument> {
+  return (await buildApi(root)).document;
 }
 
 /** The document as the generator writes it: two-space JSON and a final newline, so diffs stay small. */

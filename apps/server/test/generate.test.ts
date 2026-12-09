@@ -276,6 +276,22 @@ describe('the OpenAPI breaking-change check', () => {
     expect(breakingChanges(base, head).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('compares only the operations it is asked to: the check leaves out those that answer 501 (QUESTIONS.md Q9)', () => {
+    const base = doc({ ...answer(object({ a: { type: 'string' } }, ['a'])) });
+    const head = doc({ ...answer(object({ a: { type: ['string', 'null'] } }, ['a'])) });
+    expect(breakingChanges(base, head).length).toBeGreaterThan(0);
+    expect(breakingChanges(base, head, { compares: () => false })).toEqual([]);
+    const asked: string[] = [];
+    const changes = breakingChanges(base, head, {
+      compares: (method, path) => {
+        asked.push(`${method} ${path}`);
+        return true;
+      },
+    });
+    expect(changes.length).toBeGreaterThan(0);
+    expect(asked).toEqual(['post /v1/things']);
+  });
+
   it('passes against the committed document when there is none, and against itself', async () => {
     const empty = mkdtempSync(join(tmpdir(), 'voice-openapi-'));
     try {
