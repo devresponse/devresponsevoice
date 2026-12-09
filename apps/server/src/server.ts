@@ -1,6 +1,6 @@
 // Serves one role over node:http, which Bun and Node 24 both provide (design 5: no Bun.* APIs), with
 // Hono's Node adapter turning each request into a web-standard Request. The edge serves the API
-// (app.ts); runner and parser serve /healthz until their packages bring their own work.
+// (app.ts), the parser its private endpoints and /healthz, the runner /healthz only (main.ts).
 
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';

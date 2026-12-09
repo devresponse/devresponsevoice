@@ -68,6 +68,26 @@ export function containerEnv(own: Env, fromFile: Record<string, string>, role: s
   return { ...result, ROLE: role };
 }
 
+/**
+ * The `docker run` arguments that apply the migrations from the image, as Railway's pre-deploy
+ * command does (infra/railway/migrate.sh), before the edge and the runner start: both need a
+ * migrated database. `env` is a role's container environment; the migrations read DATABASE_URL.
+ */
+export function migrateArgs(image: string, env: Record<string, string>): string[] {
+  const variables = Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]);
+  return [
+    'run',
+    '--rm',
+    ...variables,
+    '--add-host',
+    `${CONTAINER_HOST}:host-gateway`,
+    '--entrypoint',
+    'sh',
+    image,
+    '/app/infra/railway/migrate.sh',
+  ];
+}
+
 /** The `docker run` arguments that start the image in a role with the checks' environment. */
 export function dockerRunArgs(image: string, env: Record<string, string>): string[] {
   const variables = Object.entries(env).flatMap(([name, value]) => ['-e', `${name}=${value}`]);

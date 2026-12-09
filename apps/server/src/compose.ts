@@ -1,0 +1,313 @@
+// The services of the edge and the runner (design 20.3.4; AGENTS.md "Services"; packages/api-kit
+// README, "Reaching the database and other services"): one set per process, built from each merged
+// package's factory. Route handlers read them with `services(c)`, jobs with `jobServices(job)`. The
+// parser holds no secret and no database (7.7), so it gets none.
+//
+// Three services need each other. The adapters and W1-FAIL need W1-CRED's resolver, which needs
+// W1-FAIL's breakers and the jobs' sender, and the jobs need the services they hand each run. So the
+// adapters and W1-FAIL get a resolver that forwards to W1-CRED's once it is built, the sender forwards
+// to `services.jobs`, and `start()` puts the started jobs there. Nothing calls any of them before
+// `start()` resolves. The tool dispatcher reads each tool's service when the tool runs, so services
+// wired later (W2-CONS's consent, W2-TASK's tasks) reach it without a change here.
+
+import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
+import { createR2Store, r2DeletionLogSettingsFromEnv } from '@devresponse/voice-adapter-storage-r2';
+import {
+  env as apiKitEnv,
+  type CallTokens,
+  type DomainServices,
+  domain,
+  type RequestAudit,
+  type Services,
+} from '@devresponse/voice-api-kit';
+import {
+  createAppointmentService,
+  createMessageService,
+  createVerificationService,
+} from '@devresponse/voice-appointments';
+import { createBillingLimits } from '@devresponse/voice-billing-limits';
+import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-runner';
+import { type CredentialResolver, referenceNumberGuard, type ToolServices } from '@devresponse/voice-contracts';
+import type { Logger } from '@devresponse/voice-core';
+import {
+  createKeyWrapper,
+  createOrgCredentials,
+  createTerminationSecrets,
+  credentialsEnv,
+  type OrgCredentials,
+  watchCredentialChanges,
+} from '@devresponse/voice-credentials';
+import { createDatabase, createNotifications } from '@devresponse/voice-db';
+import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
+import { createFailoverServices } from '@devresponse/voice-failover';
+import {
+  bindingStore,
+  collectJobs,
+  createAdapterLookup,
+  type JobSender,
+  type Jobs,
+  startJobs,
+} from '@devresponse/voice-jobs';
+import { createKnowledgePurge, createKnowledgeService } from '@devresponse/voice-knowledge';
+import {
+  createAuditLog,
+  createContactService,
+  createHeartbeat,
+  createPeopleDirectory,
+  kitPlatformClientFromEnv,
+  orgApiEnv,
+  useKitClient,
+} from '@devresponse/voice-org-api';
+import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
+import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
+import { createUploadService } from '@devresponse/voice-uploads';
+import { codedAdapters } from './adapters.ts';
+import { callTokensFromConfig } from './app.ts';
+import { callCapacity } from './capacity.ts';
+import { createDeletionLog } from './deletion-log.ts';
+import { discoverJobs, servicePackages } from './discovery.ts';
+import { currentRuntime } from './role.ts';
+
+export interface ComposeOptions {
+  role: 'edge' | 'runner';
+  logger: Logger;
+  /** The build's version (core VOICE_VERSION), which the heartbeat shows for this copy. */
+  version: string;
+  /** The service's clock. Default: the system's. */
+  now?: () => Date;
+  /** The Voice database. Default: DATABASE_URL (packages/db). */
+  connectionString?: string;
+}
+
+export interface ComposedServices {
+  services: Services;
+  /** W1-API's audit log, for `createApiApp({ audit })`. */
+  audit: RequestAudit;
+  /** The process's call tokens: the tool routes check with the instance call setup signs with (6.3). */
+  callTokens: CallTokens;
+  /**
+   * Starts the adapter lookup, the jobs (the runner works them; the edge only sends), the credentials
+   * cache's LISTEN and this copy's heartbeat. Rejects when the database can't be reached.
+   */
+  start(): Promise<void>;
+  /** Stops what `start` started and closes the database connections. Call it once, after the server and the runner stop. */
+  stop(): Promise<void>;
+}
+
+/** Builds every wired service for one edge or runner process. Opens no connection until `start()`. */
+export function composeServices(options: ComposeOptions): ComposedServices {
+  const { role, logger } = options;
+  const now = options.now ?? (() => new Date());
+  const connection = options.connectionString === undefined ? {} : { connectionString: options.connectionString };
+  const db = createDatabase({ ...connection, applicationName: `voice-${role}` });
+  const notifications = createNotifications({ ...connection, applicationName: `voice-${role}-listen`, logger });
+
+  // W1-CRED's resolver, built below once W1-FAIL's breakers exist.
+  let built: OrgCredentials | undefined;
+  const credentialsOnceBuilt = (): OrgCredentials => {
+    if (built === undefined) throw new Error('the credentials service is used before it is built (compose.ts)');
+    return built;
+  };
+  const resolver: CredentialResolver = {
+    credentialFor: (orgId, vendor) => credentialsOnceBuilt().credentialFor(orgId, vendor),
+    byRouteToken: (vendor, routeToken) => credentialsOnceBuilt().byRouteToken(vendor, routeToken),
+    byId: (id, version) => credentialsOnceBuilt().byId(id, version),
+    reportFailure: (id, kind, reason, version) => credentialsOnceBuilt().reportFailure(id, kind, reason, version),
+  };
+
+  const lookup = createAdapterLookup({
+    store: bindingStore(db),
+    adapters: codedAdapters({ credentials: resolver, db, logger, now }),
+    now: () => now().getTime(),
+    logger,
+  });
+  const domains: Partial<DomainServices> = {};
+  const services: Services = {
+    db,
+    adapters: lookup,
+    jobs: jobsNotStarted(),
+    notifications,
+    now,
+    logger,
+    domains,
+  };
+  const send: JobSender = (definition, data, sendOptions) => services.jobs.send(definition, data, sendOptions);
+
+  // W1-EVT
+  const events = createOrgEventSink();
+  const platformEvents = createPlatformEventSink();
+  domains.events = events;
+  domains.platformEvents = platformEvents;
+
+  // W1-FAIL. An organization's own carrier account whose breaker opened is W1-CRED's to report
+  // (failover QUESTIONS.md Q3); every opening is logged by W1-FAIL itself. W1-OPS pages later.
+  const failover = createFailoverServices({
+    db,
+    lookup,
+    credentials: resolver,
+    credentialFailures: resolver,
+    events: platformEvents,
+    capacity: callCapacity(),
+    alerts: {
+      breakerOpened: (opening) => {
+        if (opening.account.kind !== 'org') return;
+        return credentialsOnceBuilt().carrierWaiting(
+          opening.account.credentialId,
+          `the breaker on ${opening.dependency} ${opening.adapter} opened`,
+        );
+      },
+    },
+    logger,
+    now,
+  });
+  domains.failover = failover.failover;
+  domains.health = failover.health;
+
+  // W1-CRED
+  const credentialSettings = credentialsEnv.read();
+  const keys = createKeyWrapper(credentialSettings, () => kmsKeyWrapperFromEnv());
+  const credentials = createOrgCredentials({
+    db,
+    keys,
+    values: credentialSettings,
+    breakers: failover.breakers,
+    adapters: lookup,
+    events,
+    send,
+    logger,
+    now,
+  });
+  built = credentials;
+  domains.keys = keys;
+  domains.credentials = credentials;
+  domains.terminationSecrets = createTerminationSecrets({ db, keys, now });
+
+  // W1-UPL, W1-PARSE's greeting converter, and the deletion log's own bucket (never `storage`).
+  domains.uploads = createUploadService({ db, adapters: lookup, logger, now });
+  domains.greetings = createLocalGreetingConverter(parserClientSettingsFromEnv());
+  domains.deletionLog = createDeletionLog({ store: createR2Store(r2DeletionLogSettingsFromEnv()), now, logger });
+
+  // W1-API: one kit client for the people lookup and the organization sync.
+  const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL, { now });
+  useKitClient(services, kit);
+  domains.people = createPeopleDirectory({ kit, now });
+  domains.contacts = createContactService({ now });
+
+  // W1-LIM, W1-KNOW, W1-APPT, W1-RUN
+  domains.limits = createBillingLimits({ events, now });
+  domains.knowledge = createKnowledgeService({ now, logger });
+  domains.knowledgePurge = createKnowledgePurge({ db, adapters: lookup, now, logger });
+  domains.appointments = createAppointmentService(services);
+  domains.messages = createMessageService(services);
+  // W2-RULES's guard replaces the contracts' reference one when it merges (appointments QUESTIONS.md Q16).
+  domains.verification = createVerificationService(services, { numberGuard: referenceNumberGuard });
+  domains.calls = createCallCommands(services);
+  domains.handoff = createCallHandoff();
+
+  // The integrator's call tokens (6.3), and W1-TOOLS's dispatcher.
+  const callTokens = callTokensFromConfig(apiKitEnv.read(), now);
+  domains.callTokens = callTokens;
+  domains.toolDispatcher = createToolDispatcher({
+    services: toolServicesWhenCalled(services),
+    inTransaction: orgTransactions(db),
+    logger,
+  });
+
+  const heartbeat = createHeartbeat({
+    db,
+    copy: { role, runtime: currentRuntime(), version: options.version },
+    now,
+    logger,
+  });
+
+  let jobs: Jobs | undefined;
+  let unwatch: (() => Promise<void>) | undefined;
+  let started = false;
+  return {
+    services,
+    audit: createAuditLog({ db }),
+    callTokens,
+    async start() {
+      if (started) throw new Error('composeServices: start() is called once');
+      started = true;
+      await lookup.start();
+      jobs = await startJobs({
+        db,
+        services,
+        definitions: collectJobs(await discoverJobs(servicePackages())),
+        work: role === 'runner',
+        ...(role === 'runner' ? { events: platformEvents } : {}),
+        logger,
+        applicationName: `voice-${role}-jobs`,
+        ...connection,
+      });
+      services.jobs = jobs;
+      unwatch = await watchCredentialChanges(notifications, (orgId) => credentials.invalidate(orgId));
+      await heartbeat.start();
+    },
+    async stop() {
+      stopEventHub(services);
+      await settle('heartbeat', () => heartbeat.stop(), logger);
+      if (unwatch !== undefined) await settle('credentials watch', unwatch, logger);
+      if (jobs !== undefined) await settle('jobs', () => (jobs as Jobs).stop(), logger);
+      lookup.stop();
+      await settle('notifications', () => notifications.close(), logger);
+      await settle('database', () => db.destroy(), logger);
+    },
+  };
+}
+
+/** `services.jobs` until `start()`: every call rejects, since nothing may send before the jobs run. */
+function jobsNotStarted(): Omit<Jobs, 'stop'> {
+  const refuse = async (): Promise<never> => {
+    throw new Error('the jobs have not started yet: composeServices().start() starts them');
+  };
+  return { send: refuse, retry: refuse, cancel: refuse, metrics: refuse, list: refuse, get: refuse };
+}
+
+/** Runs one shutdown step; a failure is logged, so the next steps still run. */
+async function settle(what: string, step: () => Promise<unknown>, logger: Logger): Promise<void> {
+  try {
+    await step();
+  } catch (error) {
+    logger.error('a shutdown step failed', {
+      step: what,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+const TOOL_SERVICE_KEYS = [
+  'knowledge',
+  'messages',
+  'appointments',
+  'verification',
+  'consent',
+  'calls',
+  'tasks',
+] as const satisfies readonly (keyof ToolServices)[];
+
+/**
+ * The tools' services, each read from `services.domains` when a tool calls it (`domain()`), since
+ * `toolHandlers` takes them when the dispatcher is built. A service not wired yet (W2-CONS's
+ * `consent`, W2-TASK's `tasks`) fails that tool call with ServiceNotWiredError, as a route would.
+ */
+export function toolServicesWhenCalled(services: Services): ToolServices {
+  const entries = TOOL_SERVICE_KEYS.map((key) => [key, serviceWhenCalled(services, key)] as const);
+  return Object.fromEntries(entries) as unknown as ToolServices;
+}
+
+function serviceWhenCalled<K extends keyof ToolServices>(services: Services, key: K): ToolServices[K] {
+  return new Proxy(Object.create(null) as ToolServices[K], {
+    get(_target, method) {
+      // Not a thenable, so awaiting it doesn't call `then` on the service.
+      if (typeof method !== 'string' || method === 'then') return undefined;
+      return (...args: unknown[]) => {
+        const target = domain(services, key) as unknown as Record<string, unknown>;
+        const call = target[method];
+        if (typeof call !== 'function') throw new TypeError(`${key}.${method} is not a method of the wired service`);
+        return call.apply(target, args);
+      };
+    },
+  });
+}

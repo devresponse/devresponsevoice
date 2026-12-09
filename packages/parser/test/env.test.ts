@@ -12,6 +12,7 @@ import { ENV_CHILD, startHarness } from './harness.ts';
 /** Every variable the parser role may read, and why it is no secret. */
 const PARSER_VARIABLES: Readonly<Record<string, string>> = {
   LOG_LEVEL: 'the lowest level written to the log (core)',
+  VOICE_VERSION: 'the build the copy runs, which it logs at start (core)',
 };
 
 const LIMITS = {

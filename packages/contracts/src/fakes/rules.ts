@@ -11,7 +11,7 @@
 // codes, and a sample of the United States' (W2-RULES keeps the full table). An area code the table
 // doesn't know takes every North American zone, the most conservative window (QUESTIONS.md Q120).
 
-import type { LocalDate, TimeZone } from '../common.ts';
+import type { E164, LocalDate, TimeZone } from '../common.ts';
 import {
   CALLING_WINDOWS,
   NUMBER_GUARD,
@@ -33,7 +33,7 @@ import {
   type MayCallResult,
   MayCallStandingReasonSchema,
   type MayCallTask,
-  type NumberGuard,
+  referenceNumberGuard,
 } from '../domains/rules.ts';
 import type { Weekday } from '../tools.ts';
 
@@ -53,46 +53,6 @@ export const REFERENCE_MAY_CALL_SHORT_DELAYS_MS = {
   /** The trunk's calls-per-second pace (12 "Toll fraud"; 13.2): the next second. */
   TRUNK_PACING: SECOND_MS,
 } as const;
-
-/** 11.2 step 2 "900/976": the premium-rate area codes, and the premium-rate exchanges (NXX) of every area code. */
-const BLOCKED_AREA_CODES: ReadonlySet<string> = new Set(NUMBER_GUARD.BLOCKED_AREA_CODES);
-const BLOCKED_EXCHANGES: ReadonlySet<string> = new Set(NUMBER_GUARD.BLOCKED_EXCHANGES);
-
-/**
- * NANP area codes outside Canada and the United States, refused as international (11.2 step 2: "a
- * North American (NANP) number ... international numbers are refused"): the Caribbean and Atlantic
- * countries, and the US territories (Puerto Rico, the US Virgin Islands, Guam, the Northern Mariana
- * Islands and American Samoa), the most conservative reading (QUESTIONS.md Q155).
- */
-const NANP_OUTSIDE_CANADA_AND_US: ReadonlySet<string> = new Set([
-  '242', // Bahamas
-  '246', // Barbados
-  '264', // Anguilla
-  '268', // Antigua and Barbuda
-  '284', // British Virgin Islands
-  '340', // US Virgin Islands
-  '345', // Cayman Islands
-  '441', // Bermuda
-  '473', // Grenada
-  '649', // Turks and Caicos Islands
-  '658', // Jamaica
-  '664', // Montserrat
-  '670', // Northern Mariana Islands
-  '671', // Guam
-  '684', // American Samoa
-  '721', // Sint Maarten
-  '758', // Saint Lucia
-  '767', // Dominica
-  '784', // Saint Vincent and the Grenadines
-  '787', // Puerto Rico
-  '809', // Dominican Republic
-  '829', // Dominican Republic
-  '849', // Dominican Republic
-  '868', // Trinidad and Tobago
-  '869', // Saint Kitts and Nevis
-  '876', // Jamaica
-  '939', // Puerto Rico
-]);
 
 type ZoneRows = ReadonlyArray<readonly [readonly string[], readonly TimeZone[]]>;
 
@@ -337,36 +297,17 @@ function featureRefusal(task: MayCallTask, org: MayCallOrg): MayCallReason | nul
   return null;
 }
 
-/** The number guard `referenceMayCall` applies in step 2, by itself (NumberGuard). */
-export const referenceNumberGuard: NumberGuard = (phone) => {
-  const number = checkNumber(phone);
-  return number.callable ? null : number.reason;
-};
+/** The number guard `referenceMayCall` applies in step 2 (NumberGuard), from the contracts' main entry. */
+export { referenceNumberGuard };
 
-/** 11.2 step 2: NANP, then Canada or the US, then a dialable, non-premium number. */
+/** 11.2 step 2: the number guard (referenceNumberGuard), then Canada or the US and the zones, by area code. */
 function checkNumber(phone: string): NumberCheck {
-  const prefix = `+${NUMBER_GUARD.NANP_COUNTRY_CODE}`;
-  if (!phone.startsWith(prefix)) return { callable: false, reason: 'not_nanp' };
-  const digits = phone.slice(prefix.length);
-  // A short code, or too few or too many digits for NPA-NXX-XXXX.
-  if (!/^\d{10}$/.test(digits)) return { callable: false, reason: 'restricted_number' };
-  const areaCode = digits.slice(0, 3);
-  const exchange = digits.slice(3, 6);
-  if (NANP_OUTSIDE_CANADA_AND_US.has(areaCode)) return { callable: false, reason: 'not_nanp' };
-  const valid = /^[2-9]\d\d$/;
-  if (!valid.test(areaCode) || !valid.test(exchange)) return { callable: false, reason: 'restricted_number' };
-  if (isN11(areaCode) || isN11(exchange)) return { callable: false, reason: 'restricted_number' };
-  if (BLOCKED_AREA_CODES.has(areaCode) || BLOCKED_EXCHANGES.has(exchange)) {
-    return { callable: false, reason: 'restricted_number' };
-  }
+  const refused = referenceNumberGuard(phone as E164);
+  if (refused !== null) return { callable: false, reason: refused };
+  const areaCode = phone.slice(`+${NUMBER_GUARD.NANP_COUNTRY_CODE}`.length).slice(0, 3);
   const canadian = CANADA_AREA_CODE_ZONES.get(areaCode);
   if (canadian !== undefined) return { callable: true, country: 'CA', zones: canadian };
   return { callable: true, country: 'US', zones: US_AREA_CODE_ZONES.get(areaCode) ?? NORTH_AMERICAN_ZONES };
-}
-
-/** 211, 311 ... 911: three-digit service codes, never an area code or an exchange. */
-function isN11(code: string): boolean {
-  return code[1] === '1' && code[2] === '1';
 }
 
 /**

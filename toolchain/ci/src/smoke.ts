@@ -1,5 +1,7 @@
 // Starts apps/server in every role on the runtime running this script and checks /healthz
-// (F1 done-when: "an empty service builds and starts in every role on both runtimes").
+// (F1 done-when: "an empty service builds and starts in every role on both runtimes"). The edge and
+// the runner need a migrated database to start, so each start of either first applies the
+// migrations to the database it gets (packages/db `migrate`, as Railway's pre-deploy command does).
 //   bun toolchain/ci/src/smoke.ts     node toolchain/ci/src/smoke.ts
 
 import { type ChildProcess, spawn } from 'node:child_process';
@@ -11,6 +13,10 @@ import { type Env, readCheckEnv, serverEnv } from './env.ts';
 export const ROLES = ['edge', 'runner', 'parser'] as const;
 const repo = resolve(import.meta.dirname, '../../..');
 const entry = resolve(repo, 'apps/server/src/main.ts');
+const migrateCli = resolve(repo, 'packages/db/src/cli.ts');
+
+/** The roles that open the database at start. */
+export const ROLES_WITH_DATABASE: readonly string[] = ['edge', 'runner'];
 
 function freePort(): Promise<number> {
   return new Promise((done, fail) => {
@@ -41,9 +47,27 @@ async function waitForHealth(port: number, child: ChildProcess, timeoutMs: numbe
 }
 
 /**
+ * Applies every package's migrations to the database in `env` (DATABASE_URL), on `runtime`. Resolves
+ * once they are applied; rejects with the command's output otherwise.
+ */
+export async function migrateDatabase(runtime: string, env: Env): Promise<void> {
+  const child = spawn(runtime, [migrateCli, 'migrate'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout?.on('data', (chunk) => {
+    output += String(chunk);
+  });
+  child.stderr?.on('data', (chunk) => {
+    output += String(chunk);
+  });
+  const [code] = (await once(child, 'exit')) as [number | null];
+  if (code !== 0) throw new Error(`the migrations failed (exit ${code}):\n${output}`);
+}
+
+/**
  * Starts the server in a role and returns what /healthz answers. The server gets this process's
  * environment and the values in apps/server/check-env.json (./env.ts); `own` replaces this
- * process's environment in tests.
+ * process's environment in tests. Before the edge or the runner starts, the migrations are applied
+ * to the database it gets.
  */
 export async function smokeRole(
   role: string,
@@ -51,6 +75,13 @@ export async function smokeRole(
   own: Env = process.env,
 ): Promise<unknown> {
   const port = await freePort();
+  if (ROLES_WITH_DATABASE.includes(role)) {
+    try {
+      await migrateDatabase(runtime, serverEnv(own, readCheckEnv(repo), role, port));
+    } catch (error) {
+      throw new Error(`${role}: ${(error as Error).message}`);
+    }
+  }
   const child = spawn(runtime, [entry], {
     cwd: repo,
     env: serverEnv(own, readCheckEnv(repo), role, port),

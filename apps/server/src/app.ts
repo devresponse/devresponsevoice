@@ -1,6 +1,7 @@
 // The composition root's app (design 20.2): the API app from @devresponse/voice-api-kit with the
-// discovered routers, the kit token verifier from the configuration, and /healthz. The edge serves
-// it; runner and parser serve /healthz only until their packages arrive.
+// discovered routers, the kit token verifier from the configuration, the process's services
+// (compose.ts) and /healthz. The edge serves it; the runner serves /healthz only, and the parser its
+// own private endpoints besides (main.ts).
 
 import {
   type ApiApp,
@@ -13,6 +14,8 @@ import {
   type JwksFetcher,
   type KitTokenVerifier,
   parseCallTokenKeys,
+  type RequestAudit,
+  type Services,
   undeclaredRoutes,
 } from '@devresponse/voice-api-kit';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -32,8 +35,12 @@ export interface EdgeAppOptions {
   verifier?: KitTokenVerifier;
   /** Replaces the JWKS fetch of the default verifier (tests). */
   fetchJwks?: JwksFetcher;
-  /** Replaces the call tokens made from CALL_TOKEN_KEYS (tests). */
+  /** Replaces the call tokens made from CALL_TOKEN_KEYS: the server passes the instance its services sign with. */
   callTokens?: CallTokens;
+  /** The process's services (compose.ts), which route handlers read with `services(c)`. Left out, they answer 500. */
+  services?: Services;
+  /** W1-API's audit log. Left out, the API kit logs a line per audited request. */
+  audit?: RequestAudit;
   now?: () => Date;
 }
 
@@ -68,6 +75,8 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     bodyLimitBytes: options.config.API_BODY_LIMIT_BYTES,
     corsOrigin: options.config.VOICE_UI_ORIGIN ?? null,
     callTokens: options.callTokens ?? callTokensFromConfig(options.config, options.now),
+    ...(options.services === undefined ? {} : { services: options.services }),
+    ...(options.audit === undefined ? {} : { audit: options.audit }),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   addHealthz(api.app as unknown as Hono, 'edge');

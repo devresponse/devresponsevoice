@@ -6,7 +6,7 @@ Every table of design sections 8 and 14.7 (47 entries), the tables the merged co
 
 Conventions: IDs are text, made by `newId` in `@devresponse/voice-core` (`con_…`), and organizations keep the kit's IDs. Times are `timestamptz`. Money is integer minor units with its currency. Codes are text with a `CHECK`. A child references its parent on `(org_id, parent_id)`, so a row never points into another organization. Organization tables call `voice_org_table` in their migration, platform tables `voice_platform_table` (`packages/db/README.md`, "Row-level security").
 
-Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
+Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
 
 | Table | Owner | Access |
 | --- | --- | --- |
@@ -50,6 +50,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS
 | [`call_verifications`](#call_verifications) | W1-APPT | org |
 | [`call_verified_contacts`](#call_verified_contacts) | W1-APPT | org |
 | [`call_staff_emails`](#call_staff_emails) | W1-APPT | org |
+| [`call_engine_events`](#call_engine_events) | W1-RUN | org |
 | [`call_tasks`](#call_tasks) | W2-TASK | org |
 | [`consents`](#consents) | W2-CONS | org |
 | [`do_not_call`](#do_not_call) | W2-CONS | org |
@@ -1223,6 +1224,29 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (messages >= 0 AND bookings >= 0 AND changes >= 0)`
 - `CHECK (outcome IN ('sent', 'no_recipients'))`
+
+### `call_engine_events`
+
+Owner: **W1-RUN** (`packages/calls/runner`). Design: 9.1 4b, 10.1; contracts QUESTIONS.md Q260. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+Call events an engine sent by webhook, kept for the runner that follows the call: once per provider event ID within the call, in the order given. Call setup writes them in its own transaction (`CallHandoff.deliverEvents`); the runner reads those past its cursor in `call_state.state` and deletes them when it finishes the call. Deleted with their call.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `event_id` | `text` | no |  | The provider's event ID, unique within the call. |
+| `seq` | `bigint` | no |  | Insertion order, generated; the runner reads in this order. |
+| `event` | `jsonb` | no |  | The event, a JSON object. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (call_id, event_id)`
+- `seq GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
+- `CHECK (jsonb_typeof(event) = 'object')`
+- `INDEX (call_id, seq)`
 
 ### `call_tasks`
 

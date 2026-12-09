@@ -8,10 +8,13 @@
 - Refuses to start unless the runtime reads the pinned time zone data, IANA tz 2026e (`src/tz.ts`). Calling hours depend on local time, and Bun 1.4.4's own data is an hour off for British Columbia, Alberta, Manitoba and the Northwest Territories from November 2026. The image sets `ICU_TIMEZONE_FILES_DIR`; locally, set it to the full path of `toolchain/ci/tz`.
 - Discovers, in every package under `apps/` and `packages/` (`src/discovery.ts`): `src/routes.ts` (export `routes`, an `OpenAPIHono` from `createRouter()`), `src/jobs.ts` (export `jobs`), `migrations/*.sql` (named `<UTC timestamp>_<package>_<what>.sql`), `src/env.ts` (export `env = defineEnv(...)`, found by core's `discoverEnv`; migrations are `@devresponse/voice-db`'s) and `runbook.md`. Nothing is listed centrally.
 - Every role checks the environment with core's `checkEnv(await discoverEnv(), role)` at start and refuses to start with every problem listed; a role is asked only for the variables declared for it, so the parser gets no secrets (7.7).
-- As `edge`: builds the API (`createApiApp`) with the discovered routers; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops` and `/healthz`.
-- As `runner` and `parser`: `/healthz` only, until F5 and the parser arrive.
+- As `edge` and `runner`: builds one set of services for the process (`src/compose.ts`; QUESTIONS.md Q6) and starts the adapter lookup, the jobs, the credentials cache's `LISTEN` and the copy's heartbeat. Both need a migrated database to start (Railway's pre-deploy command, `infra/railway/migrate.sh`).
+- As `edge`: builds the API (`createApiApp`) with the discovered routers, the services, W1-API's audit log and the call tokens the services sign with; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops`, the vendors' webhooks, the tool server and `/healthz`. It sends jobs and never works them.
+- As `runner`: runs the call runner (W1-RUN's `createCallRunner`) and works the jobs and their schedules; serves `/healthz` only.
+- As `parser`: serves the parser's private endpoints (W1-PARSE's `createParserApp`) and `/healthz`; it opens no database and reads no secret (7.7).
 - Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
-- Stops cleanly on SIGTERM or SIGINT.
+- Stops cleanly on SIGTERM or SIGINT: the runner first drains its calls (9.3) and the parser its files, then the server closes and the services stop, and the process exits 0.
+- Writes the first `vendor_bindings` rows (`migrations/`; QUESTIONS.md Q7) and decides the capacity check before an automatic switch (`src/capacity.ts`; QUESTIONS.md Q8).
 - Implements the deletion log (`src/deletion-log.ts`; 7.7 "Restores"; contracts QUESTIONS.md Q254): `createDeletionLog({ store, now, logger })` writes each entry to the log's own bucket, never the files bucket the storage adapters give, and answers `DomainError('unavailable')` when the bucket refuses. The server wires it as the `deletionLog` service, over a store made with `createR2Store(r2DeletionLogSettingsFromEnv())` (storage-r2 README), when it builds the services for the edge and the runner.
 
 ## Configuration
@@ -19,6 +22,8 @@
 | Variable | Required | What |
 | --- | --- | --- |
 | `VOICE_OPERATOR_ORG_ID` | no | The kit ID of DevResponse's own organization, the only one whose tokens may carry `voice.ops.*`. Unset: no token may (QUESTIONS.md Q2). |
+
+Core's `VOICE_VERSION` names the build (default `dev`): the image sets it to the commit CI built it from, the start line logs it, and the heartbeat shows it for each copy.
 
 The kit's origin, `KIT_URL`, which the edge verifies tokens against, Voice's public origin, the API's limits and the call token's keys, `CALL_TOKEN_KEYS`, are the API kit's variables (`packages/api-kit/README.md`, "Configuration"), because the runner reads them too. The edge builds one call token signer from `CALL_TOKEN_KEYS` (`callTokensFromConfig`) and gives it to the app, which checks the token on `/mcp` and `/tools/*`.
 
@@ -36,6 +41,6 @@ curl localhost:8080/healthz
 
 ## What the checks need to start it
 
-The smoke test and the image check (`toolchain/ci`) start this service on every pull request. When the service comes to need more environment variables to start, list them with values that are safe for a check in `apps/server/check-env.json`, one JSON object of names and string values, for example `{ "KIT_URL": "http://kit.invalid" }`. Both checks read the file, so no file in `toolchain/` changes. A variable set in CI wins over the file, and CI sets `DATABASE_URL` to its Postgres 18 for the tests, the smoke test and the image check. The file is for checks only: never put a secret in it.
+The smoke test and the image check (`toolchain/ci`) start this service on every pull request. Before the edge or the runner starts, each applies the migrations to the database it hands the service (`packages/db` `migrate`; the image check runs the image's own `infra/railway/migrate.sh`), so `DATABASE_URL` must name a Postgres 18 with pgvector that the checks may migrate. When the service comes to need more environment variables to start, list them with values that are safe for a check in `apps/server/check-env.json`, one JSON object of names and string values, for example `{ "KIT_URL": "http://kit.invalid" }`. Both checks read the file, so no file in `toolchain/` changes. A variable set in CI wins over the file, and CI sets `DATABASE_URL` to its Postgres 18 for the tests, the smoke test and the image check. The file is for checks only: never put a secret in it.
 
-Tests: `bun test apps/server` (including the scope test over every route and the check that every endpoint of design 10.4 and 14.6 is declared) and `node toolchain/testing/src/run-node.ts apps/server`.
+Tests: `bun test apps/server` (including the scope test over every route, the check that every endpoint of design 10.4 and 14.6 is declared, and the composition of the services against a test database) and `node toolchain/testing/src/run-node.ts apps/server`.
