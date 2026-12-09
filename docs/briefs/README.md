@@ -22,8 +22,11 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [W1-OA.md](W1-OA.md) | GPT-Live engine adapter | Merged (Wave 1, second batch) |
 | [W1-TW.md](W1-TW.md) | Twilio carrier adapter | Merged (Wave 1, second batch) |
 | [W1-UPL.md](W1-UPL.md) | Uploads | Merged (Wave 1, second batch) |
-| [W1-API.md](W1-API.md) | Organization and operator API | Ready to hand out (Wave 1, second batch) |
-| [W1-LIM.md](W1-LIM.md) | Managed plans and limits | Ready to hand out (Wave 1, second batch); its roll-over job waits for Yuri's approval of a design change |
+| [W1-API.md](W1-API.md) | Organization and operator API | Merged (Wave 1, second batch); a follow-up pull request is coming |
+| [W1-LIM.md](W1-LIM.md) | Managed plans and limits | Merged (Wave 1, second batch) |
+| [W1-KNOW.md](W1-KNOW.md) | Facts and knowledge | Ready to hand out (Wave 1, third batch) |
+| [W1-PARSE.md](W1-PARSE.md) | Parser service | Ready to hand out (Wave 1, third batch) |
+| [W1-APPT.md](W1-APPT.md) | Appointments, messages, verification | Ready to hand out (Wave 1, third batch); its routes for staff, availability rules and PINs wait for Yuri (`QUESTIONS.md` Q17) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 
