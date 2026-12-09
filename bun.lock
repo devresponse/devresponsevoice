@@ -447,6 +447,21 @@
         "@types/yauzl": "2.10.3",
       },
     },
+    "packages/tools": {
+      "name": "@devresponse/voice-tools",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/uploads": {
       "name": "@devresponse/voice-uploads",
       "version": "0.0.0",
@@ -635,6 +650,8 @@
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
 
     "@devresponse/voice-testing": ["@devresponse/voice-testing@workspace:toolchain/testing"],
+
+    "@devresponse/voice-tools": ["@devresponse/voice-tools@workspace:packages/tools"],
 
     "@devresponse/voice-uploads": ["@devresponse/voice-uploads@workspace:packages/uploads"],
 

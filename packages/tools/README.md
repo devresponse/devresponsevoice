@@ -1,0 +1,50 @@
+# packages/tools
+
+`@devresponse/voice-tools` (W1-TOOLS; design 6.3, 10.3): the tool server. Every tool call an agent makes, on every engine, goes through one `ToolDispatcher`: over MCP at `POST /mcp`, over HTTPS at `POST /tools/{name}`, and directly from the runner with client delegation (4.3: "The 14 tools are the same functions either way"). It owns no table.
+
+| Path | What |
+| --- | --- |
+| `src/routes.ts` | `POST /tools/{name}` (and `POST /mcp`, below), served with the catalog's route objects after api-kit's call token check. |
+| `src/call-context.ts` | On every request, before the dispatcher: reads the token's call as its organization, refuses a token whose call has ended (401) or a tool the token doesn't name (403), and builds the `CallContext` (the other party's number from the call row; `keypad` from the call's own engine, `adapter('voice.inbound', calls.engine)`). |
+| `src/answers.ts` | How a tool's answer reaches the engine on each route, in one place for phase 0 (contracts Q25). |
+| `src/input.ts` | A `/tools/{name}` body as the tool's input (QUESTIONS.md Q3). |
+| `src/dispatcher.ts` | `createToolDispatcher`, the contracts' `ToolDispatcher` (contracts `src/domains/tool-dispatcher.ts`): the direction and the input checked before anything is read, then one transaction as the organization in which the gates read the call's verification and task, the service method `toolHandlers` names runs, and its output is checked before the commit. `orgTransactions(db)` is the runner over `withOrg`. |
+
+## Wiring (apps/server)
+
+One dispatcher per process, over the tool services the server has wired (contracts `ToolServices`), registered as `toolDispatcher` for the routes and the runner's client delegation:
+
+```ts
+import { domain } from '@devresponse/voice-api-kit';
+import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
+
+services.domains.toolDispatcher = createToolDispatcher({
+  services: {
+    knowledge: domain(services, 'knowledge'),
+    messages: domain(services, 'messages'),
+    appointments: domain(services, 'appointments'),
+    verification: domain(services, 'verification'),
+    consent: domain(services, 'consent'), // W2-CONS: a fake or a stub until then
+    calls: domain(services, 'calls'), // W1-RUN's CallCommands
+    tasks: domain(services, 'tasks'), // W2-TASK: a fake or a stub until then
+  },
+  inTransaction: orgTransactions(services.db),
+  logger: services.logger.child({ component: 'tools' }),
+});
+```
+
+## The routes
+
+Both run after api-kit's `callTokenAuth` (401 without a valid token, 503 without `CALL_TOKEN_KEYS`). Then, on every request: the token's call is read as the token's organization, and a call that has ended, can't be read, or doesn't match the token's agent, direction or task is a 401 problem (6.3 "revoked when the call ends"; QUESTIONS.md Q2); a tool the token's `tools` claim doesn't name is a 403 problem. Neither is ever a tool error (contracts Q25). Each answers through `domain(services, 'toolDispatcher')`, the instance the server wired:
+
+| Route | Answers |
+| --- | --- |
+| `POST /tools/{name}` | HTTP 200 with the tool's output, or with the `{ error: { code, message } }` object, as the body. A name that is no tool is a 422 from the catalog's path schema. |
+
+## Answers and logs
+
+`call` never rejects: the answer is the tool's output, or the `{ error: { code, message } }` the model reads (contracts Q25). A failure nobody can act on (a service error that isn't a `DomainError`, a transaction that can't open, a read of the gates' facts or a commit that throws, an output that fails its schema) reaches the model as `unavailable` with `TOOL_UNAVAILABLE_MESSAGE`, and is logged at `error` with its detail and the call's IDs (`org_id`, `agent_id`, `call_id`, `task_id`, `direction`, `tool`, `stage`). A `DomainError` a service throws is logged at `info` with its code only. A tool's input and output, and the caller's number, are never logged (QUESTIONS.md Q1).
+
+## Tests
+
+`bun test packages/tools` and `node toolchain/testing/src/run-node.ts packages/tools`, with `DATABASE_URL` pointing at Postgres 18 with pgvector (packages/db README, "Testing"). `test/tool-suite.ts` runs each of the 14 tools, the token's refusals and the isolation between two organizations through a route, with real signed tokens, the calls in the test database and the contracts' service fakes. The contract suite runs twice: over the contracts' `FakeTransactionRunner`, and over real transactions as the organization, where a failed commit really rolls back.

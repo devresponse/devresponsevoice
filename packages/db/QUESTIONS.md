@@ -56,6 +56,8 @@ Nothing is added for a question the review of 5 December 2026 left open (QUESTIO
 
 **Reading.** Not added. Whichever package the integrator names adds it then.
 
+**Settled** (briefs QUESTIONS.md Q7; contracts Q244): W1-CRED's own table `termination_credentials`, reached through `TerminationSecrets`. The spec lists it.
+
 ## Q8. `events.id`: bigserial or identity?
 
 **Design.** 8: "id (bigserial)".
@@ -79,3 +81,9 @@ Nothing is added for a question the review of 5 December 2026 left open (QUESTIO
 **Design.** "test harness with a fresh database per test file".
 
 **Reading.** Yes, every package's, so a domain suite sees the shared tables and its own. A test can pass `migrations` to apply fewer. Extensions a package needs, such as pgvector for `kb_vectors`, are created by that package's own migration (`CREATE EXTENSION IF NOT EXISTS vector`).
+
+## Q12. How does the spec keep up with the tables and columns owner packages add?
+
+**Design.** 20.3.2 and AGENTS.md rule 5: a package may add tables and columns in its own migrations; the spec is what owners build from.
+
+**Reading.** The integrator adopts what an owner built, once its pull request is reviewed and merged, and each note names the owner's question that records why. `bun run spec:drift` lists the tables and columns a migrated database has that the spec lacks or describes differently. It is not a CI check: a builder adding a table of its own would otherwise fail on a file it may not change. F2's own tables stay checked exactly by `test/schema.test.ts`. On 9 December the integrator brought in the Wave 1 tables of W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-APPT and W1-LIM, and `staff`, which design 8 now lists.
