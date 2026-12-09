@@ -615,6 +615,10 @@ export const ProbesSchema = z
         engine: z.string(),
         carrier: z.string(),
         ok: z.boolean(),
+        failure: z.string().nullable().meta({
+          description:
+            'The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed.',
+        }),
         latency_ms: z.number().int().nonnegative().nullable(),
         at: Timestamp,
       }),
