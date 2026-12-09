@@ -20,6 +20,7 @@ const TABLES = [
   'appointments',
   'appointment_change_requests',
   'appointment_tool_changes',
+  'messages',
 ] as const;
 
 type Db = AppointmentTables & VoiceDatabase;
@@ -77,6 +78,18 @@ beforeAll(async () => {
         input_key: '["cancel",null,"request"]',
         version: 0,
         result: 'requested',
+      })
+      .execute();
+    await db
+      .insertInto('messages')
+      .values({
+        id: 'msg_iso_a',
+        org_id: ORG_A,
+        call_id: 'call_iso_tables_a',
+        from_number: '+15145550141',
+        callback_number: '+15145550141',
+        body: 'Please call me.',
+        callback: 'not_requested',
       })
       .execute();
   });

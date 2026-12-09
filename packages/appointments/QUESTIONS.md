@@ -65,3 +65,20 @@ Reading, the conservative one: staff may book any time, outside the rules too, b
 The event catalog has `appointment.created`, `.changed`, `.cancelled` and `.change_requested`, and no deletion event (10.5).
 
 Reading: deleting a live appointment (`DELETE /v1/appointments/{id}`) emits `appointment.cancelled` with status `cancelled`, so webhook receivers stop counting on it; deleting one already cancelled emits nothing. `PATCH` emits `appointment.cancelled` when it cancels, else `appointment.changed` when anything changed, and nothing when nothing did. Changes made through the API queue no staff email: 10.4 "Staff emails" are for what a call left.
+
+## Q11. Reporting a callback that couldn't be arranged
+
+takeMessage must report a failed createCallback "as an error to the log and the error tracker (15)" (contracts MessageService; Q234), and no package offers an error tracker yet (W1-OPS).
+
+Reading: the service logs one `error` line with `orgId`, `messageId`, `callId` and the error (never the message body), and calls the factory option `onCallbackFailure(error, report)` with the error as thrown, for W1-OPS to wire to the tracker. Until it is wired, the error line is the report. createCallback runs inside the savepoint `messages_callback`, so a failed statement undoes only the callback's writes; the test's failing TaskService runs `select 1 / 0` to prove it.
+
+## Q12. Messages beyond the contract
+
+The contract and SCHEMA.md leave a few things to the implementation.
+
+Readings:
+- `contact_id` is the contact the caller's own number belongs to (`ContactService.findByNumber`), else null; no contact is made for it (createCallback makes one for a callback's number).
+- The callback goal quotes the message, as the contracts' fake does: "Call back the person who left this message: …".
+- `GET /v1/messages` is newest first by `created_at`, then ID; its cursor carries the time to the microsecond. `status` is `handled` once `handled_at` is set; marking a handled message handled again keeps the first time.
+- There is no GET of one message, so `PATCH /v1/messages/{id}` answers the message's ETag (`etagOf` of the message as listed), and a stale `If-Match` answers 412 with the current one. A list item's ETag is not given otherwise. **W1-UI** reads it from the PATCH answer or the 412.
+- A message stays when its call is deleted, with `call_id` null (SCHEMA.md). Its body and the caller's name go with the organization's transcripts (the nightly job comes with the staff emails, in a later pull request).

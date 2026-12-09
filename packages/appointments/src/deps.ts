@@ -25,8 +25,8 @@ export interface AppointmentDeps {
   contacts(): Pick<ContactService, 'get' | 'findByNumber' | 'findOrCreate'>;
   /** What a call has verified (this package's CallerVerification, once wired). */
   verification(): Pick<CallerVerification, 'state'>;
-  /** W2-TASK: an outbound call's task, for its subject. */
-  tasks(): Pick<TaskService, 'get'>;
+  /** W2-TASK: an outbound call's task, for its subject, and the callbacks messages ask for. */
+  tasks(): Pick<TaskService, 'get' | 'createCallback'>;
   /** W1-EVT: the organization's events. */
   events(): EventSink<OrgTransaction>;
 }
