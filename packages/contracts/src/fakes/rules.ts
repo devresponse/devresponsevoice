@@ -35,7 +35,10 @@ import {
   type MayCallTask,
   referenceNumberGuard,
 } from '../domains/rules.ts';
-import type { Weekday } from '../tools.ts';
+import { addLocalDays, localDateAt, referenceOpenSpans, zonedDailySpans, zonedInstant } from '../hours.ts';
+import { weekdayOf } from '../tools.ts';
+
+export { referenceOpenAt } from '../hours.ts';
 
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
@@ -353,7 +356,7 @@ function capRefusal(
     return { reason: 'org_concurrent_cap', next: callsAtOnce };
   if (counters.orgCallsToday >= org.caps.callsPerDay) {
     const zone = org.openingHours.timeZone;
-    const tomorrow = instantOf(addDays(localDateOf(at, zone), 1), '00:00', zone);
+    const tomorrow = zonedInstant(addLocalDays(localDateAt(at, zone), 1), '00:00', zone);
     return { reason: 'org_daily_cap', next: window.firstAllowedAt(tomorrow) };
   }
   // 14.4: outbound may use at most 50% of the allowance, whatever the organization set (Q119).
@@ -401,8 +404,6 @@ type Constraint = (from: number, to: number) => Span[];
 const HORIZON_MS = 371 * DAY_MS;
 const SCAN_CHUNK_MS = 8 * DAY_MS;
 
-const WEEKDAYS: readonly Weekday[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
-
 /** A task's window: its `notBefore`, the callee's calling hours in each possible zone, and the organization's hours. */
 class CallWindow {
   readonly #notBefore: number;
@@ -443,7 +444,7 @@ class CallWindow {
       null,
     );
     this.#closuresEnd =
-      lastClosure === null ? 0 : instantOf(addDays(lastClosure, 1), '00:00', org.openingHours.timeZone);
+      lastClosure === null ? 0 : zonedInstant(addLocalDays(lastClosure, 1), '00:00', org.openingHours.timeZone);
   }
 
   /** Whether the callee's calling hours allow the instant in every possible zone. */
@@ -494,45 +495,20 @@ function narrow(base: CallingHours, ...limits: ReadonlyArray<CallingHours | null
   return start < end ? { start, end } : null;
 }
 
-/** A constraint from each local date's wall-clock spans in a zone. */
+/** A constraint from each local date's wall-clock spans in a zone (hours.ts). */
 function zoneConstraint(
   zone: TimeZone,
   daily: (date: LocalDate) => ReadonlyArray<readonly [string, string]>,
 ): Constraint {
-  return (from, to) => {
-    const spans: Span[] = [];
-    const last = localDateOf(to, zone);
-    for (let date = addDays(localDateOf(from, zone), -1); date <= last; date = addDays(date, 1)) {
-      for (const [start, end] of daily(date)) {
-        const s = Math.max(instantOf(date, start, zone), from);
-        const e = Math.min(instantOf(date, end, zone), to);
-        if (s < e) spans.push([s, e]);
-      }
-    }
-    return merge(spans);
-  };
-}
-
-/** The organization's weekly hours in its own zone, with no hours on a closure's days (IN-2; Q22). */
-function openingConstraint(hours: OrgOpeningHours): Constraint {
-  return zoneConstraint(hours.timeZone, (date) => {
-    if (hours.closures.some((closure) => closure.startDate <= date && date <= closure.endDate)) return [];
-    const day = weekdayOf(date);
-    return hours.weekly
-      .filter((interval) => interval.day === day)
-      .map((interval) => [interval.opens, interval.closes] as const);
-  });
+  return (from, to) => zonedDailySpans(zone, from, to, daily);
 }
 
 /**
- * Whether the organization is open at the instant, by OrgOpeningInterval's and OrgClosure's rules
- * (domains/knowledge.ts; QUESTIONS.md Q153): the reading `referenceMayCall` applies in step 5, a day
- * the clocks skip or repeat a time included. FakeKnowledgeService answers getOrgHours' `open_now`
- * with it, so the two reference implementations can't disagree.
+ * The organization's weekly hours in its own zone, with no hours on a closure's days (IN-2; Q22): the
+ * reading of hours.ts, which getOrgHours' `open_now` and call setup apply too (Q263).
  */
-export function referenceOpenAt(hours: OrgOpeningHours, at: Date): boolean {
-  const instant = at.getTime();
-  return openingConstraint(hours)(instant, instant + 1).length > 0;
+function openingConstraint(hours: OrgOpeningHours): Constraint {
+  return (from, to) => referenceOpenSpans(hours, from, to);
 }
 
 /** The spans every constraint allows within [from, to). Stops early once nothing is left. */
@@ -560,87 +536,6 @@ function intersect(a: readonly Span[], b: readonly Span[]): Span[] {
     else j += 1;
   }
   return out;
-}
-
-function merge(spans: Span[]): Span[] {
-  spans.sort((a, b) => a[0] - b[0]);
-  const out: Array<[number, number]> = [];
-  for (const [start, end] of spans) {
-    const last = out[out.length - 1];
-    if (last !== undefined && start <= last[1]) last[1] = Math.max(last[1], end);
-    else out.push([start, end]);
-  }
-  return out;
-}
-
-// Wall-clock time in a zone ---------------------------------------------------------------------------
-
-const wallClockFormats = new Map<TimeZone, Intl.DateTimeFormat>();
-
-function wallClockFormat(zone: TimeZone): Intl.DateTimeFormat {
-  let format = wallClockFormats.get(zone);
-  if (format === undefined) {
-    format = new Intl.DateTimeFormat('en-US', {
-      timeZone: zone,
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: 'numeric',
-      day: 'numeric',
-      hour: 'numeric',
-      minute: 'numeric',
-      second: 'numeric',
-    });
-    wallClockFormats.set(zone, format);
-  }
-  return format;
-}
-
-/** What a clock in the zone reads at the instant (whole seconds), written as if it were UTC. */
-function wallMsOf(instant: number, zone: TimeZone): number {
-  const fields = new Map<string, number>();
-  for (const part of wallClockFormat(zone).formatToParts(new Date(instant))) {
-    if (part.type !== 'literal') fields.set(part.type, Number(part.value));
-  }
-  const field = (name: string): number => fields.get(name) ?? 0;
-  return Date.UTC(field('year'), field('month') - 1, field('day'), field('hour'), field('minute'), field('second'));
-}
-
-function offsetMsAt(instant: number, zone: TimeZone): number {
-  const whole = Math.floor(instant / SECOND_MS) * SECOND_MS;
-  return wallMsOf(whole, zone) - whole;
-}
-
-/** A wall-clock date and time as if it were UTC; `24:00` is the next day's midnight. */
-function wallMsFromParts(date: LocalDate, time: string): number {
-  const [year = 0, month = 1, day = 1] = date.split('-').map(Number);
-  const [hour = 0, minute = 0] = time.split(':').map(Number);
-  return Date.UTC(year, month - 1, day, hour, minute);
-}
-
-/**
- * The instant a clock in the zone reads that date and time: the earlier one when the clocks go back
- * and the time happens twice, and the time moved forward by the gap when the clocks skip it.
- */
-function instantOf(date: LocalDate, time: string, zone: TimeZone): number {
-  const wall = wallMsFromParts(date, time);
-  const offsets = new Set([wall - DAY_MS, wall, wall + DAY_MS].map((probe) => offsetMsAt(probe, zone)));
-  const instants = [...offsets]
-    .map((offset) => wall - offset)
-    .filter((instant) => wallMsOf(instant, zone) === wall)
-    .sort((a, b) => a - b);
-  return instants[0] ?? wall - offsetMsAt(wall - DAY_MS, zone);
-}
-
-function localDateOf(instant: number, zone: TimeZone): LocalDate {
-  return new Date(wallMsOf(instant, zone)).toISOString().slice(0, 10);
-}
-
-function addDays(date: LocalDate, days: number): LocalDate {
-  return new Date(wallMsFromParts(date, '00:00') + days * DAY_MS).toISOString().slice(0, 10);
-}
-
-function weekdayOf(date: LocalDate): Weekday {
-  return WEEKDAYS[new Date(wallMsFromParts(date, '00:00')).getUTCDay()] ?? 'sun';
 }
 
 // The fake ----------------------------------------------------------------------------------------------

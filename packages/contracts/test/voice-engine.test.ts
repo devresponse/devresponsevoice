@@ -38,6 +38,8 @@ import {
   inboundGreetingText,
   inboundNotice,
   isInboundNotice,
+  OUTBOUND_NAME_QUESTION_TEMPLATES,
+  outboundOpening,
   VENDOR_STORES_CONVERSATION_DEFAULT,
 } from '../src/vendors/voice-engine.ts';
 import {
@@ -966,6 +968,28 @@ describe('what every call starts with (IN-1, IN-6, 10.2, 12)', () => {
     expect(inboundNotice('Contract Dental', 'Fr-ca')).toBe(inboundNotice('Contract Dental', 'fr'));
     for (const template of Object.values(INBOUND_NOTICE_TEMPLATES)) expect(template).toContain('{organization}');
     expect(() => inboundNotice('  ', 'en')).toThrow(TypeError);
+  });
+
+  it('the outbound opening is the notice, then asks for the callee by the first word of their name, which is left out without one (9.2 "Opening"; Q264)', () => {
+    expect(outboundOpening('Contract Dental', 'Jane Doe', 'en')).toBe(
+      'Hello, this is the automated assistant for Contract Dental. This call is recorded. Am I speaking with Jane?',
+    );
+    expect(outboundOpening(' Clinique $& Tremblay ', '  Marie-Ève  Tremblay ', 'fr-CA')).toBe(
+      "Bonjour, ici l'assistant automatisé de Clinique $& Tremblay. Cet appel est enregistré. Est-ce que je parle à Marie-Ève?",
+    );
+    for (const name of [null, '', '   ']) {
+      expect(outboundOpening('Contract Dental', name, 'en')).toBe(inboundNotice('Contract Dental', 'en'));
+      expect(outboundOpening('Contract Dental', name, 'FR')).toBe(inboundNotice('Contract Dental', 'fr'));
+    }
+    // Another language gets the English opening until it has a wording of its own.
+    expect(outboundOpening('Contract Dental', 'Jane', 'es-419')).toBe(outboundOpening('Contract Dental', 'Jane', 'en'));
+    expect(outboundOpening('Contract Dental', '$1 $&', 'en')).toContain('Am I speaking with $1?');
+    for (const template of Object.values(OUTBOUND_NAME_QUESTION_TEMPLATES)) expect(template).toContain('{first name}');
+    expect(() => outboundOpening('  ', 'Jane', 'en')).toThrow(TypeError);
+    // The suite's outbound plan opens with it.
+    expect(contractSessionPlan({ direction: 'outbound' }).greeting.text).toBe(
+      outboundOpening('Contract Dental', 'Jane Doe', 'en'),
+    );
   });
 
   it("an agent with no greeting says the fixed default after the notice, in the agent's language, and one with a greeting says its own (Q262)", () => {

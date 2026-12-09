@@ -50,6 +50,7 @@ import type {
 import {
   FixtureFormatSchema,
   inboundNotice,
+  outboundOpening,
   VENDOR_STORES_CONVERSATION_DEFAULT,
   VoiceEventSchema,
   WebhookVoiceEventsSchema,
@@ -398,9 +399,8 @@ const KEYS: readonly string[] = ['4', '2', '*', '#'];
 const ORGANIZATION_NAME = 'Contract Dental';
 /** An organization's own inbound greeting, which says neither that it is an AI nor that the call is recorded (10.4). */
 const INBOUND_GREETING = 'Thanks for calling Contract Dental. How can I help?';
-/** The outbound opening (9.2 "Opening"): a plan's greeting on outbound calls, and a clip to render. */
-const OPENING =
-  'Hello, this is the automated assistant for Contract Dental. This call is recorded. Am I speaking with Jane?';
+/** The outbound opening (9.2 "Opening"; `outboundOpening`): a plan's greeting on outbound calls, and a clip to render. */
+const OPENING = outboundOpening(ORGANIZATION_NAME, 'Jane Doe', 'en');
 /** Friday 4 December 2026, 14:00 in Toronto: a whole second, as vendors sign in seconds. */
 const SIGNED_AT_MS = Date.UTC(2026, 11, 4, 19, 0, 0);
 /** Vendors sign whole seconds. */

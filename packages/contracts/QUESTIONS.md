@@ -1793,6 +1793,24 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** A fixed default greeting: `DEFAULT_GREETING_TEMPLATES` in `src/vendors/voice-engine.ts`, "How can I help you today?" in English and "Comment puis-je vous aider aujourd'hui?" in French, chosen by the agent's first language as the notice is. `inboundGreetingText(agents.greeting, language)` gives the agent's own greeting, trimmed, or the default; call setup (W1-SETUP) builds every inbound plan's text with it, and the runner's greeting nudge (W1-RUN) repeats the same words. An agent with a recorded greeting always has its own text, since W1-API refuses a recording without one (Q201), so the default never stands beside a clip. That settles Q201's open item for W1-API and W1-SETUP: no inbound plan is built with an empty greeting. The English wording is the integrator's and the French one a draft; both come to Yuri with the other fixed texts (review item 104).
 
+### Q263. Where does the opening-hours reading live, so that every package applies the same one?
+
+**Design.** 6.2: call setup tells the agent whether the organization is open now and when it next opens. 10.3 getOrgHours answers `open_now`, and 11.2 step 5 narrows the dialer's window by the opening hours. Q153 gives the one reading of OrgOpeningInterval and OrgClosure they all apply, but the contracts kept it only in a fake (`referenceOpenAt` in `src/fakes/rules.ts`), which product code may not import, so call setup and W1-KNOW each wrote their own copy (calls/setup QUESTIONS.md Q4).
+
+**Reading.** `src/hours.ts`, in the main entry: `referenceOpenAt(hours, at)`; `referenceOpeningAt(hours, at)`, which also gives the next opening when closed, looked for within `OPENING_LOOK_AHEAD_DAYS` (15: two weeks covers any weekly pattern with a holiday in it); `referenceOpenSpans`; and the wall-clock helpers they rest on (`zonedDailySpans`, `zonedInstant`, `localDateAt`, `addLocalDays`, `wallClockMs`). `referenceMayCall` and FakeKnowledgeService read hours through the same module, and `src/fakes/rules.ts` still exports `referenceOpenAt` for the tests that import it from there. Call setup (W1-SETUP), W1-KNOW and the dialer (W2-DIAL) use it in place of their own copies, as appointments uses `referenceNumberGuard` (appointments QUESTIONS.md Q16). The integrator's reading of call setup's change request.
+
+### Q264. Who builds the outbound opening, and what does it say without a name or in French?
+
+**Design.** 9.2 "Opening": "Hello, this is the automated assistant for {organization}. This call is recorded. Am I speaking with {first name}?". 8 `contacts.name` is optional, and the design gives no French wording. Call setup's Out-B bridge (W1-SETUP) and the dialer's Out-A plan (W2-DIAL) both open with it, and no contract built it (calls/setup QUESTIONS.md Q8).
+
+**Reading.** `outboundOpening(organizationName, contactName, language)` in `src/vendors/voice-engine.ts`, beside `inboundNotice`: the inbound notice's words for the organization (INBOUND_NOTICE_TEMPLATES), then the question that asks for the callee by the first word of the contact's name (OUTBOUND_NAME_QUESTION_TEMPLATES), left out when the contact has no name. French for `fr` and its regions and English otherwise, as for the notice; the caller passes the language the callee prefers, else the agent's first. The plan's GreetingPlan.text is the opening, with no `notice`, since it already says both statements (L-4). The French question, "Est-ce que je parle à {first name}?", is a draft that comes to Yuri with the other fixed texts (review item 104).
+
+### Q265. How does call setup tell which organization a text's status belongs to?
+
+**Design.** 10.1 sends a text's status to `/hooks/{carrier}/{routeToken}/sms`, and `sms.status` carries only the carrier's message ID and the segments, not the sending number. 14.4 counts text segments per organization, and the operator's default account holds every organization's numbers, so the webhook's credential alone doesn't name one (calls/setup QUESTIONS.md Q11).
+
+**Reading.** Whoever sends a text (W1-APPT's codes, W2-DIAL, later texts) gives `sendText` a status URL with the sending number as the `number` query parameter, as the dialer puts the call's ID on a leg's status URL as `call` (Q174); both names are `CARRIER_STATUS_URL_PARAMS` in `src/vendors/carrier.ts`, and the carrier's signature covers them. Call setup counts the segments only when that number is in `phone_numbers` and its credential is the webhook's (an organization's own account can't sign for another's number), and drops any other status. A text sent without a status URL is counted only by its sender, from what `sendText` answers: W1-APPT counts `segments` when the carrier gives them at once, and a count the carrier gives only later is lost. The integrator's reading of call setup's change request.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
@@ -1848,6 +1866,8 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q201: the French wording of the inbound notice, with the other fixed texts (review item 104): Yuri. How GPT-Live delivers the notice: W1-OA and W1-SETUP.
 - Q198: the deployment setting behind `vendorStoresConversation`: W1-SETUP, after phase 0.
 - Q262: the default greeting an agent without one says after the notice, in English and French, with the other fixed texts (review item 104): Yuri.
+- Q264: the French question of the outbound opening, "Est-ce que je parle à {first name}?", with the other fixed texts (review item 104): Yuri.
+- Q265: a status URL on the verification codes W1-APPT texts, so a segment count the carrier gives only later is settled: W1-APPT.
 - Q204: keeping the operator keys out of every role but the one a super admin assigns, in DevResponse's organization only: W1-KIT. Voice's setting for that organization's kit ID: F4.
 - Q205: refusing a Voice token for an impersonated session: W1-KIT.
 - Q234: reporting the error behind a `not_arranged` callback to the log and the error tracker: W1-APPT.
