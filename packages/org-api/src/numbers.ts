@@ -171,7 +171,10 @@ async function platformTrunk(s: Services, carrierId: string, credentialId: strin
 }
 
 function noPlatformTrunk(s: Services, carrierId: string): DomainError {
-  s.logger.error('no platform trunk at the carrier: run `drv ops prepare carrier`', { carrier: carrierId });
+  // The runner's job makes it once VOICE_PLATFORM_TRUNK_NAME is set (apps/server QUESTIONS.md Q12).
+  s.logger.error('no platform trunk at the carrier: set VOICE_PLATFORM_TRUNK_NAME on the runner', {
+    carrier: carrierId,
+  });
   return new DomainError(
     'unavailable',
     "Numbers can't be bought yet: the platform's trunk isn't ready. Try again later.",

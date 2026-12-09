@@ -16,6 +16,7 @@
 - Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
 - Stops cleanly on SIGTERM or SIGINT: the runner first drains its calls (9.3) and the parser its files, then the server closes and the services stop, and the process exits 0.
 - Writes the first `vendor_bindings` rows (`migrations/`; QUESTIONS.md Q7) and decides the capacity check before an automatic switch (`src/capacity.ts`; QUESTIONS.md Q8).
+- Keeps the operator's own trunk at each carrier that takes traffic (`src/platform-trunk.ts`; QUESTIONS.md Q12): the runner's job `server.platform_trunk` (`src/jobs.ts`) makes the trunk named by `VOICE_PLATFORM_TRUNK_NAME` in the operator's default account with its `trunks` row, which buying a number needs, and points its origination at the `voice.inbound` engines that take traffic, the live one first. It runs every minute, and 10 seconds after a `voice.inbound` switch commits (`platformTrunkSwitchEffect`, W1-FAIL's switch effect wired in `compose.ts`). The disaster recovery URL stays the safety net's and termination the dialer's.
 - Implements the deletion log (`src/deletion-log.ts`; 7.7 "Restores"; contracts QUESTIONS.md Q254): `createDeletionLog({ store, now, logger })` writes each entry to the log's own bucket, never the files bucket the storage adapters give, and answers `DomainError('unavailable')` when the bucket refuses. The server wires it as the `deletionLog` service, over a store made with `createR2Store(r2DeletionLogSettingsFromEnv())` (storage-r2 README) unless `composeServices` is given `deletionLogStore`, when it builds the services for the edge and the runner.
 
 ## Configuration
@@ -23,6 +24,7 @@
 | Variable | Required | What |
 | --- | --- | --- |
 | `VOICE_OPERATOR_ORG_ID` | no | The kit ID of DevResponse's own organization, the only one whose tokens may carry `voice.ops.*`. Unset: no token may (QUESTIONS.md Q2). |
+| `VOICE_PLATFORM_TRUNK_NAME` | no | The name of the operator's own trunk in this environment's carrier accounts, such as `voice-staging`: 3 to 63 lowercase letters, digits and hyphens, one per environment. The runner makes and keeps it; unset, it makes none, and numbers can't be bought (QUESTIONS.md Q12). |
 
 Core's `VOICE_VERSION` names the build (default `dev`): the image sets it to the commit CI built it from, the start line logs it, and the heartbeat shows it for each copy.
 

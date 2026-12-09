@@ -50,7 +50,7 @@ import {
   FakeVoiceEngine,
   TELEPHONY_FAKE_EDGE_ORIGIN,
 } from '@devresponse/voice-contracts/fakes';
-import { createLogger, findRepoRoot, newId } from '@devresponse/voice-core';
+import { createLogger, findRepoRoot } from '@devresponse/voice-core';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
@@ -62,6 +62,7 @@ import { buildEdgeApp } from '../src/app.ts';
 import { type ComposedServices, composeServices } from '../src/compose.ts';
 import { discoverRouters, servicePackages } from '../src/discovery.ts';
 import { env as serverEnv } from '../src/env.ts';
+import { keepPlatformTrunks } from '../src/platform-trunk.ts';
 
 const database = useTestDatabase();
 const quiet = createLogger({ write: () => {} });
@@ -517,37 +518,36 @@ function filesUnder(folder: string): string[] {
 
 // Setting up an organization ----------------------------------------------------------------------
 
+/** The operator's trunk's name in this environment (`VOICE_PLATFORM_TRUNK_NAME`). */
+const PLATFORM_TRUNK = 'voice-check';
+
 /**
- * The operator's own trunk at the carrier, with its row (org_id null), as `drv ops prepare carrier`
- * will make it (STATUS.md, W1-SAFE's row: nothing makes it yet). Numbers on the operator's accounts
- * go on it (org-api `chooseTrunk`).
+ * The operator's own trunk at the carrier, with its row (org_id null), made by the runner's
+ * `server.platform_trunk` pass as on a new environment whose `VOICE_PLATFORM_TRUNK_NAME` is
+ * `voice-check` (platform-trunk.ts; QUESTIONS.md Q12), pointed at the operator's OpenAI project.
+ * Numbers on the operator's accounts go on it (org-api `chooseTrunk`). Its disaster recovery URL is the
+ * safety net's to set (W1-SAFE), so the pass leaves it alone.
  */
 async function preparePlatformTrunk(): Promise<void> {
   const { carrier, engine } = fakes();
   const openai = await edge.services.domains.credentials?.byId('env:openai');
   if (openai === undefined || openai === null) throw new Error("the operator's OpenAI credential is missing");
-  const origination = [{ uri: await engine.sipUri(openai), priority: 0 }];
-  const ref = await carrier.ensureTrunk({
-    name: 'voice-platform',
-    origination,
-    disasterRecoveryUrl: 'https://safety-net.example.test/voice',
-  });
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .insertInto('trunks')
-      .values({
-        id: newId('trunk', Date.now()),
-        org_id: null,
-        name: 'voice-platform',
-        carrier: ref.carrier,
-        carrier_trunk_id: ref.carrierTrunkId,
-        credential_id: ref.credentialId,
-        origination: JSON.stringify(origination),
-        termination_uri: ref.terminationUri,
-        disaster_recovery_url: 'https://safety-net.example.test/voice',
-      })
-      .execute(),
+  const pass = await keepPlatformTrunks(runnerSide.services, PLATFORM_TRUNK);
+  expect(pass.problems).toEqual([]);
+  expect(pass.made).toEqual(['twilio']);
+  const trunk = carrier.trunks.find((candidate) => candidate.name === PLATFORM_TRUNK);
+  expect(trunk?.account).toBe('env:twilio');
+  expect(trunk?.origination).toEqual([{ uri: await engine.sipUri(openai), priority: 0 }]);
+  const rows = await withPlatform(database.db, (tx) =>
+    platformDb(tx).selectFrom('trunks').selectAll().where('org_id', 'is', null).execute(),
   );
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ name: PLATFORM_TRUNK, carrier: 'twilio', credential_id: 'env:twilio' });
+  expect(rows[0]?.carrier_trunk_id).toBe(trunk?.carrierTrunkId);
+  // A second pass finds it as it should be and asks the carrier nothing.
+  const ensures = carrier.requests().filter((request) => request.method === 'ensureTrunk').length;
+  expect((await keepPlatformTrunks(runnerSide.services, PLATFORM_TRUNK)).unchanged).toEqual(['twilio']);
+  expect(carrier.requests().filter((request) => request.method === 'ensureTrunk')).toHaveLength(ensures);
 }
 
 /**

@@ -80,6 +80,7 @@ import { callTokensFromConfig } from './app.ts';
 import { callCapacity } from './capacity.ts';
 import { createDeletionLog } from './deletion-log.ts';
 import { discoverJobs, servicePackages } from './discovery.ts';
+import { platformTrunkSwitchEffect } from './jobs.ts';
 import { currentRuntime } from './role.ts';
 
 /** How long after the caller's message a callback may first be dialled: 900 s (contracts QUESTIONS.md Q111). */
@@ -185,8 +186,13 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     events: platformEvents,
     capacity: callCapacity(),
     // What a switch does beyond the binding (7.3; failover QUESTIONS.md Q14): an embeddings switch
-    // queues the re-embed into a new index generation (knowledge QUESTIONS.md Q33).
-    effects: { embeddings: embeddingsSwitchEffect(send) },
+    // queues the re-embed into a new index generation (knowledge QUESTIONS.md Q33), and a voice.inbound
+    // switch queues the pass that points the operator's trunks at the engines in the new order
+    // (jobs.ts, platform-trunk.ts; QUESTIONS.md Q12).
+    effects: {
+      embeddings: embeddingsSwitchEffect(send),
+      'voice.inbound': platformTrunkSwitchEffect(send),
+    },
     alerts: {
       breakerOpened: (opening) => {
         if (opening.account.kind !== 'org') return;

@@ -38,6 +38,19 @@ Both open the database at start: the adapter lookup reads `vendor_bindings`, the
 
 "no vendor binding" for a dependency: its row is missing from `vendor_bindings`. The first rows come from `apps/server/migrations/` for every dependency whose live adapter is coded (QUESTIONS.md Q7); `outbound.routes` and `payments` have none yet, by design. "The \"dialer\" service is not wired": W2-DIAL hasn't merged yet (Wave 2), so the work that needs it answers a logged 500 (QUESTIONS.md Q6). Neither is fixed by a restart.
 
+## Buying a number answers 503, or the runner logs "platform trunk: ..."
+
+The runner's job `server.platform_trunk` keeps the operator's own trunk in the operator's account at each carrier that takes traffic (QUESTIONS.md Q12), under the name in `VOICE_PLATFORM_TRUNK_NAME`, such as `voice-staging`. On a new environment it makes the trunk and its `trunks` row within a minute of the runner's start; the safety net then points the trunk's disaster recovery URL at its Function a minute or two later (packages/safety-net runbook). Until the row exists, buying a number answers 503 and org-api logs "no platform trunk at the carrier". The job logs "platform trunk made" or "platform trunk origination changed" when it acts: on a new environment, 10 seconds after a `voice.inbound` switch, after a fallback engine is made Ready, or after the operator's OpenAI project ID changes.
+
+- Nothing logged, and no row: `VOICE_PLATFORM_TRUNK_NAME` is unset on the runner, so the job does nothing. Set it in Railway, a name of its own for each environment, and redeploy the runner.
+- "platform trunk: the operator's <vendor> credential is not configured, so <engine> is left off": an engine that takes traffic (live or Ready) has no operator key, so calls never ring there. Set the vendor's variables for the runner and the edge (packages/credentials README) and redeploy, or put the engine back to Coded.
+- "platform trunk: the operator's <vendor> credential is not configured, so <carrier> has no trunk": the same for a carrier.
+- "platform trunk: no voice engine takes inbound calls with an operator credential, so no trunk is changed": every engine was left off, so each trunk keeps the origination it had.
+- "platform trunk: <carrier>: the operator's trunk in this account is named <old>, not <new>, ...": `VOICE_PLATFORM_TRUNK_NAME` changed while the account has its trunk. Set it back, or rename the trunk: rename it at the carrier, run `UPDATE trunks SET name = '<new>' WHERE org_id IS NULL AND name = '<old>'` as `voice_platform`, then set the variable.
+- "platform trunk: <carrier>: <message>": the carrier failed or refused. The next minute tries again; a refusal that repeats is the account's, so check its key and its standing at the carrier.
+- A trunk deleted by hand at the carrier: its row still names it, so the job sees nothing to change. As `voice_platform`, run `UPDATE trunks SET origination = '[]' WHERE org_id IS NULL AND name = '<name>'`; the next pass makes the trunk again under the same name and updates the row. The row can't be deleted once numbers are on it, and numbers that were on the deleted trunk must be put back on the new one at the carrier.
+- Each environment needs its own carrier account (a Twilio subaccount will do), since the safety net keeps one Function and map per account.
+
 ## A deploy hangs on stop
 
 The service closes its listener and open connections on SIGTERM, then exits 0. The runner first drains: it takes no new call and waits for the calls it holds to end (9.3), so its stop can take as long as the longest call; Railway's drain time must cover that. The parser waits for the files in hand. If the platform kills it instead, check that nothing wraps the process: the image's command must run Bun or Node directly, so the signal reaches it. A runner killed before its calls end leaves them to another copy once their leases lapse.
