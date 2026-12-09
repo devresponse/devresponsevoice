@@ -1,0 +1,22 @@
+# Runbook: observability (W1-OPS)
+
+## The SLOs look empty or too good
+
+`GET /v1/ops/slos` reads only Voice's metric store. Null `actual` means nothing was counted this calendar month (UTC).
+
+1. Check that each edge and runner copy started telemetry: its log holds `observability.telemetry_started` with `store: true`.
+2. Look for `observability.store_export_failed` in the copies' logs: each is one lost minute of one copy, usually the database refusing or timing out.
+3. Look for `observability.metric_shape_mismatch`: a histogram whose buckets aren't the catalog's is not stored, so its latency SLO counts nothing. This follows an SDK upgrade or a change to `LATENCY_BOUNDARIES_MS`; fix the code, the data of those minutes is gone.
+4. Read the store directly, as the platform: `select metric, sum(value) from observability_metric_points where period_start >= date_trunc('month', now() at time zone 'UTC') group by 1;`
+
+## The store is growing too fast
+
+Expected size: one row per minute per copy per metric and attribute set. Check that `observability.roll_up` runs hourly (`GET /v1/ops/jobs`); it rolls minutes older than 4 days into hours and deletes hours past 13 months. A new attribute value appearing as `other` in large numbers means a package records values the catalog doesn't list: fix the package, not the store.
+
+## The OTLP export
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and the token in `OTEL_EXPORTER_OTLP_HEADERS`, in the secret store) on the edge and the runner, then restart them. Removing the variables stops the export; nothing in Voice reads the provider, so its outage never affects pages or SLOs. The parser exports nothing (QUESTIONS.md Q2).
+
+## Finding the lines behind a log count
+
+The digest and the pages quote a log message and its count (`voice.log.lines`), never the lines. Search the host's logs (Railway's log view of the edge and runner services) for `"msg":"<the message>"` in the period named.
