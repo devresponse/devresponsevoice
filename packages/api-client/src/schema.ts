@@ -2968,7 +2968,10 @@ export type components = {
         };
         /** @description One opening period of one weekday; a day may have several. */
         OpeningHours: {
-            /** Format: time */
+            /**
+             * Format: time
+             * @description When it closes, after `opens`. 00:00 means midnight at the end of `day`: a period from 18:00 to 00:00 runs to the end of the day, and one from 00:00 to 00:00 lasts the whole day. Hours past midnight continue in the next day's period from 00:00.
+             */
             closes: string;
             /** @enum {string} */
             day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
@@ -3300,6 +3303,13 @@ export type components = {
             duration_minutes: number;
             id: string;
             name: string;
+            /** @description The price the agent gives callers; null when the service has no single price. */
+            price: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            /** @description Words the agent gives about the price, such as "from $40" or "free consultation"; null when there are none. */
+            price_note: string | null;
             /** Format: date-time */
             updated_at: string;
         };
@@ -3309,6 +3319,13 @@ export type components = {
             description?: string | null;
             duration_minutes: number;
             name: string;
+            /** @description The price the agent gives callers. Left out or null: no single price. */
+            price?: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            /** @description Words the agent gives about the price, such as "from $40". Left out or null: none. */
+            price_note?: string | null;
         };
         ServicePage: {
             items: components["schemas"]["Service"][];
@@ -3321,6 +3338,13 @@ export type components = {
             description?: string | null;
             duration_minutes?: number;
             name?: string;
+            /** @description The price the agent gives callers. Left out or null: no single price. */
+            price?: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            /** @description Words the agent gives about the price, such as "from $40". Left out or null: none. */
+            price_note?: string | null;
         };
         Slos: {
             slos: {
