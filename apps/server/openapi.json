@@ -153,6 +153,9 @@
               ],
               "additionalProperties": false
             }
+          },
+          "reason": {
+            "type": "string"
           }
         },
         "required": [
@@ -5144,34 +5147,15 @@
             ]
           },
           "source": {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "enum": [
-                  "call",
-                  "message",
-                  "api",
-                  "import"
-                ]
-              },
-              "ref": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              }
-            },
-            "required": [
-              "kind",
-              "ref"
-            ]
+            "$ref": "#/components/schemas/ConsentSource"
           },
           "wording": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "What the person agreed to, word for word."
+            "type": "string",
+            "description": "What the person agreed to or refused, word for word: the proof (L-1)."
+          },
+          "in_writing": {
+            "type": "boolean",
+            "description": "Given in writing (L-6): never for a call, always for a text reply, and as attested for the rest."
           },
           "at": {
             "type": "string",
@@ -5187,9 +5171,34 @@
           "status",
           "source",
           "wording",
+          "in_writing",
           "at"
         ],
         "description": "One consent record. Records are never changed; a withdrawal is a new record."
+      },
+      "ConsentSource": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "call",
+              "message",
+              "api",
+              "import"
+            ]
+          },
+          "ref": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "kind",
+          "ref"
+        ],
+        "description": "`call`: the call's ID. `message`: the message's ID. `api`: for a consent, the organization's own reference; for a do-not-call entry, the kit user who added it. `import`: the campaign's ID."
       },
       "ConsentCreate": {
         "type": "object",
@@ -5217,7 +5226,8 @@
               "survey",
               "selling",
               "any"
-            ]
+            ],
+            "description": "`any` only for a withdrawal."
           },
           "status": {
             "type": "string",
@@ -5227,18 +5237,20 @@
             ]
           },
           "wording": {
-            "type": [
-              "string",
-              "null"
-            ],
+            "type": "string",
             "minLength": 1,
-            "maxLength": 2000
+            "maxLength": 2000,
+            "description": "The consent text the person agreed to or refused, word for word: the proof (L-1)."
           },
           "source_ref": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 200,
+            "maxLength": 128,
             "description": "Where the consent was given, in the organization's own records."
+          },
+          "in_writing": {
+            "type": "boolean",
+            "description": "The organization attests it was given in writing, on a form whose text is the wording (L-6)."
           },
           "at": {
             "type": "string",
@@ -5251,6 +5263,7 @@
           "channel",
           "purpose",
           "status",
+          "wording",
           "source_ref"
         ]
       },
@@ -5275,29 +5288,21 @@
           "null"
         ],
         "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
           "source": {
-            "type": "string",
-            "description": "How the number came onto the list, such as `api` or `call`."
+            "$ref": "#/components/schemas/ConsentSource"
           },
           "at": {
             "type": "string",
-            "format": "date-time"
+            "format": "date-time",
+            "description": "When the number was last added."
           },
           "expires_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
+            "type": "string",
+            "format": "date-time",
+            "description": "One calendar year later (L-2); from then on it no longer counts."
           }
         },
         "required": [
-          "id",
           "source",
           "at",
           "expires_at"
@@ -5328,6 +5333,11 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 128
+          },
+          "phone": {
+            "type": "string",
+            "pattern": "^\\+[1-9]\\d{1,14}$",
+            "description": "The number to call: the contact's when the task was made."
           },
           "purpose": {
             "type": "string",
@@ -5418,8 +5428,15 @@
             "format": "date-time"
           },
           "not_after": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it expires; null for none, as a callback has."
+          },
+          "allow_transfer": {
+            "type": "boolean"
           },
           "attempts": {
             "type": "integer",
@@ -5501,6 +5518,7 @@
         "required": [
           "id",
           "contact_id",
+          "phone",
           "purpose",
           "goal",
           "subject",
@@ -5508,6 +5526,7 @@
           "status",
           "not_before",
           "not_after",
+          "allow_transfer",
           "attempts",
           "next_attempt_at",
           "last_reason",
@@ -5595,15 +5614,22 @@
             "format": "date-time"
           },
           "not_after": {
-            "type": "string",
-            "format": "date-time"
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it expires; none when absent."
+          },
+          "allow_transfer": {
+            "type": "boolean",
+            "description": "Offer the transfer tool on its calls; false when absent."
           }
         },
         "required": [
           "contact_id",
           "purpose",
-          "goal",
-          "not_after"
+          "goal"
         ]
       },
       "CallTaskPage": {

@@ -2578,6 +2578,7 @@ export type components = {
         /** @enum {string} */
         CallStatus: "ringing" | "in_progress" | "ended" | "failed";
         CallTask: {
+            allow_transfer: boolean;
             attempts: number;
             campaign_id: string | null;
             contact_id: string;
@@ -2589,12 +2590,17 @@ export type components = {
             last_reason: "outbound_disabled" | "terms_not_accepted" | "org_suspended" | "outbound_not_in_plan" | "outbound_paused" | "purpose_not_in_plan" | "not_a_contact" | "not_nanp" | "restricted_number" | "contact_blocked" | "do_not_call" | "opted_out" | "no_consent" | "consent_withdrawn" | "dncl_scrub_stale" | "dncl_listed" | "not_before" | "outside_calling_hours" | "org_closed" | "org_concurrent_cap" | "org_daily_cap" | "outbound_minutes_cap" | "trunk_pacing" | "task_attempts_cap" | "us_3_in_30" | "deployment_cap" | "engine_account_cap" | "retry_too_soon" | "voicemail_same_window" | "expired" | "no_minutes_left" | "spending_cap_reached" | "route_failed" | null;
             /** Format: date-time */
             next_attempt_at: string | null;
-            /** Format: date-time */
-            not_after: string;
+            /**
+             * Format: date-time
+             * @description When it expires; null for none, as a callback has.
+             */
+            not_after: string | null;
             /** Format: date-time */
             not_before: string;
             /** @enum {string|null} */
             outcome: "completed" | "voicemail" | "no_answer" | "busy" | "failed" | "opted_out" | null;
+            /** @description The number to call: the contact's when the task was made. */
+            phone: string;
             /** @enum {string} */
             purpose: "callback" | "reminder" | "confirmation" | "follow_up" | "reschedule" | "survey" | "selling";
             /** @enum {string} */
@@ -2612,10 +2618,15 @@ export type components = {
             updated_at: string;
         };
         CallTaskCreate: {
+            /** @description Offer the transfer tool on its calls; false when absent. */
+            allow_transfer?: boolean;
             contact_id: string;
             goal: string;
-            /** Format: date-time */
-            not_after: string;
+            /**
+             * Format: date-time
+             * @description When it expires; none when absent.
+             */
+            not_after?: string | null;
             /** Format: date-time */
             not_before?: string;
             /** @enum {string} */
@@ -2816,18 +2827,16 @@ export type components = {
             channel: "voice" | "sms";
             contact_id: string | null;
             id: string;
+            /** @description Given in writing (L-6): never for a call, always for a text reply, and as attested for the rest. */
+            in_writing: boolean;
             phone: string;
             /** @enum {string} */
             purpose: "callback" | "reminder" | "confirmation" | "follow_up" | "reschedule" | "survey" | "selling" | "any";
-            source: {
-                /** @enum {string} */
-                kind: "call" | "message" | "api" | "import";
-                ref: string;
-            };
+            source: components["schemas"]["ConsentSource"];
             /** @enum {string} */
             status: "granted" | "withdrawn";
-            /** @description What the person agreed to, word for word. */
-            wording: string | null;
+            /** @description What the person agreed to or refused, word for word: the proof (L-1). */
+            wording: string;
         };
         ConsentCreate: {
             /**
@@ -2838,18 +2847,30 @@ export type components = {
             /** @enum {string} */
             channel: "voice" | "sms";
             contact_id: string;
-            /** @enum {string} */
+            /** @description The organization attests it was given in writing, on a form whose text is the wording (L-6). */
+            in_writing?: boolean;
+            /**
+             * @description `any` only for a withdrawal.
+             * @enum {string}
+             */
             purpose: "callback" | "reminder" | "confirmation" | "follow_up" | "reschedule" | "survey" | "selling" | "any";
             /** @description Where the consent was given, in the organization's own records. */
             source_ref: string;
             /** @enum {string} */
             status: "granted" | "withdrawn";
-            wording?: string | null;
+            /** @description The consent text the person agreed to or refused, word for word: the proof (L-1). */
+            wording: string;
         };
         ConsentPage: {
             items: components["schemas"]["Consent"][];
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
+        };
+        /** @description `call`: the call's ID. `message`: the message's ID. `api`: for a consent, the organization's own reference; for a do-not-call entry, the kit user who added it. `import`: the campaign's ID. */
+        ConsentSource: {
+            /** @enum {string} */
+            kind: "call" | "message" | "api" | "import";
+            ref: string;
         };
         Contact: {
             /**
@@ -2975,13 +2996,17 @@ export type components = {
         };
         /** @description One entry. The list stores a keyed hash of each number, never the number itself. */
         DoNotCallEntry: {
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description When the number was last added.
+             */
             at: string;
-            /** Format: date-time */
-            expires_at: string | null;
-            id: string;
-            /** @description How the number came onto the list, such as `api` or `call`. */
-            source: string;
+            /**
+             * Format: date-time
+             * @description One calendar year later (L-2); from then on it no longer counts.
+             */
+            expires_at: string;
+            source: components["schemas"]["ConsentSource"];
         } | null;
         DoNotCallLookup: {
             entry: components["schemas"]["DoNotCallEntry"];
@@ -3581,6 +3606,7 @@ export type components = {
                 pointer: string;
             }[];
             instance?: string;
+            reason?: string;
             status: number;
             title: string;
             type: string;
