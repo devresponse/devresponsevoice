@@ -44,6 +44,16 @@
         "railway": "3.20.3",
       },
     },
+    "packages/adapters/carrier-twilio": {
+      "name": "@devresponse/voice-adapter-carrier-twilio",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/email-postmark": {
       "name": "@devresponse/voice-adapter-email-postmark",
       "version": "0.0.0",
@@ -394,6 +404,8 @@
     "@biomejs/cli-win32-arm64": ["@biomejs/cli-win32-arm64@2.6.10", "", { "os": "win32", "cpu": "arm64" }, "sha512-Fmv2JxQbQRmx7qSMFZslzzcQVbQq4wo6wfXmql0w8AP6oa5EFPDDuh131kiGMjdmeXyxpc5l1JGhWT+tEOqgsQ=="],
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.10", "", { "os": "win32", "cpu": "x64" }, "sha512-JxmB7xWbMJxYhuEh/3E3GuVyp0aU1Yzw2RZDF6IstobKAlpXvh3FjBx1F6g66sETvqPuBzE6l2CNGWdptIILPA=="],
+
+    "@devresponse/voice-adapter-carrier-twilio": ["@devresponse/voice-adapter-carrier-twilio@workspace:packages/adapters/carrier-twilio"],
 
     "@devresponse/voice-adapter-email-postmark": ["@devresponse/voice-adapter-email-postmark@workspace:packages/adapters/email-postmark"],
 
