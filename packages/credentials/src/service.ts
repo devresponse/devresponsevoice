@@ -411,6 +411,20 @@ export class OrgCredentials implements CredentialResolver {
     await this.#writeStatus(row.org_id, id, row.version, status, null, { event: true });
   }
 
+  /**
+   * A credential and its status, for work that names its account by ID (the termination rotation,
+   * rotation.ts): the operator's defaults are always `valid`. Null when there is no such credential.
+   */
+  async account(
+    id: CredentialId | DefaultCredentialId,
+  ): Promise<{ credential: Credential; status: CredentialStatus } | null> {
+    const credential = await this.byId(id);
+    if (credential === null) return null;
+    if (isDefaultId(id)) return { credential, status: 'valid' };
+    const status = await this.status(id as CredentialId);
+    return status === null ? null : { credential, status };
+  }
+
   /** The current version's status, or null when there is none. */
   async status(id: CredentialId): Promise<CredentialStatus | null> {
     const row = await this.#currentRow(id);
