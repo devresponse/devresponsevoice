@@ -13,7 +13,8 @@
 | `src/changes.ts` | `watchCredentialChanges`: `LISTEN credentials_changed` through `Services.notifications`, clearing the cache |
 | `src/termination.ts` | `TerminationStore`: the contracts' `TerminationSecrets`, trunk termination passwords, encrypted, one rotation per trunk at a time (QUESTIONS.md Q16, Q19) |
 | `src/routes.ts` | `/v1/credentials` and `/v1/ops/credentials` |
-| `src/jobs.ts` | `credentials.recheck_all` (daily), `credentials.recheck`, `credentials.notify_owners` |
+| `src/jobs.ts` | `credentials.recheck_all` (daily), `credentials.recheck`, `credentials.notify_owners`, `credentials.rotate_termination_all` (daily) and `credentials.rotate_termination` |
+| `src/rotation.ts` | `rotateTermination`: one trunk's monthly termination password rotation (QUESTIONS.md Q20) |
 | `src/env.ts` | The seven default variables of 7.5, the fallback vendors' optional ones, and the wrapper choice |
 | `migrations/` | The `credentials` table: one row per version, forced row-level security |
 
