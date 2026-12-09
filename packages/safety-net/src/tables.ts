@@ -20,10 +20,28 @@ export interface SafetyNetAccountsTable {
   map_item_hashes: Json<Record<string, string>>;
   map_checked_at: NullableTimestamp;
   map_rewritten_at: NullableTimestamp;
+  calls_counted_through: ColumnType<string | null, number | null | undefined, number | null>;
+  reported_through: ColumnType<string | null, number | null | undefined, number | null>;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+export interface SafetyNetVoicemailsTable {
+  id: string;
+  org_id: string;
+  phone_number_id: string;
+  from_number: string | null;
+  carrier: string;
+  carrier_call_id: string;
+  recording_key: string | null;
+  duration_seconds: number | null;
+  received_at: ColumnType<Date, Date | string, Date | string>;
+  message_id: string | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }
 
 export interface SafetyNetTables {
   safety_net_accounts: SafetyNetAccountsTable;
+  safety_net_voicemails: SafetyNetVoicemailsTable;
 }

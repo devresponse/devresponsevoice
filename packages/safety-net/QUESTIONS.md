@@ -49,3 +49,23 @@ Scale: the daily rewrite writes every item of an account in one run (at most 300
 ## Q9. A recording item that can't be written
 
 Twilio doesn't call a failed recording status callback again. Reading: the Function tries the list write 3 times before answering an error (which shows in the account's debugger). The import's reconciliation of recordings with no item comes with the import (PR 3) and its runbook entry.
+
+## Q10. `safety_net_voicemails` beyond the spec
+
+The spec gives the columns and `UNIQUE (carrier, carrier_call_id)`. Reading, in `migrations/20261210040000_safety-net_voicemails.sql`: `UNIQUE (org_id, id)` (as other organization tables), checks on `from_number` (E.164) and `duration_seconds` (0 or more), a partial index for the purge, and no foreign key on `phone_number_id` or `message_id`: a number may be released and a message may go with the organization's transcripts (appointments Q12), while the row stays the record that the voicemail was imported, so it is never imported again. `carrier_call_id` is the call's SID, or the recording's SID when the item has no call SID. The recording is stored as MP3 (`recording.mp3`, `audio/mpeg`), the format Twilio serves with `.mp3`. **The integrator brings SCHEMA.md up to date with these.** The same migration adds `safety_net_accounts.calls_counted_through` (Q11).
+
+## Q11. Counting calls once, and a recording whose item never came
+
+Briefs Q27 has the import count the call items after each pass, then delete them. Twilio doesn't repeat a failed recording status callback, so a voicemail whose item couldn't be written would be lost silently (Q9). Reading: call items are counted once, by list index (`calls_counted_through`), so the page and the digest line come at the first pass; a call item is deleted only once it is 10 minutes old (`RECONCILE_AFTER_MS`, past the 2-minute voicemail and Twilio's processing). Before deleting it, the import asks Twilio for the recordings of that call when the call didn't end in `message`, has no recording item waiting and no voicemail row; any it finds are imported like the others and logged as a warning (`ALERTS.lostItem`). A call for a number Voice doesn't hold that left a recording keeps its item, for the operator.
+
+## Q12. A voicemail whose recording Twilio no longer has
+
+Reading: the message is still made, with no recording (`recording_key` null), and a warning line says so: a voicemail is never dropped because its audio is gone (deleted by hand at Twilio, for example).
+
+## Q13. Whose numbers an account's list may name
+
+An organization that brings its own Twilio account controls that account's Sync list, and could write an item naming another organization's number. Reading: the import, the call count and the lost-recording check find a dialled number only among the numbers that account holds (`phone_numbers.carrier` `twilio` and `credential_id` the account's). An item naming any other number is treated as a number Voice doesn't hold: left at Twilio, with the operator's line.
+
+## Q14. Repeated operator lines
+
+An item left at Twilio (a number the account doesn't hold, an import that keeps failing) is seen again every minute, and W1-OPS pages on error lines. Reading: each item is reported as an error once, at the first pass that sees it, then as a warning; `safety_net_accounts.reported_through` holds the highest list index already reported (call and recording items share the list's index space).
