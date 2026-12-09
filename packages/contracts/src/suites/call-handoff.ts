@@ -1,15 +1,17 @@
-// The CallHandoff contract (9.1 step 5; QUESTIONS.md Q258). W1-RUN's implementation passes it, and so
-// does FakeCallHandoff.
+// The CallHandoff contract (9.1 step 5; QUESTIONS.md Q258, Q260). W1-RUN's implementation passes it,
+// and so does FakeCallHandoff.
 //
 // The suite uses only the interface and the driver, which does what the interface can't express:
-// write a call row as call setup does, and read which calls wait for a runner. That a rollback takes a
-// handover back is the implementation's own test, on its database: the fakes keep no transactions.
-// `options.create()` returns a fresh subject with no calls for every test.
+// write a call row as call setup does, and read which calls wait for a runner and which events a call
+// was given. That a rollback takes a handover or its events back is the implementation's own test, on
+// its database: the fakes keep no transactions. `options.create()` returns a fresh subject with no
+// calls for every test.
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallId, OrgId, OrgTransaction } from '../common.ts';
 import type { CallHandoff } from '../domains/call-handoff.ts';
 import { DomainError } from '../domains/errors.ts';
+import type { VoiceEvent } from '../vendors/voice-engine.ts';
 import type { CreateInstance, SuiteInstance, TransactionDriver } from './instance.ts';
 
 type Awaitable<T> = T | Promise<T>;
@@ -26,6 +28,11 @@ export interface CallHandoffDriver extends TransactionDriver {
   createCall(tx: OrgTransaction): Awaitable<CallId>;
   /** The calls handed over and not yet taken by a runner, once for each, in any order. */
   waiting(): Awaitable<readonly WaitingCall[]>;
+  /**
+   * The events delivered for the call (`deliverEvents`), in the order they were kept, once per ID.
+   * No runner runs during the suite, so none has been taken.
+   */
+  delivered(orgId: OrgId, callId: CallId): Awaitable<readonly VoiceEvent[]>;
 }
 
 /** How callHandoffContract reaches the implementation under test. */
@@ -51,6 +58,11 @@ function byCall(a: WaitingCall, b: WaitingCall): number {
 async function waitingCalls(driver: CallHandoffDriver): Promise<WaitingCall[]> {
   const found = await driver.waiting();
   return found.map((call) => ({ orgId: call.orgId, callId: call.callId })).sort(byCall);
+}
+
+/** A transcript turn as an engine reports it, with the provider's event ID. */
+function said(id: string, text: string, at = 1_000): VoiceEvent {
+  return { id, at, type: 'said', who: 'caller', text, final: true };
 }
 
 async function refusal(work: () => Promise<unknown>): Promise<unknown> {
@@ -131,6 +143,69 @@ export function callHandoffContract(name: string, options: CallHandoffContractOp
         expect((error as DomainError).code).toBe('not_found');
       }
       expect(await waitingCalls(driver)).toEqual([]);
+    });
+
+    test("keeps a webhook's events for the call, in the order given (9.1 4b)", async ({ subject, driver }) => {
+      const events = [said('evt_1', 'Hello'), { id: 'evt_2', at: 1_500, type: 'key', key: '5' } as VoiceEvent];
+      const callId = await driver.inTransaction(ORG_A, async (tx) => {
+        const id = await driver.createCall(tx);
+        await subject.deliverEvents(tx, id, events);
+        return id;
+      });
+      expect(await driver.delivered(ORG_A, callId)).toEqual(events);
+    });
+
+    test('keeps an event once, however often a retried webhook delivers it (10.1)', async ({ subject, driver }) => {
+      const callId = await driver.inTransaction(ORG_A, async (tx) => driver.createCall(tx));
+      await driver.inTransaction(ORG_A, (tx) =>
+        subject.deliverEvents(tx, callId, [said('evt_1', 'Hello'), said('evt_2', 'I need a booking', 2_000)]),
+      );
+      await driver.inTransaction(ORG_A, (tx) =>
+        subject.deliverEvents(tx, callId, [
+          said('evt_2', 'I need a booking', 2_000),
+          said('evt_3', 'Tomorrow', 3_000),
+          said('evt_3', 'Tomorrow', 3_000),
+        ]),
+      );
+      await driver.inTransaction(ORG_A, (tx) => subject.deliverEvents(tx, callId, []));
+      expect((await driver.delivered(ORG_A, callId)).map((event) => event.id)).toEqual(['evt_1', 'evt_2', 'evt_3']);
+    });
+
+    test("keeps each call's events apart: the same ID on another call is another event", async ({
+      subject,
+      driver,
+    }) => {
+      const deliver = (orgId: OrgId, text: string) =>
+        driver.inTransaction(orgId, async (tx) => {
+          const id = await driver.createCall(tx);
+          await subject.deliverEvents(tx, id, [said('evt_same', text)]);
+          return id;
+        });
+      const first = await deliver(ORG_A, 'First');
+      const second = await deliver(ORG_A, 'Second');
+      const third = await deliver(ORG_B, 'Third');
+      expect(await driver.delivered(ORG_A, first)).toEqual([said('evt_same', 'First')]);
+      expect(await driver.delivered(ORG_A, second)).toEqual([said('evt_same', 'Second')]);
+      expect(await driver.delivered(ORG_B, third)).toEqual([said('evt_same', 'Third')]);
+    });
+
+    test("refuses events with not_found for a call its organization doesn't have, keeping none", async ({
+      subject,
+      driver,
+    }) => {
+      const theirs = await driver.inTransaction(ORG_B, async (tx) => driver.createCall(tx));
+      for (const [callId, events] of [
+        ['call_handoff_missing', [said('evt_1', 'Hello')]],
+        [theirs, [said('evt_1', 'Hello')]],
+        [theirs, []],
+      ] as const) {
+        const error = await refusal(() =>
+          driver.inTransaction(ORG_A, (tx) => subject.deliverEvents(tx, callId, events)),
+        );
+        expect(error).toBeInstanceOf(DomainError);
+        expect((error as DomainError).code).toBe('not_found');
+      }
+      expect(await driver.delivered(ORG_B, theirs)).toEqual([]);
     });
   });
 }

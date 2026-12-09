@@ -433,8 +433,9 @@ export interface BillingLimits {
    * share, while it lasts, with outbound drawing at most 50% of it, measured by the cycle's
    * `outboundSeconds` of every payer, own key included; the rest is overage. Each connected transfer
    * counts once. Once per call: counting the same `callId` again answers the first result and
-   * changes nothing. Refuses nothing. Called by W1-LIM's own job when a call has ended, after the
-   * runner or the dialer finished it (9.1 step 8; 9.2).
+   * changes nothing. Refuses nothing. Called once a call has ended, in the transaction that records
+   * its end: by the runner (W1-RUN) for every call it followed, and by the dialer (W2-DIAL) for an
+   * outbound call no runner took, such as one nobody answered (9.1 step 8; 9.2; QUESTIONS.md Q261).
    */
   countCall(tx: OrgTransaction, usage: CountableCallUsage): Promise<CountedCallUsage>;
 

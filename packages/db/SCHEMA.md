@@ -368,7 +368,7 @@ Commands for the runner that holds a call, such as transfer or end, written by t
 | `call_id` | `text` | no |  |  |
 | `kind` | `text` | no |  | What to do, as a code, such as `transfer` or `end`. |
 | `payload` | `jsonb` | no | `'{}'` |  |
-| `status` | `text` | no | `'pending'` | A code; `pending` until the runner takes it. |
+| `status` | `text` | no | `'queued'` | `queued` until the runner sends it, `running` while a transfer waits for its outcome, then `done` or `failed` (contracts `CallCommandStatus`; briefs QUESTIONS.md Q22). |
 | `handled_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
@@ -378,7 +378,8 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (kind ~ '^[a-z][a-z0-9_]*$' AND status ~ '^[a-z][a-z0-9_]*$')`
-- `INDEX (call_id, created_at) WHERE status = 'pending'`
+- `CHECK (status IN ('queued', 'running', 'done', 'failed'))`
+- `INDEX (call_id, created_at) WHERE status IN ('queued', 'running')`
 
 ### `usage`
 

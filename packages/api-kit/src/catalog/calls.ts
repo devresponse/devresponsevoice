@@ -1,6 +1,8 @@
 // The routes a call reaches (10.1 webhooks, 10.3 tools), declared with `defineCallRoute`. W1-SETUP
-// implements the webhooks of the engines and W1-TW Twilio's; the other vendors' come with their
-// adapters (phase 3). W1-TOOLS implements /mcp and /tools/{name}. Until then each answers 501.
+// implements every webhook, the engines' and the carriers', through the adapters' verifyWebhook,
+// parseIncoming, parseEvents and handleWebhook (briefs QUESTIONS.md Q18); a vendor whose adapter
+// comes in phase 3 is answered as an unknown route token until then. W1-TOOLS implements /mcp and
+// /tools/{name}. Until then each answers 501.
 
 import { z } from '@hono/zod-openapi';
 import { defineCallRoute, RouteTokenParamSchema, ToolNameParamSchema } from '../call-routes.ts';
