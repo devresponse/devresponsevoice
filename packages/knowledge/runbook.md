@@ -24,6 +24,18 @@ Its chunk is rewritten with each change and found by keyword at once; its vector
 
 Look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `stage` `extracting` and a `progress` set, it waits for the OCR queue (`knowledge.ocr`), which works one document at a time per runner; check that queue's age in `GET /v1/ops/jobs`. A retryable error (`embedding_unavailable`, `ocr_failed`, `internal_error`) is retried by the job up to 3 times, then the document fails and an admin may reprocess it. If the job went to the dead letters without settling the document (QUESTIONS.md Q18), retry the job by ID, or set nothing by hand: the drift job fails it.
 
+## A document deletion stays `running`
+
+`GET /v1/deletions/{id}` shows each store the deletion reached, with `verified_at` null on the one it couldn't finish. The job (`knowledge.delete_document`, keyed by the deletion) retries for about a day and the hourly sweep queues it again after that, so a deletion resumes on its own once the store answers. A day after the request the sweep logs `knowledge.deletion_overdue` (error) every hour: the privacy notice promises active systems purged within 24 hours. The job's failure says what is left (QUESTIONS.md Q25):
+
+- `… of the document's objects in … could not be deleted` or `the document's objects are still listed in …`: the store refused some keys. Check that bucket's status and its credentials' delete permission.
+- `the search index … holds spaces of the organization, but this build has no adapter for it`: the organization has spaces in an index this build doesn't code. Deploy a build that does, or drop those spaces through the index's own console and their `kb_index_state` rows as the organization.
+- `the record lists stores this run did not check`: a store an earlier attempt began is no longer configured. Configure it again so the deletion can verify it is empty.
+
+## After a point-in-time restore
+
+The restore runbook's replay writes every deletion logged after the restore point back as `running` and its document as `deleting` (infra QUESTIONS.md Q2). The sweep at 23 minutes past each hour queues them; each runs every step again and logs its record afresh (QUESTIONS.md Q28). Reopen traffic only once `GET /v1/deletions/{id}` shows each of them `verified`.
+
 ## Log lines
 
 - `the parser answered something the contract refuses` (error): the parser's answer failed `ExtractionSchema`. The document is retried as `internal_error`. Check the parser's version against the contracts.
@@ -31,3 +43,6 @@ Look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `s
 - `a document has an extraction file that does not parse; extracting again` (warn): the saved text was unreadable; the parser reads the original once more.
 - `a knowledge document names a file that is in no store` (warn): `…/file` found the original in neither store. Check the upload's folder in both buckets.
 - `knowledge.warm_failed` (warn), `knowledge.warm_slow` (info): the call's warm-up failed or took longer than `KNOWLEDGE_SEARCH.TIMEOUT_MS`. Calls go on; only their first search may be slower.
+- `knowledge.deletion_overdue` (error): a document deletion still `running` past `DELETION_AND_BACKUPS.ACTIVE_SYSTEMS_PURGE_WITHIN_MS`; see "A document deletion stays `running`".
+- `knowledge.deletion_recheck_found` (warn), with the stores: the recheck after the longest processing time found and deleted something a write racing the deletion left (QUESTIONS.md Q28). The record has the counts. Many of these point at a writer that doesn't check the document's status.
+- `knowledge.deletion_without_document` (warn): a deletion's document has no row at all (a restore to before it existed). Its index entries and rows are checked; its files are left to the drift job's orphan sweep.

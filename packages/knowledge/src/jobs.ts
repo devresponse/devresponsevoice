@@ -1,12 +1,14 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
-// (7.7 "Lifecycle", "Scanned PDF pages"), and the vector of a FAQ's or service's chunk (7.6). Each is
-// sent in the transaction that makes its work exist, keyed by the document or the fact, so a resend
+// (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), and a
+// document's deletion with its recheck and hourly sweep (7.7 "Deletion"). Each is sent in the
+// transaction that makes its work exist, keyed by the document, the fact or the deletion, so a resend
 // while one waits is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import type { OrgTransaction } from '@devresponse/voice-contracts';
 import { defineJob, type JobContext, type JobDefinition, type JobRetry, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
+import { type DocumentDeletionTask, overdue, recheckDeletion, runDeletion, runningDeletions } from './deletion.ts';
 import { embedFactChunk, type FactRef } from './fact-chunks.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
 
@@ -91,4 +93,111 @@ export async function queueFactEmbedding(send: JobSender, tx: OrgTransaction, re
   await send(embedFactJob, ref, { tx, singletonKey: ref.factId });
 }
 
-export const jobs = [processDocumentJob, ocrDocumentJob, embedFactJob];
+// Deletion (7.7 "Deletion"; src/deletion.ts) -------------------------------------------------------
+
+const DeletionJobData = z.strictObject({
+  orgId: z.string().min(1),
+  deletionId: z.string().min(1),
+  documentId: z.string().min(1),
+});
+
+/** The longest a processing attempt runs: the longer of its two jobs' timeouts, the OCR pass's. */
+export const LONGEST_PROCESSING_MS = Math.max(processDocumentJob.timeoutSeconds, ocrDocumentJob.timeoutSeconds) * 1_000;
+
+/**
+ * When the recheck runs, counted from the deletion's request: an attempt that was working on the
+ * document then has ended, its last write (an OCR page's saved text) included (QUESTIONS.md Q28).
+ */
+export const DELETION_RECHECK_AFTER_MS = LONGEST_PROCESSING_MS + 600_000;
+
+/**
+ * Steps 2 to 5 once more for a verified deletion, after DELETION_RECHECK_AFTER_MS, so a write that raced
+ * the deletion is caught (7.7). Queued in the transaction that verifies the deletion.
+ */
+export const recheckDeletionJob: JobDefinition<typeof DeletionJobData> = defineJob({
+  name: 'knowledge.recheck_deletion',
+  data: DeletionJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 900,
+  retry: { limit: 10, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    const outcome = await recheckDeletion(jobServices(job), job.data);
+    job.logger.info('document deletion rechecked', { deletion: job.data.deletionId, outcome });
+  },
+});
+
+/**
+ * A document's deletion, steps 2 to 5 (src/deletion.ts), keyed by the deletion so one run of it waits
+ * or works at a time. Sent with the `deletions` row that starts it, and by every sweep while it runs.
+ * Each step is safe to run twice, so a failed attempt is tried again, for about a day; one that still
+ * fails is a dead letter (`job.dead`), and the next sweep queues it again.
+ */
+export const deleteDocumentJob: JobDefinition<typeof DeletionJobData> = defineJob({
+  name: 'knowledge.delete_document',
+  data: DeletionJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 900,
+  retry: { limit: 30, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    const outcome = await runDeletion(
+      jobServices(job),
+      job.data,
+      async (tx, task, at) => {
+        await job.send(recheckDeletionJob, task, { tx, singletonKey: task.deletionId, startAfter: at });
+      },
+      DELETION_RECHECK_AFTER_MS,
+    );
+    job.logger.info('document deletion done', { deletion: job.data.deletionId, outcome });
+  },
+});
+
+/** Sends a deletion's steps 2 to 5 in the caller's transaction (it then exists only if that commits). */
+export async function queueDeletion(send: JobSender, tx: OrgTransaction, task: DocumentDeletionTask): Promise<void> {
+  await send(deleteDocumentJob, task, { tx, singletonKey: task.deletionId });
+}
+
+const SweepJobData = z.strictObject({});
+
+/**
+ * Every hour, at 23 minutes past: queues every `running` document deletion again, including those a
+ * restore's replay wrote back (infra QUESTIONS.md Q2), and logs as an error each one running past what
+ * the privacy notice promises (DELETION_AND_BACKUPS.ACTIVE_SYSTEMS_PURGE_WITHIN_MS). A failed run is
+ * the next hour's to repeat.
+ */
+export const sweepDeletionsJob: JobDefinition<typeof SweepJobData> = defineJob({
+  name: 'knowledge.deletion_sweep',
+  data: SweepJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 300,
+  retry: { limit: 0 },
+  schedules: [{ cron: '23 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const s = jobServices(job);
+    const running = await runningDeletions(s);
+    const now = s.now();
+    let late = 0;
+    for (const deletion of running) {
+      const { requestedAt, ...task } = deletion;
+      await job.send(deleteDocumentJob, task, { singletonKey: task.deletionId });
+      if (overdue(deletion, now)) {
+        late += 1;
+        job.logger.error('knowledge.deletion_overdue', {
+          org_id: task.orgId,
+          deletion_id: task.deletionId,
+          document_id: task.documentId,
+          requested_at: requestedAt.toISOString(),
+        });
+      }
+    }
+    job.logger.info('document deletion sweep done', { running: running.length, overdue: late });
+  },
+});
+
+export const jobs = [
+  processDocumentJob,
+  ocrDocumentJob,
+  embedFactJob,
+  deleteDocumentJob,
+  recheckDeletionJob,
+  sweepDeletionsJob,
+];
