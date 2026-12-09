@@ -58,7 +58,7 @@ export class ParserClient {
 
   constructor(adapter: string, options: LocalClientOptions) {
     this.adapter = adapter;
-    this.#url = options.url === null ? null : options.url.replace(/\/+$/, '');
+    this.#url = options.url === null ? null : trimSlashes(options.url);
     this.#fetch = options.fetch ?? ((input, init) => fetch(input, init));
   }
 
@@ -178,4 +178,11 @@ export class LocalDocumentExtractor implements DocumentExtractor {
 
 export function createLocalDocumentExtractor(options: LocalClientOptions): LocalDocumentExtractor {
   return new LocalDocumentExtractor(options);
+}
+
+/** The URL without trailing slashes; a loop, as a regular expression here can backtrack (CodeQL). */
+function trimSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end -= 1;
+  return url.slice(0, end);
 }

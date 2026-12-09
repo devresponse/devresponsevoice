@@ -310,7 +310,7 @@ function toMarkdown(html: string): string {
       const table = node as unknown as QueryNode;
       const rows = Array.from(table.querySelectorAll('tr')).map((row) =>
         Array.from(row.querySelectorAll('td, th')).map((cell) =>
-          (cell.textContent ?? '').replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim(),
+          (cell.textContent ?? '').replace(/\s+/g, ' ').replace(/[\\|]/g, '\\$&').trim(),
         ),
       );
       if (rows.length === 0) return '';
