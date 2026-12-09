@@ -4,37 +4,41 @@
 
 | Path | What |
 | --- | --- |
-| `src/failover.ts` | `VendorFailover` (`createFailover`): `withFailover`, `record`, `orgAccountOpen`, and the automatic switch |
+| `src/failover.ts` | `VendorFailover` (`createFailover`, `createFailoverServices`): `withFailover`, `record`, `orgAccountOpen`, and the automatic switch |
 | `src/breakers.ts` | The breakers over `vendor_health` and `failover_breakers`: the 7.3 rule, the probe after `OPEN_MS`, the gate |
 | `src/bindings.ts` | `vendor_bindings` rows as `Binding`, and `switchBinding`, which moves new work and emits its event in one transaction |
 | `src/capacity.ts` | `CapacityCheck` and `headroomCapacityCheck`: the calls at once must fit the fallback's limit with 20% headroom |
 | `src/alerts.ts` | `FailoverAlerts`: breaker openings and switch decisions, after they commit |
 | `src/vendors.ts` | `VendorOps`: list, failover, switch-back and prepare, as `/v1/ops/vendors` does them |
-| `src/routes.ts` | The four catalog routes, `createVendorRoutes` and `installVendorRoutes` |
+| `src/routes.ts` | The four catalog routes, over `services(c)` |
 | `migrations/` | `failover_breakers`, the breakers' state (platform only) |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring it (the composition root)
 
+W1-FAIL implements two `DomainServices` keys, `failover` (contracts `Failover`) and `health` (`HealthRecorder`), as one object that also answers W1-CRED's `BreakerState`. `apps/server` builds it once per process with `createFailoverServices`:
+
 ```ts
-const lookup = createAdapterLookup({ store: bindingStore(db), adapters, logger }); // F5, packages/jobs
-await lookup.start();
-let failover: VendorFailover;
-const credentials = createCredentialResolver({ breakers: { orgAccountOpen: (id) => failover.orgAccountOpen(id) } }); // W1-CRED
-failover = createFailover({
-  db,
-  lookup,
-  credentials,                       // or () => credentials, when built after
-  events,                            // W1-EVT's EventSink<PlatformTransaction>
-  capacity: headroomCapacityCheck({ callsAtOnce, limitOf }), // 7.3, 13.2
-  credentialFailures: credentials,   // optional: reports auth and quota on an organization's own key (QUESTIONS.md Q4)
-  alerts: { breakerOpened, switchDecided }, // W1-OPS pages; W1-CRED tells owners (QUESTIONS.md Q3)
+let breakers: BreakerState;
+const credentials = createCredentialResolver({ breakers: { orgAccountOpen: (id) => breakers.orgAccountOpen(id) } }); // W1-CRED
+const fail = createFailoverServices({
+  db,                                 // services.db
+  lookup: adapters,                   // services.adapters: F5's createAdapterLookup
+  credentials,                        // or () => credentials, when built after
+  events: platformEvents,             // W1-EVT's EventSink<PlatformTransaction>
+  capacity: headroomCapacityCheck({ callsAtOnce, limitOf }), // 7.3, 13.2 (QUESTIONS.md Q2)
+  alerts: { breakerOpened, switchDecided }, // W1-OPS pages; organization openings go to W1-CRED (Q3)
+  credentialFailures: credentials,    // optional: reports auth and quota on an organization's own key (Q4)
   logger,
+  now,
 });
-installVendorRoutes(new VendorOps({ db, failover, lookup, credentials, events, logger }));
+breakers = fail.breakers;
+const domains = { ...others, credentials, platformEvents, failover: fail.failover, health: fail.health };
 ```
 
-Domain code receives `failover` as the contracts' `Failover` and calls `withFailover(dependency, fn, { orgId })` for new work. Work pinned to an adapter (call setup's answer, a dialled leg, W1-OPS's probes) records its own outcome with `failover.record(sample)`. W1-CRED's `credentialFor` reads `failover.orgAccountOpen(credentialId)`.
+Domain code calls `domain(services, 'failover').withFailover(dependency, fn, { orgId })` for new work. Work pinned to an adapter (call setup's answer, a dialled leg, W1-OPS's probes) records its own outcome with `domain(services, 'health').record(sample)`. W1-CRED's `credentialFor` reads `breakers.orgAccountOpen(credentialId)`.
+
+The routes in `src/routes.ts` need no wiring of their own: each handler builds its `VendorOps` from `services(c)` (the database, `adapters`, `now`, `logger`), and reads `domain(…, 'credentials')` and `domain(…, 'platformEvents')` only when `prepare` or a switch needs them; until those are wired, that request answers a logged 500 (`ServiceNotWiredError`).
 
 ## How the breakers work
 

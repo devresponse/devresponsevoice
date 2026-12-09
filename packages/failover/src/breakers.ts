@@ -260,23 +260,8 @@ export class Breakers {
   }
 
   /** Where each breaker stands now, without taking a probe place; one read. */
-  async statuses(keys: readonly string[]): Promise<Map<string, BreakerStatus>> {
-    const out = new Map<string, BreakerStatus>();
-    for (const key of keys) out.set(key, 'closed');
-    if (keys.length === 0) return out;
-    const rows = await withPlatform(this.#db, (tx) =>
-      platformDb<FailoverDatabase>(tx)
-        .selectFrom('failover_breakers')
-        .select(['breaker_key', 'opened_at'])
-        .where('breaker_key', 'in', [...keys])
-        .execute(),
-    );
-    const now = this.#now().getTime();
-    for (const row of rows) {
-      if (row.opened_at === null) continue;
-      out.set(row.breaker_key, now - row.opened_at.getTime() < BREAKER_RULE.OPEN_MS ? 'open' : 'half_open');
-    }
-    return out;
+  statuses(keys: readonly string[]): Promise<Map<string, BreakerStatus>> {
+    return breakerStatuses(this.#db, this.#now, keys);
   }
 
   /** The platform breaker's status inside a transaction that already runs (the automatic switch). */
@@ -288,6 +273,30 @@ export class Breakers {
       .executeTakeFirst();
     return row === undefined || row.opened_at === null ? 'closed' : 'not_closed';
   }
+}
+
+/** Where each breaker stands now, without taking a probe place; one read. Unknown keys are `closed`. */
+export async function breakerStatuses(
+  db: Kysely<VoiceDatabase>,
+  now: () => Date,
+  keys: readonly string[],
+): Promise<Map<string, BreakerStatus>> {
+  const out = new Map<string, BreakerStatus>();
+  for (const key of keys) out.set(key, 'closed');
+  if (keys.length === 0) return out;
+  const rows = await withPlatform(db, (tx) =>
+    platformDb<FailoverDatabase>(tx)
+      .selectFrom('failover_breakers')
+      .select(['breaker_key', 'opened_at'])
+      .where('breaker_key', 'in', [...keys])
+      .execute(),
+  );
+  const at = now().getTime();
+  for (const row of rows) {
+    if (row.opened_at === null) continue;
+    out.set(row.breaker_key, at - row.opened_at.getTime() < BREAKER_RULE.OPEN_MS ? 'open' : 'half_open');
+  }
+  return out;
 }
 
 /** Creates the breaker's row when it has none, then locks it for this transaction. */

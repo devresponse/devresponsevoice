@@ -300,6 +300,19 @@ export function createFailover(options: VendorFailoverOptions): VendorFailover {
 }
 
 /**
+ * The DomainServices keys W1-FAIL implements (`failover`, `health`), as one VendorFailover so both
+ * share its breakers; `breakers` is the same object, for W1-CRED's `credentialFor` (BreakerState).
+ */
+export function createFailoverServices(options: VendorFailoverOptions): {
+  failover: Failover;
+  health: HealthRecorder;
+  breakers: BreakerStateContract;
+} {
+  const failover = createFailover(options);
+  return { failover, health: failover, breakers: failover };
+}
+
+/**
  * The vendor whose organization credentials the adapter uses (engines, carriers, and text models and
  * embedders whose `vendor` isn't null: 7.5, Q17), or null.
  */

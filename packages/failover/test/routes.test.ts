@@ -2,7 +2,7 @@
 // health and breakers; an operator's failover, switch-back and prepare, their events and refusals;
 // and a dependency with no binding row yet.
 
-import { createApiApp, KitTokenError, type KitTokenVerifier } from '@devresponse/voice-api-kit';
+import { createApiApp, KitTokenError, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import {
   BREAKER_RULE,
   type KitCaller,
@@ -14,8 +14,7 @@ import { FakeVoiceEngine, fakeBinding } from '@devresponse/voice-contracts/fakes
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
-import { createVendorRoutes, routes as discoveredRoutes } from '../src/routes.ts';
-import { VendorOps } from '../src/vendors.ts';
+import { routes } from '../src/routes.ts';
 import { contractAdapters, createHarness, type Harness, silentLogger, writeBinding } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -68,7 +67,7 @@ afterEach(() => {
 
 let keys = 0;
 
-async function setup() {
+async function setup(options: { wired?: boolean } = {}) {
   const adapters = adaptersWithEngines();
   harness = await createHarness(database, { adapters });
   const h = harness;
@@ -81,18 +80,21 @@ async function setup() {
     fakeBinding('search.index', ['postgres', 'turbopuffer'], { levels: { turbopuffer: 'coded' } }),
   );
   await h.lookup.refresh();
-  const ops = new VendorOps({
+  const found: Services = {
     db,
-    failover: h.failover,
-    lookup: h.lookup,
-    credentials: h.credentials,
-    events: h.events,
-    logger: silentLogger,
+    adapters: h.lookup,
+    jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
     now: h.clock.now,
-  });
+    logger: silentLogger,
+    domains:
+      options.wired === false
+        ? {}
+        : { credentials: h.credentials, platformEvents: h.events, failover: h.failover, health: h.failover },
+  };
   const { app } = createApiApp({
     verifier,
-    routers: [createVendorRoutes(() => ops)],
+    routers: [routes],
+    services: found,
     logger: silentLogger,
     now: h.clock.now,
   });
@@ -261,12 +263,10 @@ describe('POST /v1/ops/vendors/{dependency}/prepare', () => {
   });
 });
 
-describe('the discovered router', () => {
-  it('answers 503 unavailable until the composition root installs the vendor actions', async () => {
-    const { app } = createApiApp({ verifier, routers: [discoveredRoutes], logger: silentLogger });
-    const response = await app.fetch(
-      new Request('http://voice.test/v1/ops/vendors', { headers: { authorization: 'Bearer reader' } }),
-    );
-    expect(response.status).toBe(503);
+describe('services not wired yet', () => {
+  it('lists without W1-CRED or W1-EVT, and answers 500 when a switch needs the events sink', async () => {
+    const { call } = await setup({ wired: false });
+    expect((await call('GET', '/v1/ops/vendors', 'reader')).status).toBe(200);
+    expect((await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'x' })).status).toBe(500);
   });
 });

@@ -52,9 +52,9 @@ Questions the design didn't answer while building W1-FAIL, with the reading chos
 
 ### Q9. How do the discovered routes reach this process's services?
 
-**Design.** AGENTS.md rule 4: the server discovers `src/routes.ts`, which exports a router; nothing passes it services.
+**Design.** AGENTS.md rule 4: the server discovers `src/routes.ts`, which exports a router.
 
-**Reading.** `routes` asks a holder that the composition root fills with `installVendorRoutes(new VendorOps(…))` at start. Until then each route answers 503 `unavailable`, never 501. Tests build their own router with `createVendorRoutes(() => ops)`. The integrator may prefer one pattern for every domain package; this one changes only `routes.ts` if so.
+**Reading.** Resolved by the integrator's services convention (api-kit README, "Reaching the database and other services"): each handler builds its `VendorOps` from `services(c)` and reads `domain(…, 'credentials')` and `domain(…, 'platformEvents')` only when it needs them, so listing works before W1-CRED and W1-EVT are wired and a switch answers a logged 500 until then. W1-FAIL itself is wired with `createFailoverServices` (README, "Wiring it").
 
 ### Q10. What is a "healthy" adapter in `GET /v1/ops/vendors`?
 

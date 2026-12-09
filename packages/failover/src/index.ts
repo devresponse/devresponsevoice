@@ -8,11 +8,18 @@ export {
   type BreakerOpening,
   type BreakerStatus,
   breakerKeyOf,
+  breakerStatuses,
   orgBreakerKey,
   platformBreakerKey,
 } from './breakers.ts';
 export * from './capacity.ts';
-export { createFailover, VendorFailover, type VendorFailoverOptions, vendorOf } from './failover.ts';
-export { createVendorRoutes, installVendorRoutes, type VendorOpsSource } from './routes.ts';
+export {
+  createFailover,
+  createFailoverServices,
+  VendorFailover,
+  type VendorFailoverOptions,
+  vendorOf,
+} from './failover.ts';
+export { routes, vendorOpsFrom } from './routes.ts';
 export type { FailoverTables } from './tables.ts';
 export * from './vendors.ts';

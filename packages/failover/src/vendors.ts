@@ -20,8 +20,8 @@ import type { Logger } from '@devresponse/voice-core';
 import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { readBinding, readBindings, setLevel, switchBinding } from './bindings.ts';
-import type { BreakerStatus } from './breakers.ts';
-import { type VendorFailover, vendorOf } from './failover.ts';
+import { type BreakerStatus, breakerStatuses, platformBreakerKey } from './breakers.ts';
+import { vendorOf } from './failover.ts';
 
 /** One adapter of a binding as `GET /v1/ops/vendors` shows it (VendorBindingSchema). */
 export interface VendorAdapterView {
@@ -43,15 +43,17 @@ export interface VendorBindingView {
 }
 
 export interface VendorOpsOptions {
+  /** The Voice database: bindings, samples and breakers, read and written as the platform. */
   db: Kysely<VoiceDatabase>;
-  /** This process's W1-FAIL, for the breakers. */
-  failover: VendorFailover;
   /** F5's lookup: the adapter `prepare` runs on (10.6). */
   lookup: AdapterLookup;
-  /** W1-CRED's resolver: the operator's default credential `prepare` creates the fallback's objects with (7.5). */
-  credentials: Pick<CredentialResolver, 'byId'>;
-  /** W1-EVT's sink for `vendor.failover` and `vendor.switched_back` (10.5). */
-  events: EventSink<PlatformTransaction>;
+  /**
+   * W1-CRED's resolver: the operator's default credential `prepare` creates the fallback's objects with
+   * (7.5). Read only when `prepare` needs it, so listing works before W1-CRED is wired.
+   */
+  credentials: () => Pick<CredentialResolver, 'byId'>;
+  /** W1-EVT's sink for `vendor.failover` and `vendor.switched_back` (10.5). Read only when switching. */
+  events: () => EventSink<PlatformTransaction>;
   logger?: Logger;
   now?: () => Date;
 }
@@ -65,16 +67,14 @@ export interface VendorSwitchInput {
 /** The operator's vendor actions (10.4 "Vendors"). */
 export class VendorOps {
   readonly #db: Kysely<VoiceDatabase>;
-  readonly #failover: VendorFailover;
   readonly #lookup: AdapterLookup;
-  readonly #credentials: Pick<CredentialResolver, 'byId'>;
-  readonly #events: EventSink<PlatformTransaction>;
+  readonly #credentials: () => Pick<CredentialResolver, 'byId'>;
+  readonly #events: () => EventSink<PlatformTransaction>;
   readonly #logger: Logger | undefined;
   readonly #now: () => Date;
 
   constructor(options: VendorOpsOptions) {
     this.#db = options.db;
-    this.#failover = options.failover;
     this.#lookup = options.lookup;
     this.#credentials = options.credentials;
     this.#events = options.events;
@@ -116,7 +116,7 @@ export class VendorOps {
           `${to} is the primary adapter of ${dependency}: use switch-back to move back to it (7.3)`,
         );
       }
-      return switchBinding(tx, this.#events, current, to, {
+      return switchBinding(tx, this.#events(), current, to, {
         by: caller.userId,
         reason: input.reason,
         at: this.#now(),
@@ -142,7 +142,8 @@ export class VendorOps {
       }
       if (current.active === primary) throw new DomainError('conflict', `${primary} is already the active adapter`);
       checkTarget(current, primary);
-      const status = await this.#failover.platformBreakerStatus(dependency, primary);
+      const key = platformBreakerKey(dependency, primary);
+      const status = (await breakerStatuses(this.#db, this.#now, [key])).get(key) ?? 'closed';
       if (status !== 'closed')
         throw new DomainError('conflict', `the breaker on ${primary} is ${status.replace('_', '-')}`);
       const since = await probesPassingSince(tx, dependency, primary, this.#now());
@@ -153,7 +154,7 @@ export class VendorOps {
           `${primary}'s probes have not passed for ${needed / 60_000} minutes yet (7.3)`,
         );
       }
-      return switchBinding(tx, this.#events, current, primary, {
+      return switchBinding(tx, this.#events(), current, primary, {
         by: caller.userId,
         reason: input.reason,
         at: this.#now(),
@@ -208,7 +209,7 @@ export class VendorOps {
   }
 
   async #defaultCredential(vendor: Vendor): Promise<Credential | null> {
-    return this.#credentials.byId(`env:${vendor}`);
+    return this.#credentials().byId(`env:${vendor}`);
   }
 
   async #locked(tx: PlatformTransaction, dependency: Dependency): Promise<Binding> {
@@ -218,7 +219,9 @@ export class VendorOps {
   }
 
   async #view(binding: Binding): Promise<VendorBindingView> {
-    const statuses = await this.#failover.platformBreakerStatuses(binding.dependency, binding.order);
+    const keys = binding.order.map((id) => platformBreakerKey(binding.dependency, id));
+    const byKey = await breakerStatuses(this.#db, this.#now, keys);
+    const statuses = new Map(binding.order.map((id, i) => [id, byKey.get(keys[i] ?? '') ?? 'closed']));
     const latest = await withPlatform(this.#db, (tx) => latestSamples(tx, binding.dependency, binding.order));
     return {
       dependency: binding.dependency,
