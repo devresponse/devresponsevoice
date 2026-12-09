@@ -9,6 +9,7 @@ import { notifyOwners } from '../src/alerts.ts';
 import type { CredentialInput } from '../src/codec.ts';
 import { wrapContext } from '../src/envelope.ts';
 import { LocalKeyWrapper } from '../src/local-wrapper.ts';
+import { CredentialCheckUnansweredError } from '../src/service.ts';
 import type { CredentialTables } from '../src/tables.ts';
 import {
   CountingWrapper,
@@ -253,13 +254,31 @@ describe('validation (7.5 Validation)', () => {
     expect((await h.service.credentialFor(ORG_A, 'openai')).id).toBe(id);
   });
 
-  it('leaves the status alone when the check gets no answer', async () => {
+  it('leaves the status alone when the check gets no answer, and checks again later', async () => {
     const h = harness(database);
     const { id } = await h.service.save(openAi(ORG_A, 1));
+    expect(h.rechecks).toEqual([]);
     h.vendors.engines['gpt-live'].failNext('check', 'unavailable');
     expect(await h.service.recheck(id)).toBe('valid');
     h.vendors.carriers.twilio.failNext('check', 'timeout');
-    expect((await h.service.save(twilio(ORG_A, 1))).status).toBe('unverified');
+    const saved = await h.service.save(twilio(ORG_A, 1));
+    expect(saved.status).toBe('unverified');
+    // Queued at once, rather than waiting for the daily re-check (review item 3).
+    expect(h.rechecks).toEqual([saved.id]);
+    // The re-check job throws while there is no answer, so its retries apply.
+    h.vendors.carriers.twilio.failNext('check', 'timeout');
+    await expect(h.service.recheck(saved.id, { requireAnswer: true })).rejects.toBeInstanceOf(
+      CredentialCheckUnansweredError,
+    );
+    expect(await h.service.recheck(saved.id, { requireAnswer: true })).toBe('valid');
+  });
+
+  it('raises no credential.invalid for a key refused on its save, as for no alert (Q5)', async () => {
+    const h = harness(database);
+    h.vendors.engines['gpt-live'].failNext('check', 'auth');
+    expect((await h.service.save(openAi(ORG_A, 1))).status).toBe('invalid');
+    expect(h.events.ofType('credential.invalid')).toEqual([]);
+    expect(h.alerts).toEqual([]);
   });
 
   it('turns a refused key invalid on its re-check, once: one event and one alert (7.5; Q74)', async () => {
@@ -313,6 +332,35 @@ describe("the owners' emails (Q74, Q209, Q243)", () => {
     await h.service.reportFailure(id, 'quota', 'insufficient_quota');
     expect(await deliverNotices(h)).toEqual(['sent']);
     expect(h.mailer.sentTo('owner@example.test')).toHaveLength(2);
+  });
+
+  it("tells the owners once a day when their own carrier account's breaker opens, and only for a carrier (Q12; Q202)", async () => {
+    const { logger, lines } = memoryLogger();
+    const h = harness(database, { logger });
+    h.people.setPeople(ORG_A, 'owners', [{ userId: 'usr_owner', email: 'owner@example.test', name: null }]);
+    const carrier = await h.service.save(twilio(ORG_A, 1));
+    const engine = await h.service.save(openAi(ORG_A, 1));
+    h.notices.length = 0;
+    await h.service.carrierWaiting(carrier.id, 'timeouts');
+    await h.service.carrierWaiting(carrier.id, 'timeouts');
+    await h.service.carrierWaiting(engine.id, 'timeouts');
+    await h.service.carrierWaiting('env:twilio', 'timeouts');
+    expect(h.notices.map((notice) => notice.notice)).toEqual(['carrier_waiting', 'carrier_waiting']);
+    expect(lines.filter((line) => line.msg === "organization's own carrier account is not answering")).toHaveLength(2);
+    expect(await deliverNotices(h)).toEqual(['sent', 'throttled']);
+    expect(h.mailer.sentTo('owner@example.test').map((mail) => mail.tag)).toEqual(['credential.carrier_waiting']);
+  });
+
+  it('emails about a refused key at most once a day, however often it flaps (review item 6)', async () => {
+    const h = harness(database);
+    h.people.setPeople(ORG_A, 'owners', [{ userId: 'usr_owner', email: 'owner@example.test', name: null }]);
+    const { id } = await h.service.save(openAi(ORG_A, 1));
+    h.notices.length = 0;
+    await h.service.reportFailure(id, 'auth', 'refused');
+    expect(await h.service.recheck(id)).toBe('valid');
+    await h.service.reportFailure(id, 'auth', 'refused');
+    expect(h.notices.map((notice) => notice.notice)).toEqual(['invalid', 'invalid']);
+    expect(await deliverNotices(h)).toEqual(['sent', 'throttled']);
   });
 
   it('retries while the people lookup cannot answer, and never reads that as nobody to tell (Q243)', async () => {

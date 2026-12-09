@@ -5,6 +5,7 @@
 
 import { calls, createRouter, decodeCursor, encodeCursor, opsPlatform, services } from '@devresponse/voice-api-kit';
 import { DomainError, type Vendor } from '@devresponse/voice-contracts';
+import { NO_SPACE_PATTERN, PROJECT_ID_PATTERN } from './codec.ts';
 import { orgCredentials } from './context.ts';
 
 export const routes = createRouter();
@@ -21,6 +22,11 @@ routes.openapi(calls.putOpenAiCredential, async (c) => {
     // The project ID is part of the organization's own trunk's SIP address (7.5 "Trunks"; QUESTIONS.md Q9).
     throw new DomainError('invalid_input', 'project_id is required: calls reach your OpenAI project through it.');
   }
+  // The same form as the operator's own (env.ts): it goes into a SIP address, so no `@`, `;` or space.
+  if (!PROJECT_ID_PATTERN.test(body.project_id)) {
+    throw new DomainError('invalid_input', 'project_id is proj_ followed by letters and digits.');
+  }
+  if (!NO_SPACE_PATTERN.test(body.api_key)) throw new DomainError('invalid_input', 'api_key has no spaces.');
   const service = orgCredentials(services(c));
   await service.save({ orgId, vendor: 'openai', apiKey: body.api_key, projectId: body.project_id });
   return c.json(await service.view(orgId, 'openai'), 200);
@@ -32,6 +38,7 @@ routes.openapi(calls.putTwilioCredential, async (c) => {
   if (!/^AC[0-9a-fA-F]{32}$/.test(body.account_sid)) {
     throw new DomainError('invalid_input', 'account_sid is AC followed by 32 hexadecimal digits.');
   }
+  if (!NO_SPACE_PATTERN.test(body.auth_token)) throw new DomainError('invalid_input', 'auth_token has no spaces.');
   const service = orgCredentials(services(c));
   // The API takes the account SID and auth token only, so they serve as the API key pair too:
   // Twilio accepts both pairs alike (QUESTIONS.md Q8).

@@ -8,6 +8,12 @@ import { type Credential, Secret, type Vendor } from '@devresponse/voice-contrac
  * A credential as its owner saves it (7.5; `PUT /v1/credentials/{vendor}`): the plain values, which
  * the service stores encrypted. `webhookSecret` undefined keeps the current version's.
  */
+/** An OpenAI project ID: part of the trunk's SIP address (7.5 "Trunks"), so letters and digits only. */
+export const PROJECT_ID_PATTERN = /^proj_[A-Za-z0-9]+$/;
+
+/** A key or token as the vendor gives it: no spaces. */
+export const NO_SPACE_PATTERN = /^\S+$/;
+
 export type CredentialInput =
   | { orgId: string; vendor: 'openai'; projectId: string; apiKey: string; webhookSecret?: string | null }
   | {

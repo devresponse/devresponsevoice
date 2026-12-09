@@ -6,12 +6,12 @@ import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contr
 import { FakeAdapterLookup, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { listenForChanges, type NotificationConnection, watchCredentialChanges } from '../src/changes.ts';
+import { type ChangeNotifications, watchCredentialChanges } from '../src/changes.ts';
 import { env as credentialsEnv } from '../src/env.ts';
-import { createKeyWrapper, createOrgCredentials } from '../src/factories.ts';
+import { checkKeyWrapper, createKeyWrapper, createOrgCredentials } from '../src/factories.ts';
 import { notifyOwnersJob, queueOwnerNoticeWith, recheckAllCredentials, recheckCredential } from '../src/jobs.ts';
 import { routes } from '../src/routes.ts';
-import { CREDENTIALS_CHANGED_CHANNEL } from '../src/service.ts';
+import { CREDENTIALS_CHANGED_CHANNEL, CredentialCheckUnansweredError } from '../src/service.ts';
 import {
   clearCredentials,
   type Harness,
@@ -141,6 +141,21 @@ describe('/v1/credentials', () => {
       request('PUT', '/v1/credentials/openai', 'manager', { api_key: 'test-openai-key-api-0001' }),
     );
     expect(missing.status).toBe(422);
+    // It goes into a SIP address: the operator's form only, nothing that could redirect it (review item 4).
+    for (const body of [
+      { api_key: 'test-openai-key-api-0001', project_id: 'proj_a@evil.example' },
+      { api_key: 'test-openai-key-api-0001', project_id: 'proj_a;transport=tcp' },
+      { api_key: 'test openai key', project_id: 'proj_apitest' },
+    ]) {
+      expect((await api.app.request(request('PUT', '/v1/credentials/openai', 'manager', body))).status).toBe(422);
+    }
+    expect(
+      (
+        await api.app.request(
+          request('PUT', '/v1/credentials/twilio', 'manager', { ...TWILIO_BODY, auth_token: 'with a space' }),
+        )
+      ).status,
+    ).toBe(422);
     const put = await api.app.request(
       request('PUT', '/v1/credentials/openai', 'manager', {
         api_key: 'test-openai-key-api-0001',
@@ -306,96 +321,51 @@ describe('jobs (7.5 Validation)', () => {
   });
 
   it('queues the email, and a re-check at once after a failure (7.5)', async () => {
-    const sent: string[] = [];
-    const queue = queueOwnerNoticeWith(async (definition) => {
-      sent.push(definition.name);
+    const sent: Array<{ name: string; key: string | undefined }> = [];
+    const queue = queueOwnerNoticeWith(async (definition, _data, options) => {
+      sent.push({ name: definition.name, key: options?.singletonKey });
       return 'id';
     });
     await queue({ orgId: ORG, credentialId: 'cred_1', notice: 'invalid' });
     await queue({ orgId: ORG, credentialId: 'cred_1', notice: 'saved' });
-    expect(sent).toEqual(['credentials.notify_owners', 'credentials.recheck', 'credentials.notify_owners']);
-  });
-});
-
-/** A connection the test drives: notifications, a dropped connection, a refused LISTEN. */
-class TestConnection implements NotificationConnection {
-  #notify: ((channel: string, payload: string | undefined) => void) | null = null;
-  #end: ((error?: unknown) => void) | null = null;
-  listened: string[] = [];
-  closed = false;
-  refuse = false;
-
-  async listen(channel: string): Promise<void> {
-    if (this.refuse) throw new Error('permission denied');
-    this.listened.push(channel);
-  }
-  onNotification(handler: (channel: string, payload: string | undefined) => void): void {
-    this.#notify = handler;
-  }
-  onEnd(handler: (error?: unknown) => void): void {
-    this.#end = handler;
-  }
-  async close(): Promise<void> {
-    this.closed = true;
-  }
-  notify(channel: string, payload?: string): void {
-    this.#notify?.(channel, payload);
-  }
-  drop(): void {
-    this.#end?.(new Error('connection lost'));
-  }
-}
-
-async function until(check: () => boolean): Promise<void> {
-  for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-  expect(check()).toBe(true);
-}
-
-describe('the change listener (7.5 Cache)', () => {
-  it("clears one organization's entries for each notification, and everything when it may have missed some", async () => {
-    const connections: TestConnection[] = [];
-    const changes: Array<string | null> = [];
-    const listener = listenForChanges({
-      connect: async () => {
-        const connection = new TestConnection();
-        connections.push(connection);
-        return connection;
-      },
-      onChange: (orgId) => changes.push(orgId),
-      logger: silentLogger,
-      retryMs: 5,
-    });
-    await until(() => listener.listening);
-    expect(connections[0]?.listened).toEqual([CREDENTIALS_CHANGED_CHANNEL]);
-    connections[0]?.notify(CREDENTIALS_CHANGED_CHANNEL, ORG);
-    connections[0]?.notify('another_channel', OTHER);
-    expect(changes).toEqual([null, ORG]);
-    connections[0]?.drop();
-    expect(listener.listening).toBe(false);
-    await until(() => listener.listening && connections.length === 2);
-    expect(changes).toEqual([null, ORG, null, null]);
-    await listener.stop();
-    expect(connections[1]?.closed).toBe(true);
+    await queue({ orgId: ORG, credentialId: 'cred_1', notice: 'saved' });
+    expect(sent.map((item) => item.name)).toEqual([
+      'credentials.notify_owners',
+      'credentials.recheck',
+      'credentials.notify_owners',
+      'credentials.notify_owners',
+    ]);
+    // One trouble email per credential waits or runs at a time; every save and removal gets its own.
+    expect(notifyOwnersJob.policy).toBe('exclusive');
+    expect(sent[0]?.key).toBe('cred_1:invalid');
+    expect(sent[1]?.key).toBe('cred_1');
+    expect(sent[2]?.key).not.toBe(sent[3]?.key);
   });
 
-  it('never stops the role from starting: it keeps retrying while it cannot listen (F5 smoke)', async () => {
-    let attempts = 0;
-    const listener = listenForChanges({
-      connect: async () => {
-        attempts += 1;
-        const connection = new TestConnection();
-        connection.refuse = attempts < 3;
-        if (attempts === 1) throw new Error('database not reachable');
-        return connection;
-      },
-      onChange: () => {},
-      logger: silentLogger,
-      retryMs: 5,
+  it('throws from the re-check job while the vendor gives no answer, so it is retried (review item 3)', async () => {
+    setUp();
+    const { id } = await h.service.save({
+      orgId: ORG,
+      vendor: 'openai',
+      projectId: 'proj_a',
+      apiKey: 'test-openai-key-job-d',
+      webhookSecret: 'test-webhook-job-d',
     });
-    expect(listener.listening).toBe(false);
-    await until(() => listener.listening);
-    expect(attempts).toBe(3);
-    await listener.stop();
+    h.vendors.engines['gpt-live'].failNext('check', 'timeout');
+    await expect(
+      recheckCredential.run({
+        id: 'job_3',
+        name: recheckCredential.name,
+        data: { orgId: ORG, credentialId: id },
+        orgId: ORG,
+        attempt: 1,
+        signal: new AbortController().signal,
+        logger: silentLogger,
+        db: database.db as never,
+        send: async () => null,
+        services: servicesFor(database, h),
+      } as never),
+    ).rejects.toBeInstanceOf(CredentialCheckUnansweredError);
   });
 });
 
@@ -457,32 +427,75 @@ describe('wiring (AGENTS.md "Services")', () => {
     }
   });
 
-  it("clears the cache through the server's notifications: one organization, or all on a reconnect", async () => {
-    const cleared: Array<string | null> = [];
-    const box: { handlers: { onNotify(payload: string | undefined): void; onReconnect(): void } | null } = {
-      handlers: null,
+  it('checks the key service by wrapping and unwrapping a test key (contracts Q13; 13.4)', async () => {
+    h = harness(database);
+    await checkKeyWrapper(h.wrapper);
+    const broken = {
+      id: 'broken',
+      wrap: h.wrapper.wrap.bind(h.wrapper),
+      unwrap: async () => new Uint8Array(32),
     };
-    let channel = '';
-    let stopped = false;
-    const stop = await watchCredentialChanges(
-      {
-        listen: async (name, given) => {
-          channel = name;
-          box.handlers = given;
-          return () => {
-            stopped = true;
-          };
-        },
-      },
-      (orgId) => cleared.push(orgId),
-    );
-    expect(channel).toBe(CREDENTIALS_CHANGED_CHANNEL);
-    const { handlers } = box;
-    if (handlers === null) throw new Error('not listening');
-    handlers.onNotify(ORG);
-    handlers.onReconnect();
+    await expect(checkKeyWrapper(broken)).rejects.toThrow(/different key/);
+  });
+
+  it("clears the cache through the server's notifications: one organization, or all on a reconnect", async () => {
+    const notifications = new TestNotifications();
+    const cleared: Array<string | null> = [];
+    const stop = await watchCredentialChanges(notifications, (orgId) => cleared.push(orgId));
+    expect(cleared).toEqual([null]);
+    notifications.notify(CREDENTIALS_CHANGED_CHANNEL, ORG);
+    notifications.notify('other_channel', OTHER);
+    notifications.drop();
     expect(cleared).toEqual([null, ORG, null]);
-    stop();
-    expect(stopped).toBe(true);
+    await stop();
+    notifications.notify(CREDENTIALS_CHANGED_CHANNEL, ORG);
+    expect(cleared).toEqual([null, ORG, null]);
+  });
+
+  it("drops an organization's cached credential when another process changes it", async () => {
+    h = harness(database);
+    const notifications = new TestNotifications();
+    await watchCredentialChanges(notifications, (orgId) => h.service.invalidate(orgId));
+    const saved = await h.service.save({
+      orgId: ORG,
+      vendor: 'openai',
+      projectId: 'proj_cache',
+      apiKey: 'test-openai-key-cache-1',
+      webhookSecret: 'test-webhook-cache',
+    });
+    expect((await h.service.credentialFor(ORG, 'openai')).version).toBe(saved.version);
+    // Another process saves a new version: this one keeps the version it cached until told.
+    const other = harness(database);
+    const newer = await other.service.save({
+      orgId: ORG,
+      vendor: 'openai',
+      projectId: 'proj_cache',
+      apiKey: 'test-openai-key-cache-2',
+    });
+    expect((await h.service.credentialFor(ORG, 'openai')).version).toBe(saved.version);
+    notifications.notify(CREDENTIALS_CHANGED_CHANNEL, ORG);
+    expect((await h.service.credentialFor(ORG, 'openai')).version).toBe(newer.version);
   });
 });
+
+/** The server's notifications as a test drives them, like packages/db's FakeNotifications. */
+class TestNotifications implements ChangeNotifications {
+  readonly #listeners = new Map<string, Set<{ onNotify(payload: string): void; onReconnect(): void }>>();
+
+  async listen(channel: string, handlers: { onNotify(payload: string): void; onReconnect(): void }) {
+    const set = this.#listeners.get(channel) ?? new Set();
+    set.add(handlers);
+    this.#listeners.set(channel, set);
+    return async () => {
+      set.delete(handlers);
+    };
+  }
+
+  notify(channel: string, payload = ''): void {
+    for (const handlers of [...(this.#listeners.get(channel) ?? [])]) handlers.onNotify(payload);
+  }
+
+  drop(): void {
+    for (const set of this.#listeners.values()) for (const handlers of [...set]) handlers.onReconnect();
+  }
+}
