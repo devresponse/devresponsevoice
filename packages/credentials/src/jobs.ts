@@ -5,10 +5,11 @@
 //   or the email vendor can't answer (contracts Q243).
 // Job data carries IDs and a notice name only.
 
+import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { defineJob, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { notifyOwners, OWNER_NOTICES, type QueueOwnerNotice } from './alerts.ts';
-import { credentialsRuntime } from './wiring.ts';
+import { orgCredentials } from './context.ts';
 
 export const recheckCredential = defineJob({
   name: 'credentials.recheck',
@@ -17,7 +18,7 @@ export const recheckCredential = defineJob({
   retry: { limit: 3, delaySeconds: 300, backoff: true },
   timeoutSeconds: 120,
   async run(job) {
-    const status = await credentialsRuntime().service.recheck(job.data.credentialId);
+    const status = await orgCredentials(jobServices(job)).recheck(job.data.credentialId);
     job.logger.info('credential re-checked', { credential_id: job.data.credentialId, status });
   },
 });
@@ -30,7 +31,7 @@ export const recheckAllCredentials = defineJob({
   // Daily (ORG_CREDENTIALS.RECHECK_INTERVAL_MS), at a quiet hour in Canada.
   schedules: [{ cron: '17 8 * * *', tz: 'UTC', data: {} }],
   async run(job) {
-    const current = await credentialsRuntime().service.currentIds();
+    const current = await orgCredentials(jobServices(job)).currentIds();
     for (const { id, orgId } of current) {
       await job.send(recheckCredential, { orgId, credentialId: id }, { singletonKey: id });
     }
@@ -48,14 +49,14 @@ export const notifyOwnersJob = defineJob({
   retry: { limit: 10, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
   timeoutSeconds: 120,
   async run(job) {
-    const runtime = credentialsRuntime();
+    const services = jobServices(job);
     const outcome = await notifyOwners(
       {
-        db: runtime.db,
-        people: runtime.people,
-        mailer: () => runtime.lookup.adapterFor('email'),
+        db: services.db,
+        people: domain(services, 'people'),
+        mailer: () => services.adapters.adapterFor('email'),
         logger: job.logger,
-        now: runtime.now ?? (() => new Date()),
+        now: services.now,
       },
       { ...job.data, idempotencyKey: `credentials.notify_owners:${job.id}` },
     );

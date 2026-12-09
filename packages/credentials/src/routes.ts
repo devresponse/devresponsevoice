@@ -3,14 +3,14 @@
 // (contracts Q51), and the operator's keys for /v1/ops. Responses show no secret beyond its last 4
 // characters (`secret_last4`).
 
-import { calls, createRouter, decodeCursor, encodeCursor, opsPlatform } from '@devresponse/voice-api-kit';
+import { calls, createRouter, decodeCursor, encodeCursor, opsPlatform, services } from '@devresponse/voice-api-kit';
 import { DomainError, type Vendor } from '@devresponse/voice-contracts';
-import { credentialsRuntime } from './wiring.ts';
+import { orgCredentials } from './context.ts';
 
 export const routes = createRouter();
 
 routes.openapi(calls.listCredentials, async (c) => {
-  const items = await credentialsRuntime().service.list(c.get('orgId'));
+  const items = await orgCredentials(services(c)).list(c.get('orgId'));
   return c.json({ items }, 200);
 });
 
@@ -21,7 +21,7 @@ routes.openapi(calls.putOpenAiCredential, async (c) => {
     // The project ID is part of the organization's own trunk's SIP address (7.5 "Trunks"; QUESTIONS.md Q9).
     throw new DomainError('invalid_input', 'project_id is required: calls reach your OpenAI project through it.');
   }
-  const { service } = credentialsRuntime();
+  const service = orgCredentials(services(c));
   await service.save({ orgId, vendor: 'openai', apiKey: body.api_key, projectId: body.project_id });
   return c.json(await service.view(orgId, 'openai'), 200);
 });
@@ -32,7 +32,7 @@ routes.openapi(calls.putTwilioCredential, async (c) => {
   if (!/^AC[0-9a-fA-F]{32}$/.test(body.account_sid)) {
     throw new DomainError('invalid_input', 'account_sid is AC followed by 32 hexadecimal digits.');
   }
-  const { service } = credentialsRuntime();
+  const service = orgCredentials(services(c));
   // The API takes the account SID and auth token only, so they serve as the API key pair too:
   // Twilio accepts both pairs alike (QUESTIONS.md Q8).
   await service.save({
@@ -49,7 +49,7 @@ routes.openapi(calls.putTwilioCredential, async (c) => {
 routes.openapi(calls.verifyCredential, async (c) => {
   const { vendor } = c.req.valid('param');
   const orgId = c.get('orgId');
-  const { service } = credentialsRuntime();
+  const service = orgCredentials(services(c));
   const id = await service.currentId(orgId, vendor);
   if (id === null) throw noOwnCredential(vendor);
   await service.recheck(id);
@@ -59,14 +59,14 @@ routes.openapi(calls.verifyCredential, async (c) => {
 routes.openapi(calls.deleteCredential, async (c) => {
   const { vendor } = c.req.valid('param');
   // Idempotent: removing what isn't there leaves the organization on the default, as asked.
-  await credentialsRuntime().service.remove(c.get('orgId'), vendor);
+  await orgCredentials(services(c)).remove(c.get('orgId'), vendor);
   return c.body(null, 204);
 });
 
 routes.openapi(opsPlatform.listOpsCredentials, async (c) => {
   const query = c.req.valid('query');
   const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
-  const page = await credentialsRuntime().service.listOps({
+  const page = await orgCredentials(services(c)).listOps({
     limit: query.limit,
     ...(query.status === undefined ? {} : { status: query.status }),
     ...(typeof after === 'string' ? { after } : {}),
@@ -76,7 +76,7 @@ routes.openapi(opsPlatform.listOpsCredentials, async (c) => {
 
 routes.openapi(opsPlatform.recheckOpsCredential, async (c) => {
   const { id } = c.req.valid('param');
-  const { service } = credentialsRuntime();
+  const service = orgCredentials(services(c));
   if ((await service.recheck(id)) === null) throw new DomainError('not_found', `No organization credential ${id}.`);
   const view = await service.opsView(id);
   if (view === null) throw new DomainError('not_found', `No organization credential ${id}.`);

@@ -117,3 +117,30 @@ export function listenForChanges(options: ChangeListenerOptions): ChangeListener
     },
   };
 }
+
+/**
+ * The server's notifications (`Services.notifications`, packages/db): one direct connection outside the
+ * pool that reconnects by itself. Declared here by shape until it is on main.
+ */
+export interface ChangeNotifications {
+  listen(
+    channel: string,
+    handlers: { onNotify(payload: string | undefined): void; onReconnect(): void },
+  ): Promise<() => unknown>;
+}
+
+/**
+ * Clears `onChange`'s cache on each `NOTIFY credentials_changed`, through the server's notifications:
+ * one organization for a notification, all of them on a reconnect, since notifications may have been
+ * missed meanwhile. Resolves to the function that stops listening.
+ */
+export async function watchCredentialChanges(
+  notifications: ChangeNotifications,
+  onChange: (orgId: OrgId | null) => void,
+): Promise<() => unknown> {
+  onChange(null);
+  return notifications.listen(CREDENTIALS_CHANGED_CHANNEL, {
+    onNotify: (payload) => onChange(payload === undefined || payload === '' ? null : payload),
+    onReconnect: () => onChange(null),
+  });
+}

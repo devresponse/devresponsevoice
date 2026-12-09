@@ -5,13 +5,22 @@ import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit'
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { listenForChanges, type NotificationConnection } from '../src/changes.ts';
+import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { listenForChanges, type NotificationConnection, watchCredentialChanges } from '../src/changes.ts';
+import { env as credentialsEnv } from '../src/env.ts';
+import { createKeyWrapper, createOrgCredentials } from '../src/factories.ts';
 import { notifyOwnersJob, queueOwnerNoticeWith, recheckAllCredentials, recheckCredential } from '../src/jobs.ts';
 import { routes } from '../src/routes.ts';
 import { CREDENTIALS_CHANGED_CHANNEL } from '../src/service.ts';
-import { configureCredentials } from '../src/wiring.ts';
-import { clearCredentials, type Harness, harness, silentLogger } from './helpers.ts';
+import {
+  clearCredentials,
+  type Harness,
+  harness,
+  servicesFor,
+  silentLogger,
+  TEST_DEFAULT_ENV,
+  testKey,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_api_a';
@@ -27,12 +36,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  configureCredentials(null);
   await clearCredentials(database);
-});
-
-afterAll(() => {
-  configureCredentials(null);
 });
 
 function caller(permissions: VoicePermission[], orgId: OrgId = ORG): KitCaller {
@@ -63,15 +67,13 @@ const verifier: KitTokenVerifier = {
 
 function setUp(): ReturnType<typeof createApiApp> {
   h = harness(database);
-  configureCredentials({
-    service: h.service,
-    db: database.db,
-    people: h.people,
-    lookup: h.vendors.lookup,
+  return createApiApp({
+    verifier,
+    routers: [routes],
     logger: silentLogger,
-    now: h.clock.now,
+    now: () => NOW,
+    services: servicesFor(database, h),
   });
-  return createApiApp({ verifier, routers: [routes], logger: silentLogger, now: () => NOW });
 }
 
 let keys = 0;
@@ -258,6 +260,7 @@ describe('jobs (7.5 Validation)', () => {
         sent.push({ name: definition.name, data, key: options?.singletonKey });
         return 'sent';
       },
+      services: servicesFor(database, h),
     });
     expect(sent.map((s) => s.key).sort()).toEqual([a.id, b.id].sort());
     expect(sent.every((s) => s.name === 'credentials.recheck')).toBe(true);
@@ -283,7 +286,9 @@ describe('jobs (7.5 Validation)', () => {
       logger: silentLogger,
       db: database.db as never,
       send: async () => null,
+      services,
     });
+    let services = servicesFor(database, h);
     await recheckCredential.run(context('credentials.recheck', { orgId: ORG, credentialId: id }) as never);
     expect(await h.service.status(id)).toBe('valid');
 
@@ -293,14 +298,7 @@ describe('jobs (7.5 Validation)', () => {
       adapters: { email: { fake: () => mailer } },
     });
     h.people.setPeople(ORG, 'owners', [{ userId: 'usr_owner', email: 'owner@example.test', name: 'Owner' }]);
-    configureCredentials({
-      service: h.service,
-      db: database.db,
-      people: h.people,
-      lookup,
-      logger: silentLogger,
-      now: h.clock.now,
-    });
+    services = servicesFor(database, h, { lookup });
     await notifyOwnersJob.run(
       context('credentials.notify_owners', { orgId: ORG, credentialId: id, notice: 'saved' }) as never,
     );
@@ -398,5 +396,93 @@ describe('the change listener (7.5 Cache)', () => {
     await until(() => listener.listening);
     expect(attempts).toBe(3);
     await listener.stop();
+  });
+});
+
+describe('wiring (AGENTS.md "Services")', () => {
+  it('builds the credentials service from its options, and the local wrapper as the keys service', async () => {
+    h = harness(database);
+    const values = credentialsEnv.read({
+      ...TEST_DEFAULT_ENV,
+      CREDENTIALS_KEY_WRAPPER: 'local',
+      CREDENTIALS_LOCAL_KEY: Buffer.from(testKey(9)).toString('base64'),
+      NODE_ENV: 'test',
+    });
+    let kmsAsked = false;
+    const keys = createKeyWrapper(values, () => {
+      kmsAsked = true;
+      throw new Error('not KMS');
+    });
+    expect(kmsAsked).toBe(false);
+    expect(keys.id).toBe('local');
+    const sent: string[] = [];
+    const service = createOrgCredentials({
+      db: database.db as never,
+      keys,
+      values,
+      breakers: h.breakers,
+      adapters: h.vendors.lookup,
+      events: h.events,
+      send: async (definition) => {
+        sent.push(definition.name);
+        return 'sent';
+      },
+      logger: silentLogger,
+      now: h.clock.now,
+    });
+    const saved = await service.save({
+      orgId: ORG,
+      vendor: 'openai',
+      projectId: 'proj_wired',
+      apiKey: 'test-openai-key-wired',
+      webhookSecret: 'test-webhook-wired',
+    });
+    expect((await service.credentialFor(ORG, 'openai')).id).toBe(saved.id);
+    expect(sent).toContain('credentials.notify_owners');
+    expect(createKeyWrapper({ ...values, CREDENTIALS_KEY_WRAPPER: 'kms' }, () => h.wrapper)).toBe(h.wrapper);
+  });
+
+  it('answers 500 when the server wired no credentials service, or another one', async () => {
+    h = harness(database);
+    const { credentials: _dropped, ...domains } = servicesFor(database, h).domains;
+    for (const wired of [domains, { ...domains, credentials: h.vendors.lookup as never }]) {
+      const api = createApiApp({
+        verifier,
+        routers: [routes],
+        logger: silentLogger,
+        now: () => NOW,
+        services: { ...servicesFor(database, h), domains: wired },
+      });
+      expect((await api.app.request(request('GET', '/v1/credentials', 'manager'))).status).toBe(500);
+    }
+  });
+
+  it("clears the cache through the server's notifications: one organization, or all on a reconnect", async () => {
+    const cleared: Array<string | null> = [];
+    const box: { handlers: { onNotify(payload: string | undefined): void; onReconnect(): void } | null } = {
+      handlers: null,
+    };
+    let channel = '';
+    let stopped = false;
+    const stop = await watchCredentialChanges(
+      {
+        listen: async (name, given) => {
+          channel = name;
+          box.handlers = given;
+          return () => {
+            stopped = true;
+          };
+        },
+      },
+      (orgId) => cleared.push(orgId),
+    );
+    expect(channel).toBe(CREDENTIALS_CHANGED_CHANNEL);
+    const { handlers } = box;
+    if (handlers === null) throw new Error('not listening');
+    handlers.onNotify(ORG);
+    handlers.onReconnect();
+    expect(cleared).toEqual([null, ORG, null]);
+    stop();
+    expect(stopped).toBe(true);
   });
 });

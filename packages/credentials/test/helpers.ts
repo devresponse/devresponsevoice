@@ -2,7 +2,15 @@
 // operator's made-up defaults, the contracts' fakes for the engines, carriers, events, people and
 // email, and breakers a test opens by hand. No real key anywhere: every value is made up.
 
-import type { BreakerState, CredentialId, KeyWrapper, OrgId, WrappedKey } from '@devresponse/voice-contracts';
+import type { Services } from '@devresponse/voice-api-kit';
+import type {
+  AdapterLookup,
+  BreakerState,
+  CredentialId,
+  KeyWrapper,
+  OrgId,
+  WrappedKey,
+} from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeCarrier,
@@ -13,8 +21,10 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle as TestDatabase } from '@devresponse/voice-db/testing';
+import type { JobSender } from '@devresponse/voice-jobs';
+import type { Kysely } from 'kysely';
 import type { CredentialAlert, OwnerNotice } from '../src/alerts.ts';
 import { defaultCredentialsFromEnv } from '../src/defaults.ts';
 import { LocalKeyWrapper } from '../src/local-wrapper.ts';
@@ -194,4 +204,29 @@ export function harness(
 /** Deletes every credential row, so each test starts with none (as the platform: the test's own setup). */
 export async function clearCredentials(database: TestDatabase): Promise<void> {
   await withPlatform(database.db, (tx) => platformDb<CredentialTables>(tx).deleteFrom('credentials').execute());
+}
+
+/**
+ * The server's `Services` for a test (AGENTS.md "Services"): the test database, the harness's fakes,
+ * and this package's own `keys` and `credentials`. `lookup` and `send` replace the harness's adapters
+ * and a sender that keeps nothing.
+ */
+export function servicesFor(
+  database: TestDatabase,
+  h: Harness,
+  options: { lookup?: AdapterLookup; send?: JobSender } = {},
+): Services {
+  return {
+    db: database.db as Kysely<VoiceDatabase>,
+    adapters: options.lookup ?? h.vendors.lookup,
+    jobs: {
+      send: options.send ?? (async () => null),
+      retry: async () => false,
+      cancel: async () => false,
+      metrics: async () => [],
+    },
+    now: h.clock.now,
+    logger: h.logger,
+    domains: { keys: h.wrapper, credentials: h.service, events: h.events, people: h.people },
+  };
 }

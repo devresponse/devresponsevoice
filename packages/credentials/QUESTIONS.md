@@ -38,7 +38,7 @@ What the design and the contracts left open while building `packages/credentials
 
 **Design.** Routes and jobs are discovered as module exports (AGENTS.md rule 4), so they can't take arguments, and Wave 0 named no way for them to reach the database or another package's service.
 
-**Reading.** Until the integrator's convention lands (`services(c)`, `jobServices(job)`, `domain(..., 'credentials')`), the package has `configureCredentials(runtime)`, which apps/server calls once at boot; a route or job before it answers 500. This package moves to the integrator's convention when it is on `main`.
+**Reading.** The integrator's convention (apps/server Q5): routes call `services(c)` and jobs `jobServices(job)`. The package exports `createKeyWrapper` (the `keys` service) and `createOrgCredentials` (the `credentials` service), each taking what it needs as options. Its own routes and jobs need the management methods the `CredentialResolver` interface leaves out, so `orgCredentials(services)` reads `domain(services, 'credentials')` and refuses, as a 500, anything but an `OrgCredentials`. W1-FAIL's `BreakerState` is not a `Services` key, so the server passes it to the factory.
 
 ### Q8. What does `PUT /v1/credentials/twilio` store as the API key pair?
 
@@ -82,4 +82,4 @@ What the design and the contracts left open while building `packages/credentials
 
 **Design.** 7.5: `NOTIFY credentials_changed` clears every process's cache. LISTEN needs a direct connection, and a domain package may reach the database through Kysely only (workspace-layout.json), which can't LISTEN.
 
-**Reading.** The package sends `pg_notify('credentials_changed', <org_id>)` in the transaction of every change, and `listenForChanges({ connect })` does the rest (retries with backoff, clears everything on each connection and loss, never blocks start). The composition root gives `connect`, which opens one `pg.Client` on `DATABASE_URL` (never through a transaction-mode pooler) and adapts its `notification` and `end` events. The package's tests drive the listener with a test connection; a test of real LISTEN belongs with that wiring (the integrator).
+**Reading.** The package sends `pg_notify('credentials_changed', <org_id>)` in the transaction of every change, and `listenForChanges({ connect })` does the rest (retries with backoff, clears everything on each connection and loss, never blocks start). The integrator is adding `Services.notifications` (packages/db: one direct connection outside the pool that reconnects by itself); `watchCredentialChanges(notifications, onChange)` uses it, clearing one organization per notification and everything on a reconnect. Until it is on main, `listenForChanges({ connect })` takes a connection the server opens. The package's tests drive the listener with a test connection; a test of real LISTEN belongs with that wiring (the integrator).

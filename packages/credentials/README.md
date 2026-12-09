@@ -26,27 +26,30 @@
 
 ## Wiring (apps/server)
 
+This package implements two `Services` keys (AGENTS.md "Services"): `keys` and `credentials`. Its routes and jobs read them with `services(c)` and `jobServices(job)`, and the owners' email job reads `people` (W1-API). Wire `keys` first, since `credentials` and other packages' stored secrets (W1-EVT's webhook signing secrets) use it.
+
 ```ts
 import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
 import {
-  configureCredentials, credentialsEnv, defaultCredentialsFromEnv, listenForChanges,
-  localKeyWrapperFromEnv, OrgCredentials, queueOwnerNoticeWith,
+  createKeyWrapper, createOrgCredentials, credentialsEnv, watchCredentialChanges,
 } from '@devresponse/voice-credentials';
 
 const values = credentialsEnv.read();
-const wrapper = values.CREDENTIALS_KEY_WRAPPER === 'kms' ? kmsKeyWrapperFromEnv() : localKeyWrapperFromEnv(values);
-const service = new OrgCredentials({
-  db, wrapper, lookup, logger,
-  defaults: defaultCredentialsFromEnv(values),
-  breakers,                                   // W1-FAIL's BreakerState
-  events,                                     // W1-EVT's EventSink<OrgTransaction>
-  queueOwnerNotice: queueOwnerNoticeWith(jobs.send),
+const keys = createKeyWrapper(values, () => kmsKeyWrapperFromEnv()); // local wrapper when CREDENTIALS_KEY_WRAPPER=local (never in production)
+const credentials = createOrgCredentials({
+  db, keys, values,
+  breakers,                       // W1-FAIL's BreakerState
+  adapters,                       // Services.adapters
+  events: domains.events,         // W1-EVT's EventSink<OrgTransaction>
+  send: jobs.send,                // the owners' emails and the re-check after a failure
+  logger, now,
 });
-configureCredentials({ service, db, people, lookup, logger });
-const listener = listenForChanges({ connect: () => openListenConnection(DATABASE_URL), onChange: (org) => service.invalidate(org), logger });
+domains.keys = keys;
+domains.credentials = credentials;
+const stop = await watchCredentialChanges(notifications, (org) => credentials.invalidate(org)); // Services.notifications
 ```
 
-`openListenConnection` opens one `pg.Client` outside the pool (never through a transaction-mode pooler) and adapts it to `NotificationConnection`. The same `wrapper` is the `KeyWrapper` other packages use for their secrets (W1-EVT's webhook signing secrets). QUESTIONS.md Q7 and Q15 explain why the wiring is the composition root's.
+Build one `credentials` per process: it holds the caches. `watchCredentialChanges` clears an organization's entries on each `NOTIFY credentials_changed` and everything on a reconnect. Until `Services.notifications` exists, `listenForChanges({ connect, onChange, logger })` does the same over a connection the server opens. The routes answer 500 while `credentials` isn't wired, or is wired to something other than `createOrgCredentials`'s service (QUESTIONS.md Q7).
 
 ## Placeholder values for `bun run smoke`
 
