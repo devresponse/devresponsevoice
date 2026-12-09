@@ -25,6 +25,16 @@ export {
   fastBurnRule,
   readBurn,
 } from './burn.ts';
+export {
+  collectDigest,
+  DIGEST,
+  type Digest,
+  type DigestCount,
+  type DigestDeps,
+  digestMail,
+  digestSubject,
+  sendDigest,
+} from './digest.ts';
 export { env, type ObservabilityEnvValues } from './env.ts';
 export {
   createEvaluator,
@@ -35,6 +45,14 @@ export {
   seriesReader,
   startEvaluator,
 } from './evaluator.ts';
+export {
+  BREAKER_STUCK_RUNBOOK,
+  DIGEST_LOG_LINES,
+  KNOWLEDGE_DELETION_OVERDUE,
+  PAGED_LOG_LINES,
+  SAFETY_NET_RUNBOOK,
+  WATCHED_LOG_MESSAGES,
+} from './log-lines.ts';
 export { createLogTap, LOG_TAP, type LogTap } from './log-tap.ts';
 export { COUNTED_LOG_LEVELS, OBSERVABILITY_METRICS } from './metrics.ts';
 export { probeTarget } from './probe-settings.ts';
@@ -64,11 +82,8 @@ export {
   switchCondition,
 } from './rules.ts';
 export {
-  BREAKER_STUCK_RUNBOOK,
   breakerCouldNotMoveRule,
   logLineCondition,
-  PAGED_LOG_LINES,
-  SAFETY_NET_RUNBOOK,
   SIGNAL_WINDOW_MS,
   safetyNetCondition,
   safetyNetRule,

@@ -1,6 +1,6 @@
 # packages/observability
 
-`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The daily digest and the runbook index follow in later pull requests of the same work package.
+`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The daily digest by email; the runbook index follows in the work package's last pull request.
 
 | Path | What |
 | --- | --- |
@@ -10,6 +10,8 @@
 | `src/evaluator.ts` | `startEvaluator`: every minute, in one runner copy at a time (a lease row), reports `job_queue` and `wal_archive`, applies the page rules, sends the pages owed, then requests the heartbeat URL |
 | `src/rules.ts` | The alert rules as code: `PAGE_RULES`, each with its source, delivery and runbook; `switchCondition`; the dead man's switch and probe rules |
 | `src/burn.ts` | SLO burn rates and the fast-burn page rule (`BURN_ALERTS`) |
+| `src/digest.ts` | `collectDigest`, `digestMail`, `sendDigest`: the daily digest |
+| `src/log-lines.ts` | The log lines watched by message (`PAGED_LOG_LINES`, `DIGEST_LOG_LINES`), which the log tap always counts |
 | `src/signals.ts` | The safety net taking calls, and the operator log lines that page (`PAGED_LOG_LINES`) |
 | `src/alerts.ts` | Alert states (`observability_alerts`), the pages owed and their mail |
 | `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls` and `call_turns` rows, recorded as health samples and in `observability_probes`; `readProbes` |
@@ -18,7 +20,7 @@
 | `src/log-tap.ts` | `createLogTap`: a logger `write` that counts warning and error lines by message (`voice.log.lines`) |
 | `src/metrics.ts` | W1-OPS's own metrics |
 | `src/routes.ts` | `GET /v1/ops/slos`, `GET /v1/ops/probes` |
-| `src/jobs.ts` | `observability.roll_up` (hourly), `observability.api_checks` (every minute), `observability.probe_call` (every 5 minutes) |
+| `src/jobs.ts` | `observability.roll_up` (hourly), `observability.api_checks` (every minute), `observability.probe_call` (every 5 minutes), `observability.digest` (daily, 12:00 UTC) |
 | `src/env.ts` | The settings (all optional) |
 | `migrations/` | `observability_metric_points`, `observability_evaluator` (the lease), `observability_alerts` and `observability_probes`, all platform tables |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
@@ -93,6 +95,10 @@ The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the f
 | `breaker_could_not_move` | W1-FAIL logged a breaker whose new work couldn't move, in the last 10 minutes | `docs/runbooks/breaker-could-not-move.md` |
 
 Each resolves after its condition has been false for 5 minutes in a row (QUESTIONS.md Q5, Q9).
+
+## The daily digest
+
+Everything that doesn't page goes to the daily digest (13.4), mailed at 12:00 UTC through `withFailover('email', …)` to `OBSERVABILITY_DIGEST_EMAILS`, one mail a day (its idempotency key is the date). Over the last 24 hours: each SLO this month and slow burns (1x over 3 days and 6 hours); probe calls placed and failed, by failure; failed API checks and rate limits from `vendor_health`; vendor events from their log lines (breakers opened, automatic switches, credentials refused, calls the safety net took for limits); jobs failed for good and still kept, by queue; knowledge documents failed, by error code, across organizations; every other warning and error line, by level and message (a paged one marked `(paged)`); and what is off for lack of a setting. A section that can't be read is listed under "Off" and the rest still go out (QUESTIONS.md Q10).
 
 ## GET /v1/ops/slos
 

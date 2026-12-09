@@ -34,3 +34,7 @@ Probes off: `GET /v1/ops/probes` is empty and the runner logs nothing about them
 ## A rule fires when it shouldn't, or stays quiet
 
 The burn-rate, safety-net and log rules read only the metric store. Check what they read, as the platform: `select period_start, metric, attributes, value from observability_metric_points where period_start > now() - interval '15 minutes' order by period_start desc;`. No rows at all: telemetry isn't exporting (see "The SLOs look empty or too good"). A log rule that never fires although the line is in the host's logs: the message changed in its package; `test/signals.test.ts` reads both packages' sources, so CI fails the pull request that changes one; check the copy in `PAGED_LOG_LINES` (`src/signals.ts`).
+
+## The daily digest
+
+No digest: `OBSERVABILITY_DIGEST_EMAILS` unset (`observability.digest_off` in the runner's log), or the job failed (`GET /v1/ops/jobs`, queue `observability.digest`; it retries 3 times, then waits for the next day). A section listed under "Off" as "could not be read" logs `observability.digest_section_failed` with the error. A failed run can be retried with `POST /v1/ops/jobs/{id}/retry` (packages/jobs runbook); the same day's mail isn't sent twice where the mailer keeps idempotency keys.
