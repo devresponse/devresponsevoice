@@ -113,7 +113,7 @@ export class TwilioAccount {
     return record(await response.json());
   }
 
-  /** Every item of a paged list, following `meta.next_page_url` on the same host only. */
+  /** Every item of a paged list, following the next page on the same host only. */
   async #all(url: string, key: string): Promise<Json[]> {
     const items: Json[] = [];
     const host = new URL(url).host;
@@ -122,7 +122,9 @@ export class TwilioAccount {
       const page = await this.#json('GET', next);
       const found = page[key];
       if (Array.isArray(found)) items.push(...found.map(record));
-      const link = record(page.meta).next_page_url;
+      // The newer APIs page with `meta.next_page_url`; the 2010 API with a relative `next_page_uri`.
+      const uri = page.next_page_uri;
+      const link = typeof uri === 'string' && uri !== '' ? `https://${host}${uri}` : record(page.meta).next_page_url;
       next = typeof link === 'string' && link !== '' && new URL(link).host === host ? link : null;
     }
     return items;
@@ -318,5 +320,45 @@ export class TwilioAccount {
 
   async deleteListItem(syncSid: string, list: string, index: number): Promise<void> {
     await this.#delete(`${SYNC}/Services/${syncSid}/Lists/${encodeURIComponent(list)}/Items/${index}`);
+  }
+
+  // Recordings ---------------------------------------------------------------------------------------
+
+  get #account(): string {
+    return `${TWILIO_API}/Accounts/${encodeURIComponent(this.credential.accountSid)}`;
+  }
+
+  /** The recording's audio, as MP3, from this account only. Null when it is gone. */
+  async downloadRecording(
+    recordingSid: string,
+  ): Promise<{ body: ReadableStream<Uint8Array>; contentType: string } | null> {
+    try {
+      const response = await this.#send('GET', `${this.#account}/Recordings/${encodeURIComponent(recordingSid)}.mp3`);
+      if (response.body === null) return null;
+      return { body: response.body, contentType: response.headers.get('content-type') ?? 'audio/mpeg' };
+    } catch (error) {
+      if (isNotFound(error)) return null;
+      throw error;
+    }
+  }
+
+  async deleteRecording(recordingSid: string): Promise<void> {
+    await this.#delete(`${this.#account}/Recordings/${encodeURIComponent(recordingSid)}.json`);
+  }
+
+  /** The recordings of one call, for a call whose recording's list item never came (QUESTIONS.md Q11). */
+  async recordingsOfCall(
+    callSid: string,
+  ): Promise<Array<{ sid: string; durationSeconds: number | null; startedAt: Date | null }>> {
+    const url = `${this.#account}/Recordings.json?CallSid=${encodeURIComponent(callSid)}&PageSize=${PAGE_SIZE}`;
+    return (await this.#all(url, 'recordings')).map((recording) => {
+      const seconds = Number.parseInt(String(recording.duration ?? ''), 10);
+      const started = Date.parse(String(recording.start_time ?? ''));
+      return {
+        sid: text(recording, 'sid'),
+        durationSeconds: Number.isFinite(seconds) && seconds >= 0 ? seconds : null,
+        startedAt: Number.isFinite(started) ? new Date(started) : null,
+      };
+    });
   }
 }

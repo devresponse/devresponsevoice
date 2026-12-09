@@ -15,8 +15,10 @@ Twilio-specific by design (root QUESTIONS.md Q6; `workspace-layout.json`): the o
 | `src/twilio.ts` | The Twilio APIs the jobs call (Serverless, Sync), with `fetch` through one injectable function |
 | `src/accounts.ts` | `accountsInUse`, `deployAccount` (the Sync service, map and list; the protected Function; build and deployment, only when the code's hash changed) and `pointTrunks` |
 | `src/map-sync.ts`, `src/pass.ts` | The map sync: each account's map from the database, only changed items written, everything rewritten daily; one pass over every account |
-| `src/jobs.ts` | `safety_net.map_sync` (every minute) and `safety_net.deploy` (per account) |
-| `migrations/` | `safety_net_accounts` (QUESTIONS.md Q6) |
+| `src/import.ts` | The import: each recording item becomes a `safety_net_voicemails` row, a stored recording and one message (`recordVoicemail`), once; the count of calls taken (the operator's lines); the check for a recording whose item never came |
+| `src/purge.ts` | The nightly purge of voicemail recordings past the organization's recording retention, in every store that may hold them |
+| `src/jobs.ts` | `safety_net.map_sync` and `safety_net.import` (every minute), `safety_net.deploy` (per account), `safety_net.purge` (03:37 UTC) |
+| `migrations/` | `safety_net_accounts` (QUESTIONS.md Q6), `safety_net_voicemails` (SCHEMA.md; Q10) |
 | `test/fake-twilio-api.ts` | The fake Twilio REST APIs: deploys run there, and the deployed Function runs from its uploaded source |
 | `test/fake-twilio.ts` | The fake Functions runtime and Sync: loads the Function file as Twilio does, on Bun and Node 24 |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |
@@ -38,6 +40,10 @@ Each call adds a `call` item to the account's Sync list; each recording that com
 
 One protected Functions service with its own Sync service in each Twilio account that holds Voice's trunks or numbers: the operator's (`env:twilio`) and each organization's own (briefs Q24). The jobs find the accounts from `trunks` and `phone_numbers` at carrier `twilio`, read each account's keys with `credentials.byId`, deploy, and point every trunk of the account at its URL with `ensureTrunk({ name, disasterRecoveryUrl })` and `trunks.disaster_recovery_url`, the only column of `trunks` this package writes.
 
+## Voicemails
+
+Each minute the import reads every account's list. A recording becomes a voicemail of the organization that holds the dialled number: a `safety_net_voicemails` row (unique per carrier call), the recording at `orgs/{org}/voicemails/{vm}/recording.mp3` in the active store, and one message through `MessageService.recordVoicemail` (with `message.created` and the staff email, W1-APPT), called in the transaction that locks the row and sets `message_id`. Only then are the recording and the item deleted at Twilio. Every step can run again after a crash without a second message. The operator's lines (fixed messages in `ALERTS`): an error per organization with the count of calls the safety net took, and a warning when the organization's limits passed them on. No line holds a caller's number.
+
 ## Wiring
 
 Nothing to construct: the jobs read `db`, `adapters`, `now`, `logger` and `domain(services, 'credentials')` (and, for the import, `'messages'`) from `jobServices(job)`. No environment variables.
@@ -45,5 +51,7 @@ Nothing to construct: the jobs read `db`, `adapters`, `now`, `logger` and `domai
 ## Testing
 
 `bun test packages/safety-net` and `node toolchain/testing/src/run-node.ts packages/safety-net`, with `DATABASE_URL` (packages/db README, "Testing"). `test/function.test.ts` loads `function/safety-net.js` in a sandbox with only `exports` and `Twilio`, and drives every mode, a missing number and an unreadable map through the fake runtime and Sync.
+
+`test/import.test.ts` imports two organizations' voicemails from one account's list (each only in its own rows, messages and keys), runs the import again and after failures (one message each), counts calls, finds a recording whose item never came, purges, and follows one voicemail from the deployed Function to the message.
 
 `test/deploy.test.ts` deploys into two accounts of the fake cloud, points their trunks, pushes and changes the maps, then calls each deployed Function from its uploaded source with nothing of Voice running.

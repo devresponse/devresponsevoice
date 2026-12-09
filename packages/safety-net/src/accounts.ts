@@ -5,7 +5,7 @@
 
 import type { TwilioCredential } from '@devresponse/voice-contracts';
 import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely, Selectable } from 'kysely';
+import type { Kysely, Selectable, Updateable } from 'kysely';
 import type { SafetyNetDeps } from './deps.ts';
 import { FUNCTION_PATH, functionHash, functionSource, SYNC_NAMES } from './function.ts';
 import type { SafetyNetAccountsTable, SafetyNetTables } from './tables.ts';
@@ -62,9 +62,7 @@ export async function accountRow(deps: Pick<SafetyNetDeps, 'db'>, credentialId: 
 async function saveRow(
   deps: Pick<SafetyNetDeps, 'db'>,
   credentialId: string,
-  changes: Partial<Omit<AccountRow, 'credential_id' | 'created_at' | 'updated_at' | 'map_item_hashes'>> & {
-    map_item_hashes?: string;
-  },
+  changes: Omit<Updateable<SafetyNetAccountsTable>, 'credential_id' | 'created_at' | 'updated_at'>,
 ): Promise<AccountRow> {
   return withPlatform(deps.db, (tx) =>
     db(tx)

@@ -44,6 +44,9 @@ export interface FakeRecording {
   sid: string;
   contentType: string;
   body: Uint8Array;
+  callSid: string;
+  /** ISO time it started. */
+  at: string;
 }
 
 /** One Twilio account: its Sync services, Functions services and recordings. */
@@ -359,6 +362,15 @@ export class FakeTwilioCloud {
     }
 
     // Recordings --------------------------------------------------------------------------------------
+    m = route.match(/^GET api\.twilio\.com\/2010-04-01\/Accounts\/([^/]+)\/Recordings\.json$/);
+    if (m) {
+      if (m[1] !== state.accountSid) return error(403, 20003, 'not this account');
+      const callSid = url.searchParams.get('CallSid');
+      const recordings = [...state.recordings.values()]
+        .filter((r) => callSid === null || r.callSid === callSid)
+        .map((r) => ({ sid: r.sid, call_sid: r.callSid, duration: '42', start_time: new Date(r.at).toUTCString() }));
+      return json(200, { recordings, next_page_uri: null });
+    }
     m = route.match(
       /^(GET|DELETE) api\.twilio\.com\/2010-04-01\/Accounts\/([^/]+)\/Recordings\/([^/.]+)(\.[a-z0-9]+)?$/,
     );

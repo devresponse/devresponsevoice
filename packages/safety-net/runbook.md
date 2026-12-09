@@ -8,6 +8,19 @@ See README.md, "What the Function does". The texts are in `function/safety-net.j
 
 Twilio sends a call to the safety net only when every origination address of the trunk failed (Voice or every engine is down), or when call setup passed it on because the organization is out of minutes or suspended (IN-7). Check Voice's own health first (W1-OPS's probes).
 
+Every pass of the import logs, per organization, `safety net took calls` (an error, which pages) with the count, or `safety net took calls the limits passed on` (a warning, for the digest) when call setup had refused the caller for the organization's limits just before. Neither names the caller.
+
+## A voicemail didn't reach staff
+
+1. `select id, org_id, carrier_call_id, message_id, recording_key from safety_net_voicemails where carrier_call_id = '<CallSid>';` as the platform. A row with `message_id` is imported: look at the organization's messages and W1-APPT's voicemail email job.
+2. No row: look in the account's Sync list (`events`) for a `recording` item of that call. One there means the import fails on it: its error lines (`safety-net voicemail import failed`) say why; it is tried every minute.
+3. `safety-net voicemail for a number Voice does not hold, left at Twilio`: the dialled number isn't in `phone_numbers`. The recording and its item stay at Twilio. Listen to it there, pass it on by hand, then delete the item and the recording.
+4. Nothing in the list: Twilio's recording status callback failed (the account's debugger shows it). Ten minutes after the call, the import finds the recording from the call item and imports it (`safety-net voicemail imported without its list item`). If the call item is gone too, find the recording in the Twilio console by its call.
+
+## Voicemail recordings
+
+Stored at `orgs/{org}/voicemails/{vm}/recording.mp3` and deleted nightly (03:37 UTC) after the organization's `recording_retention_days` (90 by default) from every store that may hold them. `voicemail purge left recordings a store could not delete` means a store failed: the key stays and the next night tries again. The message stays.
+
 ## Checking the Function by hand
 
 In the Twilio console of the account, under Functions and Assets, the service holds one protected Function, `/safety-net`. Its environment names the Sync service, the map (`numbers`) and the list (`events`). In Sync, the map has one item per number of the account, keyed by its E.164: `{ "mode", "backup", "language" }`. A number missing from it still gets the bilingual message and a voicemail.
