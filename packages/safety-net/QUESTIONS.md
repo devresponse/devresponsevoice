@@ -31,3 +31,19 @@ Twilio's recording status callback names the call and the recording, not the dia
 ## Q5. A map entry the Function can't use
 
 Reading: an entry with an unknown mode, or `forward` without a valid backup number, counts as missing (the bilingual voicemail). Voice's own map sync never writes one (`mapItemFor`).
+
+## Q6. The accounts table
+
+The brief lets W1-SAFE add a platform table for each account's service, URL and Sync names. Reading: `safety_net_accounts` (`migrations/20261210030000_safety-net_accounts.sql`), keyed by the account's credential ID (`env:twilio` or a `credentials` ID): the Sync service, the Functions service, environment and Function SIDs, the domain and URL, the hash of the code deployed and when, the hash of each map item last pushed (E.164 to SHA-256, no settings), `map_checked_at` (13.4's dead man's switch) and `map_rewritten_at` (the daily rewrite). `voice_platform_table`. **The integrator adds it to SCHEMA.md.** A row stays when its account stops holding Voice's numbers; nothing reads it then.
+
+## Q7. What Twilio builds the Function with
+
+The Serverless build API takes a runtime and dependencies. The Function requires nothing, but `context.getTwilioClient()` and the `Twilio` global come from the runtime's `twilio` and `@twilio/runtime-handler` packages, which a build made through the API lists itself. Reading: `node22`, `twilio` 6.3.1 and `@twilio/runtime-handler` 2.1.2 (`FUNCTION_BUILD` in `src/accounts.ts`), pinned; changing them changes nothing in Voice's own dependencies. The service has `IncludeCredentials` on (so the Function gets its account's client) and `UiEditable` off. Phase 0's `disaster-recovery` check or the first staging drill confirms the build runs.
+
+## Q8. How the map sync and the deployment run
+
+Reading: `safety_net.map_sync` runs every minute (`exclusive`, no retries: the next minute is the retry). For each account it sends `safety_net.deploy` (`stately`, one per account by `singletonKey`, retried with backoff) when the account has no deployment or runs older code, points the account's trunks whose `disaster_recovery_url` differs, and pushes the map. `map_checked_at` moves only when every item of the account is confirmed; an item that fails keeps its old hash and is tried again the next minute. W1-OPS reads `map_checked_at` once its contracts exist (briefs Q25).
+
+## Q9. A recording item that can't be written
+
+Twilio doesn't call a failed recording status callback again. Reading: the Function tries the list write 3 times before answering an error (which shows in the account's debugger). The import's reconciliation of recordings with no item comes with the import (PR 3) and its runbook entry.
