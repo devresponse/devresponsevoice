@@ -191,6 +191,7 @@ describe('the log line pages', () => {
   const cases = [
     ['safety_net_took_calls', PAGED_LOG_LINES.safetyNetUnknownNumbers],
     ['breaker_could_not_move', PAGED_LOG_LINES.breakerCouldNotMove],
+    ['do_not_call_unknown_key', PAGED_LOG_LINES.doNotCallUnknownKey],
   ] as const;
 
   for (const [rule, line] of cases) {
@@ -206,7 +207,10 @@ describe('the log line pages', () => {
       const fired = world.mails().find((mail) => mail.subject === pageSubject(line.key));
       expect(fired?.text).toContain(`logged "${line.message}" 2 time(s)`);
       expect(fired?.text).toContain(line.runbook);
-      clock.advance(10 * MINUTE_MS);
+      // Still firing just inside its window; out of it once the window has passed.
+      clock.advance(line.windowMs - MINUTE_MS);
+      expect((await evaluator.runOnce()).firing).toEqual([line.key]);
+      clock.advance(MINUTE_MS);
       expect((await evaluator.runOnce()).firing).toEqual([]);
       clock.advance(RESOLVE_AFTER_MS);
       expect((await evaluator.runOnce()).pagesSent).toBe(1);
@@ -219,11 +223,13 @@ describe('the log line pages', () => {
     const sources: Record<string, string> = {
       'packages/safety-net': readFileSync(join(root, 'packages/safety-net/src/import.ts'), 'utf8'),
       'packages/failover': readFileSync(join(root, 'packages/failover/src/alerts.ts'), 'utf8'),
+      'packages/outbound/consent': readFileSync(join(root, 'packages/outbound/consent/src/purge.ts'), 'utf8'),
     };
     for (const line of Object.values(PAGED_LOG_LINES)) {
       expect(sources[line.owner]).toContain(`'${line.message}'`);
     }
     expect(sources['packages/safety-net']).toContain('logger.error(ALERTS.tookUnknownCalls');
     expect(sources['packages/failover']).toContain(`logger?.error('${PAGED_LOG_LINES.breakerCouldNotMove.message}'`);
+    expect(sources['packages/outbound/consent']).toContain('logger.error(UNKNOWN_KEY_ALERT');
   });
 });

@@ -14,7 +14,7 @@ import {
 import type { DeadMansSwitchReport } from '@devresponse/voice-db';
 import { fastBurnRule } from './burn.ts';
 import type { ProbeResult } from './probes.ts';
-import { breakerCouldNotMoveRule, safetyNetRule } from './signals.ts';
+import { breakerCouldNotMoveRule, doNotCallUnknownKeyRule, safetyNetRule } from './signals.ts';
 import type { StoredSeries } from './store.ts';
 
 const MINUTE_MS = 60_000;
@@ -175,4 +175,5 @@ export const PAGE_RULES: readonly AlertRule[] = [
   fastBurnRule,
   safetyNetRule,
   breakerCouldNotMoveRule,
+  doNotCallUnknownKeyRule,
 ];
