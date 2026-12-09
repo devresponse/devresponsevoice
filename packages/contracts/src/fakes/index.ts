@@ -7,6 +7,7 @@ export * from './appointments.ts';
 export * from './billing-limits.ts';
 export * from './billing-provider.ts';
 export * from './blob-store.ts';
+export * from './call-handoff.ts';
 export * from './calls.ts';
 export * from './carrier.ts';
 export * from './consent.ts';

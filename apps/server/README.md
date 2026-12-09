@@ -20,7 +20,7 @@
 | --- | --- | --- |
 | `VOICE_OPERATOR_ORG_ID` | no | The kit ID of DevResponse's own organization, the only one whose tokens may carry `voice.ops.*`. Unset: no token may (QUESTIONS.md Q2). |
 
-The kit's origin, `KIT_URL`, which the edge verifies tokens against, Voice's public origin and the API's limits are the API kit's variables (`packages/api-kit/README.md`, "Configuration"), because the runner reads them too.
+The kit's origin, `KIT_URL`, which the edge verifies tokens against, Voice's public origin, the API's limits and the call token's keys, `CALL_TOKEN_KEYS`, are the API kit's variables (`packages/api-kit/README.md`, "Configuration"), because the runner reads them too. The edge builds one call token signer from `CALL_TOKEN_KEYS` (`callTokensFromConfig`) and gives it to the app, which checks the token on `/mcp` and `/tools/*`.
 
 ## Generated files
 

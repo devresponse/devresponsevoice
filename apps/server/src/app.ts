@@ -6,10 +6,13 @@ import {
   type ApiApp,
   type ApiEnv,
   type ApiEnvValues,
+  type CallTokens,
   createApiApp,
+  createCallTokens,
   createKitTokenVerifier,
   type JwksFetcher,
   type KitTokenVerifier,
+  parseCallTokenKeys,
   undeclaredRoutes,
 } from '@devresponse/voice-api-kit';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -29,7 +32,14 @@ export interface EdgeAppOptions {
   verifier?: KitTokenVerifier;
   /** Replaces the JWKS fetch of the default verifier (tests). */
   fetchJwks?: JwksFetcher;
+  /** Replaces the call tokens made from CALL_TOKEN_KEYS (tests). */
+  callTokens?: CallTokens;
   now?: () => Date;
+}
+
+/** The call tokens of this process (6.3), from CALL_TOKEN_KEYS: one instance signs and checks. */
+export function callTokensFromConfig(config: Pick<AppConfig, 'CALL_TOKEN_KEYS'>, now?: () => Date): CallTokens {
+  return createCallTokens({ keys: parseCallTokenKeys(config.CALL_TOKEN_KEYS), ...(now === undefined ? {} : { now }) });
 }
 
 /** `/healthz` (F1): `{"status":"ok","role":...,"runtime":"bun"|"node"}`, for GET and HEAD. */
@@ -57,6 +67,7 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     idempotency: { windowMs: options.config.API_IDEMPOTENCY_WINDOW_SECONDS * 1000 },
     bodyLimitBytes: options.config.API_BODY_LIMIT_BYTES,
     corsOrigin: options.config.VOICE_UI_ORIGIN ?? null,
+    callTokens: options.callTokens ?? callTokensFromConfig(options.config, options.now),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   addHealthz(api.app as unknown as Hono, 'edge');

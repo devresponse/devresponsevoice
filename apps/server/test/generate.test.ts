@@ -35,6 +35,7 @@ const CONFIG: AppConfig = {
   API_RATE_LIMIT_PER_MINUTE: 600,
   API_IDEMPOTENCY_WINDOW_SECONDS: 86_400,
   API_BODY_LIMIT_BYTES: 1_000_000,
+  CALL_TOKEN_KEYS: `check:${'0'.repeat(43)}`,
 };
 
 describe('the generated client', () => {

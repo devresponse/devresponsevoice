@@ -10,6 +10,10 @@
 // - Middleware on /v1/*, in order: CORS (the Voice UI's origin only, 10.8), body limit,
 //   `authenticate`, `rateLimit`, `authorize` (scopes and DR-Act-As), `auditRequests` (the audit log,
 //   once answered), `idempotency`, `etags`.
+// - The call routes (call-routes.ts; catalog/calls.ts): /hooks/... for vendors' webhooks, checked by
+//   their handlers' signature checks, and /mcp and /tools/{name}, behind `callTokenAuth`. Each has its
+//   own body limit, and none has CORS, kit tokens, rate limits, the audit log or idempotency keys: a
+//   webhook handler is idempotent on the vendor's event ID (10.1).
 
 import { ACT_AS_HEADER } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -19,6 +23,9 @@ import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
 import { auditRequests, loggingRequestAudit, type RequestAudit } from './audit.ts';
 import { authenticate, authorize } from './auth.ts';
+import { CALL_TOKEN_SECURITY_SCHEME, callRouteMeta, callTokenAuth } from './call-routes.ts';
+import type { CallTokens } from './call-token.ts';
+import { CALL_ROUTE_CATALOG } from './catalog/calls.ts';
 import { ROUTE_CATALOG } from './catalog/index.ts';
 import { builtinRouter } from './catalog/v1/me.ts';
 import type { ApiEnv } from './context.ts';
@@ -69,6 +76,11 @@ export interface ApiAppOptions {
   /** The Voice UI's origin, the only one CORS allows (10.8); null or absent allows none. */
   corsOrigin?: string | null;
   bodyLimitBytes?: number;
+  /**
+   * Checks the call token on /mcp and /tools/{name} (6.3): the same instance the server wires as
+   * `callTokens` for call setup to sign with. Absent or null, every tool request answers 503.
+   */
+  callTokens?: CallTokens | null;
   now?: () => Date;
   /**
    * The process's database, adapters, jobs, clock, logger and other packages' services, which every
@@ -116,20 +128,28 @@ function notImplemented(): never {
   });
 }
 
-/** The routes a router declares, as `defineRoute` objects. Throws for one declared any other way. */
+/**
+ * The routes a router declares, as `defineRoute` or `defineCallRoute` objects. Throws for one declared
+ * any other way.
+ */
 function declaredRoutes(router: OpenAPIHono<ApiEnv>): RouteConfig[] {
   const routes: RouteConfig[] = [];
   for (const definition of router.openAPIRegistry.definitions) {
     if (definition.type !== 'route') continue;
     const route = definition.route as RouteConfig;
-    if (voiceRouteMeta(route) === undefined) {
+    if (voiceRouteMeta(route) === undefined && callRouteMeta(route) === undefined) {
       throw new Error(
-        `${routeKey(route.method, route.path)} is not declared with defineRoute, so it has no scope (10.8)`,
+        `${routeKey(route.method, route.path)} is not declared with defineRoute or defineCallRoute, so it has no scope (10.8)`,
       );
     }
     routes.push(route);
   }
   return routes;
+}
+
+/** Hono's form of an OpenAPI path: `/hooks/openai/{routeToken}` is `/hooks/openai/:routeToken`. */
+function honoPath(path: string): string {
+  return path.replace(/\{([^}]+)\}/g, ':$1');
 }
 
 export function createApiApp(options: ApiAppOptions): ApiApp {
@@ -151,10 +171,12 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
 
   const { services } = options;
   if (services !== undefined) {
-    app.use('/v1/*', async (c, next) => {
-      c.set('services', services);
-      await next();
-    });
+    for (const path of ['/v1/*', '/hooks/*', '/mcp', '/tools/*']) {
+      app.use(path, async (c, next) => {
+        c.set('services', services);
+        await next();
+      });
+    }
   }
 
   if (options.corsOrigin) {
@@ -206,6 +228,9 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     }),
   );
   app.use('/v1/*', etags());
+  const toolAuth = callTokenAuth({ tokens: options.callTokens ?? null, logger });
+  app.use('/mcp', toolAuth);
+  app.use('/tools/*', toolAuth);
 
   app.openAPIRegistry.registerComponent('securitySchemes', KIT_TOKEN_SECURITY_SCHEME, {
     type: 'http',
@@ -213,8 +238,16 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     bearerFormat: 'JWT',
     description: 'A DevResponse Kit token for the devresponse-voice audience (Ed25519, at most 15 minutes).',
   });
+  app.openAPIRegistry.registerComponent('securitySchemes', CALL_TOKEN_SECURITY_SCHEME, {
+    type: 'http',
+    scheme: 'bearer',
+    bearerFormat: 'JWT',
+    description: "The call's own token (6.3): HS256, for one organization's allowed tools on one call.",
+  });
 
-  const catalog = new Map(ROUTE_CATALOG.map((route) => [routeKey(route.method, route.path), route] as const));
+  const catalog = new Map<string, RouteConfig>(
+    [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG].map((route) => [routeKey(route.method, route.path), route] as const),
+  );
   const implemented = new Set<string>();
   let cached: OpenApiDocument | null = null;
   const document = (): OpenApiDocument => {
@@ -223,6 +256,8 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
   };
 
   const routers = [builtinRouter(document), ...(options.routers ?? [])];
+  const callRoutes = new Map<string, RouteConfig>();
+  for (const route of catalog.values()) if (callRouteMeta(route) !== undefined) callRoutes.set(route.path, route);
   for (const router of routers) {
     for (const route of declaredRoutes(router)) {
       const key = routeKey(route.method, route.path);
@@ -233,10 +268,24 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
           `${key} must be implemented with the catalog's own route object, so its schema and scope stay as declared`,
         );
       }
+      if (callRouteMeta(route) !== undefined) callRoutes.set(route.path, route);
       implemented.add(key);
     }
-    app.route('/', router);
   }
+  // Each call route's own body limit, before any handler of it is mounted.
+  for (const route of callRoutes.values()) {
+    const limit = callRouteMeta(route)?.bodyLimitBytes;
+    app.use(
+      honoPath(route.path),
+      bodyLimit({
+        maxSize: limit ?? DEFAULT_BODY_LIMIT_BYTES,
+        onError: () => {
+          throw new ApiProblem('payload_too_large');
+        },
+      }),
+    );
+  }
+  for (const router of routers) app.route('/', router);
   for (const [key, route] of catalog) {
     if (!implemented.has(key)) app.openapi(route, notImplemented);
   }

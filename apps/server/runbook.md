@@ -10,7 +10,7 @@ The runtime did not read the pinned time zone files, so local times, and with th
 
 ## A role exits at start with "invalid configuration"
 
-The message lists every missing or invalid variable and the package that declares it, never its value. Set them on the service; each package's README says what they mean. `KIT_URL` and `DATABASE_URL` are always needed on the edge.
+The message lists every missing or invalid variable and the package that declares it, never its value. Set them on the service; each package's README says what they mean. `KIT_URL`, `CALL_TOKEN_KEYS` and `DATABASE_URL` are always needed on the edge, and `KIT_URL` and `CALL_TOKEN_KEYS` on the runner too (`packages/api-kit/runbook.md`).
 
 ## The edge exits at start with "Routes served but not in /v1/openapi.json"
 
