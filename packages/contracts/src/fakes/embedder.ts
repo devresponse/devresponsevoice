@@ -6,8 +6,10 @@
 // request; exactly the credential given; or, unbound, the operator's default. With none, as the Cohere
 // and Voyage adapters, it ignores the binding and runs on the platform's own key. The account never
 // changes the model: every instance embeds alike. One vendor side serves every instance `bound()`
-// makes, as one vendor serves every adapter instance: the planned failures, and the log of requests,
-// each with the credential it carried.
+// makes, as one vendor serves every adapter instance: the planned failures, the credentials it refuses,
+// and the log of requests, each with the credential it carried. Every version of a credential works
+// until the test refuses it (`refuseCredential`), as a revoked key or a disabled project is refused; a
+// refused one fails as `auth`, its request logged first, until `acceptCredential` (7.5 "On failure").
 
 import { EMBEDDING_DIMENSIONS } from '../constants.ts';
 import type { CredentialRef, CredentialResolver, DefaultCredentialId, Vendor } from '../vendors/credentials.ts';
@@ -54,6 +56,8 @@ interface VendorSide {
   calls: Array<{ texts: string[]; inputType: EmbedOptions['inputType'] }>;
   log: FakeEmbedderRequest[];
   failures: FailurePlan<EmbedderMethod>;
+  /** The refused credentials, as `id#version`. */
+  refused: Set<string>;
   checks: number;
 }
 
@@ -67,9 +71,11 @@ interface VendorSide {
  *
  * Every call, a check's included, is one request, logged with the credential it carried (see the
  * file's header); a credential of another vendor is refused as `invalid_request` before it reaches
- * the vendor. `check` embeds nothing (13.4); it fails only as planned.
+ * the vendor. After the log, a planned failure throws, then a refused credential fails as `auth`.
+ * `check` embeds nothing (13.4); it fails only so.
  *
- * Test controls: `bound`, `calls`, `vendorRequests`, `checkCount`, `failNext`, `failAlways`, `recover`.
+ * Test controls: `bound`, `calls`, `vendorRequests`, `checkCount`, `failNext`, `failAlways`, `recover`,
+ * `refuseCredential`, `acceptCredential`.
  */
 export class FakeEmbedder implements Embedder {
   readonly id: string;
@@ -77,7 +83,13 @@ export class FakeEmbedder implements Embedder {
   readonly fingerprint: string;
   readonly #credentials: Pick<CredentialResolver, 'credentialFor' | 'byId'> | undefined;
   readonly #binding: CredentialBinding | undefined;
-  #side: VendorSide = { calls: [], log: [], failures: new FailurePlan<EmbedderMethod>(), checks: 0 };
+  #side: VendorSide = {
+    calls: [],
+    log: [],
+    failures: new FailurePlan<EmbedderMethod>(),
+    refused: new Set(),
+    checks: 0,
+  };
 
   constructor(options: FakeEmbedderOptions = {}) {
     this.id = options.id ?? 'fake';
@@ -92,6 +104,7 @@ export class FakeEmbedder implements Embedder {
     this.#side.calls.push({ texts: [...texts], inputType: options.inputType });
     this.#side.log.push({ method: 'embed', credential });
     this.#side.failures.throwIfPlanned(this.id, 'embed');
+    this.#throwIfRefused(credential);
     if (texts.some((text) => text.length === 0)) {
       throw new VendorError({
         kind: 'invalid_request',
@@ -108,6 +121,7 @@ export class FakeEmbedder implements Embedder {
     const credential = await this.#credential();
     this.#side.log.push({ method: 'check', credential });
     this.#side.failures.throwIfPlanned(this.id, 'check');
+    this.#throwIfRefused(credential);
   }
 
   /**
@@ -163,9 +177,33 @@ export class FakeEmbedder implements Embedder {
     this.#side.failures.add(failure, options.method, Number.POSITIVE_INFINITY);
   }
 
-  /** Test control: cancels every planned failure. */
+  /** Test control: cancels every planned failure. Refused credentials stay refused. */
   recover(): void {
     this.#side.failures.clear();
+  }
+
+  /**
+   * Test control: the vendor refuses this credential, at this version, from now on: every request that
+   * carries it, a check's included, is logged and fails as `auth` (7.5 "On failure"). Other versions
+   * and other credentials keep working.
+   */
+  refuseCredential(credential: CredentialRef): void {
+    this.#side.refused.add(refusalKey(credential));
+  }
+
+  /** Test control: the vendor accepts this credential, at this version, again, as once its owner sets the account right. */
+  acceptCredential(credential: CredentialRef): void {
+    this.#side.refused.delete(refusalKey(credential));
+  }
+
+  #throwIfRefused(credential: CredentialRef | null): void {
+    if (credential === null || !this.#side.refused.has(refusalKey(credential))) return;
+    throw new VendorError({
+      kind: 'auth',
+      adapter: this.id,
+      status: 401,
+      message: `the vendor refused ${credential.id} at version ${credential.version}`,
+    });
   }
 
   /** The credential this instance's next request carries (7.5): null when the fake has no vendor. */
@@ -192,6 +230,10 @@ export class FakeEmbedder implements Embedder {
     if (fallback === null) throw new Error(`the credentials hold no operator default ${id}`);
     return credentialRef(fallback);
   }
+}
+
+function refusalKey(credential: CredentialRef): string {
+  return `${credential.id}#${credential.version}`;
 }
 
 const WORD = /[\p{L}\p{N}]+/gu;

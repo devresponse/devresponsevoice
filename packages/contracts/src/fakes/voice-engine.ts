@@ -15,7 +15,7 @@
 // request about a call from another account fails as `not_found`, as a vendor answers 404 for an
 // object in another project. Every version of a credential works until the test refuses it
 // (`refuseCredential`), so a call keeps working on the key it started with (7.5 "Per call"); a
-// refused one fails as `auth`. A credential of another vendor fails as `invalid_request`. A credential
+// refused one fails as `auth` until `acceptCredential`. A credential of another vendor fails as `invalid_request`. A credential
 // with no webhook secret yet verifies no webhook (7.5 "Webhooks"); the fake signs its webhooks with an
 // empty key, as a forger could.
 //
@@ -978,6 +978,11 @@ export class FakeVoiceEngine implements VoiceEngine, Omit<VoiceEngineDriver, 'cr
   /** Test control: the vendor refuses this credential, at this version, from now on (`auth`). */
   refuseCredential(credential: Credential): void {
     this.#vendor.refused.add(refusalKey(credential));
+  }
+
+  /** Test control: the vendor accepts this credential, at this version, again, as once its owner sets the account right. */
+  acceptCredential(credential: Credential): void {
+    this.#vendor.refused.delete(refusalKey(credential));
   }
 
   /** Test control: every request made to the vendor, by any bound instance, oldest first (7.5). */

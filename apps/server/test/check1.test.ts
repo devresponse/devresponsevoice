@@ -3,7 +3,8 @@
 // routers, buildEdgeApp, createCallRunner), each with its own database pool, jobs and LISTEN, over one
 // test database. Only what lies outside Voice is replaced: every vendor by the contracts' fakes under
 // the adapter IDs the first bindings name (one vendor side for both roles, as one vendor serves both
-// processes), and the kit's token check by a verifier that knows three callers. The parser role is
+// processes), AWS KMS by the local key wrapper with a key made here, and the kit's token check by a
+// verifier that knows four callers. The parser role is
 // Voice's own, so it runs for real in this process, behind the `local` extractor's client: each file
 // in a child process of its own, with its limits, as on Railway. The organizations are set up through
 // /v1 and /v1/ops: an agent, a service with weekly availability, a managed plan and a number bought
@@ -15,9 +16,11 @@
 // calling me"; an organization out of minutes refused with 503, which sends the call to the
 // carrier's safety net; a document with a scanned page, uploaded, read by the parser (its OCR for
 // that page), found by a call's search, then deleted with every store checked empty and the deletion
-// logged outside the database (7.7); a runner copy killed mid-call, whose call another copy takes
-// over and carries on; and a deploy, whose draining copy keeps its call to the end while the new copy
-// takes the next one (9.3). Each runner copy in those two is a process of its own: its own
+// logged outside the database (7.7); an organization's own OpenAI key, refused by the vendor in the
+// middle of a call, marked invalid with the alerts, its work moved to the operator's default key, and
+// used again once a re-check passes (7.5); a runner copy killed mid-call, whose call another copy
+// takes over and carries on; and a deploy, whose draining copy keeps its call to the end while the
+// new copy takes the next one (9.3). Each runner copy in those two is a process of its own: its own
 // composition, pool, LISTEN and jobs. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs
 // elsewhere or later.
 
@@ -28,6 +31,7 @@ import { env as apiKitEnv } from '@devresponse/voice-api-kit';
 import { type CallRunner, createCallRunner, type RunnerTimings } from '@devresponse/voice-calls-runner';
 import {
   type CallId,
+  type CredentialRef,
   type E164,
   type KitCaller,
   OPERATOR_PERMISSIONS,
@@ -64,10 +68,13 @@ const quiet = createLogger({ write: () => {} });
 
 const ORG_A = 'org_check1_a';
 const ORG_B = 'org_check1_b';
+/** The organization with an OpenAI key of its own. */
+const ORG_C = 'org_check1_c';
 const OPERATOR_ORG = 'org_check1_operator';
 const CALLER = '+15145550120' as E164;
 const SECOND_CALLER = '+15145550121' as E164;
 const THIRD_CALLER = '+15145550122' as E164;
+const FOURTH_CALLER = '+15145550123' as E164;
 /** The operator's default OpenAI credential's route token (packages/credentials, defaults.ts). */
 const ROUTE_TOKEN = 'env_openai';
 const EDGE = TELEPHONY_FAKE_EDGE_ORIGIN;
@@ -115,6 +122,7 @@ function caller(orgId: string, permissions: VoicePermission[]): KitCaller {
 const CALLERS: Readonly<Record<string, KitCaller>> = {
   a: caller(ORG_A, ORG_PERMISSIONS),
   b: caller(ORG_B, ORG_PERMISSIONS),
+  c: caller(ORG_C, ORG_PERMISSIONS),
   operator: caller(OPERATOR_ORG, [...VOICE_PERMISSIONS]),
 };
 
@@ -125,6 +133,7 @@ interface Vendors {
   carrier: FakeCarrier;
   mailer: FakeMailer;
   textModel: FakeTextModel;
+  embedder: FakeEmbedder;
   storage: FakeBlobStore;
 }
 
@@ -153,10 +162,10 @@ function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
     carrier: new FakeCarrier({ carrier: 'twilio', credentials: context.credentials, now }),
     mailer: new FakeMailer({ id: 'ses' }),
     textModel: new FakeTextModel({ id: 'openai', vendor: 'openai', credentials: context.credentials }),
+    embedder: new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials: context.credentials }),
     storage: new FakeBlobStore({ id: 'r2', now }),
   };
-  const { engine, carrier, mailer, textModel, storage } = vendors;
-  const embedder = new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials: context.credentials });
+  const { engine, carrier, mailer, textModel, embedder, storage } = vendors;
   const search = createPostgresSearchIndex({ db: context.db });
   parser ??= createParserApp({ logger: quiet });
   const parserRole = parser;
@@ -294,9 +303,12 @@ interface StreamedEvent {
   data: Record<string, unknown>;
 }
 
-/** Opens /v1/events/stream and keeps every event it sends, parsed, until closed. */
-async function openStream(who: keyof typeof CALLERS) {
-  const res = await fetchEdge(new Request(`${EDGE}/v1/events/stream`, { headers: { authorization: `Bearer ${who}` } }));
+/**
+ * Opens /v1/events/stream, or the operator's /v1/ops/events/stream, and keeps every event it sends,
+ * parsed, until closed.
+ */
+async function openStream(who: keyof typeof CALLERS, path = '/v1/events/stream') {
+  const res = await fetchEdge(new Request(`${EDGE}${path}`, { headers: { authorization: `Bearer ${who}` } }));
   expect(res.status).toBe(200);
   expect(res.headers.get('content-type')).toContain('text/event-stream');
   const body = res.body;
@@ -426,15 +438,22 @@ async function runnerStep(copy: CallRunner = runner): Promise<void> {
   await copy.tick();
 }
 
-/** Lets the agent finish speaking, so the runner carries out the hang-up the agent asked for (10.3 endCall). */
-async function hangUpAsAsked(callId: string, copy: CallRunner = runner): Promise<void> {
+/**
+ * Lets the agent finish speaking, so the runner carries out the hang-up the agent asked for (10.3
+ * endCall). `who` is a caller of the call's organization.
+ */
+async function hangUpAsAsked(
+  callId: string,
+  copy: CallRunner = runner,
+  who: keyof typeof CALLERS = 'a',
+): Promise<void> {
   await eventually(
     'the call to end',
     async () => {
       await copy.poll();
       await pause(RUNNER_TIMINGS.agentQuietMs + 10);
       await copy.tick();
-      return (await api('a', 'GET', `/v1/calls/${callId}`)).body as { status: string };
+      return (await api(who, 'GET', `/v1/calls/${callId}`)).body as { status: string };
     },
     (call) => call.status === 'ended',
   );
@@ -534,9 +553,16 @@ async function preparePlatformTrunk(): Promise<void> {
 /**
  * An organization as Check 1 needs it: Voice enabled (the kit's organization, as the kit sync makes
  * it), a managed plan with these voice minutes, an agent, a bookable service open every day from 9
- * to 5, and a number bought for the agent. Answers the number.
+ * to 5, and a number bought for the agent in this area code (the fake carrier sells two in each).
+ * Answers the number.
  */
-async function setUpOrg(who: 'a' | 'b', orgId: string, name: string, voiceMinutes: number): Promise<E164> {
+async function setUpOrg(
+  who: 'a' | 'b' | 'c',
+  orgId: string,
+  name: string,
+  voiceMinutes: number,
+  areaCode = '514',
+): Promise<E164> {
   await database.seedOrg(orgId, { name, timezone: 'America/Toronto', locale: 'en-CA' });
   expectStatus(
     await api('operator', 'PUT', `/v1/ops/billing/accounts/${orgId}/managed`, {
@@ -556,12 +582,40 @@ async function setUpOrg(who: 'a' | 'b', orgId: string, name: string, voiceMinute
   for (const day of WEEK) {
     expectStatus(await api(who, 'POST', '/v1/availability-rules', { day, starts: '09:00', ends: '17:00' }), 201);
   }
-  const offered = await api(who, 'GET', '/v1/numbers/available?country=CA&area_code=514');
+  const offered = await api(who, 'GET', `/v1/numbers/available?country=CA&area_code=${areaCode}`);
   expectStatus(offered, 200);
   const phone = (offered.body as { items: Array<{ phone: E164 }> }).items[0]?.phone;
   if (phone === undefined) throw new Error('the carrier offers no number');
   expectStatus(await api(who, 'POST', '/v1/numbers', { phone, agent_id: agent.body.id }), 201);
   return phone;
+}
+
+/** How many of an organization's chunks have their vector, the embedding job's work, read as that organization. */
+async function embeddedChunks(orgId: string): Promise<number> {
+  const { rows } = await withOrg(database.db, orgId, (tx) =>
+    sql<{ n: string }>`select count(*) as n from kb_vectors where embedding is not null`.execute(orgDb(tx)),
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** The credential each embedding of this text carried at the vendor, oldest first, failed ones included. */
+function embeddingsOf(text: string): Array<CredentialRef | null> {
+  const { embedder } = fakes();
+  // The fake logs each `embed` with its credential right after it records its texts.
+  const embeds = embedder.vendorRequests.filter((request) => request.method === 'embed');
+  return embedder.calls.flatMap((call, i) => (call.texts.includes(text) ? [embeds[i]?.credential ?? null] : []));
+}
+
+/** How many times the vendor was asked to check this credential, at this version (7.5 "Validation"). */
+function checksOf(credential: CredentialRef): number {
+  return fakes()
+    .engine.requests()
+    .filter(
+      (request) =>
+        request.method === 'check' &&
+        request.credential.id === credential.id &&
+        request.credential.version === credential.version,
+    ).length;
 }
 
 /** Today in Toronto, as the agent's instructions give it to the model. */
@@ -581,6 +635,13 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
       if (name !== 'DATABASE_URL' && process.env[name] === undefined) setEnv(name, value);
     }
     setEnv('VOICE_PUBLIC_ORIGIN', EDGE);
+    // Organization keys are wrapped by the local wrapper instead of AWS KMS, with a made-up key built
+    // here (the image's NODE_ENV=production refuses it anywhere else).
+    setEnv('CREDENTIALS_KEY_WRAPPER', 'local');
+    setEnv(
+      'CREDENTIALS_LOCAL_KEY',
+      btoa(String.fromCharCode(...Array.from({ length: 32 }, (_, i) => (i * 29 + 11) & 0xff))),
+    );
     edge = await compose('edge');
     runnerSide = await compose('runner');
     const routers = (await discoverRouters(servicePackages())).map((found) => found.router);
@@ -956,6 +1017,169 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
       }
     },
     DOCUMENT_TEST,
+  );
+
+  it(
+    "moves an organization's work to the operator's key when the vendor refuses its own, and back once a re-check passes",
+    async () => {
+      // An organization whose number went on the operator's trunk before it had a key of its own. Its
+      // service is searchable by keyword at once, and the runner's job embeds it on the operator's key.
+      const numberC = await setUpOrg('c', ORG_C, 'Charlie Optometry', 100, '416');
+      await eventually(
+        'the service to be embedded',
+        () => embeddedChunks(ORG_C),
+        (count) => count > 0,
+      );
+      const { engine, embedder, textModel } = fakes();
+
+      // The owner saves its own OpenAI key: unverified until the project's webhook secret is pasted, whose
+      // URL holds the route token the first save shows (7.5 "Webhooks"). Then the vendor checks it.
+      const key = { api_key: 'placeholder-org-c-openai-key-not-real', project_id: 'proj_placeholderorgc' };
+      const first = await api('c', 'PUT', '/v1/credentials/openai', key);
+      expectStatus(first, 200);
+      expect(first.body).toMatchObject({ source: 'org', status: 'unverified', public: { webhook_secret: 'missing' } });
+      const routeToken = first.body.public.route_token as string;
+      const saved = await api('c', 'PUT', '/v1/credentials/openai', {
+        ...key,
+        webhook_secret: 'whsec_placeholderorgcwebhook',
+      });
+      expectStatus(saved, 200);
+      expect(saved.body).toMatchObject({
+        source: 'org',
+        status: 'valid',
+        secret_last4: 'real',
+        public: { project_id: 'proj_placeholderorgc', route_token: routeToken, webhook_secret: 'set' },
+      });
+      expect(JSON.stringify(saved.body)).not.toContain('placeholderorgcwebhook');
+      const own = await edge.services.domains.credentials?.credentialFor(ORG_C, 'openai');
+      if (own === undefined || own.source !== 'org') throw new Error("the organization's own key isn't in use");
+      expect(checksOf(own)).toBe(1);
+      // The runner's process uses it too: it hears of the save by NOTIFY, sooner than its 30 s cache
+      // would let it see it (7.5 "Cache").
+      await eventually(
+        "the runner's process to use the organization's key",
+        async () => (await runnerSide.services.domains.credentials?.credentialFor(ORG_C, 'openai'))?.id,
+        (id) => id === own.id,
+      );
+
+      // The vendor stops accepting it (a revoked key): every OpenAI request that carries it is refused.
+      engine.refuseCredential(own);
+      embedder.refuseCredential(own);
+      textModel.refuseCredential(own);
+
+      const stream = await openStream('c');
+      const opsStream = await openStream('operator', '/v1/ops/events/stream');
+      try {
+        const { status, engineCallId, plan } = await ring(FOURTH_CALLER, numberC);
+        expect(status).toBe(200);
+        if (plan === null) throw new Error('the engine got no plan');
+        expect(plan.orgId).toBe(ORG_C);
+        await followed(plan.callId, engineCallId);
+        say(engineCallId, 'agent', 'Thanks for calling Charlie Optometry. How can I help?');
+        say(engineCallId, 'caller', 'How long does a cleaning take at Charlie Optometry?');
+        await runnerStep();
+
+        // The first search asks the vendor with the organization's key, which it refuses: the search
+        // still answers, by keyword alone (knowledge Q20), and the key is marked invalid at once.
+        const refusedQuery = 'cleaning';
+        const firstSearch = (await tool(plan, 'searchKnowledge', { query: refusedQuery })) as {
+          passages: Array<{ text: string; kind: string }>;
+        };
+        expect(firstSearch.passages.find((passage) => passage.kind === 'service')?.text).toContain('Cleaning');
+        expect(embeddingsOf(refusedQuery)).toEqual([{ id: own.id, version: own.version }]);
+        const listed = await api('c', 'GET', '/v1/credentials');
+        expect(
+          (listed.body.items as Array<Record<string, unknown>>).find((item) => item.vendor === 'openai'),
+        ).toMatchObject({ source: 'org', status: 'invalid' });
+
+        // The owners and the operator are told: credential.invalid on the organization's stream and on
+        // the operator's, and the key in the operator's list of invalid keys.
+        const invalid = { credential_id: own.id, vendor: 'openai' };
+        for (const [who, events] of [
+          ['the organization', stream],
+          ['the operator', opsStream],
+        ] as const) {
+          const told = await eventually(
+            `credential.invalid on ${who}'s stream`,
+            () => events.events.filter((event) => event.type === 'credential.invalid'),
+            (found) => found.some((event) => event.data.credential_id === own.id),
+          );
+          expect(told.filter((event) => event.data.credential_id === own.id).map((event) => event.data)).toEqual([
+            invalid,
+          ]);
+        }
+        const ops = await api('operator', 'GET', '/v1/ops/credentials?status=invalid');
+        expectStatus(ops, 200);
+        expect((ops.body.items as Array<Record<string, unknown>>).find((item) => item.id === own.id)).toMatchObject({
+          org_id: ORG_C,
+          vendor: 'openai',
+          status: 'invalid',
+        });
+
+        // The re-check at once after a failure (7.5 "Validation") is refused too, so the key stays invalid.
+        await eventually(
+          'the re-check after the refusal',
+          () => checksOf(own),
+          (checks) => checks >= 2,
+        );
+        const rechecked = await api('c', 'GET', '/v1/credentials');
+        expect(
+          (rechecked.body.items as Array<Record<string, unknown>>).find((item) => item.vendor === 'openai'),
+        ).toMatchObject({ source: 'org', status: 'invalid' });
+
+        // New work moves to the operator's key, in this call and in the runner's process, which hears of
+        // the change by NOTIFY again.
+        const nextQuery = 'cleaning minutes';
+        const secondSearch = (await tool(plan, 'searchKnowledge', { query: nextQuery })) as {
+          passages: Array<{ text: string; kind: string }>;
+        };
+        expect(secondSearch.passages.find((passage) => passage.kind === 'service')?.text).toContain('Cleaning');
+        expect(embeddingsOf(nextQuery)).toEqual([{ id: 'env:openai', version: 1 }]);
+        await eventually(
+          "the runner's process to use the operator's key",
+          async () => (await runnerSide.services.domains.credentials?.credentialFor(ORG_C, 'openai'))?.source,
+          (source) => source === 'default',
+        );
+
+        say(engineCallId, 'agent', 'A cleaning takes 30 minutes. We are open every day.');
+        say(engineCallId, 'caller', 'Thank you, that is all.');
+        await runnerStep();
+        expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+        await hangUpAsAsked(plan.callId, runner, 'c');
+
+        // The summary is written on the operator's key: the refused key carried no request after its refusal.
+        await eventually(
+          'the summary',
+          async () => (await api('c', 'GET', `/v1/calls/${plan.callId}`)).body as Record<string, unknown>,
+          (detail) => typeof detail.summary === 'string',
+          30_000,
+        );
+        const summaries = textModel.vendorRequests.filter(
+          (made) => made.request?.purpose === 'call.summary' && made.request.prompt.includes('Charlie Optometry'),
+        );
+        expect(summaries.map((made) => made.credential)).toEqual([{ id: 'env:openai', version: 1 }]);
+        expect(textModel.vendorRequests.some((made) => made.credential?.id === own.id)).toBe(false);
+        expect(
+          embedder.vendorRequests.filter((made) => made.credential?.id === own.id).map((made) => made.method),
+        ).toEqual(['embed']);
+      } finally {
+        await stream.close();
+        await opsStream.close();
+      }
+
+      // The owner sets the project right; once the vendor accepts the key again, a re-check makes it
+      // valid, and the organization's new work runs on its own key again (7.5 "On failure").
+      engine.acceptCredential(own);
+      embedder.acceptCredential(own);
+      textModel.acceptCredential(own);
+      const verified = await api('c', 'POST', '/v1/credentials/openai/verify');
+      expectStatus(verified, 200);
+      expect(verified.body).toMatchObject({ source: 'org', status: 'valid' });
+      const backQuery = 'minutes for a cleaning';
+      expectStatus(await api('c', 'POST', '/v1/knowledge/search', { query: backQuery }), 200);
+      expect(embeddingsOf(backQuery)).toEqual([{ id: own.id, version: own.version }]);
+    },
+    CALL_TEST,
   );
 
   it(
