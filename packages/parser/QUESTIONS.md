@@ -12,7 +12,7 @@ Questions the design (7.7, 12, 16) and the contracts don't answer, with the read
 
 **Design.** 7.7 "a per-page timeout for OCR", no number (`PARSER_LIMITS` header).
 
-**Reading.** The caller passes it (`ParseLimits.ocrPageTimeoutMs`); the parser recommends 30 s (`OCR_PAGE_TIMEOUT_MS`, the suite's default too). A clean page reads in about 0.4 s (12 "Parser"), so 30 s only stops a pathological page. A page that runs past it ends its tesseract worker and comes back with empty text, confidence 0 and a warning; the call still succeeds (7.7 "Partial success"). **For Yuri:** confirm 30 s, or set a number in `PARSER_LIMITS`.
+**Reading.** The caller passes it (`ParseLimits.ocrPageTimeoutMs`); the parser recommends 30 s (`OCR_PAGE_TIMEOUT_MS`, the suite's default too). A clean page reads in about 0.4 s (12 "Parser"), so 30 s only stops a pathological page. A page that runs past it ends its tesseract worker and comes back with empty text, confidence 0 and a warning; the call still succeeds (7.7 "Partial success"). **Decided** (Yuri, 9 December 2026): 30 s.
 
 ### Q3. At what resolution are pages rendered for OCR, and when is a page image too big?
 
@@ -24,7 +24,7 @@ Questions the design (7.7, 12, 16) and the contracts don't answer, with the read
 
 **Design.** 7.7: "low-confidence pages add a warning", no threshold. Contracts Q97: the fake warns below 60.
 
-**Reading.** Below 60, the fake's number (`LOW_OCR_CONFIDENCE`). A page where OCR reads nothing also gets a warning. **For Yuri**, with contracts Q97's open item.
+**Reading.** Below 60, the fake's number (`LOW_OCR_CONFIDENCE`). A page where OCR reads nothing also gets a warning. **Decided** (Yuri, 9 December 2026): below 60.
 
 ### Q5. Which ZIP entries are "large", what ratio is the cap, and what code does the preflight fail with?
 
@@ -44,11 +44,11 @@ Questions the design (7.7, 12, 16) and the contracts don't answer, with the read
 
 **Reading.** Six bytes per character of `maxChars` (JSON escaping of the worst character) plus 1 MB for page records and warnings. A child past it is killed and the file fails as `content_too_large`, final and not `killed`: it is the output cap, not a runaway parse. A greeting's cap is its longest clip at the target rate (16-bit, in base64) plus the same 1 MB.
 
-### Q8. External relationships: refuse every DOCX with a hyperlink? **For Yuri**
+### Q8. External relationships: only hyperlinks. **Decided**
 
-**Design.** 7.7 "XML": "any relationship with `TargetMode="External"` (mammoth's CVE-2025-11849)" is refused.
+**Design.** 7.7 "XML" said "any relationship with `TargetMode="External"` (mammoth's CVE-2025-11849)" is refused. Word writes every web link in a document as an external `hyperlink` relationship, so that refused most real price lists. **Decided** (Yuri, 9 December 2026): refuse every external relationship except the hyperlink type, since mammoth never follows a link; the integrator changes 7.7.
 
-**Reading.** Built as written: any external relationship refuses the file as `unsupported_file_type`. But Word writes every web link in a document as an external `hyperlink` relationship, so most real price lists with a website or email link will be refused. The CVE is about relationships mammoth follows (images, and in general targets read from disk); mammoth never follows a hyperlink. **Proposal:** refuse external relationships of every type except `hyperlink`, whose target mammoth only copies into an `<a href>` that turndown turns into Markdown text. Needs a design change (7.7 "XML") before it is built.
+**Reading.** Every relationships part in the archive is read as XML (whether mammoth reads it or not). A relationship with `TargetMode="External"` (the attribute's name and value in any case, character references decoded) refuses the file as `unsupported_file_type` unless its `Type` is exactly the hyperlink type, transitional or strict: an external image, OLE object, subdocument, frame or attached template is still refused. mammoth looks an id up whatever its relationship's type, so an external hyperlink's id may be used only by `w:hyperlink`, `a:hlinkClick` or `a:hlinkHover`; the same id anywhere else (`a:blip r:link`, `v:imagedata r:id`) is `unsupported_file_type`. mammoth's `externalFileAccess` is set to false (its default since 1.11.0) and images are never read. A link's address stays in the text as Markdown, `[our site](https://example.com/book)`, and is never followed.
 
 Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is `corrupt_file`, since Word never writes one; macro-enabled types, `vbaProject.bin`, OLE files (legacy `.doc`) and archives with no Word main document are `unsupported_file_type`; an OLE file whose directory names `EncryptedPackage` (a password-protected Word file) is `encrypted_file`. XML parts are checked in UTF-8 and UTF-16.
 
@@ -122,11 +122,17 @@ Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is 
 
 **Design.** 7.7 "XML", "Every file": no DOCTYPE, no external relationship, no hidden Word text.
 
-**Reading.** Exactly the parts mammoth reads, found as mammoth 1.13.1 finds them (`findPartPaths`): the main part is the first existing `officeDocument` target of `_rels/.rels`, else `word/document.xml`; styles, numbering, footnotes, endnotes and comments are the first existing target of their type in the main part's relationships, else `word/<name>.xml`. Headers and footers are the ones the main part's relationships name; a header the content types declare but nothing links is not read. Each of these parts, and the relationships mammoth reads for them, must have an XML part name (`.xml`, `.rels`, `.vml`), so the DOCTYPE and external checks have read it; otherwise the file is `corrupt_file`. Hidden styles come from the styles part mammoth uses. mammoth's embedded style map (`mammoth/style-map` in the file) is turned off. A mammoth upgrade must re-check `findPartPaths` (role.test.ts pins mammoth 1.11.0 or later).
+**Reading.** Exactly the parts mammoth reads, found as mammoth 1.13.1 finds them (`findPartPaths`): the main part is the first existing `officeDocument` target of `_rels/.rels`, else `word/document.xml`; styles, numbering, footnotes, endnotes and comments are the first existing target of their type in the main part's relationships, else `word/<name>.xml`. Headers and footers are the ones the main part's relationships name; a header the content types declare but nothing links is not read. Each of these parts, and the relationships mammoth reads for them, must have an XML part name (`.xml`, `.rels`, `.vml`), so the DOCTYPE and external checks have read it; otherwise the file is `corrupt_file`. mammoth reads only the Relationship elements directly under a relationships part's root, once each `mc:AlternateContent` is replaced by its `mc:Fallback`; a Relationship anywhere else (nested in another element, or inside `mc:AlternateContent`) makes the file `corrupt_file`, so the parser and mammoth read the same list. Hidden styles come from the styles part mammoth uses (Q22). mammoth's embedded style map (`mammoth/style-map` in the file) is turned off. A mammoth upgrade must re-check `findPartPaths` (role.test.ts pins mammoth 1.11.0 or later).
 
 ### Q21. How much of an answer does the client read?
 
 **Design.** 7.7 accepts that the parser container may be taken over.
 
 **Reading.** The local clients read answers through a byte cap and cancel the rest: a 200 up to the child's output cap for the request's limits (`maxChars` times 6 plus 1 MB; for a greeting, the longest clip at the target rate as 16-bit base64 plus 1 MB) plus 16 KB, and any other answer up to 4 KB. A larger answer is a lost file (a killed `internal_error`); a `check()` past its cap is VendorError `unavailable`.
+
+### Q22. Which text is hidden, through which levels of formatting?
+
+**Design.** 7.7 "Every file" and contracts Q94: hidden Word text is dropped. Word decides it through several levels: the document defaults, table styles, paragraph styles, character styles, each with `basedOn` chains and a default style per type, and the run's own formatting last.
+
+**Reading** (conservative, from the integrator's review of #88: dropping too much is the safe side). A run that sets `w:vanish` itself, on or off, decides. Otherwise it is dropped when any level hides it: `w:docDefaults` (`w:rPrDefault`); its character style; its paragraph's style; the style of any table it is in. A level that names no style, or a style the styles part doesn't define, takes the default style of its type (`w:default="1"`). A style hides text when any definition of its id, or of any style it is based on however far up, sets vanish in its run properties (a table style's conditional `w:tblStylePr` included), even where a nearer style turns it off again. So a document that hides text in a base style and shows it in a derived one loses that text; Word would show it. Paragraph-mark formatting (`w:pPr/w:rPr`) and `w:webHidden` don't hide runs.
 

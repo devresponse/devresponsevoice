@@ -26,9 +26,9 @@ More than 8 files are waiting for the two children (QUESTIONS.md Q6). Lower the 
 
 The document's error code says why (7.7 "Errors"):
 
-- `unsupported_file_type`: the bytes are another type than declared (a `.doc` renamed `.docx`), a macro-enabled document, or a DOCX with an external link or image (QUESTIONS.md Q8). Ask for a plain PDF or DOCX.
+- `unsupported_file_type`: the bytes are another type than declared (a `.doc` renamed `.docx`), a macro-enabled document, or a DOCX with an external link of another kind than a web link: an external image, object, subdocument or template (QUESTIONS.md Q8). Ask for a plain PDF or DOCX.
 - `encrypted_file`: password-protected. Ask for an unlocked copy; passwords are never stored.
-- `corrupt_file`: the file can't be read as its type, or holds a DOCTYPE. Re-save it from its application.
+- `corrupt_file`: the file can't be read as its type, holds a DOCTYPE, or its relationships are not where Word writes them (QUESTIONS.md Q20). Re-save it from its application.
 - `parse_limit_exceeded`: too many pages, a ZIP bomb's shape, a page too large to OCR, or killed twice.
 - `content_too_large`: more text than the per-document cap.
 - `no_extractable_text`: nothing to read. A scan becomes readable through OCR; an empty file has nothing.
@@ -43,4 +43,4 @@ The document's error code says why (7.7 "Errors"):
 
 ## A page's text is wrong or missing
 
-Admins can read the extracted text on the knowledge screen. A scanned page with a low OCR confidence carries a warning on the document. Real files that read badly join the labelled question set (7.6), which decides whether a managed parser is needed (7.7).
+Admins can read the extracted text on the knowledge screen. Text Word hides is dropped, through any style, the document defaults or a table style, even where a nearer style shows it again (QUESTIONS.md Q22): text an owner sees in Word but not in the extract was hidden at some level; removing the hidden formatting and uploading again brings it back. A scanned page with a low OCR confidence carries a warning on the document. Real files that read badly join the labelled question set (7.6), which decides whether a managed parser is needed (7.7).

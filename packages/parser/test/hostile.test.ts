@@ -97,6 +97,21 @@ function zipEntries(zip: Uint8Array): ZipPart[] {
   return parts;
 }
 
+// Hand-built DOCX parts, for the shapes buildDocx doesn't make.
+const NS = `xmlns:w="${WML}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+const TYPES = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+const rels = (...items: Array<[type: string, target: string]>): string =>
+  `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
+    .map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="${REL}${type}" Target="${target}"/>`)
+    .join('')}</Relationships>`;
+const body = (text: string, styled = ''): string =>
+  `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body><w:p><w:r><w:t>${text}</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN-RUN</w:t></w:r>${styled}</w:p></w:body></w:document>`;
+const bodyOf = async (files: Record<string, string>): Promise<string> => {
+  const result = await extractor.extract({ bytes: zipOf(files), type: 'docx', langs: ['en'] }, LIMITS);
+  if (!result.ok) throw new Error(`refused: ${result.code}`);
+  return result.pages.map((page) => page.text).join('\n');
+};
+
 describe('hostile files (16 "Hostile files")', () => {
   describe('ZIP bombs (7.7 "ZIP bombs")', () => {
     it('refuses an entry whose compression ratio is past the cap, before inflating it', async () => {
@@ -148,29 +163,66 @@ describe('hostile files (16 "Hostile files")', () => {
         'corrupt_file',
       );
     });
+  });
 
-    it("refuses a relationship with TargetMode External (mammoth's CVE-2025-11849)", async () => {
-      const rel =
-        '<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="file:///etc/passwd" TargetMode="External"/>';
-      await expectRefused(buildDocx({ paragraphs: ['x'], extraRels: rel }), 'docx', 'unsupported_file_type');
+  describe('external relationships (7.7 "XML"; QUESTIONS.md Q8, decided)', () => {
+    const external = (id: string, type: string, target: string): string =>
+      `<Relationship Id="${id}" Type="${REL}${type}" Target="${target}" TargetMode="External"/>`;
+
+    it('reads a document with a web link, keeping the address as text', async () => {
+      const link =
+        '<w:p><w:r><w:t xml:space="preserve">Book at </w:t></w:r><w:hyperlink r:id="rIdWeb"><w:r><w:t>our site</w:t></w:r></w:hyperlink></w:p>';
+      const bytes = buildDocx({
+        paragraphs: ['Open daily'],
+        bodyXml: link,
+        extraRels: external('rIdWeb', 'hyperlink', 'https://example.com/book'),
+      });
+      const result = await extractor.extract({ bytes, type: 'docx', langs: ['en'] }, LIMITS);
+      if (!result.ok) throw new Error(`refused: ${result.code}`);
+      const text = result.pages.map((page) => page.text).join('\n');
+      expect(text).toContain('our site');
+      expect(text).toContain('https://example.com/book');
+    });
+
+    it("refuses an external image, object, subdocument or template (mammoth's CVE-2025-11849)", async () => {
+      const kinds = [
+        ['image', 'file:///etc/passwd'],
+        ['oleObject', 'file:///C:/object.bin'],
+        ['subDocument', 'https://example.com/part.docx'],
+      ] as const;
+      for (const [type, target] of kinds) {
+        const bytes = buildDocx({ paragraphs: ['x'], extraRels: external('rIdX', type, target) });
+        await expectRefused(bytes, 'docx', 'unsupported_file_type');
+      }
+      // A template is named by the settings part's relationships, which mammoth never reads: refused all the same.
+      const template = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${external('rIdT', 'attachedTemplate', 'https://example.com/template.dotm')}</Relationships>`;
+      await expectRefused(
+        buildDocx({ paragraphs: ['x'], extra: { 'word/_rels/settings.xml.rels': template } }),
+        'docx',
+        'unsupported_file_type',
+      );
+    });
+
+    it('refuses an external hyperlink used as an image, since mammoth looks ids up whatever their type', async () => {
+      const image =
+        '<w:p><w:r><w:drawing><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:link="rIdWeb"/></w:drawing></w:r></w:p>';
+      const bytes = buildDocx({
+        paragraphs: ['x'],
+        bodyXml: image,
+        extraRels: external('rIdWeb', 'hyperlink', 'file:///etc/passwd'),
+      });
+      await expectRefused(bytes, 'docx', 'unsupported_file_type');
+    });
+
+    it('reads TargetMode however it is written', async () => {
+      for (const mode of ['TargetMode="&#69;xternal"', 'targetmode=" external "']) {
+        const rel = `<Relationship Id="rIdImg" Type="${REL}image" Target="file:///etc/passwd" ${mode}/>`;
+        await expectRefused(buildDocx({ paragraphs: ['x'], extraRels: rel }), 'docx', 'unsupported_file_type');
+      }
     });
   });
 
   describe('parts found by relationships, as mammoth finds them (QUESTIONS.md Q20)', () => {
-    const NS = `xmlns:w="${WML}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
-    const TYPES = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
-    const rels = (...items: Array<[type: string, target: string]>): string =>
-      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
-        .map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="${REL}${type}" Target="${target}"/>`)
-        .join('')}</Relationships>`;
-    const body = (text: string, styled = ''): string =>
-      `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body><w:p><w:r><w:t>${text}</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN-RUN</w:t></w:r>${styled}</w:p></w:body></w:document>`;
-    const bodyOf = async (files: Record<string, string>): Promise<string> => {
-      const result = await extractor.extract({ bytes: zipOf(files), type: 'docx', langs: ['en'] }, LIMITS);
-      if (!result.ok) throw new Error(`refused: ${result.code}`);
-      return result.pages.map((page) => page.text).join('\n');
-    };
-
     it('drops hidden runs from a main part only _rels/.rels names', async () => {
       const text = await bodyOf({
         '[Content_Types].xml': TYPES,
@@ -236,6 +288,91 @@ describe('hostile files (16 "Hostile files")', () => {
       };
       await expectRefused(zipOf(styled), 'docx', 'corrupt_file');
     });
+
+    it('refuses a relationship that is not directly under its root: nested, or in mc:AlternateContent', async () => {
+      const one = (target: string): string =>
+        `<Relationship Id="r${target.length}" Type="${REL}officeDocument" Target="${target}"/>`;
+      const wrap = (inner: string): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">${inner}</Relationships>`;
+      const files = (relationships: string): Record<string, string> => ({
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': relationships,
+        'word/document.xml': body('Decoy'),
+        'word/real.xml': body('Visible'),
+      });
+      expect(await bodyOf(files(wrap(one('word/real.xml'))))).toContain('Visible');
+      const nested = wrap(`<Group>${one('word/document.xml')}</Group>${one('word/real.xml')}`);
+      await expectRefused(zipOf(files(nested)), 'docx', 'corrupt_file');
+      const alternate = wrap(
+        `<mc:AlternateContent><mc:Choice Requires="w">${one('word/document.xml')}</mc:Choice><mc:Fallback>${one('word/real.xml')}</mc:Fallback></mc:AlternateContent>`,
+      );
+      await expectRefused(zipOf(files(alternate)), 'docx', 'corrupt_file');
+    });
+  });
+
+  describe('text hidden at any level of formatting (contracts Q94; QUESTIONS.md Q22)', () => {
+    // A run that sets vanish off itself shows whatever its styles say; every other run here is hidden.
+    const SHOWN = '<w:p><w:r><w:rPr><w:vanish w:val="0"/></w:rPr><w:t>SHOWN</w:t></w:r></w:p>';
+    const withStyles = (styles: string, paragraphs: string): Record<string, string> => ({
+      '[Content_Types].xml': TYPES,
+      '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+      'word/_rels/document.xml.rels': rels(['styles', 'styles.xml']),
+      'word/document.xml': `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body>${SHOWN}${paragraphs}</w:body></w:document>`,
+      'word/styles.xml': `<?xml version="1.0" encoding="UTF-8"?><w:styles ${NS}>${styles}</w:styles>`,
+    });
+    const hiddenRun = '<w:p><w:r><w:t>HIDDEN</w:t></w:r></w:p>';
+    const inTable = (style: string): string =>
+      `<w:tbl><w:tblPr><w:tblStyle w:val="${style}"/></w:tblPr><w:tr><w:tc>${hiddenRun}</w:tc></w:tr></w:tbl>`;
+    const cases: Array<[level: string, styles: string, paragraphs: string]> = [
+      [
+        'the default paragraph style',
+        '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:rPr><w:vanish/></w:rPr></w:style>',
+        hiddenRun,
+      ],
+      [
+        'the default character style',
+        '<w:style w:type="character" w:default="1" w:styleId="Plain"><w:rPr><w:vanish/></w:rPr></w:style>',
+        hiddenRun,
+      ],
+      [
+        'the document defaults',
+        '<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>',
+        hiddenRun,
+      ],
+      [
+        'the first of two definitions of a style',
+        '<w:style w:type="character" w:styleId="H"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="character" w:styleId="H"/>',
+        '<w:p><w:r><w:rPr><w:rStyle w:val="H"/></w:rPr><w:t>HIDDEN</w:t></w:r></w:p>',
+      ],
+      ['a table style', '<w:style w:type="table" w:styleId="T"><w:rPr><w:vanish/></w:rPr></w:style>', inTable('T')],
+      [
+        "a table style's conditional formatting",
+        '<w:style w:type="table" w:styleId="T"><w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>',
+        inTable('T'),
+      ],
+      [
+        'the table a table is in',
+        '<w:style w:type="table" w:styleId="T"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="table" w:styleId="Plain"/>',
+        `<w:tbl><w:tblPr><w:tblStyle w:val="T"/></w:tblPr><w:tr><w:tc>${inTable('Plain')}<w:p/></w:tc></w:tr></w:tbl>`,
+      ],
+      [
+        'a style its paragraph style is based on, though the nearer style shows it',
+        '<w:style w:type="paragraph" w:styleId="Base"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="Base"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>',
+        '<w:p><w:pPr><w:pStyle w:val="Child"/></w:pPr><w:r><w:t>HIDDEN</w:t></w:r></w:p>',
+      ],
+      [
+        'the default character style, when the style named is unknown',
+        '<w:style w:type="character" w:default="1" w:styleId="Plain"><w:rPr><w:vanish/></w:rPr></w:style>',
+        '<w:p><w:r><w:rPr><w:rStyle w:val="Missing"/></w:rPr><w:t>HIDDEN</w:t></w:r></w:p>',
+      ],
+    ];
+    for (const [level, styles, paragraphs] of cases) {
+      it(`drops text hidden by ${level}`, async () => {
+        const text = await bodyOf(withStyles(styles, paragraphs));
+        expect(text).toContain('SHOWN');
+        expect(text).not.toContain('HIDDEN');
+      });
+    }
   });
 
   describe('macros, OLE and encryption (7.7 "Type", "Malware")', () => {

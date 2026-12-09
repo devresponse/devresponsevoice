@@ -9,7 +9,7 @@
 | The parser role's app: private endpoints, one file per request | `src/app.ts` |
 | Each file in a child process: environment of PATH only, the file on stdin, JSON on stdout up to a cap, SIGKILL timer, memory watchdog reading `/proc` | `src/children.ts`, `src/child/main.ts` |
 | File checks: the bytes decide the type, polyglots refused | `src/child/sniff.ts` |
-| DOCX: yauzl preflight of the directory only, parts found by relationships as mammoth finds them (QUESTIONS.md Q20), XML checks, hidden text dropped, mammoth and turndown, headers and footers | `src/child/zip.ts`, `src/child/docx.ts` |
+| DOCX: yauzl preflight of the directory only, parts found by relationships as mammoth finds them (QUESTIONS.md Q20), XML checks, external relationships refused but web links (Q8), hidden text dropped through every style level (Q22), mammoth and turndown, headers and footers | `src/child/zip.ts`, `src/child/docx.ts` |
 | PDF: unpdf (pdf.js 6.5) text in reading order, a line per text line; pdf-inspector flags pages for OCR | `src/child/pdf.ts` |
 | OCR of flagged pages: pdf.js renders on `@napi-rs/canvas`, tesseract.js reads English and French data installed with the package | `src/child/ocr.ts` |
 | Normalization: NFKC, no zero-width or bidirectional controls | `src/child/normalize.ts` |

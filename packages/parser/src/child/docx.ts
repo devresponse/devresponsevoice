@@ -1,13 +1,16 @@
 // DOCX (7.7 "DOCX", "File checks"): the preflight (zip.ts), then the XML checks, then mammoth's HTML
 // turned into Markdown by turndown, which keeps headings, lists, tables and footnotes. Page headers
 // and footers, where organizations often put their phone number and address, are read from the parts
-// the main part's relationships name, since mammoth skips them. Hidden Word text is dropped before anything reads the
-// document (7.7 "Every file"; contracts Q94).
+// the main part's relationships name, since mammoth skips them. Hidden Word text is dropped before
+// anything reads the document (7.7 "Every file"; contracts Q94), through every level of formatting
+// that can hide it (QUESTIONS.md Q22).
 //
 // Refused (7.7 "Type", "XML"): an archive whose [Content_Types].xml declares no Word document, a
 // macro-enabled type or a `vbaProject.bin` (unsupported_file_type); any part with `<!DOCTYPE`
-// (corrupt_file: Word never writes one, and it is how billion laughs and XXE start); any relationship
-// with TargetMode="External" (unsupported_file_type; mammoth's CVE-2025-11849; QUESTIONS.md Q8).
+// (corrupt_file: Word never writes one, and it is how billion laughs and XXE start); an external
+// relationship of any type but hyperlink, or an external hyperlink used as anything but a link
+// (unsupported_file_type; mammoth's CVE-2025-11849; QUESTIONS.md Q8); a relationship that is not
+// directly under its part's root (corrupt_file; QUESTIONS.md Q20).
 
 import type { DocErrorCode } from '@devresponse/voice-contracts';
 import { DOMParser, type Document, type Element, type Node, XMLSerializer } from '@xmldom/xmldom';
@@ -33,6 +36,21 @@ const MAIN_TYPES = [
 ];
 /** Parts whose names say they are XML, the only ones an XML parser reads. */
 const XML_PART = /\.(xml|rels|vml)$/i;
+const RELS_PART = /\.rels$/i;
+const RELATIONSHIPS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+/** The one external relationship type allowed (QUESTIONS.md Q8, decided): mammoth never follows a link. */
+const HYPERLINK_TYPES = new Set([
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink',
+]);
+/** The namespaces mammoth reads relationship ids from (r:id, r:embed, r:link), transitional and strict. */
+const R_NAMESPACES = [
+  'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+  'http://purl.oclc.org/ooxml/officeDocument/relationships',
+];
+/** The elements whose r:id may name an external hyperlink: w:hyperlink, and a drawing's a:hlinkClick or a:hlinkHover. */
+const LINK_ELEMENTS = new Set(['hyperlink', 'hlinkClick', 'hlinkHover']);
 
 export interface DocxText {
   /** The body as Markdown. */
@@ -54,11 +72,14 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
     if (!XML_PART.test(entry.name)) continue;
     const text = decodeXml(readEntry(bytes, entry));
     if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) throw new DocxRefused('corrupt_file', 'DOCTYPE');
-    if (/TargetMode\s*=\s*["']\s*External\s*["']/i.test(text)) {
-      throw new DocxRefused('unsupported_file_type', 'external relationship');
-    }
     xml.set(entry.name, text);
   }
+  // Every relationships part, whether mammoth reads it or not (QUESTIONS.md Q8, Q20).
+  const relationships = new Map<string, Relationship[]>();
+  for (const [name, text] of xml) {
+    if (RELS_PART.test(name)) relationships.set(name, readRelationships(text));
+  }
+  for (const [name, list] of relationships) checkLinkUses(name, list, xml);
 
   const contentTypes = xml.get('[Content_Types].xml');
   if (contentTypes === undefined) throw new DocxRefused('unsupported_file_type', 'no [Content_Types].xml');
@@ -69,7 +90,7 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
 
   // The parts mammoth reads, found the way it finds them (relationships, not content types), so the
   // checks and the hidden-text cleaning cover exactly what reaches the text (QUESTIONS.md Q20).
-  const parts = resolveParts(xml, byName);
+  const parts = resolveParts(xml, relationships, byName);
   const hidden = hiddenStyles(parts.styles === null ? undefined : xml.get(parts.styles));
 
   const cleaned = new Map<string, Document>();
@@ -98,6 +119,8 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
         convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
         // A style map inside the file could reshape what is read; the parser uses mammoth's defaults only.
         includeEmbeddedStyleMap: false,
+        // mammoth's default since 1.11.0 (CVE-2025-11849), said here too: it never reads a file outside the archive.
+        externalFileAccess: false,
       },
     );
     html = result.value;
@@ -111,9 +134,6 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
     footers: paragraphs(parts.footers.map((name) => cleaned.get(name))),
   };
 }
-
-const RELATIONSHIPS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
-const RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 
 interface DocxParts {
   main: string;
@@ -133,26 +153,23 @@ interface DocxParts {
  * relationships, else word/<name>.xml. Every one that exists, and the relationships mammoth reads for
  * them, must have an XML part name, so the DOCTYPE and external checks above have read it.
  */
-function resolveParts(xml: ReadonlyMap<string, string>, entries: ReadonlyMap<string, ZipEntry>): DocxParts {
+function resolveParts(
+  xml: ReadonlyMap<string, string>,
+  relationships: ReadonlyMap<string, Relationship[]>,
+  entries: ReadonlyMap<string, ZipEntry>,
+): DocxParts {
   const exists = (name: string): boolean => entries.has(name);
   const mustBeXml = (name: string): string => {
     if (!XML_PART.test(name) || !xml.has(name)) throw new DocxRefused('corrupt_file', `part ${name} is not XML`);
     return name;
   };
-  const relationshipsOf = (part: string): Array<{ type: string; target: string }> => {
+  const relationshipsOf = (part: string): Relationship[] => {
     const name = relationshipsName(part);
     if (!exists(name)) return [];
-    const doc = parse(xml.get(mustBeXml(name)) ?? '');
-    const out: Array<{ type: string; target: string }> = [];
-    const found = doc.getElementsByTagNameNS(RELATIONSHIPS_NS, 'Relationship');
-    for (let i = 0; i < found.length; i += 1) {
-      const element = found.item(i) as Element;
-      out.push({ type: element.getAttribute('Type') ?? '', target: element.getAttribute('Target') ?? '' });
-    }
-    return out;
+    return (relationships.get(mustBeXml(name)) ?? []).filter((relationship) => relationship.read);
   };
-  const targets = (relationships: ReadonlyArray<{ type: string; target: string }>, type: string, base: string) =>
-    relationships
+  const targets = (list: readonly Relationship[], type: string, base: string) =>
+    list
       .filter((relationship) => relationship.type === RELATIONSHIP_TYPE + type)
       .map((relationship) => stripSlash(joinPath(base, relationship.target)))
       .filter(exists);
@@ -178,6 +195,108 @@ function resolveParts(xml: ReadonlyMap<string, string>, entries: ReadonlyMap<str
     headers: targets(ofMain, 'header', base).map(mustBeXml),
     footers: targets(ofMain, 'footer', base).map(mustBeXml),
   };
+}
+
+interface Relationship {
+  id: string;
+  type: string;
+  target: string;
+  /** TargetMode="External". */
+  external: boolean;
+  /** In the package relationships namespace: one mammoth reads. */
+  read: boolean;
+}
+
+/**
+ * A relationships part's relationships. mammoth reads only the Relationship elements directly under the
+ * root, once each mc:AlternateContent is replaced by its mc:Fallback (office-xml-reader.js,
+ * collapseAlternateContent); a Relationship anywhere else, in any namespace, is refused as
+ * corrupt_file, so the parser and mammoth read the same list (QUESTIONS.md Q20). An external
+ * relationship is refused unless its type is hyperlink (QUESTIONS.md Q8).
+ */
+function readRelationships(text: string): Relationship[] {
+  const doc = parse(text);
+  const root = doc.documentElement;
+  const out: Relationship[] = [];
+  for (const element of elements(doc)) {
+    if (element.localName !== 'Relationship') continue;
+    if (root === null || element.parentNode !== root) {
+      throw new DocxRefused('corrupt_file', 'a relationship not directly under the root');
+    }
+    const type = element.getAttribute('Type') ?? '';
+    const external = isExternal(element);
+    if (external && !HYPERLINK_TYPES.has(type)) {
+      throw new DocxRefused('unsupported_file_type', 'external relationship');
+    }
+    out.push({
+      id: element.getAttribute('Id') ?? '',
+      type,
+      target: element.getAttribute('Target') ?? '',
+      external,
+      read: element.namespaceURI === RELATIONSHIPS_NS,
+    });
+  }
+  return out;
+}
+
+/** TargetMode="External", the attribute's name and value in any case. */
+function isExternal(element: Element): boolean {
+  const attributes = element.attributes;
+  for (let i = 0; i < attributes.length; i += 1) {
+    const attribute = attributes.item(i);
+    if (attribute === null) continue;
+    const name = (attribute.localName ?? attribute.name).toLowerCase();
+    if (name === 'targetmode' && attribute.value.trim().toLowerCase() === 'external') return true;
+  }
+  return false;
+}
+
+/**
+ * An external hyperlink's id may be used only as a link (QUESTIONS.md Q8). mammoth looks an id up
+ * whatever its relationship's type, so the same id on an image (a:blip r:link) would make mammoth
+ * treat the web address as an external image.
+ */
+function checkLinkUses(name: string, list: readonly Relationship[], xml: ReadonlyMap<string, string>): void {
+  const links = new Set(list.filter((relationship) => relationship.external).map((relationship) => relationship.id));
+  if (links.size === 0) return;
+  const source = sourcePart(name);
+  const text = source === null ? undefined : xml.get(source);
+  if (text === undefined) return;
+  for (const element of elements(parse(text))) {
+    const attributes = element.attributes;
+    for (let i = 0; i < attributes.length; i += 1) {
+      const attribute = attributes.item(i);
+      if (attribute === null || !R_NAMESPACES.includes(attribute.namespaceURI ?? '')) continue;
+      if (!links.has(attribute.value) && !links.has(attribute.value.trim())) continue;
+      if (attribute.localName === 'id' && LINK_ELEMENTS.has(element.localName ?? '')) continue;
+      throw new DocxRefused('unsupported_file_type', 'an external link used as other than a hyperlink');
+    }
+  }
+}
+
+/** The part a relationships part belongs to (mammoth's relationshipsFilename, reversed); null for `_rels/.rels`. */
+function sourcePart(rels: string): string | null {
+  if (!rels.endsWith('.rels')) return null;
+  const slash = rels.lastIndexOf('/');
+  const folder = rels.slice(0, slash + 1);
+  const base = rels.slice(slash + 1, -'.rels'.length);
+  if (base === '') return null;
+  if (folder === '_rels/') return base;
+  if (!folder.endsWith('/_rels/')) return null;
+  return `${folder.slice(0, -'_rels/'.length)}${base}`;
+}
+
+/** Every element under the node, in document order, without recursion (deep nesting is allowed). */
+function elements(root: Document | Element): Element[] {
+  const out: Element[] = [];
+  const stack: Node[] = [];
+  for (let node = root.lastChild; node !== null; node = node.previousSibling) stack.push(node);
+  for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
+    if (node.nodeType !== 1) continue;
+    out.push(node as Element);
+    for (let child = node.lastChild; child !== null; child = child.previousSibling) stack.push(child);
+  }
+  return out;
 }
 
 /** The relationships part of a part; `_rels/.rels` for the package (''). */
@@ -286,63 +405,96 @@ function vanish(rPr: Element | undefined): boolean | null {
 }
 
 interface HiddenStyles {
-  /** Character styles whose text is hidden. */
-  runs: Set<string>;
-  /** Paragraph styles whose runs are hidden. */
-  paragraphs: Set<string>;
+  /** w:docDefaults hide every run that doesn't set vanish itself. */
+  everything: boolean;
+  /** Style ids defined in the styles part. */
+  known: Set<string>;
+  /** Style ids that hide text: a definition of the id, or of any style it is based on, sets vanish. */
+  ids: Set<string>;
+  /** Whether a default style (w:default) of each type hides text, for an element that names no style. */
+  defaults: { paragraph: boolean; character: boolean; table: boolean };
 }
 
-/** Styles that hide text, following basedOn. */
+/**
+ * The styles that hide text, read conservatively (QUESTIONS.md Q22): a style hides text when any
+ * definition of its id, or of a style it is based on, sets vanish in its run properties (a table
+ * style's conditional ones included), even where a nearer level turns it off again.
+ */
 function hiddenStyles(text: string | undefined): HiddenStyles {
-  const out: HiddenStyles = { runs: new Set(), paragraphs: new Set() };
+  const out: HiddenStyles = {
+    everything: false,
+    known: new Set(),
+    ids: new Set(),
+    defaults: { paragraph: false, character: false, table: false },
+  };
   if (text === undefined) return out;
   const doc = parse(text);
-  const styles = new Map<string, { type: string; basedOn: string | null; hidden: boolean | null }>();
+  const hides = (at: Element): boolean => children(at, 'rPr').some((rPr) => vanish(rPr) === true);
+  out.everything = all(doc, 'rPrDefault').some(hides);
+
+  // A style with no id is keyed '' (attr() never answers ''), so it can be a default but never named.
+  const dependents = new Map<string, string[]>();
+  const hidden: string[] = [];
+  const defaults: Array<{ type: string; key: string }> = [];
   for (const style of all(doc, 'style')) {
-    const id = attr(style, 'styleId');
-    if (id === null) continue;
-    const [basedOn] = children(style, 'basedOn');
-    styles.set(id, {
-      type: attr(style, 'type') ?? 'paragraph',
-      basedOn: basedOn === undefined ? null : attr(basedOn, 'val'),
-      hidden: vanish(children(style, 'rPr')[0]),
-    });
+    const key = attr(style, 'styleId') ?? '';
+    if (key !== '') out.known.add(key);
+    if (hides(style) || children(style, 'tblStylePr').some(hides)) hidden.push(key);
+    for (const basedOn of children(style, 'basedOn')) {
+      const base = attr(basedOn, 'val');
+      if (base === null) continue;
+      const list = dependents.get(base);
+      if (list === undefined) dependents.set(base, [key]);
+      else list.push(key);
+    }
+    if (['1', 'true', 'on'].includes(attr(style, 'default') ?? '')) {
+      defaults.push({ type: attr(style, 'type') ?? 'paragraph', key });
+    }
   }
-  const resolve = (id: string, seen: Set<string> = new Set()): boolean => {
-    const style = styles.get(id);
-    if (style === undefined || seen.has(id)) return false;
-    seen.add(id);
-    if (style.hidden !== null) return style.hidden;
-    return style.basedOn === null ? false : resolve(style.basedOn, seen);
-  };
-  for (const [id, style] of styles) {
-    if (!resolve(id)) continue;
-    if (style.type === 'character') out.runs.add(id);
-    if (style.type === 'paragraph') out.paragraphs.add(id);
+  // Hidden spreads from a style to every style based on it, however far down.
+  for (let key = hidden.pop(); key !== undefined; key = hidden.pop()) {
+    if (out.ids.has(key)) continue;
+    out.ids.add(key);
+    for (const dependent of dependents.get(key) ?? []) hidden.push(dependent);
+  }
+  for (const { type, key } of defaults) {
+    if (!out.ids.has(key)) continue;
+    if (type === 'paragraph' || type === 'character' || type === 'table') out.defaults[type] = true;
   }
   return out;
 }
 
-/** Removes every run whose text is hidden, by its own properties, its style or its paragraph's style. */
+/**
+ * Removes every run whose text is hidden. A run that sets vanish itself decides; otherwise it is
+ * hidden when any level hides it: the document defaults, its character style, its paragraph's style
+ * or the style of any table it is in, a level that names no style (or an unknown one) taking the
+ * default style of its type (QUESTIONS.md Q22).
+ */
 function dropHiddenRuns(doc: Document, hidden: HiddenStyles): void {
+  const styleHides = (props: Element | undefined, local: string, fallback: boolean): boolean => {
+    const [style] = props === undefined ? [] : children(props, local);
+    const id = style === undefined ? null : attr(style, 'val');
+    if (id === null || !hidden.known.has(id)) return fallback;
+    return hidden.ids.has(id);
+  };
   const doomed: Element[] = [];
   for (const run of all(doc, 'r')) {
     const rPr = children(run, 'rPr')[0];
     const own = vanish(rPr);
-    let isHidden = own;
-    if (isHidden === null && rPr !== undefined) {
-      const [style] = children(rPr, 'rStyle');
-      const id = style === undefined ? null : attr(style, 'val');
-      if (id !== null && hidden.runs.has(id)) isHidden = true;
-    }
-    if (isHidden === null) {
+    if (own === false) continue;
+    let isHidden = own === true || hidden.everything || styleHides(rPr, 'rStyle', hidden.defaults.character);
+    if (!isHidden) {
       const paragraph = ancestor(run, 'p');
-      const pPr = paragraph === null ? undefined : children(paragraph, 'pPr')[0];
-      const [style] = pPr === undefined ? [] : children(pPr, 'pStyle');
-      const id = style === undefined ? null : attr(style, 'val');
-      if (id !== null && hidden.paragraphs.has(id)) isHidden = true;
+      isHidden = styleHides(
+        paragraph === null ? undefined : children(paragraph, 'pPr')[0],
+        'pStyle',
+        hidden.defaults.paragraph,
+      );
     }
-    if (isHidden === true) doomed.push(run);
+    for (let table = ancestor(run, 'tbl'); !isHidden && table !== null; table = ancestor(table, 'tbl')) {
+      isHidden = styleHides(children(table, 'tblPr')[0], 'tblStyle', hidden.defaults.table);
+    }
+    if (isHidden) doomed.push(run);
   }
   for (const run of doomed) run.parentNode?.removeChild(run);
 }

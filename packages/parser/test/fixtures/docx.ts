@@ -17,6 +17,8 @@ export interface DocxSpec {
   hiddenByStyle?: string;
   /** A table, row by row. */
   table?: string[][];
+  /** Body XML put after the paragraphs and the table, as it is (links, drawings). */
+  bodyXml?: string;
   header?: string;
   footer?: string;
   /** Replaces the main document's content type, such as a macro-enabled one. */
@@ -50,6 +52,7 @@ export function buildDocx(spec: DocxSpec): Uint8Array {
         .join('')}</w:tbl>`,
     );
   }
+  if (spec.bodyXml !== undefined) body.push(spec.bodyXml);
   const sect: string[] = [];
   if (spec.header !== undefined) sect.push('<w:headerReference w:type="default" r:id="rIdHeader"/>');
   if (spec.footer !== undefined) sect.push('<w:footerReference w:type="default" r:id="rIdFooter"/>');
