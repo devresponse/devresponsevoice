@@ -167,3 +167,21 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** 12: recordings 90 days, transcripts, turns and summaries 1 year, usage 7 years; "A nightly job purges what has expired".
 
 **Reading.** Job `retention.purge` at 03:17 UTC, exclusive. Ages count from the call's start. An organization's own setting in days counts in days; the defaults count calendar years in the database (`make_interval`). A recording is deleted from every store, then its key is cleared; one a store failed on keeps its key and is tried the next night, with an error line for the operator. Turns are deleted and summaries cleared together. Usage older than 7 calendar years is deleted for all organizations. Archived calls are purged the same way.
+
+### Q31. What becomes of a purged organization's phone numbers?
+
+**Design.** 7.7 "Organization purge" deletes the organization's rows, objects and index spaces. It says nothing of the numbers it still holds at a carrier, which stay billed while they are held.
+
+**Reading.** Only numbers held in the operator's carrier account (their credential's `source` is `default`) are released, before any row is deleted, as `DELETE /v1/numbers/{id}` does, a number already gone counting as released; a release that fails fails the attempt, and the job tries again. A number in the organization's own carrier account is their property, possibly ported in, and releasing gives it up for good, so it is never released: only its row goes, with the rest of step 4, and a log line names it (as when the organization removed that account, Q20). Their own trunk stays in their account too. The integrator's conservative reading (review of #82).
+
+### Q32. What becomes of the `orgs` row?
+
+**Design.** 12 keeps usage 7 years, and `usage` references `orgs`. Briefs Q14 leaves the row to the builder.
+
+**Reading.** It is kept, with `kit_status` `deleted`, so the usage and the `deletions` record keep their organization. The purge replaces its name with its ID and clears its backup number, the only columns that describe the organization; its settings stay, since they say nothing about anyone.
+
+### Q33. When does the purge start, and what does its record list?
+
+**Design.** Briefs Q14: once the kit deleted the organization longer ago than its transcript retention. Brief: pick up every `running` purge, not only the ones the job queued (infra Q2).
+
+**Reading.** A nightly sweep, `orgs.purge_sweep` at 03:47 UTC (after the retention purge), starts every due organization that has no `deletions` row of subject `org` yet, and queues `orgs.purge` again for every `running` one; `orgs.purge` is keyed by the organization, so one run at a time. The tables are every table in `public` with an `org_id` column, read from the catalog at each run, but `orgs`, `usage` and `deletions`. The record lists the `search_index` stores `knowledgePurge.dropSpaces` answers, as they are (each call answers for every index, so the last call's answer replaces an earlier one; none when nothing lives outside the database); one `object_storage` store per storage adapter with its `objects`; and one `database` store with the rows of each table that had any. A store's counts are saved on the row as its step ends (the database's after each table, verified once the last is done) and summed on a retry, and `knowledgePurge.afterPurge` gets the record's totals, every attempt included, and every change of the row is logged after it commits (contracts Q245).
