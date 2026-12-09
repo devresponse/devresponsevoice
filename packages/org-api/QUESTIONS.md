@@ -78,7 +78,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** Briefs: "storing the clip in the upload's folder (`uploadFolder`), where the drift job leaves it (Q182)". `GreetingPlan.fixtureUrl` is call setup's (W1-SETUP); no contract names the clip's key.
 
-**Reading.** `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}` (`greetingClipKey` in src/greetings.ts), one per distinct `fixtureFormat` of the coded `voice.inbound` engines that play clips, in the active store. A missing clip means the engine speaks the text. W1-SETUP may not import this package, so **change request:** move `greetingClipKey` next to `uploadFolder` in `packages/contracts` (domains/uploads.ts), and this package will import it from there.
+**Reading.** `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}` (`greetingClipKey`), one per distinct `fixtureFormat` of the coded `voice.inbound` engines that play clips, written through `withFailover('storage')`. A missing clip means the engine speaks the text. **Resolved:** the change request was accepted as contracts Q256, and this package imports `greetingClipKey` from `packages/contracts` (domains/uploads.ts), as call setup does.
 
 ### Q15. How are parser kills on a greeting counted?
 
@@ -138,7 +138,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** 10.4: "Delete a call for good, with its transcript and recording".
 
-**Reading.** No: a call not ended or failed answers 409, because the runner is still writing its turns and recording. Deleting removes the row (its legs, turns, state and commands go with it; its usage stays with `call_id` null), then the recording object in every store. A store that fails the delete is logged as an error and the answer is still 204, since the row is gone; the retention purge's next run does not see it, so the runbook asks the operator to delete it by hand.
+**Reading.** No: a call not ended or failed answers 409, because the runner is still writing its turns and recording. Deleting removes the row (its legs, turns, state and commands go with it; its usage stays with `call_id` null) and, in the same transaction, queues `calls.delete_recording` with the organization, call and object key only. That job deletes the key in every store and throws while any store fails, so pg-boss tries it again (60 s doubling to an hour, 30 retries, about a day); a store that no longer has the object counts as deleted. The answer is 204 once the row is gone. A job that still fails after its retries is a dead letter, and the runbook says what to do.
 
 ### Q26. What do an audit entry's `action`, `path` and `operator` hold?
 

@@ -9,6 +9,7 @@ import {
   FakeBillingLimits,
   FakeCarrier,
   FakeCredentialResolver,
+  FakeFailover,
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
@@ -35,6 +36,7 @@ const CALLERS: Record<string, KitCaller> = {
 };
 
 let credentials: FakeCredentialResolver;
+let failover: FakeFailover;
 let carrier: FakeCarrier;
 let limits: FakeBillingLimits;
 let api: TestApi;
@@ -105,7 +107,8 @@ beforeEach(async () => {
       'voice.inbound': { 'gpt-live': engine('gpt-live'), ultravox: engine('ultravox') },
     },
   });
-  api = testApi(database, clock, CALLERS, { credentials, limits }, { adapters });
+  failover = new FakeFailover({ lookup: adapters, credentials, now: clock.now });
+  api = testApi(database, clock, CALLERS, { credentials, limits, failover }, { adapters });
   usePublicOrigin(api.services, ORIGIN);
   await platformTrunk();
 });
@@ -217,6 +220,12 @@ describe('/v1/numbers', () => {
     expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+19995550100' })).status).toBe(409);
     carrier.failNext('buyNumber', 'unavailable');
     expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(503);
+    // Both ran through withFailover on the operator's account: the outage counts toward its breaker.
+    expect(failover.samples.map((s) => ({ adapter: s.adapter, account: s.account.kind, ok: s.ok }))).toEqual([
+      { adapter: 'twilio', account: 'default', ok: false },
+      { adapter: 'twilio', account: 'default', ok: false },
+    ]);
+    expect(failover.samples.map((s) => (s.ok ? null : s.failure))).toEqual(['invalid_request', 'unavailable']);
   });
 
   it('releases a number in the account that holds it, and treats one already gone as released', async () => {
