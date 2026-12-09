@@ -42,7 +42,7 @@ Questions the design (7.7, 12, 16) and the contracts don't answer, with the read
 
 **Design.** 7.7 "JSON on stdout up to a byte cap", no number. Contracts Q16: overrunning `maxChars` is `content_too_large`.
 
-**Reading.** Six bytes per character of `maxChars` (JSON escaping of the worst character) plus 1 MB for page records and warnings. A child past it is killed and the file fails as `content_too_large`, final and not `killed`: it is the output cap, not a runaway parse.
+**Reading.** Six bytes per character of `maxChars` (JSON escaping of the worst character) plus 1 MB for page records and warnings. A child past it is killed and the file fails as `content_too_large`, final and not `killed`: it is the output cap, not a runaway parse. A greeting's cap is its longest clip at the target rate (16-bit, in base64) plus the same 1 MB.
 
 ### Q8. External relationships: refuse every DOCX with a hyperlink? **For Yuri**
 
@@ -100,6 +100,24 @@ Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is 
 
 **Reading.** unpdf 3.0.0 bundles pdf.js 6.5.438, which no longer has the option: its font code never calls `eval` or `new Function` (the bundle holds neither). The parser still passes it, harmlessly, and `test/role.test.ts` checks the version and that no older pdf.js copy is in `node_modules`.
 
+### Q17. Which code for a greeting over 5 MB, and for one too long?
+
+**Design.** 10.9: "greetings: WAV or MP3 up to 5 MB". `GreetingErrorCodeSchema` has no `file_too_large`.
+
+**Reading.** Over 5 MB is `parse_limit_exceeded`, answered before a child starts. A length the header states (WAV data size, MP3 Xing, Info or VBRI frame count) past `maxDurationMs` is `parse_limit_exceeded` too, before decoding. Audio that decodes past `maxDurationMs` without saying so is `content_too_large`, and decoding stops there. No frames is `empty_file`.
+
+### Q18. Which MP3 bitrate, and which tags may follow the frames?
+
+**Design.** None given.
+
+**Reading.** lamejs picks its own output rate from the bitrate, so a mono clip is encoded at 32 kbps up to 16 kHz, 48 kbps up to 24 kHz and 64 kbps above, the lowest at which LAME keeps the target rate; the converter checks the first frame's rate and mode. A file read in may end with an ID3v1 or APE tag after its frames; any other trailing bytes are `corrupt_file`.
+
+### Q19. A connection reset after an early answer
+
+**Design.** None.
+
+**Reading.** When the app answers before reading the whole body (400, 429, 503, too large), the connection can't carry another request, and a keep-alive client could lose its next file on it (seen as a flaky test). Those answers carry `Connection: close`; answers after the body is read keep the connection.
+
 ### Q20. Which parts of a DOCX are checked and cleaned?
 
 **Design.** 7.7 "XML", "Every file": no DOCTYPE, no external relationship, no hidden Word text.
@@ -110,5 +128,5 @@ Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is 
 
 **Design.** 7.7 accepts that the parser container may be taken over.
 
-**Reading.** The local clients read answers through a byte cap and cancel the rest: a 200 up to the child's output cap for the request's limits (`maxChars` times 6 plus 1 MB) plus 16 KB, and any other answer up to 4 KB. A larger answer is a lost file (a killed `internal_error`); a `check()` past its cap is VendorError `unavailable`.
+**Reading.** The local clients read answers through a byte cap and cancel the rest: a 200 up to the child's output cap for the request's limits (`maxChars` times 6 plus 1 MB; for a greeting, the longest clip at the target rate as 16-bit base64 plus 1 MB) plus 16 KB, and any other answer up to 4 KB. A larger answer is a lost file (a killed `internal_error`); a `check()` past its cap is VendorError `unavailable`.
 

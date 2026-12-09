@@ -33,6 +33,14 @@ The document's error code says why (7.7 "Errors"):
 - `content_too_large`: more text than the per-document cap.
 - `no_extractable_text`: nothing to read. A scan becomes readable through OCR; an empty file has nothing.
 
+## A user says their greeting was refused
+
+- `unsupported_file_type`: not a WAV or MP3 by its bytes (an M4A or OGG renamed), or a WAV encoding other than PCM or float.
+- `corrupt_file`: a broken header or truncated frames. Re-export it from the recording app.
+- `parse_limit_exceeded`: over 5 MB, or its header states a length past the longest greeting allowed.
+- `content_too_large`: the audio itself is longer than allowed. Ask for a shorter recording.
+- `empty_file`: no audio frames.
+
 ## A page's text is wrong or missing
 
 Admins can read the extracted text on the knowledge screen. A scanned page with a low OCR confidence carries a warning on the document. Real files that read badly join the labelled question set (7.6), which decides whether a managed parser is needed (7.7).

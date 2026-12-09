@@ -5,11 +5,14 @@ export { createParserApp, type ParserApp, type ParserAppOptions } from './app.ts
 export { type ChildOverride, childEnvironment } from './children.ts';
 export {
   createLocalDocumentExtractor,
+  createLocalGreetingConverter,
   ERROR_ANSWER_MAX_BYTES,
   extractionAnswerBytes,
   type Fetch,
+  greetingAnswerBytes,
   type LocalClientOptions,
   LocalDocumentExtractor,
+  LocalGreetingConverter,
 } from './client.ts';
 export { env, parserClientSettingsFromEnv } from './env.ts';
 export { OCR_PAGE_TIMEOUT_MS } from './limits.ts';

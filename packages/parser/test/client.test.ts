@@ -3,7 +3,14 @@
 
 import { type ParseLimits, VendorError } from '@devresponse/voice-contracts';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { ERROR_ANSWER_MAX_BYTES, extractionAnswerBytes, type Fetch, LocalDocumentExtractor } from '../src/index.ts';
+import {
+  ERROR_ANSWER_MAX_BYTES,
+  extractionAnswerBytes,
+  type Fetch,
+  greetingAnswerBytes,
+  LocalDocumentExtractor,
+  LocalGreetingConverter,
+} from '../src/index.ts';
 
 const LIMITS: ParseLimits = {
   timeoutMs: 5_000,
@@ -88,5 +95,17 @@ describe('local client answer caps', () => {
       (caught: unknown) => caught,
     );
     expect((error as VendorError).kind).toBe('rate_limited');
+  });
+
+  it('treats a greeting answer past its cap as lost, and stops reading it', async () => {
+    const target = { contentType: 'audio/wav', sampleRateHz: 8_000, channels: 1 } as const;
+    const limits = { timeoutMs: 5_000, memoryMb: 256, maxDurationMs: 1_000 };
+    const cap = greetingAnswerBytes(target, limits);
+    const { fetcher, state } = streaming(200, cap * 4, '{"ok":true,"audio":"');
+    const converter = new LocalGreetingConverter({ url: 'http://parser.test', fetch: fetcher });
+    const result = await converter.convert({ bytes: new Uint8Array(8), type: 'wav' }, target, limits);
+    expect(result).toEqual(LOST);
+    expect(state.cancelled).toBe(true);
+    expect(state.pulled).toBeLessThan(Math.ceil(cap / 1024) + 4);
   });
 });

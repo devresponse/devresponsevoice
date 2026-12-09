@@ -1,5 +1,7 @@
-// The `local` DocumentExtractor (10.6; 7.7 "Text extraction"): a client of the parser role's private
-// endpoints (app.ts), registered by the integrator as the `document.extraction` adapter `local`.
+// The `local` DocumentExtractor (10.6; 7.7 "Text extraction") and GreetingConverter (7.7
+// "Greetings"): clients of the parser role's private endpoints (app.ts). The integrator registers the
+// extractor as the `document.extraction` adapter `local`, and the converter as the domain key
+// `greetings`.
 //
 // What the parser answers comes from the container that opens hostile files (7.7 "Accepted risk"), so
 // every answer is checked with ExtractionSchema; one that fails it is reported as a killed
@@ -21,13 +23,22 @@ import {
   type ExtractableType,
   type Extraction,
   ExtractionSchema,
+  type FixtureFormat,
+  FixtureFormatSchema,
+  type GreetingConversion,
+  GreetingConversionSchema,
+  type GreetingConverter,
+  type GreetingLimits,
+  GreetingLimitsSchema,
+  type GreetingType,
+  isTargetFormat,
   type ParseLimits,
   ParseLimitsSchema,
   VendorError,
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
 import { CHECK_TIMEOUT_MS, CLIENT_ANSWER_MARGIN_MS, OUTPUT_OVERHEAD_BYTES } from './limits.ts';
-import { PARSE_REQUEST_HEADER } from './protocol.ts';
+import { PARSE_REQUEST_HEADER, WireGreetingSchema } from './protocol.ts';
 
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 
@@ -137,6 +148,15 @@ export function extractionAnswerBytes(limits: ParseLimits): number {
   return limits.maxChars * 6 + OUTPUT_OVERHEAD_BYTES + ANSWER_MARGIN_BYTES;
 }
 
+/** The most a greeting answer may hold: the longest clip at the target rate, 16-bit in base64, as the child's cap, plus a margin. */
+export function greetingAnswerBytes(target: FixtureFormat, limits: GreetingLimits): number {
+  return (
+    Math.ceil((limits.maxDurationMs / 1000) * target.sampleRateHz * 2 * (4 / 3)) +
+    OUTPUT_OVERHEAD_BYTES +
+    ANSWER_MARGIN_BYTES
+  );
+}
+
 /** The body as text, or null once it passes `cap` bytes; the rest is cancelled, never read. */
 async function readCapped(response: Response, cap: number): Promise<string | null> {
   if (response.body === null) return '';
@@ -231,6 +251,64 @@ export class LocalDocumentExtractor implements DocumentExtractor {
 
 export function createLocalDocumentExtractor(options: LocalClientOptions): LocalDocumentExtractor {
   return new LocalDocumentExtractor(options);
+}
+
+const LOST_GREETING: GreetingConversion = { ok: false, code: 'internal_error', retryable: true, killed: true };
+
+/**
+ * The `local` GreetingConverter. As the extractor: limits or a target the schemas refuse throw
+ * VendorError `invalid_request` before anything is sent; an answer that fails
+ * GreetingConversionSchema, or a clip in another format than the target, is a killed `internal_error`
+ * (QUESTIONS.md Q11), and so is a connection that drops once the parser had the greeting.
+ */
+export class LocalGreetingConverter implements GreetingConverter {
+  readonly id = 'local' as const;
+  readonly #client: ParserClient;
+
+  constructor(options: LocalClientOptions) {
+    this.#client = new ParserClient(this.id, options);
+  }
+
+  async convert(
+    file: { bytes: Uint8Array; type: GreetingType },
+    target: FixtureFormat,
+    limits: GreetingLimits,
+  ): Promise<GreetingConversion> {
+    if (!GreetingLimitsSchema.safeParse(limits).success) {
+      throw this.#client.error('invalid_request', 'limits GreetingLimitsSchema refuses');
+    }
+    if (!FixtureFormatSchema.safeParse(target).success) {
+      throw this.#client.error('invalid_request', 'a target FixtureFormatSchema refuses');
+    }
+    const sent = await this.#client.send(
+      '/greetings',
+      { method: 'POST', header: { type: file.type, target, limits }, body: file.bytes },
+      limits.timeoutMs + CLIENT_ANSWER_MARGIN_MS,
+      greetingAnswerBytes(target, limits),
+    );
+    if (sent.lost) return LOST_GREETING;
+    const answer = sent.json as { ok?: unknown };
+    if (answer?.ok !== true) {
+      const failure = GreetingConversionSchema.safeParse(answer);
+      return failure.success && !failure.data.ok ? failure.data : LOST_GREETING;
+    }
+    const wire = WireGreetingSchema.safeParse(answer);
+    if (!wire.success || !wire.data.ok) return LOST_GREETING;
+    const clip = GreetingConversionSchema.safeParse({
+      ...wire.data,
+      audio: new Uint8Array(Buffer.from(wire.data.audio, 'base64')),
+    });
+    if (!clip.success || !clip.data.ok || !isTargetFormat(clip.data.format, target)) return LOST_GREETING;
+    return clip.data;
+  }
+
+  check(): Promise<void> {
+    return this.#client.check();
+  }
+}
+
+export function createLocalGreetingConverter(options: LocalClientOptions): LocalGreetingConverter {
+  return new LocalGreetingConverter(options);
 }
 
 /** The URL without trailing slashes; a loop, as a regular expression here can backtrack (CodeQL). */
