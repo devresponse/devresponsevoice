@@ -27,6 +27,8 @@ const FORWARD_TIMEOUT_SECONDS = 30;
 const VOICEMAIL_MAX_SECONDS = 120;
 /** Silence that ends a voicemail. */
 const VOICEMAIL_SILENCE_SECONDS = 5;
+/** Tries to write a recording's item: Twilio doesn't call a failed recording status callback again. */
+const RECORDING_ITEM_ATTEMPTS = 3;
 /** Call items expire at Twilio if Voice never reads them; recording items never do. */
 const CALL_ITEM_TTL_SECONDS = 14 * 86400;
 
@@ -227,7 +229,7 @@ async function recording(context, event) {
   if (event.RecordingStatus === 'completed' && typeof event.RecordingSid === 'string' && event.RecordingSid !== '') {
     const seconds = Number.parseInt(event.RecordingDuration, 10);
     const started = Date.parse(event.RecordingStartTime);
-    await addItem(context, {
+    const item = {
       kind: 'recording',
       callSid: typeof event.CallSid === 'string' ? event.CallSid : null,
       to: e164(event.to),
@@ -235,7 +237,15 @@ async function recording(context, event) {
       recordingSid: event.RecordingSid,
       durationSeconds: Number.isFinite(seconds) && seconds >= 0 ? seconds : null,
       at: new Date(Number.isFinite(started) ? started : Date.now()).toISOString(),
-    });
+    };
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await addItem(context, item);
+        break;
+      } catch (error) {
+        if (attempt >= RECORDING_ITEM_ATTEMPTS) throw error;
+      }
+    }
   }
   return new Twilio.twiml.VoiceResponse();
 }

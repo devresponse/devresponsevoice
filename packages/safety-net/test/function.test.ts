@@ -186,6 +186,22 @@ describe('the safety-net Function', () => {
       expect(listItems().find((i) => i.kind === 'recording')).toMatchObject({ from: null, to: VOICE_NUMBER });
     });
 
+    it("tries the recording's item again before giving up: Twilio won't call back twice", async () => {
+      setMap(VOICE_NUMBER, { mode: 'voicemail', backup: null, language: 'en' });
+      const record = one(await call(), 'Record');
+      sync.failNextListWrites = 2;
+      await runtime.follow(record.attributes.recordingStatusCallback, {
+        CallSid: 'CA0001',
+        RecordingSid: 'RE0005',
+        RecordingStatus: 'completed',
+      });
+      expect(
+        listItems()
+          .filter((i) => i.kind === 'recording')
+          .map((i) => i.recordingSid),
+      ).toEqual(['RE0005']);
+    });
+
     it('fails the status callback when the list cannot be written, so Twilio reports it', async () => {
       setMap(VOICE_NUMBER, { mode: 'voicemail', backup: null, language: 'en' });
       const record = one(await call(), 'Record');

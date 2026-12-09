@@ -34,6 +34,8 @@ export class FakeSync {
   failMapReadsAfter: number | null = null;
   /** Set to make every list write fail. */
   failListWrites = false;
+  /** Makes this many of the next list writes fail. */
+  failNextListWrites = 0;
   /** Map reads made, by key, for tests that check what the Function looked up. */
   readonly reads: string[] = [];
 
@@ -87,6 +89,10 @@ export class FakeSync {
         syncLists: (listName: string) => ({
           syncListItems: {
             create: async (params: { data: Record<string, unknown>; ttl?: number }) => {
+              if (this.failNextListWrites > 0) {
+                this.failNextListWrites--;
+                throw new FakeRestError(503, 20503, 'Sync is unavailable');
+              }
               if (this.failListWrites) throw new FakeRestError(503, 20503, 'Sync is unavailable');
               const item = this.addListItem(listName, params.data, params.ttl ?? null);
               return { index: item.index, data: structuredClone(item.data) };
@@ -148,7 +154,7 @@ export class FakeVoiceResponse {
   }
 }
 
-type Handler = (
+export type Handler = (
   context: Record<string, unknown>,
   event: Record<string, string>,
   callback: (error: unknown, response?: unknown) => void,
@@ -159,9 +165,13 @@ type Handler = (
  * no `require`, `process` or `console`, so a Function that reached for anything else fails here.
  */
 export function loadFunction(path: URL): Handler {
-  const source = readFileSync(path, 'utf8');
+  return loadFunctionSource(readFileSync(path, 'utf8'), path.pathname);
+}
+
+/** Loads a Function from its source, as uploaded. */
+export function loadFunctionSource(source: string, filename = 'function.js'): Handler {
   const sandbox = { exports: {} as { handler?: Handler }, Twilio: { twiml: { VoiceResponse: FakeVoiceResponse } } };
-  runInNewContext(source, sandbox, { filename: path.pathname });
+  runInNewContext(source, sandbox, { filename });
   const handler = sandbox.exports.handler;
   if (typeof handler !== 'function') throw new Error('the Function exports no handler');
   return handler;
