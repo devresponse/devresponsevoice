@@ -172,6 +172,53 @@ describe('/v1/credentials', () => {
     });
   });
 
+  it("takes the project webhook's secret, then uses the key once its vendor accepts it, never showing the secret (7.5 Webhooks; Q10)", async () => {
+    const api = setUp();
+    const body = { api_key: 'test-openai-key-api-0002', project_id: 'proj_apitest' };
+    // The route token comes first: the URL of the webhook the owner adds holds it.
+    const first = await api.app.request(request('PUT', '/v1/credentials/openai', 'manager', body));
+    expect(first.status).toBe(200);
+    const token = ((await first.json()) as { public: { route_token: string } }).public.route_token;
+    expect(typeof token).toBe('string');
+    for (const webhook_secret of [
+      'placeholder-without-prefix-0002',
+      'whsec_short',
+      'whsec_placeholder with spaces 0002',
+    ]) {
+      const refused = await api.app.request(
+        request('PUT', '/v1/credentials/openai', 'manager', { ...body, webhook_secret }),
+      );
+      expect(refused.status).toBe(422);
+    }
+    const webhookSecret = 'whsec_placeholderwebhooksecret0002';
+    const put = await api.app.request(
+      request('PUT', '/v1/credentials/openai', 'manager', { ...body, webhook_secret: webhookSecret }),
+    );
+    expect(put.status).toBe(200);
+    const text = await put.text();
+    expect(text.includes('placeholderwebhooksecret')).toBe(false);
+    expect(JSON.parse(text)).toMatchObject({
+      source: 'org',
+      status: 'valid',
+      secret_last4: '0002',
+      public: { project_id: 'proj_apitest', route_token: token, webhook_secret: 'set' },
+    });
+    const used = await h.service.credentialFor(ORG, 'openai');
+    expect(used.source).toBe('org');
+    expect(used.vendor === 'openai' ? used.webhookSecret?.reveal() : null).toBe(webhookSecret);
+    // Saved again without it, the new key keeps the secret, and the route token stays.
+    const again = await api.app.request(
+      request('PUT', '/v1/credentials/openai', 'manager', { ...body, api_key: 'test-openai-key-api-0003' }),
+    );
+    expect(await again.json()).toMatchObject({
+      status: 'valid',
+      secret_last4: '0003',
+      public: { route_token: token, webhook_secret: 'set' },
+    });
+    const listed = await (await api.app.request(request('GET', '/v1/credentials', 'manager'))).text();
+    expect(listed.includes('placeholderwebhooksecret')).toBe(false);
+  });
+
   it('checks a key on request, and removes it back to the default', async () => {
     const api = setUp();
     expect((await api.app.request(request('POST', '/v1/credentials/twilio/verify', 'manager'))).status).toBe(404);

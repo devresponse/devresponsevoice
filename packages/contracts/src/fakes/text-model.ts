@@ -6,7 +6,10 @@
 // request; exactly the credential given; or, unbound, the operator's default. With none, as Anthropic's
 // adapter, it ignores the binding and runs on the platform's own key. One vendor side serves every
 // instance `bound()` makes, as one vendor serves every adapter instance: the queued replies, the planned
-// failures, and the log of requests, each with the credential it carried.
+// failures, the credentials it refuses, and the log of requests, each with the credential it carried.
+// Every version of a credential works until the test refuses it (`refuseCredential`), as a revoked key
+// or a disabled project is refused; a refused one fails as `auth`, its request logged first, until
+// `acceptCredential` (7.5 "On failure").
 
 import type { CredentialRef, CredentialResolver, DefaultCredentialId, Vendor } from '../vendors/credentials.ts';
 import { credentialRef } from '../vendors/credentials.ts';
@@ -58,6 +61,8 @@ interface VendorSide {
   queue: FakeTextReply[];
   log: FakeTextModelRequest[];
   failures: FailurePlan<TextModelMethod>;
+  /** The refused credentials, as `id#version`. */
+  refused: Set<string>;
   checks: number;
 }
 
@@ -68,10 +73,11 @@ interface VendorSide {
  *
  * Every request, a check's included, is logged with the credential it carried (see the file's
  * header); a credential of another vendor is refused as `invalid_request` before it reaches the
- * vendor. `check` asks the model nothing (13.4); it fails only as planned.
+ * vendor. After the log, a planned failure throws, then a refused credential fails as `auth`.
+ * `check` asks the model nothing (13.4); it fails only so.
  *
  * Test controls: `bound`, `reply`, `respondWith`, `requests`, `vendorRequests`, `checkCount`,
- * `failNext`, `failAlways`, `recover`.
+ * `failNext`, `failAlways`, `recover`, `refuseCredential`, `acceptCredential`.
  */
 export class FakeTextModel implements TextModel {
   readonly id: string;
@@ -90,6 +96,7 @@ export class FakeTextModel implements TextModel {
       queue: [],
       log: [],
       failures: new FailurePlan<TextModelMethod>(),
+      refused: new Set(),
       checks: 0,
     };
   }
@@ -98,6 +105,7 @@ export class FakeTextModel implements TextModel {
     const credential = await this.#credential();
     this.#side.log.push({ method: 'complete', credential, request: { ...request } });
     this.#side.failures.throwIfPlanned(this.id, 'complete');
+    this.#throwIfRefused(credential);
     const problem = requestProblem(request);
     if (problem !== null) {
       throw new VendorError({ kind: 'invalid_request', adapter: this.id, status: 400, message: problem });
@@ -112,6 +120,7 @@ export class FakeTextModel implements TextModel {
     const credential = await this.#credential();
     this.#side.log.push({ method: 'check', credential, request: null });
     this.#side.failures.throwIfPlanned(this.id, 'check');
+    this.#throwIfRefused(credential);
   }
 
   /**
@@ -178,9 +187,33 @@ export class FakeTextModel implements TextModel {
     this.#side.failures.add(failure, options.method, Number.POSITIVE_INFINITY);
   }
 
-  /** Test control: cancels every planned failure. */
+  /** Test control: cancels every planned failure. Refused credentials stay refused. */
   recover(): void {
     this.#side.failures.clear();
+  }
+
+  /**
+   * Test control: the vendor refuses this credential, at this version, from now on: every request that
+   * carries it, a check's included, is logged and fails as `auth` (7.5 "On failure"). Other versions
+   * and other credentials keep working.
+   */
+  refuseCredential(credential: CredentialRef): void {
+    this.#side.refused.add(refusalKey(credential));
+  }
+
+  /** Test control: the vendor accepts this credential, at this version, again, as once its owner sets the account right. */
+  acceptCredential(credential: CredentialRef): void {
+    this.#side.refused.delete(refusalKey(credential));
+  }
+
+  #throwIfRefused(credential: CredentialRef | null): void {
+    if (credential === null || !this.#side.refused.has(refusalKey(credential))) return;
+    throw new VendorError({
+      kind: 'auth',
+      adapter: this.id,
+      status: 401,
+      message: `the vendor refused ${credential.id} at version ${credential.version}`,
+    });
   }
 
   /** The credential this instance's next request carries (7.5): null when the fake has no vendor. */
@@ -207,6 +240,10 @@ export class FakeTextModel implements TextModel {
     if (fallback === null) throw new Error(`the credentials hold no operator default ${id}`);
     return credentialRef(fallback);
   }
+}
+
+function refusalKey(credential: CredentialRef): string {
+  return `${credential.id}#${credential.version}`;
 }
 
 function defaultReply(request: TextRequest): string {

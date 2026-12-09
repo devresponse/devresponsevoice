@@ -643,7 +643,7 @@ describe('FakeVoiceEngine controls', () => {
     ]);
   });
 
-  it("refuses a refused credential at that version only, and another vendor's credential without a request (7.5)", async () => {
+  it("refuses a refused credential at that version only, until it is accepted again, and another vendor's credential without a request (7.5)", async () => {
     const { engine, store } = fakeEngine();
     const org = store.current('openai', 'org');
     engine.refuseCredential(org);
@@ -651,9 +651,12 @@ describe('FakeVoiceEngine controls', () => {
     const saved = store.saveNewKey('openai');
     await engine.check(saved);
     expect((await failureOf(() => engine.check(store.current('twilio', 'default')))).kind).toBe('invalid_request');
+    engine.acceptCredential(org);
+    await engine.check(org);
     expect(engine.requests().map((request) => [request.method, request.credential.version])).toEqual([
       ['check', 1],
       ['check', 2],
+      ['check', 1],
     ]);
   });
 

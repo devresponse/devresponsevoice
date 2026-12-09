@@ -4,16 +4,22 @@
 
 import { type Credential, Secret, type Vendor } from '@devresponse/voice-contracts';
 
-/**
- * A credential as its owner saves it (7.5; `PUT /v1/credentials/{vendor}`): the plain values, which
- * the service stores encrypted. `webhookSecret` undefined keeps the current version's.
- */
 /** An OpenAI project ID: part of the trunk's SIP address (7.5 "Trunks"), so letters and digits only. */
 export const PROJECT_ID_PATTERN = /^proj_[A-Za-z0-9]+$/;
 
 /** A key or token as the vendor gives it: no spaces. */
 export const NO_SPACE_PATTERN = /^\S+$/;
 
+/**
+ * A project's webhook signing secret as OpenAI shows it (7.5 "Webhooks"): `whsec_` and the secret,
+ * with no spaces. The same form as the operator's OPENAI_WEBHOOK_SECRET (env.ts).
+ */
+export const WEBHOOK_SECRET_PATTERN = /^whsec_\S{16,}$/;
+
+/**
+ * A credential as its owner saves it (7.5; `PUT /v1/credentials/{vendor}`): the plain values, which
+ * the service stores encrypted. `webhookSecret` undefined keeps the current version's.
+ */
 export type CredentialInput =
   | { orgId: string; vendor: 'openai'; projectId: string; apiKey: string; webhookSecret?: string | null }
   | {

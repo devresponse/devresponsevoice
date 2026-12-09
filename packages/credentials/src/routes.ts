@@ -5,7 +5,7 @@
 
 import { calls, createRouter, decodeCursor, encodeCursor, opsPlatform, services } from '@devresponse/voice-api-kit';
 import { DomainError, type Vendor } from '@devresponse/voice-contracts';
-import { NO_SPACE_PATTERN, PROJECT_ID_PATTERN } from './codec.ts';
+import { NO_SPACE_PATTERN, PROJECT_ID_PATTERN, WEBHOOK_SECRET_PATTERN } from './codec.ts';
 import { orgCredentials } from './context.ts';
 
 export const routes = createRouter();
@@ -27,8 +27,18 @@ routes.openapi(calls.putOpenAiCredential, async (c) => {
     throw new DomainError('invalid_input', 'project_id is proj_ followed by letters and digits.');
   }
   if (!NO_SPACE_PATTERN.test(body.api_key)) throw new DomainError('invalid_input', 'api_key has no spaces.');
+  // The project webhook's secret (7.5 "Webhooks"; QUESTIONS.md Q10): left out, the saved one stays.
+  if (body.webhook_secret !== undefined && !WEBHOOK_SECRET_PATTERN.test(body.webhook_secret)) {
+    throw new DomainError('invalid_input', "webhook_secret is the webhook's whsec_ signing secret, with no spaces.");
+  }
   const service = orgCredentials(services(c));
-  await service.save({ orgId, vendor: 'openai', apiKey: body.api_key, projectId: body.project_id });
+  await service.save({
+    orgId,
+    vendor: 'openai',
+    apiKey: body.api_key,
+    projectId: body.project_id,
+    ...(body.webhook_secret === undefined ? {} : { webhookSecret: body.webhook_secret }),
+  });
   return c.json(await service.view(orgId, 'openai'), 200);
 });
 

@@ -131,7 +131,14 @@ export const CredentialSchema = z
   .meta({ id: 'Credential' });
 
 export const OpenAiCredentialPutSchema = z
-  .object({ api_key: text(512), project_id: text(128).optional() })
+  .object({
+    api_key: text(512),
+    project_id: text(128).optional(),
+    webhook_secret: text(256).optional().meta({
+      description:
+        'The `whsec_` signing secret of the webhook the organization adds in its OpenAI project, at `https://<edge>/hooks/openai/{route_token}` with this credential\'s `public.route_token` (7.5 "Webhooks"). Until it is saved the key stays `unverified`, and calls and jobs use the platform\'s. Left out, the one saved before stays.',
+    }),
+  })
   .meta({ id: 'OpenAiCredentialPut' });
 
 export const TwilioCredentialPutSchema = z

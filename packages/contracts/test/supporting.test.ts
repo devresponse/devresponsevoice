@@ -430,6 +430,53 @@ describe('FakeEmbedder controls', () => {
     expect(embedder.checkCount).toBe(1);
   });
 
+  it('fails a refused credential as auth at that version only, after logging it, until the test accepts it again (7.5 On failure)', async () => {
+    const credentials = new JobCredentials();
+    const embedder = new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials });
+    const forOrg = embedder.bound({ orgId: ORG });
+    const refused = { name: 'VendorError', kind: 'auth', adapter: 'openai' };
+    const first = credentials.org;
+    forOrg.refuseCredential(first);
+    expect(await rejection(forOrg.embed(['refused']))).toEqual(refused);
+    expect(await rejection(embedder.bound({ credential: first }).check())).toEqual(refused);
+    expect(await embedder.embed(['the default still works'])).toHaveLength(1);
+    embedder.recover();
+    expect(await rejection(forOrg.embed(['recover() keeps it refused']))).toEqual(refused);
+    // A planned failure comes first: the request fails as planned, not as auth.
+    embedder.failNext('unavailable');
+    expect(await rejection(forOrg.embed(['planned']))).toMatchObject({ kind: 'unavailable' });
+    const second = credentials.saveNewKey();
+    expect(await forOrg.embed(['the next version works'])).toHaveLength(1);
+    embedder.acceptCredential(first);
+    expect(await embedder.bound({ credential: first }).embed(['accepted again'])).toHaveLength(1);
+    expect(embedder.vendorRequests.map((made) => [made.method, made.credential?.version ?? null])).toEqual([
+      ['embed', 1],
+      ['check', 1],
+      ['embed', 1],
+      ['embed', 1],
+      ['embed', 1],
+      ['embed', second.version],
+      ['embed', 1],
+    ]);
+    expect(embedder.vendorRequests.map((made) => made.credential?.id)).toEqual([
+      first.id,
+      first.id,
+      'env:openai',
+      first.id,
+      first.id,
+      first.id,
+      first.id,
+    ]);
+    expect(embedder.calls.map((call) => call.texts[0])).toEqual([
+      'refused',
+      'the default still works',
+      'recover() keeps it refused',
+      'planned',
+      'the next version works',
+      'accepted again',
+    ]);
+  });
+
   it('shares one vendor side with every instance bound() makes: its id, fingerprint, calls, log and planned failures', async () => {
     const embedder = new FakeEmbedder({ id: 'openai', vendor: 'openai', fingerprint: 'openai:test:1024' });
     const bound = embedder.bound({ orgId: ORG });
@@ -560,6 +607,38 @@ describe('FakeTextModel controls', () => {
     expect(await rejection(wrong.check())).toEqual(refused);
     expect(model.vendorRequests).toEqual([]);
     expect(await model.complete(request)).toBe('kept');
+  });
+
+  it('fails a refused credential as auth at that version only, after logging it, until the test accepts it again (7.5 On failure)', async () => {
+    const credentials = new JobCredentials();
+    const model = new FakeTextModel({ id: 'openai', vendor: 'openai', credentials });
+    const forOrg = model.bound({ orgId: ORG });
+    const refused = { name: 'VendorError', kind: 'auth', adapter: 'openai' };
+    const first = credentials.org;
+    model.reply('kept for an accepted request');
+    forOrg.refuseCredential(first);
+    expect(await rejection(forOrg.complete(request))).toEqual(refused);
+    expect(await rejection(model.bound({ credential: first }).check())).toEqual(refused);
+    expect(await model.complete(request)).toBe('kept for an accepted request');
+    model.recover();
+    expect(await rejection(forOrg.complete(request))).toEqual(refused);
+    // A planned failure comes first: the request fails as planned, not as auth.
+    model.failNext('quota', { method: 'check' });
+    expect(await rejection(model.bound({ credential: first }).check())).toMatchObject({ kind: 'quota' });
+    const second = credentials.saveNewKey();
+    expect(await forOrg.complete(request)).toBe('fake reply to call.summary');
+    model.acceptCredential(first);
+    await model.bound({ credential: first }).check();
+    expect(model.vendorRequests.map((made) => [made.method, made.credential?.id, made.credential?.version])).toEqual([
+      ['complete', first.id, 1],
+      ['check', first.id, 1],
+      ['complete', 'env:openai', 1],
+      ['complete', first.id, 1],
+      ['check', first.id, 1],
+      ['complete', first.id, second.version],
+      ['check', first.id, 1],
+    ]);
+    expect(model.checkCount).toBe(3);
   });
 
   it('shares one vendor side with every instance bound() makes: replies, responder, failures, log and checks', async () => {

@@ -52,11 +52,13 @@ What the design and the contracts left open while building `packages/credentials
 
 **Reading.** Required: without it the key can't be used for calls, so the answer is 422 `invalid_input`. Making it required in the catalog is F4's.
 
-### Q10. How does an owner give the OpenAI webhook secret and learn the route token? (open: blocks organizations' own OpenAI keys)
+### Q10. How does an owner give the OpenAI webhook secret and learn the route token?
 
 **Design.** 7.5 "Webhooks": the owner adds `https://<edge>/hooks/openai/{route_token}` in their project and pastes the `whsec_` secret into the Voice UI. Until then the credential stays `unverified` (contracts Q5), so `credentialFor` never returns it.
 
 **Reading.** The catalog's `Credential` response has no route token and `OpenAiCredentialPut` has no webhook secret. The response's `public` map now carries `route_token` and, for the API-key vendors, `webhook_secret: set | missing`, which fits the declared schema. The secret can't be given through the API yet, so an organization's own OpenAI key stays `unverified` and every call uses the default: safe, but the feature can't be used. Needed, from F4 by change request: an optional `webhook_secret` on `OpenAiCredentialPut` (the service already takes it, and keeps the current one when it is left out). For the integrator.
+
+**Decided (integrator, Check 1, 9 December 2026).** `OpenAiCredentialPut` takes an optional `webhook_secret`: `whsec_` and at least 16 more characters with no spaces, the form of the operator's `OPENAI_WEBHOOK_SECRET`, or the answer is 422. Left out, the version saved before keeps its secret, as the service already did. With the secret the key is checked at once and becomes `valid` when the vendor accepts it; the response never shows the secret, only `public.webhook_secret: set`. The route token comes first, from a save without the secret, since the webhook's URL holds it. The Voice UI's credentials screen needs a field for it (W1-UI).
 
 ### Q11. Does every save and removal email the owners?
 
