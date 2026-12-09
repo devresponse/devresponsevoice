@@ -5,8 +5,9 @@
 export { CHUNK_MAX_TOKENS, chunkPages } from './chunking.ts';
 export * from './facts.ts';
 export * from './hours.ts';
-export { ocrDocumentJob, processDocumentJob } from './jobs.ts';
+export { embedFactJob, ocrDocumentJob, processDocumentJob } from './jobs.ts';
 export { DOCUMENT_PARSE_LIMITS, MAX_CHUNKS_PER_DOCUMENT } from './processing.ts';
 export { createKnowledgePurge, PgKnowledgePurge } from './purge.ts';
+export { QUERY_EMBEDDING_CACHE_MAX, QUERY_EMBEDDING_WAIT_MS } from './search.ts';
 export * from './service.ts';
 export type { KnowledgeDatabase, KnowledgeTables } from './tables.ts';

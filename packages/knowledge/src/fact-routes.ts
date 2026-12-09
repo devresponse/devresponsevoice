@@ -22,6 +22,8 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
+import type { JobSender } from '@devresponse/voice-jobs';
+import { writeFactChunk } from './fact-chunks.ts';
 import {
   type ClosurePayload,
   checkedClosure,
@@ -33,6 +35,7 @@ import {
   type ListedFactKind,
   type ServicePayload,
 } from './facts.ts';
+import { queueFactEmbedding } from './jobs.ts';
 
 type Router = ReturnType<typeof createRouter>;
 // One handler serves the route objects of three kinds, whose request types differ: it reads them
@@ -299,11 +302,13 @@ function registerKind<K extends ListedFactKind, Create, Json>(routes: Router, ap
 
   r.openapi(kindRoutes.create, async (c: HandlerContext) => {
     const body = c.req.valid('json') as Create;
-    const { db, now } = services(c);
+    const { db, now, jobs } = services(c);
     const store = new FactStore({ now });
     const fact = await withOrg(db, c.get('orgId'), async (tx) => {
       const payload = await refusedAs422([], async () => api.create(body));
-      return store.create(tx, api.kind, payload as never);
+      const created = await store.create(tx, api.kind, payload as never);
+      await indexFact(tx, created, now(), jobs.send);
+      return created;
     });
     return c.json(api.json(fact as Fact<K>), 201);
   });
@@ -319,13 +324,15 @@ function registerKind<K extends ListedFactKind, Create, Json>(routes: Router, ap
   r.openapi(kindRoutes.patch, async (c: HandlerContext) => {
     const { id } = c.req.valid('param') as { id: string };
     const body = c.req.valid('json') as Partial<Create>;
-    const { db, now } = services(c);
+    const { db, now, jobs } = services(c);
     const store = new FactStore({ now });
     const fact = await withOrg(db, c.get('orgId'), async (tx) => {
       const current = await store.require(tx, api.kind, id);
       assertIfMatch(c, etagOf(api.json(current)));
       const payload = await refusedAs422([], async () => api.patch(current.payload as PayloadOfKind<K>, body));
-      return store.update(tx, api.kind, id, payload as never);
+      const updated = await store.update(tx, api.kind, id, payload as never);
+      await indexFact(tx, updated, now(), jobs.send);
+      return updated;
     });
     return c.json(api.json(fact as Fact<K>), 200);
   });
@@ -340,6 +347,17 @@ function registerKind<K extends ListedFactKind, Create, Json>(routes: Router, ap
     });
     return c.body(null, 204);
   });
+}
+
+/**
+ * A FAQ's or service's chunk follows each change to it, in the same transaction, and its vector is
+ * queued there too (src/fact-chunks.ts; QUESTIONS.md Q21). Deleting the fact deletes its chunk
+ * (`ON DELETE CASCADE`). Closures are getOrgHours' alone.
+ */
+async function indexFact(tx: OrgTransaction, fact: Fact<ListedFactKind>, now: Date, send: JobSender): Promise<void> {
+  if (fact.kind !== 'faq' && fact.kind !== 'service') return;
+  await writeFactChunk(tx, fact as Fact<'faq'> | Fact<'service'>, now);
+  await queueFactEmbedding(send, tx, { orgId: tx.orgId, factId: fact.id });
 }
 
 export function registerFactRoutes(routes: Router): void {

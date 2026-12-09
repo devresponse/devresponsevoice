@@ -1,11 +1,13 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
-// (7.7 "Lifecycle", "Scanned PDF pages"). Both are sent in the transaction that makes their work
-// exist, keyed by the document, so a resend while one waits is dropped.
+// (7.7 "Lifecycle", "Scanned PDF pages"), and the vector of a FAQ's or service's chunk (7.6). Each is
+// sent in the transaction that makes its work exist, keyed by the document or the fact, so a resend
+// while one waits is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import type { OrgTransaction } from '@devresponse/voice-contracts';
-import { defineJob, type JobContext, type JobDefinition, type JobRetry } from '@devresponse/voice-jobs';
+import { defineJob, type JobContext, type JobDefinition, type JobRetry, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
+import { embedFactChunk, type FactRef } from './fact-chunks.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
 
 const DocumentJobData = z.strictObject({ orgId: z.string().min(1), documentId: z.string().min(1) });
@@ -65,4 +67,28 @@ export const processDocumentJob: JobDefinition<typeof DocumentJobData> = defineJ
   },
 });
 
-export const jobs = [processDocumentJob, ocrDocumentJob];
+const FactJobData = z.strictObject({ orgId: z.string().min(1), factId: z.string().min(1) });
+
+/**
+ * A FAQ's or service's chunk gets its vector (src/fact-chunks.ts; QUESTIONS.md Q21). Until it does,
+ * search finds the chunk by keyword. Retried while the embedder fails; a fact changed again meanwhile
+ * is embedded by the job its change queued.
+ */
+export const embedFactJob: JobDefinition<typeof FactJobData> = defineJob({
+  name: 'knowledge.embed_fact',
+  data: FactJobData,
+  policy: 'stately',
+  timeoutSeconds: 120,
+  retry: { limit: 5, delaySeconds: 30, backoff: true, maxDelaySeconds: 900 },
+  async run(job) {
+    const outcome = await embedFactChunk(jobServices(job), job.data);
+    job.logger.info('fact chunk embedded', { fact: job.data.factId, outcome });
+  },
+});
+
+/** Sends the fact's embedding in the caller's transaction (it then exists only if that commits). */
+export async function queueFactEmbedding(send: JobSender, tx: OrgTransaction, ref: FactRef): Promise<void> {
+  await send(embedFactJob, ref, { tx, singletonKey: ref.factId });
+}
+
+export const jobs = [processDocumentJob, ocrDocumentJob, embedFactJob];
