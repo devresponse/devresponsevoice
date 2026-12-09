@@ -5,7 +5,9 @@
 import { createApiApp, KitTokenError, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import {
   BREAKER_RULE,
+  type Carrier,
   type KitCaller,
+  type TextModel,
   VENDOR_SWITCHING,
   VendorError,
   type VoicePermission,
@@ -14,8 +16,9 @@ import { FakeVoiceEngine, fakeBinding } from '@devresponse/voice-contracts/fakes
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
+import type { SwitchMade } from '../src/alerts.ts';
 import { routes } from '../src/routes.ts';
-import { contractAdapters, createHarness, type Harness, silentLogger, writeBinding } from './helpers.ts';
+import { contractAdapters, createHarness, type Harness, silentLogger, storedBinding, writeBinding } from './helpers.ts';
 
 const database = useTestDatabase();
 const OPERATOR_ORG = 'org_devresponse';
@@ -53,9 +56,23 @@ function adaptersWithEngines(): AdapterFactories {
     'gpt-live': new FakeVoiceEngine({ engine: 'gpt-live' }),
     ultravox: new FakeVoiceEngine({ engine: 'ultravox' }),
   };
+  const carrier = (id: 'twilio' | 'telnyx') => () => ({ id, vendor: id }) as unknown as Carrier;
+  const model =
+    (id: 'openai' | 'anthropic', failing: boolean) =>
+    (): TextModel => ({
+      id,
+      vendor: id === 'openai' ? 'openai' : null,
+      complete: async () => 'fake reply',
+      check: async () => {
+        if (failing) throw new VendorError({ kind: 'auth', adapter: id, message: 'no key configured' });
+      },
+    });
   return {
     ...contractAdapters().adapters,
     'voice.outbound': { 'gpt-live': () => engines['gpt-live'], ultravox: () => engines.ultravox },
+    carrier: { twilio: carrier('twilio'), telnyx: carrier('telnyx') },
+    'carrier.numbers': { twilio: carrier('twilio'), telnyx: carrier('telnyx') },
+    'llm.jobs': { openai: model('openai', false), anthropic: model('anthropic', true) },
   };
 }
 
@@ -69,12 +86,20 @@ let keys = 0;
 
 async function setup(options: { wired?: boolean } = {}) {
   const adapters = adaptersWithEngines();
-  harness = await createHarness(database, { adapters });
+  const effects: SwitchMade[] = [];
+  const record = async (made: SwitchMade) => void effects.push(made);
+  harness = await createHarness(database, {
+    adapters,
+    effects: { email: record, carrier: record, 'carrier.numbers': record },
+  });
   const h = harness;
   const { db } = await database.ready();
   await writeBinding(db, fakeBinding('email', ['alpha', 'beta', 'gamma'], { levels: { gamma: 'coded' } }));
   await writeBinding(db, fakeBinding('voice.outbound', ['gpt-live', 'ultravox'], { levels: { ultravox: 'coded' } }));
   await writeBinding(db, fakeBinding('payments', ['polar', 'paddle']));
+  await writeBinding(db, fakeBinding('carrier', ['twilio', 'telnyx']));
+  await writeBinding(db, fakeBinding('carrier.numbers', ['twilio', 'telnyx']));
+  await writeBinding(db, fakeBinding('llm.jobs', ['openai', 'anthropic'], { levels: { anthropic: 'coded' } }));
   await writeBinding(
     db,
     fakeBinding('search.index', ['postgres', 'turbopuffer'], { levels: { turbopuffer: 'coded' } }),
@@ -114,7 +139,7 @@ async function setup(options: { wired?: boolean } = {}) {
     );
     return { status: response.status, body: (await response.json()) as Record<string, unknown> };
   };
-  return { h, call, adapters };
+  return { h, call, adapters, effects };
 }
 
 type Listed = { dependency: string; active_adapter: string; adapters: Array<Record<string, unknown>> };
@@ -126,7 +151,15 @@ describe('GET /v1/ops/vendors', () => {
     const { status, body } = await call('GET', '/v1/ops/vendors', 'reader');
     expect(status).toBe(200);
     const items = body.items as Listed[];
-    expect(items.map((item) => item.dependency)).toEqual(['email', 'payments', 'search.index', 'voice.outbound']);
+    expect(items.map((item) => item.dependency)).toEqual([
+      'carrier',
+      'carrier.numbers',
+      'email',
+      'llm.jobs',
+      'payments',
+      'search.index',
+      'voice.outbound',
+    ]);
     const email = items.find((item) => item.dependency === 'email');
     expect(email?.active_adapter).toBe('alpha');
     expect(email?.adapters).toEqual([
@@ -162,6 +195,25 @@ describe('POST /v1/ops/vendors/{dependency}/failover', () => {
     ]);
     await h.advance(5_000);
     expect(await h.failover.withFailover('email', async (adapter) => adapter.id)).toBe('beta');
+  });
+
+  it('moves carrier.numbers with carrier, emits an event for each and runs each effect once (7.1; contracts Q1)', async () => {
+    const { h, call, effects } = await setup();
+    const { status, body } = await call('POST', '/v1/ops/vendors/carrier/failover', 'manager', {
+      reason: 'carrier outage',
+    });
+    expect(status).toBe(200);
+    expect(body.active_adapter).toBe('telnyx');
+    const { db } = await database.ready();
+    expect((await storedBinding(db, 'carrier.numbers')).active).toBe('telnyx');
+    expect(h.events.ofType('vendor.failover').map((event) => event.data.dependency)).toEqual([
+      'carrier',
+      'carrier.numbers',
+    ]);
+    expect(effects.map((m) => [m.dependency, m.from, m.to, m.kind])).toEqual([
+      ['carrier', 'twilio', 'telnyx', 'failover'],
+      ['carrier.numbers', 'twilio', 'telnyx', 'failover'],
+    ]);
   });
 
   it('refuses a Coded target, the active adapter, the primary, an unknown adapter and a dependency with no row', async () => {
@@ -200,7 +252,7 @@ describe('POST /v1/ops/vendors/{dependency}/failover', () => {
 
 describe('POST /v1/ops/vendors/{dependency}/switch-back', () => {
   it("switches back only once the primary's probes have passed for 15 minutes, and emits vendor.switched_back", async () => {
-    const { h, call } = await setup();
+    const { h, call, effects } = await setup();
     await call('POST', '/v1/ops/vendors/email/failover', 'manager', { reason: 'drill' });
     const probe = async (ok: boolean) => {
       const base = {
@@ -223,12 +275,14 @@ describe('POST /v1/ops/vendors/{dependency}/switch-back', () => {
     expect(early.status).toBe(409);
     await h.advance(60_000);
     await probe(true);
+    const before = effects.length;
     const back = await call('POST', '/v1/ops/vendors/email/switch-back', 'manager', { reason: 'primary healthy' });
     expect(back.status).toBe(200);
     expect(back.body.active_adapter).toBe('alpha');
     expect(h.events.ofType('vendor.switched_back').map((event) => event.data)).toEqual([
       { dependency: 'email', from_adapter: 'beta', to_adapter: 'alpha', switched_by: 'user_operator' },
     ]);
+    expect(effects.slice(before).map((m) => [m.dependency, m.to, m.kind])).toEqual([['email', 'alpha', 'switch_back']]);
   });
 
   it('refuses when the primary is already active, or when `to` names another adapter', async () => {
@@ -260,6 +314,18 @@ describe('POST /v1/ops/vendors/{dependency}/prepare', () => {
       'ready',
     );
     expect((await call('POST', '/v1/ops/vendors/search.index/prepare', 'manager', { reason: 'x' })).status).toBe(409);
+  });
+
+  it('refuses to mark an adapter Ready when its check fails, and leaves it Coded', async () => {
+    const { call } = await setup();
+    const refused = await call('POST', '/v1/ops/vendors/llm.jobs/prepare', 'manager', { reason: 'x' });
+    expect(refused.status).toBe(409);
+    expect(String(refused.body.detail)).toContain('no key configured');
+    const items = (await call('GET', '/v1/ops/vendors', 'reader')).body.items as Listed[];
+    expect(items.find((item) => item.dependency === 'llm.jobs')?.adapters[1]).toMatchObject({
+      id: 'anthropic',
+      level: 'coded',
+    });
   });
 });
 

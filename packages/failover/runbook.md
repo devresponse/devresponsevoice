@@ -20,13 +20,18 @@ Never copy `org_id` or `credential_id` values into a ticket or chat beyond what 
 2. New work is on the fallback; work in progress stayed where it was. Watch the fallback's breaker and its capacity.
 3. When the primary is healthy, its probes must pass for 15 minutes; then switch back: `POST /v1/ops/vendors/{dependency}/switch-back` with a reason (`drv ops switch-back …`). Nothing switches back on its own.
 
-## A breaker opened and nothing moved (paged: `manual_mode`, `no_ready_adapter`, `no_capacity`)
+## A breaker opened and nothing moved (paged: `manual_mode`, `no_ready_adapter`, `no_capacity`, `switch_failed`)
 
 New default-account work on that adapter is refused for 5 minutes at a time (callers see `unavailable` with a retry time; inbound calls go to the safety net, IN-10).
 
 - `manual_mode`: the binding is manual, or the dependency is `carrier.numbers` or `payments`. Decide, then `POST …/failover` with `to` and a reason. `payments` also needs `voice.billing.manage`.
 - `no_ready_adapter`: no later adapter is Ready with a closed breaker. `POST …/prepare` makes a Coded one Ready (not `search.index`: backfill and verify it first, 7.6), then fail over.
 - `no_capacity`: the fallback can't take the calls at once with 20% headroom. Raise its limit with the vendor, or shed outbound (NF-6), then fail over by hand if it fits.
+- `switch_failed`: the capacity check or the switch threw (the page carries the message). The breaker is open and the binding unchanged. Fix the cause, then fail over by hand.
+
+## A switch's follow-up failed (paged: `effectFailed`)
+
+The switch stands. The page names the dependency and the step (the inbound trunk's origination, the outbound route order, re-embedding). Redo that step by hand, or switch again once it is fixed.
 
 ## An organization's own account opened
 

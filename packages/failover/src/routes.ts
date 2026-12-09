@@ -15,6 +15,7 @@ import {
   services,
 } from '@devresponse/voice-api-kit';
 import type { Context } from 'hono';
+import { VendorFailover } from './failover.ts';
 import { VendorOps } from './vendors.ts';
 
 /** The vendor actions over one process's services. */
@@ -24,6 +25,10 @@ export function vendorOpsFrom(found: Services): VendorOps {
     lookup: found.adapters,
     credentials: () => domain(found, 'credentials'),
     events: () => domain(found, 'platformEvents'),
+    afterSwitch: () => {
+      const failover = found.domains.failover;
+      return failover instanceof VendorFailover ? (made) => failover.afterSwitch(made) : null;
+    },
     logger: found.logger,
     now: found.now,
   });

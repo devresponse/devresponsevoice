@@ -28,7 +28,14 @@ import {
 import type { Logger } from '@devresponse/voice-core';
 import type { PlatformTransaction, VoiceDatabase } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
-import { type FailoverAlerts, type SwitchDecision, sendAlerts } from './alerts.ts';
+import {
+  type FailoverAlerts,
+  runSwitchEffect,
+  type SwitchDecision,
+  type SwitchEffects,
+  type SwitchMade,
+  sendAlerts,
+} from './alerts.ts';
 import { readBinding, switchBinding } from './bindings.ts';
 import {
   type BreakerOpening,
@@ -60,8 +67,13 @@ export interface VendorFailoverOptions {
    * W1-CRED's `reportFailure`), when the work ran on it. Absent: not reported here (QUESTIONS.md Q4).
    */
   credentialFailures?: Pick<CredentialResolver, 'reportFailure'>;
-  /** Breaker openings and switch decisions, after they commit (13.4; QUESTIONS.md Q3). */
+  /** Breaker openings, switch decisions and failed effects, after they commit (13.4; QUESTIONS.md Q3). */
   alerts?: FailoverAlerts;
+  /**
+   * What switching does beyond the binding, per dependency (7.3), called after every switch commits:
+   * automatic, an operator's failover and a switch-back (QUESTIONS.md Q14).
+   */
+  effects?: SwitchEffects;
   logger?: Logger;
   /** The clock of breaker periods, latencies and sample times. Default `() => new Date()`. */
   now?: () => Date;
@@ -79,6 +91,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
   readonly #capacity: CapacityCheck;
   readonly #credentialFailures: Pick<CredentialResolver, 'reportFailure'> | undefined;
   readonly #alerts: FailoverAlerts | undefined;
+  readonly #effects: SwitchEffects | undefined;
   readonly #logger: Logger | undefined;
   readonly #now: () => Date;
   readonly #breakers: Breakers;
@@ -91,6 +104,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     this.#capacity = options.capacity;
     this.#credentialFailures = options.credentialFailures;
     this.#alerts = options.alerts;
+    this.#effects = options.effects;
     this.#logger = options.logger;
     this.#now = options.now ?? (() => new Date());
     this.#breakers = new Breakers({
@@ -253,6 +267,25 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
   async #afterRecord(recorded: Recorded): Promise<void> {
     if (recorded.opening === null) return;
     await sendAlerts(this.#alerts, this.#logger, recorded.opening, recorded.decision);
+    const decision = recorded.decision;
+    if (decision?.outcome === 'switched' && decision.to !== null) {
+      await this.afterSwitch({
+        dependency: decision.dependency,
+        from: decision.from,
+        to: decision.to,
+        by: 'auto',
+        kind: 'automatic',
+        at: decision.at,
+      });
+    }
+  }
+
+  /**
+   * Runs the dependency's switch effect once a switch has committed (7.3). The operator's routes call
+   * it for `failover` and `switch-back`; an effect that throws is logged and paged, never undone.
+   */
+  afterSwitch(made: SwitchMade): Promise<void> {
+    return runSwitchEffect(this.#effects, this.#alerts, this.#logger, made);
   }
 
   /**
@@ -283,7 +316,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
       break;
     }
     if (to === undefined) return decide('no_ready_adapter', null);
-    if (!(await this.#capacity({ dependency, from, to }))) return decide('no_capacity', null);
+    if (!(await this.#capacity({ dependency, from, to, tx }))) return decide('no_capacity', null);
     await switchBinding(tx, this.#events, binding, to, {
       by: 'auto',
       reason: `the breaker on ${from} opened (7.3)`,

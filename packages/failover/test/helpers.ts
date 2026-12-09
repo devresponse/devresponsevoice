@@ -26,7 +26,7 @@ import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform 
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type AdapterFactories, bindingStore, createAdapterLookup } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
-import type { FailoverAlerts, SwitchDecision } from '../src/alerts.ts';
+import type { FailoverAlerts, SwitchDecision, SwitchMade } from '../src/alerts.ts';
 import { readBinding } from '../src/bindings.ts';
 import type { BreakerOpening } from '../src/breakers.ts';
 import { createFailover, type VendorFailover, type VendorFailoverOptions } from '../src/failover.ts';
@@ -175,6 +175,11 @@ export async function clearTables(db: Kysely<VoiceDatabase>): Promise<void> {
 export class RecordedAlerts implements FailoverAlerts {
   readonly openings: BreakerOpening[] = [];
   readonly decisions: SwitchDecision[] = [];
+  /** Each failed switch effect: its dependency and error. */
+  readonly effectFailures: Array<[string, string]> = [];
+  effectFailed(made: SwitchMade, error: string): void {
+    this.effectFailures.push([made.dependency, error]);
+  }
   breakerOpened(opening: BreakerOpening): void {
     this.openings.push(opening);
   }
@@ -200,9 +205,16 @@ export interface Harness {
 
 export async function createHarness(
   database: TestDatabaseHandle,
-  options: { adapters?: AdapterFactories; credentialFailures?: VendorFailoverOptions['credentialFailures'] } = {},
+  options: {
+    adapters?: AdapterFactories;
+    credentialFailures?: VendorFailoverOptions['credentialFailures'];
+    effects?: VendorFailoverOptions['effects'];
+    capacity?: VendorFailoverOptions['capacity'];
+    /** Another pool on the test database, such as a small one. */
+    db?: Kysely<VoiceDatabase>;
+  } = {},
 ): Promise<Harness> {
-  const { db } = await database.ready();
+  const db = options.db ?? (await database.ready()).db;
   await clearTables(db);
   const clock = new ManualClock();
   const coded = contractAdapters();
@@ -228,11 +240,12 @@ export async function createHarness(
     lookup,
     credentials,
     events,
-    capacity: async () => capacity.fits,
+    capacity: options.capacity ?? (async () => capacity.fits),
     alerts,
     logger: silentLogger,
     now: clock.now,
     ...(options.credentialFailures === undefined ? {} : { credentialFailures: options.credentialFailures }),
+    ...(options.effects === undefined ? {} : { effects: options.effects }),
   });
   return {
     clock,

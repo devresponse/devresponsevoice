@@ -12,8 +12,11 @@ import {
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
 import { fakeBinding } from '@devresponse/voice-contracts/fakes';
+import { createDatabase, type PlatformTransaction, platformDb } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
+import type { SwitchMade } from '../src/alerts.ts';
 import { headroomCapacityCheck } from '../src/capacity.ts';
 import { createFailover } from '../src/failover.ts';
 import { createHarness, type Harness, seedFor, silentLogger, storedBinding, writeBinding } from './helpers.ts';
@@ -149,6 +152,71 @@ describe('the automatic switch (7.3)', () => {
   });
 });
 
+describe('a switch that fails (review of PR 27, item 1)', () => {
+  it('still opens the breaker, keeps the binding and pages the operator when the capacity check throws', async () => {
+    harness = await createHarness(database, {
+      capacity: async () => {
+        throw new Error('calls at once unknown');
+      },
+    });
+    const h = harness;
+    const { db } = await database.ready();
+    await writeBinding(db, fakeBinding('email', ['alpha', 'beta']));
+    await h.lookup.refresh();
+    for (let i = 0; i < ATTEMPTS; i += 1) await attempt(h, 'email', 'unavailable');
+    expect(await h.failover.platformBreakerStatus('email', 'alpha')).toBe('open');
+    expect((await storedBinding(db, 'email')).active).toBe('alpha');
+    expect(h.alerts.decisions).toMatchObject([{ outcome: 'switch_failed', to: null, error: 'calls at once unknown' }]);
+    expect(await attempt(h, 'email', 'ok')).toBeNull();
+  });
+
+  it('opens and switches once on a pool of 2 when many failures arrive together and the capacity check reads the database', async () => {
+    const { url } = await database.ready();
+    const small = createDatabase({ connectionString: url, max: 2 });
+    try {
+      harness = await createHarness(database, {
+        db: small,
+        capacity: async ({ tx }) => {
+          await sql`select 1`.execute(platformDb(tx));
+          return true;
+        },
+      });
+      const h = harness;
+      await writeBinding(small, fakeBinding('email', ['alpha', 'beta']));
+      await h.lookup.refresh();
+      await Promise.all(Array.from({ length: 3 * ATTEMPTS }, () => attempt(h, 'email', 'unavailable')));
+      expect(h.events.ofType('vendor.failover')).toHaveLength(1);
+      expect((await storedBinding(small, 'email')).active).toBe('beta');
+    } finally {
+      harness?.dispose();
+      harness = null;
+      await small.destroy();
+    }
+  });
+});
+
+describe('switch effects (7.3 "What switching on a fallback does")', () => {
+  it('runs the effect once after an automatic switch commits, and pages when it fails, keeping the switch', async () => {
+    const made: SwitchMade[] = [];
+    harness = await createHarness(database, {
+      effects: {
+        email: async (m) => {
+          made.push(m);
+          throw new Error('reorder failed');
+        },
+      },
+    });
+    const h = harness;
+    const { db } = await database.ready();
+    await writeBinding(db, fakeBinding('email', ['alpha', 'beta']));
+    await h.lookup.refresh();
+    for (let i = 0; i < ATTEMPTS; i += 1) await attempt(h, 'email', 'unavailable');
+    expect(made).toMatchObject([{ dependency: 'email', from: 'alpha', to: 'beta', by: 'auto', kind: 'automatic' }]);
+    expect((await storedBinding(db, 'email')).active).toBe('beta');
+    expect(h.alerts.effectFailures).toEqual([['email', 'reorder failed']]);
+  });
+});
+
 describe('breakers shared by every process (7.3)', () => {
   it("refuses work in a second process while the first process's breaker is open", async () => {
     const h = await start([fakeBinding('email', ['alpha', 'beta'], { mode: 'manual' })]);
@@ -248,7 +316,13 @@ describe('withFailover (10.6)', () => {
 });
 
 describe('headroomCapacityCheck (7.3, 13.2)', () => {
-  const question = { dependency: 'voice.inbound' as const, from: 'gpt-live', to: 'ultravox' };
+  // The check reads nothing through the transaction here.
+  const question = {
+    dependency: 'voice.inbound' as const,
+    from: 'gpt-live',
+    to: 'ultravox',
+    tx: {} as PlatformTransaction,
+  };
 
   it('fits at most the limit less 20% headroom', async () => {
     const check = (calls: number) => headroomCapacityCheck({ callsAtOnce: async () => calls, limitOf: () => 50 });

@@ -157,7 +157,7 @@ export class Breakers {
           failed_probes_in_a_row: 0,
           probes_in_flight: [],
         });
-        const decision = checked.account.kind === 'default' ? await this.#onPlatformOpen(tx, opening) : null;
+        const decision = checked.account.kind === 'default' ? await this.#switchInSavepoint(tx, opening) : null;
         return { opening, decision };
       };
 
@@ -196,6 +196,32 @@ export class Breakers {
       }
       return NOTHING;
     });
+  }
+
+  /**
+   * Runs the automatic switch in a savepoint of the recording transaction, so whatever it throws (the
+   * capacity check, the event sink, a malformed binding row) undoes only the switch: the sample and the
+   * opening still commit, and the decision `switch_failed` pages the operator (QUESTIONS.md Q15).
+   */
+  async #switchInSavepoint(tx: PlatformTransaction, opening: BreakerOpening): Promise<SwitchDecision | null> {
+    const trx = platformDb(tx);
+    await sql`savepoint failover_switch`.execute(trx);
+    try {
+      const decision = await this.#onPlatformOpen(tx, opening);
+      await sql`release savepoint failover_switch`.execute(trx);
+      return decision;
+    } catch (error) {
+      await sql`rollback to savepoint failover_switch`.execute(trx);
+      await sql`release savepoint failover_switch`.execute(trx);
+      return {
+        dependency: opening.dependency,
+        from: opening.adapter,
+        to: null,
+        outcome: 'switch_failed',
+        at: this.#now(),
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /**
@@ -281,16 +307,24 @@ export async function breakerStatuses(
   now: () => Date,
   keys: readonly string[],
 ): Promise<Map<string, BreakerStatus>> {
+  if (keys.length === 0) return breakerStatusesIn(null, now, keys);
+  return withPlatform(db, (tx) => breakerStatusesIn(tx, now, keys));
+}
+
+/** As breakerStatuses, inside a platform transaction that already runs. */
+export async function breakerStatusesIn(
+  tx: PlatformTransaction | null,
+  now: () => Date,
+  keys: readonly string[],
+): Promise<Map<string, BreakerStatus>> {
   const out = new Map<string, BreakerStatus>();
   for (const key of keys) out.set(key, 'closed');
-  if (keys.length === 0) return out;
-  const rows = await withPlatform(db, (tx) =>
-    platformDb<FailoverDatabase>(tx)
-      .selectFrom('failover_breakers')
-      .select(['breaker_key', 'opened_at'])
-      .where('breaker_key', 'in', [...keys])
-      .execute(),
-  );
+  if (keys.length === 0 || tx === null) return out;
+  const rows = await platformDb<FailoverDatabase>(tx)
+    .selectFrom('failover_breakers')
+    .select(['breaker_key', 'opened_at'])
+    .where('breaker_key', 'in', [...keys])
+    .execute();
   const at = now().getTime();
   for (const row of rows) {
     if (row.opened_at === null) continue;

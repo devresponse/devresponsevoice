@@ -48,7 +48,7 @@ Questions the design didn't answer while building W1-FAIL, with the reading chos
 
 **Design.** 7.3: "`drv ops prepare <dependency>` creates its accounts, vendor-side agents, voices, webhooks, trunks and termination credentials" to make a fallback Ready. 10.6: an adapter's optional `prepare(credential)` (only `VoiceEngine` has one today). `search.index`: "prepare … Backfills and verifies the external index".
 
-**Reading.** `prepare` picks `to`, or the first Coded adapter after the active one, runs its `prepare` with the operator's default credential at its vendor (`byId('env:<vendor>')`), outside any transaction so a slow vendor holds no lock, then marks it Ready if it was Coded. An adapter with no `prepare` has nothing to create and is marked Ready. Organizations' own credentials aren't prepared here: they get their vendor-side objects when they save their key (W1-CRED). `search.index` answers 409: its backfill and verification belong to the search index package (7.6), which should mark the adapter Ready when verified.
+**Reading.** `prepare` picks `to`, or the first Coded adapter after the active one, runs its `prepare` with the operator's default credential at its vendor (`byId('env:<vendor>')`), outside any transaction so a slow vendor holds no lock, then runs its `check(credential)` and marks it Ready if it was Coded. A failed `prepare` or `check` answers 409 and the adapter stays Coded, because 7.2 defines Ready as a fallback whose `check()` passes. An adapter with neither method can't be verified and is refused with 409 too. Organizations' own credentials aren't prepared here: they get their vendor-side objects when they save their key (W1-CRED). `search.index` answers 409: its backfill and verification belong to the search index package (7.6), which should mark the adapter Ready when verified.
 
 ### Q9. How do the discovered routes reach this process's services?
 
@@ -79,3 +79,28 @@ Questions the design didn't answer while building W1-FAIL, with the reading chos
 **Design.** 8 and 12 don't give its retention. Every adapter call adds a row.
 
 **Reading.** Not this package, for now. The breakers read only the last minute and switch-back the last 15 minutes, so any retention of a day or more is safe for them. F2 granted the platform the purge (`voice_platform_may_purge`); a retention job belongs with the other retention purges (W1-OPS or the integrator).
+
+### Q14. What else must move when a dependency switches?
+
+**Design.** 7.1: `carrier.numbers` follows `carrier`. 7.3 lists what each switch implies: the inbound trunk's origination for `voice.inbound`, the routes for `voice.outbound` and `outbound.routes`, re-embedding for `embeddings`.
+
+**Reading.** Two parts. Inside this package, an operator's `failover` of `carrier` also moves `carrier.numbers` in the same transaction when it is on the same carrier, and `switch-back` moves it back the same way, with one `vendor.failover` or `vendor.switched_back` event for each. Everything else is the owning package's work, so `createFailoverServices` takes an `effects` option, one function per dependency, called after every switch commits (automatic, operator failover, switch-back) with `{ dependency, from, to, by, kind, at }`. A failing effect is logged and paged through `alerts.effectFailed`, and the switch stays: undoing it could move work back onto the adapter that failed. The integrator wires the effects in apps/server (W1-INFRA's ensureTrunk origination, the outbound route order, the embeddings re-embed).
+
+### Q15. What happens when the automatic switch itself fails?
+
+**Design.** 7.3 says the breaker opens and work moves; it doesn't say what happens when the move throws.
+
+**Reading.** The breaker's opening is recorded first. The capacity check and the switch run inside a savepoint (`SAVEPOINT failover_switch`) in the same transaction, using that transaction, so they need no second pooled connection. If either throws, the savepoint is rolled back, the breaker stays open, the binding is unchanged and the decision `switch_failed` (with the error's message) is paged, like `no_capacity`. A test runs this on a pool of two connections.
+
+### Q16. Should a 429 that slows inbound calls page someone? (for the integrator)
+
+**Design.** BREAKER_RULE treats 429s as capacity: they don't count toward a breaker.
+
+**Reading.** They still don't count, and this package doesn't page on them. Whether a run of 429s that delays inbound calls should page is the integrator's call (alerting, W1-OPS); `vendor_health` holds the samples for it.
+
+### Q17. Should outbound routes have breakers of their own? (for the integrator)
+
+**Design.** 7.3 keys breakers by adapter and account. Outbound routes (OUT-A and OUT-B) aren't adapters.
+
+**Reading.** Not in this package: `BreakerState` offers only `orgAccountOpen`. A breaker per outbound route needs a contract change, to be decided when W2-DIAL's brief is written.
+
