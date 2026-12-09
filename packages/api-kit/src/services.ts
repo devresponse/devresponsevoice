@@ -22,6 +22,7 @@ import type {
   GreetingConverter,
   HealthRecorder,
   KeyWrapper,
+  KnowledgePurge,
   OrgTransaction,
   PeopleDirectory,
   TerminationSecrets,
@@ -68,6 +69,11 @@ export interface DomainServices extends ToolServices {
   contacts: ContactService;
   /** W1-LIM: limits and counters (14.4, 14.5). */
   limits: BillingLimits;
+  /**
+   * W1-KNOW: what the organization purge asks of knowledge: dropping its spaces in the search indexes
+   * outside the database before the rows go, and the vector indexes' upkeep after (7.7; contracts Q257).
+   */
+  knowledgePurge: KnowledgePurge;
   /** W2-DIAL: how a placed call's legs went (11.2). */
   dialer: DialerProgress;
   /**
