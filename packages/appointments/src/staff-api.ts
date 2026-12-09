@@ -28,9 +28,14 @@ export interface CreatedPosition {
 const POSITION = sql<string>`to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 const POSITION_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
 
-/** Whether a decoded cursor position is one these lists wrote. */
+/**
+ * Whether a decoded cursor position is one these lists wrote: the shape, and a date and time the
+ * calendar has, so Postgres never sees one it refuses (2026-02-30, 25:00).
+ */
 export function isCreatedPosition(createdAt: unknown, id: unknown): boolean {
-  return typeof createdAt === 'string' && POSITION_PATTERN.test(createdAt) && typeof id === 'string';
+  if (typeof createdAt !== 'string' || !POSITION_PATTERN.test(createdAt) || typeof id !== 'string') return false;
+  const millis = new Date(`${createdAt.slice(0, 23)}Z`);
+  return !Number.isNaN(millis.getTime()) && millis.toISOString().slice(0, 23) === createdAt.slice(0, 23);
 }
 
 function stamps(row: { created_at: Date; updated_at: Date }) {

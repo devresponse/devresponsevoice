@@ -77,7 +77,7 @@ routes.openapi(calls.listAppointments, async (c) => {
   let after: { startsAt: Date; id: string } | undefined;
   if (query.cursor !== undefined) {
     const position = decodeCursor(query.cursor);
-    if (typeof position.s !== 'string' || typeof position.id !== 'string') {
+    if (typeof position.s !== 'string' || typeof position.id !== 'string' || Number.isNaN(Date.parse(position.s))) {
       throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
     }
     after = { startsAt: new Date(position.s), id: position.id };
@@ -160,10 +160,10 @@ routes.openapi(calls.listMessages, async (c) => {
   let after: MessagePosition | undefined;
   if (query.cursor !== undefined) {
     const position = decodeCursor(query.cursor);
-    if (typeof position.c !== 'string' || typeof position.id !== 'string' || Number.isNaN(Date.parse(position.c))) {
+    if (!isCreatedPosition(position.c, position.id)) {
       throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
     }
-    after = { createdAt: position.c, id: position.id };
+    after = { createdAt: String(position.c), id: String(position.id) };
   }
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
     listMessages(tx, {
