@@ -24,16 +24,15 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [W1-UPL.md](W1-UPL.md) | Uploads | Merged (Wave 1, second batch) |
 | [W1-API.md](W1-API.md) | Organization and operator API | Merged (Wave 1, second batch); a follow-up pull request is coming |
 | [W1-LIM.md](W1-LIM.md) | Managed plans and limits | Merged (Wave 1, second batch) |
-| [W1-KNOW.md](W1-KNOW.md) | Facts and knowledge | Building (Wave 1, third batch): facts, documents and search are merged, and verified deletion is in review (#118) |
+| [W1-KNOW.md](W1-KNOW.md) | Facts and knowledge | Merged (Wave 1, third batch): facts, documents, search, verified deletion, the drift checks, re-embedding after an embeddings switch, and the search index outbox with its dead man's switches |
 | [W1-PARSE.md](W1-PARSE.md) | Parser service | Merged (Wave 1, third batch) |
 | [W1-APPT.md](W1-APPT.md) | Appointments, messages, verification | Merged (Wave 1, third batch), with the routes for staff, availability rules and PINs that Yuri added (`QUESTIONS.md` Q17), and the voicemail's message and staff email (#115) |
 | [W1-SETUP.md](W1-SETUP.md) | Call setup and call token | Merged (Wave 1, fourth batch) |
 | [W1-RUN.md](W1-RUN.md) | Call runner | Merged (Wave 1, fourth batch) |
 | [W1-TOOLS.md](W1-TOOLS.md) | Tool server | Merged (Wave 1, fourth batch) |
-| [W1-SAFE.md](W1-SAFE.md) | Safety net | Ready to hand out (Wave 1, fifth batch) |
-| [W1-UI.md](W1-UI.md) | Voice UI shell and first screens, in `devresponse/devresponseapps` | Ready to hand out (Wave 1, fifth batch) |
-
-W1-OPS's brief comes with what it needs first in this repository: the names of the SLO metrics and the dead man's switches in the contracts, a metrics helper in `packages/core`, and a way to place a probe call through the carrier.
+| [W1-SAFE.md](W1-SAFE.md) | Safety net | Merged (Wave 1, fifth batch) |
+| [W1-UI.md](W1-UI.md) | Voice UI shell and first screens, in `devresponse/devresponseapps` | In review (Wave 1, fifth batch): pull requests #36 to #44 there. A merge to that repository's `main` redeploys the demo apps, so merging waits on Yuri |
+| [W1-OPS.md](W1-OPS.md) | Observability and probes | Ready to hand out (Wave 1, fifth batch) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 
