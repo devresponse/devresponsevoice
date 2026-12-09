@@ -15,6 +15,7 @@ import type {
   BillingLimits,
   ContactService,
   CredentialResolver,
+  DeletionLog,
   DialerProgress,
   EventSink,
   Failover,
@@ -69,6 +70,12 @@ export interface DomainServices extends ToolServices {
   limits: BillingLimits;
   /** W2-DIAL: how a placed call's legs went (11.2). */
   dialer: DialerProgress;
+  /**
+   * The integrator (apps/server): the deletion log outside the database, which infra's replay reads
+   * after a restore (7.7 "Restores"; contracts Q245, Q254). W1-KNOW and W1-API log every change of a
+   * `deletions` row through it; it writes to a bucket of its own, never through `adapterFor('storage')`.
+   */
+  deletionLog: DeletionLog;
 }
 
 export type DomainServiceKey = keyof DomainServices;

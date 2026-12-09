@@ -12,6 +12,7 @@
 - As `runner` and `parser`: `/healthz` only, until F5 and the parser arrive.
 - Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
 - Stops cleanly on SIGTERM or SIGINT.
+- Implements the deletion log (`src/deletion-log.ts`; 7.7 "Restores"; contracts QUESTIONS.md Q254): `createDeletionLog({ store, now, logger })` writes each entry to the log's own bucket, never the files bucket the storage adapters give, and answers `DomainError('unavailable')` when the bucket refuses. The server wires it as the `deletionLog` service, over a store made with `createR2Store(r2DeletionLogSettingsFromEnv())` (storage-r2 README), when it builds the services for the edge and the runner.
 
 ## Configuration
 

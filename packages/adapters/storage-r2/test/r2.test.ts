@@ -5,7 +5,7 @@
 import { Secret, VendorError } from '@devresponse/voice-contracts';
 import { type BlobStoreDriver, blobStoreContract } from '@devresponse/voice-contracts/suites';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { createR2Store, r2SettingsFromEnv } from '../src/index.ts';
+import { createR2Store, r2DeletionLogSettingsFromEnv, r2SettingsFromEnv } from '../src/index.ts';
 import { FakeS3 } from './fake-s3.ts';
 
 const BUCKET = 'voice-test-files';
@@ -89,6 +89,36 @@ describe('r2 store', () => {
       /R2_ACCOUNT_ID, R2_BUCKET, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY/,
     );
     expect(await store.signGet('a', 60).catch((error: unknown) => (error as VendorError).kind)).toBe('auth');
+  });
+
+  it("reads the deletion log's bucket from R2_DELETION_LOG_* in the same account, and names those when they are missing (contracts Q254)", async () => {
+    const files = {
+      R2_ACCOUNT_ID: ACCOUNT,
+      R2_BUCKET: BUCKET,
+      R2_ACCESS_KEY_ID: ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY: SECRET,
+    };
+    const unset = await createR2Store(r2DeletionLogSettingsFromEnv(files))
+      .check()
+      .catch((error: unknown) => error);
+    expect((unset as VendorError).kind).toBe('auth');
+    expect((unset as VendorError).message).toMatch(
+      /R2_DELETION_LOG_BUCKET, R2_DELETION_LOG_ACCESS_KEY_ID, R2_DELETION_LOG_SECRET_ACCESS_KEY/,
+    );
+    expect((unset as VendorError).message).not.toMatch(/R2_BUCKET|R2_ACCESS_KEY_ID/);
+
+    const settings = r2DeletionLogSettingsFromEnv({
+      ...files,
+      R2_DELETION_LOG_BUCKET: 'voice-test-deletion-log',
+      R2_DELETION_LOG_ACCESS_KEY_ID: 'test-log-access-key-id',
+      R2_DELETION_LOG_SECRET_ACCESS_KEY: 'test-log-secret-access-key',
+    });
+    expect(String(settings.secretAccessKey)).toBe('[secret]');
+    const url = new URL(await createR2Store(settings).signGet('deletions/a', 60));
+    expect(url.origin + url.pathname).toBe(
+      `https://${ACCOUNT}.r2.cloudflarestorage.com/voice-test-deletion-log/deletions/a`,
+    );
+    expect(url.searchParams.get('X-Amz-Credential')).toMatch(/^test-log-access-key-id\//);
   });
 
   it('reads its settings from R2_* and signs for the region auto on the account endpoint', async () => {
