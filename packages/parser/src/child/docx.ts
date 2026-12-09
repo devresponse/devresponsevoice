@@ -409,7 +409,10 @@ interface HiddenStyles {
   everything: boolean;
   /** Style ids defined in the styles part. */
   known: Set<string>;
-  /** Style ids that hide text: a definition of the id, or of any style it is based on, sets vanish. */
+  /**
+   * Style ids, in lower case, that hide text: a definition of the id, or of any style it is based on,
+   * sets vanish. Ids are compared without regard to case, in case Word does (QUESTIONS.md Q22).
+   */
   ids: Set<string>;
   /** Whether a default style (w:default) of each type hides text, for an element that names no style. */
   defaults: { paragraph: boolean; character: boolean; table: boolean };
@@ -432,19 +435,21 @@ function hiddenStyles(text: string | undefined): HiddenStyles {
   const hides = (at: Element): boolean => children(at, 'rPr').some((rPr) => vanish(rPr) === true);
   out.everything = all(doc, 'rPrDefault').some(hides);
 
-  // A style with no id is keyed '' (attr() never answers ''), so it can be a default but never named.
+  // Styles are keyed by id in lower case. One with no id is keyed '' (attr() never answers ''), so it
+  // can be a default but never named.
   const dependents = new Map<string, string[]>();
   const hidden: string[] = [];
   const defaults: Array<{ type: string; key: string }> = [];
   for (const style of all(doc, 'style')) {
-    const key = attr(style, 'styleId') ?? '';
-    if (key !== '') out.known.add(key);
+    const id = attr(style, 'styleId');
+    const key = id === null ? '' : foldStyleId(id);
+    if (id !== null) out.known.add(id);
     if (hides(style) || children(style, 'tblStylePr').some(hides)) hidden.push(key);
     for (const basedOn of children(style, 'basedOn')) {
       const base = attr(basedOn, 'val');
       if (base === null) continue;
-      const list = dependents.get(base);
-      if (list === undefined) dependents.set(base, [key]);
+      const list = dependents.get(foldStyleId(base));
+      if (list === undefined) dependents.set(foldStyleId(base), [key]);
       else list.push(key);
     }
     if (['1', 'true', 'on'].includes(attr(style, 'default') ?? '')) {
@@ -467,15 +472,17 @@ function hiddenStyles(text: string | undefined): HiddenStyles {
 /**
  * Removes every run whose text is hidden. A run that sets vanish itself decides; otherwise it is
  * hidden when any level hides it: the document defaults, its character style, its paragraph's style
- * or the style of any table it is in, a level that names no style (or an unknown one) taking the
- * default style of its type (QUESTIONS.md Q22).
+ * or the style of any table it is in, a level that names no style (or one no style has exactly)
+ * taking the default style of its type (QUESTIONS.md Q22).
  */
 function dropHiddenRuns(doc: Document, hidden: HiddenStyles): void {
   const styleHides = (props: Element | undefined, local: string, fallback: boolean): boolean => {
     const [style] = props === undefined ? [] : children(props, local);
     const id = style === undefined ? null : attr(style, 'val');
-    if (id === null || !hidden.known.has(id)) return fallback;
-    return hidden.ids.has(id);
+    if (id === null) return fallback;
+    // Hidden when the id hides in any letter case; a name no style has exactly also takes the default.
+    if (hidden.ids.has(foldStyleId(id))) return true;
+    return hidden.known.has(id) ? false : fallback;
   };
   const doomed: Element[] = [];
   for (const run of all(doc, 'r')) {
@@ -497,6 +504,11 @@ function dropHiddenRuns(doc: Document, hidden: HiddenStyles): void {
     if (isHidden) doomed.push(run);
   }
   for (const run of doomed) run.parentNode?.removeChild(run);
+}
+
+/** A style id compared without regard to letter case (QUESTIONS.md Q22). */
+function foldStyleId(id: string): string {
+  return id.toLowerCase();
 }
 
 function ancestor(node: Element, local: string): Element | null {
