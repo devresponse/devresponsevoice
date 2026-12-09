@@ -127,13 +127,19 @@ export function paidBy(credential: Pick<Credential, 'source'>): PaidBy {
   return credential.source === 'org' ? 'org' : 'deployment';
 }
 
-/** Why an organization's own carrier credential can't be used now (OwnCarrierUnavailableError). */
-export type OwnCarrierUnavailableReason = 'unverified' | 'invalid' | 'account_open';
+/**
+ * Why an organization's own carrier credential can't be used now (OwnCarrierUnavailableError):
+ * `unverified` or `invalid` by its status, `account_open` while the breaker on its account is open,
+ * and `unreadable` while its stored key can't be decrypted (the key service is down, or the row is
+ * damaged; QUESTIONS.md Q247).
+ */
+export type OwnCarrierUnavailableReason = 'unverified' | 'invalid' | 'account_open' | 'unreadable';
 
 /**
  * `credentialFor` throws it for a phone carrier (CARRIER_VENDORS) when the organization has its own
- * credential there and can't use it now: the credential is `unverified` or `invalid`, or the breaker on
- * its account is open (`account_open`, 7.3). The operator's account can't stand in, because it holds
+ * credential there and can't use it now: the credential is `unverified` or `invalid`, the breaker on
+ * its account is open (`account_open`, 7.3), or its key can't be decrypted now (`unreadable`, Q247).
+ * The operator's account can't stand in, because it holds
  * none of the organization's numbers, so the organization's texts and outbound calls wait until its own
  * account works again (Yuri, 8 December 2026, review item 64; QUESTIONS.md Q202): the job that sends
  * them keeps the work and tries again later (W1-TW and W1-APPT for texts, W2-DIAL for outbound tasks),
@@ -203,6 +209,11 @@ export interface CredentialResolver {
    * The owners are the kit's `owners` of the organization (KitOrganizationSchema.owners in tokens.ts;
    * QUESTIONS.md Q209), with addresses from `PeopleDirectory.list(orgId, 'owners')` (Q243). The list
    * may be empty, and the operator is alerted in every case.
+   *
+   * `version` is the version the refused work used (`CredentialRef.version`), when the caller knows
+   * it. A report for a version older than the credential's latest changes nothing and alerts no one:
+   * the owner has saved a new key since, and the old one being refused says nothing about it
+   * (QUESTIONS.md Q248). Without `version`, the report is about the latest version.
    */
-  reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void>;
+  reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string, version?: number): Promise<void>;
 }

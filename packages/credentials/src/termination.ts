@@ -13,6 +13,7 @@ import {
   type KeyWrapper,
   Secret,
   type TerminationCredential,
+  TerminationRotationBusyError,
   type TerminationSecrets,
   TOLL_FRAUD_CONTROLS,
   type TrunkId,
@@ -21,9 +22,6 @@ import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform 
 import { type Kysely, type Selectable, sql } from 'kysely';
 import { type AesKey, importDataKey, newDataKey, open, seal } from './envelope.ts';
 import type { CredentialTables, TerminationCredentialsTable } from './tables.ts';
-
-/** How long a waiting version holds off another `issue` of the same trunk (QUESTIONS.md Q16). */
-export const TERMINATION_ROTATION_LEASE_MS = 10 * 60_000;
 
 const DAY_MS = 86_400_000;
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -34,16 +32,6 @@ const USERNAME_CHARS = 20;
 const DATA_KEY_CACHE_MAX = 1_000;
 
 type Row = Selectable<TerminationCredentialsTable>;
-
-/** Another rotation of the trunk is in progress: try again once it has finished or its lease ran out. */
-export class TerminationRotationBusyError extends Error {
-  readonly trunkId: TrunkId;
-  constructor(trunkId: TrunkId) {
-    super(`another rotation of trunk ${trunkId}'s termination password is in progress; try again later`);
-    this.name = 'TerminationRotationBusyError';
-    this.trunkId = trunkId;
-  }
-}
 
 /** `activate` named a version that was never issued, or was replaced or superseded. */
 export class TerminationVersionError extends Error {
@@ -60,7 +48,7 @@ export interface TerminationStoreOptions {
   keys: KeyWrapper;
   /** The clock (`Services.now`). Default: the system's. */
   now?: () => Date;
-  /** Default TERMINATION_ROTATION_LEASE_MS. */
+  /** Default TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS (contracts Q249; QUESTIONS.md Q16). */
   leaseMs?: number;
 }
 
@@ -76,7 +64,7 @@ export class TerminationStore implements TerminationSecrets {
     this.#db = options.db as Kysely<unknown>;
     this.#keys = options.keys;
     this.#now = options.now ?? (() => new Date());
-    this.#leaseMs = options.leaseMs ?? TERMINATION_ROTATION_LEASE_MS;
+    this.#leaseMs = options.leaseMs ?? TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
   }
 
   async issue(trunkId: TrunkId): Promise<TerminationCredential> {
@@ -92,8 +80,9 @@ export class TerminationStore implements TerminationSecrets {
       const now = this.#now();
       const waiting = rows.find((row) => row.activated_at === null && row.retired_at === null);
       if (waiting !== undefined) {
-        if (now.getTime() - waiting.issued_at.getTime() < this.#leaseMs)
-          throw new TerminationRotationBusyError(trunkId);
+        const age = now.getTime() - waiting.issued_at.getTime();
+        // Another rotation is in progress (contracts Q249; QUESTIONS.md Q16).
+        if (age < this.#leaseMs) throw new TerminationRotationBusyError(trunkId, this.#leaseMs - age);
         // A rotation that crashed between issue and activate: replaced, so its late activate throws.
         await retire(tx, trunkId, waiting.version, now);
       }

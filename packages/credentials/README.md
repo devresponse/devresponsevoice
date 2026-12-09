@@ -48,7 +48,7 @@ const credentials = createOrgCredentials({
 domains.keys = keys;
 domains.credentials = credentials;
 const stop = await watchCredentialChanges(notifications, (org) => credentials.invalidate(org)); // Services.notifications
-const terminationSecrets = createTerminationSecrets({ db, keys, now }); // TerminationSecrets, for prepare and the dialer (Q19)
+domains.terminationSecrets = createTerminationSecrets({ db, keys, now }); // TerminationSecrets, for prepare and the dialer (Q19)
 failoverAlerts.breakerOpened = ({ credentialId, reason }) => credentials.carrierWaiting(credentialId, reason); // W1-FAIL (Q12)
 // W1-OPS's 13.4 API checks: checkKeyWrapper(keys) wraps and unwraps a test key.
 ```
