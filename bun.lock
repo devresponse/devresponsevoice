@@ -184,6 +184,19 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/adapters/search-postgres": {
+      "name": "@devresponse/voice-adapter-search-postgres",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "kysely": "0.29.9",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/storage-r2": {
       "name": "@devresponse/voice-adapter-storage-r2",
       "version": "0.0.0",
@@ -545,6 +558,8 @@
     "@devresponse/voice-adapter-llm-openai": ["@devresponse/voice-adapter-llm-openai@workspace:packages/adapters/llm-openai"],
 
     "@devresponse/voice-adapter-s3-api": ["@devresponse/voice-adapter-s3-api@workspace:packages/adapters/s3-api"],
+
+    "@devresponse/voice-adapter-search-postgres": ["@devresponse/voice-adapter-search-postgres@workspace:packages/adapters/search-postgres"],
 
     "@devresponse/voice-adapter-storage-r2": ["@devresponse/voice-adapter-storage-r2@workspace:packages/adapters/storage-r2"],
 

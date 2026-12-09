@@ -102,12 +102,9 @@ async function page<K extends ListedFactKind>(
   query: { cursor?: string | undefined; limit: number },
 ): Promise<{ items: Fact<K>[]; next: string | null }> {
   const after = pageAfter(query.cursor);
-  const rows = await store.list(tx, kind, { limit: query.limit + 1, ...(after === undefined ? {} : { after }) });
-  const items = rows.slice(0, query.limit);
-  const last = items[items.length - 1];
-  const next =
-    rows.length > query.limit && last !== undefined ? encodeCursor({ at: last.position, id: last.id }) : null;
-  return { items, next };
+  const result = await store.page(tx, kind, { limit: query.limit, ...(after === undefined ? {} : { after }) });
+  const next = result.next === null ? null : encodeCursor({ at: result.next.position, id: result.next.id });
+  return { items: result.items, next };
 }
 
 // Hours ----------------------------------------------------------------------------------------------
