@@ -7,6 +7,7 @@ Every runbook in the repository, and what each alert pages with. Owned by W1-OPS
 | Page subject | Rule | Runbook |
 | --- | --- | --- |
 | `[DevResponse Voice] switch:<name>` | `dead_mans_switch` | [dead-mans-switches.md](dead-mans-switches.md) |
+| `[DevResponse Voice] probe:<engine>:<carrier>` | `probe_failed` | [probe-failed.md](probe-failed.md) |
 | The paging tool's own heartbeat check | (the evaluator's heartbeat) | [heartbeat-quiet.md](heartbeat-quiet.md) |
 
 ## Incidents

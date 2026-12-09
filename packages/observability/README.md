@@ -1,6 +1,6 @@
 # packages/observability
 
-`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat. The probe calls, API checks, burn-rate and log rules and the digest follow in later pull requests of the same work package.
+`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The burn-rate and log rules and the digest follow in later pull requests of the same work package.
 
 | Path | What |
 | --- | --- |
@@ -10,13 +10,15 @@
 | `src/evaluator.ts` | `startEvaluator`: every minute, in one runner copy at a time (a lease row), reports `job_queue` and `wal_archive`, applies the page rules, sends the pages owed, then requests the heartbeat URL |
 | `src/rules.ts` | The alert rules as code: `PAGE_RULES`, each with its source, delivery and runbook; `switchCondition` |
 | `src/alerts.ts` | Alert states (`observability_alerts`), the pages owed and their mail |
+| `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls` and `call_turns` rows, recorded as health samples and in `observability_probes`; `readProbes` |
+| `src/api-checks.ts` | `runApiChecks`: `check()` on every Ready and Live adapter, recorded as health samples |
 | `src/switches.ts` | The two switches W1-OPS reports: `job_queue` from `jobs.metrics()`, `wal_archive` from `pg_stat_archiver` |
 | `src/log-tap.ts` | `createLogTap`: a logger `write` that counts warning and error lines by message (`voice.log.lines`) |
 | `src/metrics.ts` | W1-OPS's own metrics |
-| `src/routes.ts` | `GET /v1/ops/slos` |
-| `src/jobs.ts` | `observability.roll_up`, hourly |
-| `src/env.ts` | The OTLP settings (all optional) |
-| `migrations/` | `observability_metric_points`, `observability_evaluator` (the lease) and `observability_alerts`, all platform tables |
+| `src/routes.ts` | `GET /v1/ops/slos`, `GET /v1/ops/probes` |
+| `src/jobs.ts` | `observability.roll_up` (hourly), `observability.api_checks` (every minute), `observability.probe_call` (every 5 minutes) |
+| `src/env.ts` | The settings (all optional) |
+| `migrations/` | `observability_metric_points`, `observability_evaluator` (the lease), `observability_alerts` and `observability_probes`, all platform tables |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## What the server wires
@@ -41,7 +43,7 @@ await evaluator.stop();
 await telemetry.stop();
 ```
 
-The evaluator needs `domain(services, 'failover')` for pages (W1-FAIL's `withFailover('email', …)`) and `services.jobs.metrics()` for `job_queue`.
+The evaluator needs `domain(services, 'failover')` for pages (W1-FAIL's `withFailover('email', …)`) and `services.jobs.metrics()` for `job_queue`. The jobs are discovered from `src/jobs.ts`; the API checks need `domain(services, 'health')` (W1-FAIL's HealthRecorder) and `domain(services, 'credentials')` (W1-CRED, for the platform's default credentials), and the probe calls `domain(services, 'health')`.
 
 Start telemetry before the work starts: core's `countMetric` and `recordDuration` are no-ops until a meter provider is registered, and `withSpan` until a tracer provider is.
 
@@ -52,11 +54,11 @@ Start telemetry before the work starts: core's `countMetric` and `recordDuration
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | edge, runner | The monitoring provider's OTLP/HTTP base URL. Set, metrics and traces also go there; unset, they stay in Voice. |
 | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | edge, runner | Full URLs, when one differs from the base URL's. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | edge, runner | Headers for every export, usually the provider's token. A secret: only in the hosting platform's secret store. |
-
 | `OBSERVABILITY_PAGE_EMAILS` | edge, runner | Where pages go, comma separated: the paging tool's email address once there is one, the on-call person's until then. Unset: pages are off, owed, and the heartbeat stops while an alert fires. |
 | `OBSERVABILITY_DIGEST_EMAILS` | edge, runner | Where the daily digest goes. Unset: no digest. |
 | `OBSERVABILITY_HEARTBEAT_URL` | edge, runner | https only; requested after each evaluator run in which every page went out. It can carry a token: a secret, never logged. |
 | `OBSERVABILITY_SWITCHES_OFF` | edge, runner | Dead man's switches this environment doesn't run, comma separated: `wal_archive,backups` locally, in CI and on a staging without backups. |
+| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | edge, runner | The probe calls' test organization, the number they call from and to (E.164), and the passphrase its knowledge document holds (letters, digits and spaces). Probe calls are off until all four are set ([docs/runbooks/probe-failed.md](../../docs/runbooks/probe-failed.md), "Setting up the probes"). |
 
 The OTLP names are the SDK's standard ones, which it reads itself: changing the monitoring provider stays configuration (7.1). Nothing in Voice reads the provider back.
 
@@ -67,6 +69,16 @@ Each edge and runner copy exports every minute, with delta temporality, into `ob
 ## The evaluator and the pages
 
 13.4 pages a person only when callers are affected. The evaluator runs on a timer in each runner copy, one copy at a time, not as a pg-boss job: the queue's age is one of the switches it watches (docs/briefs QUESTIONS.md Q31, Q36). Each run it reports `job_queue` and `wal_archive`, reads every dead man's switch, applies each page rule in `src/rules.ts`, keeps each alert's state, and mails the pages owed through `withFailover('email', …)`, so the fallback mailer carries them when the first is down. A page goes out when an alert fires and when it resolves (after 5 quiet minutes), under the subject `[DevResponse Voice] <key>`, naming its runbook in `docs/runbooks/`. Then, if every rule ran and every page went out, it requests `OBSERVABILITY_HEARTBEAT_URL`, so the paging tool's own check pages when Voice can't evaluate or send (QUESTIONS.md Q4 to Q6).
+
+## Probe calls and API checks
+
+13.4 "Detection". Every minute, `observability.api_checks` runs `check()` on every adapter some dependency binds at Ready or Live, the voice engines and carriers with the platform's default credential, and records each outcome as a health sample with `probe: true` on the platform account; Coded adapters aren't checked. Every 5 minutes, `observability.probe_call` places a real call from the test number to the test organization on the active carrier, with a script of about 30 seconds (greeting pause, "What is the probe passphrase?", answer pause, goodbye). Once the carrier reports it over, the probe reads the test organization's `calls` and `call_turns` rows and checks that the call reached Voice, the agent spoke first, its answer holds the passphrase (only the knowledge search tool can give it), and Voice recorded the end. A probe the carrier didn't place or nobody answered records a failed `carrier` sample; one that failed a check after that records a failed `voice.inbound` sample on its engine; a pass records passing samples on both. Three failed in a row open the platform account's breaker (7.3); two failed in a row page (`probe_failed`). Each probe is kept 30 days in `observability_probes` (QUESTIONS.md Q7, Q8; docs/briefs QUESTIONS.md Q32, Q33).
+
+Probes of the Ready fallback engines, hourly in 13.4, wait for one to exist (phase 3).
+
+## GET /v1/ops/probes
+
+The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the first check that failed (`failure`), the greeting's latency and the time placed.
 
 ## GET /v1/ops/slos
 

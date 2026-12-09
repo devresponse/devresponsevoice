@@ -15,6 +15,7 @@ import { platformDb, readDeadMansSwitches, withPlatform } from '@devresponse/voi
 import { sql } from 'kysely';
 import { applyConditions, markPageSent, owedPages, pageMail } from './alerts.ts';
 import { env, type ObservabilityEnvValues } from './env.ts';
+import { readProbes } from './probes.ts';
 import { type AlertRule, type EvaluationContext, PAGE_RULES } from './rules.ts';
 import { type OwnSwitchReports, reportOwnSwitches } from './switches.ts';
 import type { ObservabilityTables } from './tables.ts';
@@ -154,6 +155,7 @@ export function createEvaluator(options: EvaluatorOptions): Evaluator {
         firstRunAt,
         switches: await readDeadMansSwitches(db),
         switchesOff,
+        probes: await readProbes(db, new Date(now.getTime() - 24 * 3_600_000)),
       };
       for (const rule of rules) {
         try {
