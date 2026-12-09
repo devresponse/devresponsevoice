@@ -140,7 +140,7 @@ export interface CallVerifiedContactsTable {
   verified_at: Timestamp;
 }
 
-/** What a call's staff email already told (migrations/20261209170000_appointments_staff_emails.sql). */
+/** What a call's staff email already told (migrations/20261209210000_appointments_staff_emails.sql). */
 export interface CallStaffEmailsTable {
   org_id: string;
   call_id: string;
