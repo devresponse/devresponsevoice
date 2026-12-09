@@ -20,6 +20,7 @@ import type { ConsentServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import type { Selectable } from 'kysely';
 import type { ConsentDeps } from '../src/deps.ts';
 import { type DoNotCallKey, digestsOf } from '../src/keys.ts';
 import { PostgresConsentService } from '../src/service.ts';
@@ -55,7 +56,17 @@ export function keysText(keys: ReadonlyArray<{ kid: string; fill: string }>): st
 }
 
 /** ContactService over F2's `contacts` table (W1-API's reads, as this package needs them). */
-export class DbContacts implements Pick<ContactService, 'findByNumber'> {
+export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber'> {
+  async get(tx: OrgTransaction, id: ContactId): Promise<ContactRecord | null> {
+    const row = await orgDb(tx)
+      .selectFrom('contacts')
+      .selectAll()
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    return row === undefined ? null : contactOf(row);
+  }
+
   async findByNumber(tx: OrgTransaction, phone: E164): Promise<ContactRecord | null> {
     const row = await orgDb(tx)
       .selectFrom('contacts')
@@ -63,18 +74,22 @@ export class DbContacts implements Pick<ContactService, 'findByNumber'> {
       .where('org_id', '=', tx.orgId)
       .where('e164', '=', phone)
       .executeTakeFirst();
-    if (row === undefined || row.e164 === null) return null;
-    return {
-      id: row.id,
-      phone: row.e164,
-      name: row.name,
-      email: row.email,
-      timeZone: row.timezone,
-      locale: row.locale,
-      blockedAt: row.blocked_at === null ? null : new Date(row.blocked_at),
-      createdAt: new Date(row.created_at),
-    };
+    return row === undefined ? null : contactOf(row);
   }
+}
+
+function contactOf(row: Selectable<VoiceDatabase['contacts']>): ContactRecord | null {
+  if (row.e164 === null) return null;
+  return {
+    id: row.id,
+    phone: row.e164,
+    name: row.name,
+    email: row.email,
+    timeZone: row.timezone,
+    locale: row.locale,
+    blockedAt: row.blocked_at === null ? null : new Date(row.blocked_at),
+    createdAt: new Date(row.created_at),
+  };
 }
 
 export interface Harness {
@@ -85,6 +100,7 @@ export interface Harness {
   /** The keys in force, newest first: `rotate` puts a new one first. */
   keys: DoNotCallKey[];
   rotate(): DoNotCallKey;
+  contacts: DbContacts;
   consent: PostgresConsentService;
 }
 
@@ -96,10 +112,11 @@ export function harness(): Harness {
   const verification = new FakeCallerVerification({ book, attemptsPerCall: 3 });
   const keys: DoNotCallKey[] = [testKey('k1', 'a')];
   const fills = 'bcdefghij';
+  const contacts = new DbContacts();
   const deps: ConsentDeps = {
     now: clock.now,
     verification: () => verification,
-    contacts: () => new DbContacts(),
+    contacts: () => contacts,
     events: () => events,
   };
   const consent = new PostgresConsentService({ deps, keys: () => keys });
@@ -116,6 +133,7 @@ export function harness(): Harness {
       keys.unshift(key);
       return key;
     },
+    contacts,
     consent,
   };
 }
