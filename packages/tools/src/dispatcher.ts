@@ -11,11 +11,13 @@
 // 6. the output parsed with the tool's output schema, then the commit.
 // It commits exactly when the answer is the output, and never rejects. What the model gets as
 // `unavailable` (TOOL_UNAVAILABLE_MESSAGE) is logged with its detail and the call's IDs; a tool's
-// input and output are never logged, since they hold what callers said.
+// input and output are never logged, since they hold what callers said. Every call records its
+// duration in `voice.tool.duration` (13.4).
 
 import {
   type CallContext,
   invalidToolInput,
+  METRICS,
   type OrgId,
   type OrgTransaction,
   TOOL_GATE_MESSAGES,
@@ -35,7 +37,7 @@ import {
   toolHandlers,
   toToolError,
 } from '@devresponse/voice-contracts';
-import type { Logger } from '@devresponse/voice-core';
+import { type Logger, recordDuration } from '@devresponse/voice-core';
 import { type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 
@@ -149,35 +151,57 @@ export function createToolDispatcher(options: ToolDispatcherOptions): ToolDispat
     }
   }
 
+  /** Steps 1 to 6 for one call: the answer, never a rejection. */
+  async function answer<N extends ToolName>(ctx: CallContext, name: N, input: unknown): Promise<ToolCallResult<N>> {
+    try {
+      if (!isToolName(name) || TOOLS[name][ctx.direction] === 'no') return { ok: false, error: notOffered() };
+      const definition: ToolDefinition = TOOLS[name];
+      const parsed = definition.input.safeParse(input);
+      if (!parsed.success) return { ok: false, error: invalidToolInput(parsed.error) };
+      const toolInput = parsed.data as ToolInput<N>;
+      const output = await inTransaction(ctx.orgId, (tx) => run(tx, ctx, name, toolInput));
+      return { ok: true, output };
+    } catch (error) {
+      if (error instanceof GateRefusal) return { ok: false, error: error.answer };
+      if (error instanceof ServiceFailure) {
+        const answer = toToolError(error.thrown);
+        if (answer.error.code === 'unavailable') logUnavailable(ctx, name, 'service', error.thrown);
+        else {
+          try {
+            logger.info('a tool call was refused by its service', { ...ids(ctx, name), code: answer.error.code });
+          } catch {
+            // As above: logging never changes the answer.
+          }
+        }
+        return { ok: false, error: answer };
+      }
+      // The transaction, a read of the facts, the output's schema or the commit: whatever it threw,
+      // a DomainError included, is a bug or an outage, never words for the model (header steps 3, 6).
+      logUnavailable(ctx, name, 'transaction', error);
+      return { ok: false, error: unavailable() };
+    }
+  }
+
   return {
     async call<N extends ToolName>(ctx: CallContext, name: N, input: unknown): Promise<ToolCallResult<N>> {
-      try {
-        if (!isToolName(name) || TOOLS[name][ctx.direction] === 'no') return { ok: false, error: notOffered() };
-        const definition: ToolDefinition = TOOLS[name];
-        const parsed = definition.input.safeParse(input);
-        if (!parsed.success) return { ok: false, error: invalidToolInput(parsed.error) };
-        const toolInput = parsed.data as ToolInput<N>;
-        const output = await inTransaction(ctx.orgId, (tx) => run(tx, ctx, name, toolInput));
-        return { ok: true, output };
-      } catch (error) {
-        if (error instanceof GateRefusal) return { ok: false, error: error.answer };
-        if (error instanceof ServiceFailure) {
-          const answer = toToolError(error.thrown);
-          if (answer.error.code === 'unavailable') logUnavailable(ctx, name, 'service', error.thrown);
-          else {
-            try {
-              logger.info('a tool call was refused by its service', { ...ids(ctx, name), code: answer.error.code });
-            } catch {
-              // As above: logging never changes the answer.
-            }
-          }
-          return { ok: false, error: answer };
-        }
-        // The transaction, a read of the facts, the output's schema or the commit: whatever it threw,
-        // a DomainError included, is a bug or an outage, never words for the model (header steps 3, 6).
-        logUnavailable(ctx, name, 'transaction', error);
-        return { ok: false, error: unavailable() };
-      }
+      const started = performance.now();
+      const result = await answer(ctx, name, input);
+      recordToolDuration(name, performance.now() - started, result.ok);
+      return result;
     },
   };
+}
+
+/**
+ * One data point of `voice.tool.duration` (13.4 "tool answer: p95 under 800 ms"; contracts METRICS,
+ * Q269) per call, from its arrival in `call` to its answer: `ok` for the output, `error` for every
+ * error answer, those refused before the transaction included (QUESTIONS.md Q7). The name goes as
+ * received: the helper records one that is no tool as `other`. A metrics failure changes no answer.
+ */
+function recordToolDuration(name: string, ms: number, ok: boolean): void {
+  try {
+    recordDuration(METRICS.TOOL_DURATION, ms, { tool: name as ToolName, outcome: ok ? 'ok' : 'error' });
+  } catch {
+    // Telemetry never fails a tool call: the answer is decided already.
+  }
 }
