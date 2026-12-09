@@ -1,0 +1,233 @@
+// The Postgres knowledge search index (design 7.6 `postgres`; 10.6 SearchIndex): full-text search on
+// `kb_chunks.tsv` and pgvector on `kb_vectors.embedding`, in Voice's own database, fused by
+// reciprocal rank fusion (RRF) in one SQL query. Live, and always the automatic fallback.
+//
+// It searches the source tables directly, so it "needs no writes" (7.6 "Writes"): `upsert`, `remove`
+// and `dropSpace` only check the space, and W1-KNOW's own writes to `kb_chunks` and `kb_vectors` are
+// what it finds. A chunk is in a space (an organization at one generation) exactly when it has a
+// `kb_vectors` row for that generation; the row's embedding is null while the chunk is there by
+// keyword only, during a re-embed (packages/knowledge QUESTIONS.md Q8).
+//
+// Every query runs in its own transaction as the space's organization (`withOrg`), so forced
+// row-level security drops anything another organization owns, whatever IDs a query names (7.6
+// "Tenancy"). A search past its `timeoutMs` is cancelled by the database (`statement_timeout`) and
+// fails as a VendorError of kind `timeout`, which counts toward the breaker (7.3).
+
+import {
+  type IndexedChunk,
+  type IndexHit,
+  type IndexQuery,
+  type IndexSpace,
+  type SearchIndex,
+  VendorError,
+  type VendorFailureKind,
+} from '@devresponse/voice-contracts';
+import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
+
+/** The adapter's ID in `vendor_bindings` (7.1). */
+export const POSTGRES_SEARCH_INDEX_ID = 'postgres';
+
+/** RRF's constant: each list adds 1 / (k + rank), rank from 1 (Cormack et al.; turbopuffer and Kosha use 60 too). */
+export const RRF_K = 60;
+
+/** What `createPostgresSearchIndex` takes: the database handle the server wires (AGENTS.md "Services"). */
+export interface PostgresSearchIndexOptions {
+  db: Kysely<VoiceDatabase>;
+}
+
+/** Postgres error classes that mean our own query was wrong, not that the database failed. */
+const OUR_MISTAKE = /^(22|42)/;
+/** `query_canceled`: the statement timeout fired, or the query waited on a lock past it. */
+const QUERY_CANCELED = '57014';
+
+export class PostgresSearchIndex implements SearchIndex {
+  readonly id = 'postgres' as const;
+  /** Hybrid by RRF; nothing to warm, since the data is next to the search; no reranker (7.6). */
+  readonly can = { hybrid: true, warm: false, rerank: false } as const;
+  readonly #db: Kysely<VoiceDatabase>;
+
+  constructor(options: PostgresSearchIndexOptions) {
+    this.#db = options.db;
+  }
+
+  async ensureSpace(space: IndexSpace): Promise<void> {
+    checkSpace(space);
+  }
+
+  /** Nothing to send: the chunks are already in `kb_chunks` and `kb_vectors` (7.6 "Writes"). */
+  async upsert(space: IndexSpace, _chunks: IndexedChunk[]): Promise<void> {
+    checkSpace(space);
+  }
+
+  async remove(space: IndexSpace, _by: { chunkIds: string[] } | { docId: string }): Promise<void> {
+    checkSpace(space);
+  }
+
+  async dropSpace(space: IndexSpace): Promise<void> {
+    checkSpace(space);
+  }
+
+  async search(space: IndexSpace, query: IndexQuery): Promise<IndexHit[]> {
+    checkSpace(space);
+    const useVector = query.mode === 'hybrid' && query.vector !== undefined;
+    const vector = useVector && query.vector !== undefined ? vectorText(query.vector) : null;
+    const docIds = query.docIds ?? null;
+    const lang = query.lang ?? null;
+    const topK = Math.max(0, Math.floor(query.topK));
+    if (topK === 0) return [];
+    return this.#run(space.orgId, async (tx) => {
+      await sql`select set_config('statement_timeout', ${String(Math.max(1, Math.ceil(query.timeoutMs)))}, true)`.execute(
+        tx,
+      );
+      const rows = await sql<{ chunk_id: string; score: number; by_keyword: boolean; by_vector: boolean }>`
+        WITH q AS (
+          SELECT websearch_to_tsquery('english', ${query.text})
+            || websearch_to_tsquery('french', ${query.text})
+            || websearch_to_tsquery('simple', ${query.text}) AS query
+        ),
+        cand AS (
+          SELECT c.id, c.tsv, v.embedding
+          FROM kb_vectors v
+          JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+          WHERE v.org_id = ${space.orgId}
+            AND v.generation = ${space.generation}
+            AND (${docIds}::text[] IS NULL OR coalesce(c.doc_id, c.fact_id) = ANY(${docIds}::text[]))
+            AND (${lang}::text IS NULL OR c.language = ${lang}::text)
+        ),
+        kw AS (
+          SELECT cand.id, row_number() OVER (ORDER BY ts_rank_cd(cand.tsv, q.query) DESC, cand.id) AS r
+          FROM cand, q
+          WHERE cand.tsv @@ q.query
+          ORDER BY r
+          LIMIT ${topK}
+        ),
+        vec AS (
+          SELECT cand.id, row_number() OVER (ORDER BY cand.embedding <#> ${vector}::vector, cand.id) AS r
+          FROM cand
+          WHERE ${vector}::vector IS NOT NULL AND cand.embedding IS NOT NULL
+          ORDER BY r
+          LIMIT ${topK}
+        )
+        SELECT coalesce(kw.id, vec.id) AS chunk_id,
+          (coalesce(1.0 / (${RRF_K} + kw.r), 0) + coalesce(1.0 / (${RRF_K} + vec.r), 0))::float8 AS score,
+          kw.id IS NOT NULL AS by_keyword,
+          vec.id IS NOT NULL AS by_vector
+        FROM kw FULL JOIN vec ON kw.id = vec.id
+        ORDER BY score DESC, chunk_id
+        LIMIT ${topK}
+      `.execute(tx);
+      return rows.rows.map((row) => {
+        const matchedBy: Array<'keyword' | 'vector'> = [];
+        if (row.by_keyword) matchedBy.push('keyword');
+        if (row.by_vector) matchedBy.push('vector');
+        return { chunkId: row.chunk_id, score: Number(row.score), matchedBy };
+      });
+    });
+  }
+
+  async count(space: IndexSpace, filter?: { docId: string }): Promise<number> {
+    checkSpace(space);
+    const docId = filter?.docId ?? null;
+    return this.#run(space.orgId, async (tx) => {
+      const result = await sql<{ n: string }>`
+        SELECT count(*) AS n
+        FROM kb_vectors v
+        JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+        WHERE v.org_id = ${space.orgId}
+          AND v.generation = ${space.generation}
+          AND (${docId}::text IS NULL OR coalesce(c.doc_id, c.fact_id) = ${docId}::text)
+      `.execute(tx);
+      return Number(result.rows[0]?.n ?? 0);
+    });
+  }
+
+  async presentIds(space: IndexSpace, chunkIds: string[]): Promise<string[]> {
+    checkSpace(space);
+    if (chunkIds.length === 0) return [];
+    return this.#run(space.orgId, async (tx) => {
+      const result = await sql<{ chunk_id: string }>`
+        SELECT v.chunk_id
+        FROM kb_vectors v
+        WHERE v.org_id = ${space.orgId}
+          AND v.generation = ${space.generation}
+          AND v.chunk_id = ANY(${chunkIds}::text[])
+      `.execute(tx);
+      return result.rows.map((row) => row.chunk_id);
+    });
+  }
+
+  /** A read-only query on the search tables, as the platform (13.4). */
+  async check(): Promise<void> {
+    try {
+      await withPlatform(this.#db, async (tx) => {
+        await sql`select set_config('statement_timeout', '5000', true)`.execute(platformDb(tx));
+        await sql`SELECT 1 FROM kb_vectors LIMIT 1`.execute(platformDb(tx));
+      });
+    } catch (error) {
+      throw vendorErrorOf(error);
+    }
+  }
+
+  /** One read-only transaction as the organization; database failures become VendorErrors. */
+  async #run<T>(orgId: string, work: (tx: ReturnType<typeof orgDb>) => Promise<T>): Promise<T> {
+    try {
+      return await withOrg(this.#db, orgId, (tx) => work(orgDb(tx)));
+    } catch (error) {
+      throw vendorErrorOf(error);
+    }
+  }
+}
+
+/** The Postgres SearchIndex (AGENTS.md "Services": the server wires it as `search.index`'s `postgres`). */
+export function createPostgresSearchIndex(options: PostgresSearchIndexOptions): PostgresSearchIndex {
+  return new PostgresSearchIndex(options);
+}
+
+/** A space names an organization and a generation from 1; tenancy never relies on a filter (7.6). */
+function checkSpace(space: IndexSpace): void {
+  if (typeof space.orgId !== 'string' || space.orgId.trim() === '') {
+    throw new VendorError({
+      kind: 'invalid_request',
+      adapter: POSTGRES_SEARCH_INDEX_ID,
+      message: 'A search space names its organization.',
+    });
+  }
+  if (!Number.isInteger(space.generation) || space.generation < 1) {
+    throw new VendorError({
+      kind: 'invalid_request',
+      adapter: POSTGRES_SEARCH_INDEX_ID,
+      message: 'A search space names a generation from 1.',
+    });
+  }
+}
+
+/** pgvector's text form of a vector. */
+export function vectorText(vector: readonly number[]): string {
+  for (const value of vector) {
+    if (!Number.isFinite(value)) {
+      throw new VendorError({
+        kind: 'invalid_request',
+        adapter: POSTGRES_SEARCH_INDEX_ID,
+        message: 'A vector holds only finite numbers.',
+      });
+    }
+  }
+  return `[${vector.join(',')}]`;
+}
+
+function vendorErrorOf(error: unknown): VendorError {
+  if (error instanceof VendorError) return error;
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  let kind: VendorFailureKind = 'unavailable';
+  if (code === QUERY_CANCELED) kind = 'timeout';
+  else if (typeof code === 'string' && OUR_MISTAKE.test(code)) kind = 'invalid_request';
+  else if (error instanceof TypeError) kind = 'invalid_request';
+  return new VendorError({
+    kind,
+    adapter: POSTGRES_SEARCH_INDEX_ID,
+    message:
+      kind === 'timeout' ? 'The Postgres search passed its timeout.' : 'The Postgres search index failed to answer.',
+    cause: error,
+  });
+}
