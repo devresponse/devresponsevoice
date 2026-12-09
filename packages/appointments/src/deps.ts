@@ -6,8 +6,12 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type {
+  AdapterLookup,
+  BillingLimits,
   CallerVerification,
+  ConsentService,
   ContactService,
+  CredentialResolver,
   EventSink,
   KnowledgeService,
   OrgTransaction,
@@ -29,6 +33,14 @@ export interface AppointmentDeps {
   tasks(): Pick<TaskService, 'get' | 'createCallback'>;
   /** W1-EVT: the organization's events. */
   events(): EventSink<OrgTransaction>;
+  /** The adapter lookup (`Services.adapters`): the carrier that holds the organization's number. */
+  adapters(): Pick<AdapterLookup, 'adapter'>;
+  /** W1-CRED: the credential of the account that holds the number (`byId`, never `credentialFor`). */
+  credentials(): Pick<CredentialResolver, 'byId'>;
+  /** W2-CONSENT: whether a person opted out, before a code is texted. */
+  consent(): Pick<ConsentService, 'optedOut'>;
+  /** W1-LIM: whether the organization may send one more text, and the segments it sent. */
+  limits(): Pick<BillingLimits, 'checkUse' | 'countTextSegments'>;
 }
 
 /** The dependencies as the server wires them: every one read from `services` when it is used. */
@@ -41,5 +53,9 @@ export function depsFromServices(services: Services): AppointmentDeps {
     verification: () => domain(services, 'verification'),
     tasks: () => domain(services, 'tasks'),
     events: () => domain(services, 'events'),
+    adapters: () => services.adapters,
+    credentials: () => domain(services, 'credentials'),
+    consent: () => domain(services, 'consent'),
+    limits: () => domain(services, 'limits'),
   };
 }

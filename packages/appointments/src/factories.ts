@@ -1,12 +1,13 @@
 // The factories the composition root wires into `Services` (AGENTS.md "Services"; packages/api-kit
 // README, "Reaching the database and other services"): `appointments`, the contracts'
-// AppointmentService, and `messages`, its MessageService. The tool server (W1-TOOLS) and the dialer
+// AppointmentService, `messages`, its MessageService, and `verification`, its CallerVerification. The tool server (W1-TOOLS) and the dialer
 // (W2-DIAL) read them as `domain(services, 'appointments')` and `domain(services, 'messages')`.
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { PostgresAppointmentService } from './appointments.ts';
 import { depsFromServices } from './deps.ts';
 import { type CallbackFailureReport, PostgresMessageService } from './messages.ts';
+import { PostgresCallerVerification, type VerificationOptions } from './verification.ts';
 
 /**
  * The `appointments` service. It holds no state of its own, so one per process is enough; every
@@ -30,4 +31,17 @@ export function createMessageService(
     deps: depsFromServices(services),
     ...(options.onCallbackFailure === undefined ? {} : { onCallbackFailure: options.onCallbackFailure }),
   });
+}
+
+/**
+ * The `verification` service (CallerVerification), stateless like the others. `numberGuard` is
+ * required: W2-RULES's guard, or the contracts' reference guard once the contracts export it outside
+ * their fakes (QUESTIONS.md Q16). It texts codes through `services.adapters` with the credential
+ * `domain(services, 'credentials').byId` reads, and asks `consent` and `limits` first.
+ */
+export function createVerificationService(
+  services: Services,
+  options: Omit<VerificationOptions, 'deps'>,
+): PostgresCallerVerification {
+  return new PostgresCallerVerification({ deps: depsFromServices(services), ...options });
 }

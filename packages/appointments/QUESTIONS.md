@@ -82,3 +82,38 @@ Readings:
 - `GET /v1/messages` is newest first by `created_at`, then ID; its cursor carries the time to the microsecond. `status` is `handled` once `handled_at` is set; marking a handled message handled again keeps the first time.
 - There is no GET of one message, so `PATCH /v1/messages/{id}` answers the message's ETag (`etagOf` of the message as listed), and a stale `If-Match` answers 412 with the current one. A list item's ETag is not given otherwise. **W1-UI** reads it from the PATCH answer or the 412.
 - A message stays when its call is deleted, with `call_id` null (SCHEMA.md). Its body and the caller's name go with the organization's transcripts (the nightly job comes with the staff emails, in a later pull request).
+
+## Q13. Tables for a call's verification, and the PIN's contact
+
+SCHEMA.md has no table for what a call verified (brief: "add your own, deleted with its call").
+
+Reading: `call_verifications` (organization and call as the key; attempts left, `subject_confirmed`, the proof words, and the check waiting: method, contact, since, and a texted code only as a hash) and `call_verified_contacts` (each contact verified, with the method and time, in order by `seq`). Both go with the call (`ON DELETE CASCADE` from `calls`, the second through the first). `contact_pins` follows SCHEMA.md, but its foreign key to `contacts` is `ON DELETE CASCADE`, so deleting a contact (W1-API) isn't blocked by its PIN. **The integrator adds both tables, and the cascade, to SCHEMA.md.** `contact_text_codes` is append-only as SCHEMA.md says, and may be purged by the platform.
+
+## Q14. How long the proof words are kept
+
+contracts Q134 leaves it open.
+
+Reading, the conservative one: with the organization's transcripts (`transcript_retention_days`, else 1 calendar year), by the nightly retention job that also clears message bodies (a later pull request), and at once with the call.
+
+## Q15. How PINs and codes are hashed
+
+Brief: "A code is kept only as a hash, and a PIN only as a slow hash."
+
+Reading: a PIN with scrypt (N = 2^14, r = 8, p = 1, a random 16-byte salt), stored with its cost so it can be raised later (`scrypt$14$8$1$<salt>$<hash>`); a code with SHA-256 over a random salt (`sha256$<salt>$<hash>`), since it lives only for its call and the call's attempts and the cap bound guessing. Both compare in constant time, and a code read back ignores spaces and dashes. Codes are six digits from `crypto.randomInt`.
+
+## Q16. The number guard, and where it comes from
+
+The brief says to take the number guard as a factory option and pass `referenceNumberGuard` until W2-RULES exports its own. `referenceNumberGuard` lives in `@devresponse/voice-contracts/fakes`, which code outside tests may not import (composition check).
+
+Reading: `numberGuard` is a required option of `createVerificationService`, with no default, so nothing ships with a test double by accident. **For the integrator:** apps/server can't import it either, so either the contracts export the reference guard from their main entry (a change request), or the wiring waits for W2-RULES's guard.
+
+## Q17. When a code can't go out
+
+The contract says `unavailable` when the organization's own carrier account can't be used, or the carrier that holds the number is down. `byId` returns a credential with no status, and nothing here may call `credentialFor`.
+
+Readings:
+- The sender is the organization's number on the call: the number called on an inbound call (`calls.to_number`), the number calling from on an outbound one, found in `phone_numbers` by `e164`. No such row: `unavailable`.
+- `unavailable`, using no attempt and storing nothing, when `byId` throws (an unreadable key, Q247) or answers null, when the number's carrier isn't coded (`adapter` answers null), and when `sendText` throws: an own account that is `invalid` or whose breaker is open shows up as the carrier refusing. A failed send is logged as a warning with the organization, call and carrier.
+- The allowance is asked with `paidBy` from the credential (`org` for the organization's own account). The sender is read before the allowance, so the `unavailable` of a sender that can't be used comes before an allowance refusal; both are `unavailable`.
+- The text's segments are counted (`countTextSegments`) when the carrier gives the count at once; `sms.status` settles the rest (W1-TW).
+- The text reads "Your verification code is NNNNNN. Read it back to the assistant on the call." The design gives no wording.

@@ -10,22 +10,31 @@
 | `src/routes.ts`, `src/appointment-api.ts` | `GET`, `POST /v1/appointments`, `GET`, `PATCH`, `DELETE /v1/appointments/{id}` (with `change_requests`; `reminder_call: true` needs `voice.outbound.manage` and is refused under `DR-Act-As`) |
 | `src/messages.ts` | `PostgresMessageService`: takeMessage, with the callback made through `tasks.createCallback` in a savepoint, and `message.created`; `get` |
 | `src/message-api.ts` | `GET /v1/messages` (newest first, `status` and `urgent` filters) and `PATCH /v1/messages/{id}` (handled or new again) |
+| `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin` until the PIN routes exist |
+| `src/secrets.ts` | The slow hash of PINs (scrypt) and the hash of texted codes (QUESTIONS.md Q15) |
 | `src/slots.ts` | Slots from availability rules, and the opaque slot IDs |
 | `src/time.ts` | Wall-clock time in the organization's zone: the one place local times become instants (contracts Q22) |
 | `src/availability.ts` | Staff and availability rules, written by these functions until routes exist (briefs QUESTIONS.md Q17) |
 | `src/deps.ts` | The other packages' services this one reads, resolved from `Services` when a method runs |
-| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages` |
+| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages`, `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts` |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |
 
 ## Wiring
 
 ```ts
-import { createAppointmentService, createMessageService } from '@devresponse/voice-appointments';
+import {
+  createAppointmentService,
+  createMessageService,
+  createVerificationService,
+} from '@devresponse/voice-appointments';
 
 services.domains.appointments = createAppointmentService(services);
 services.domains.messages = createMessageService(services, {
   // Optional: the error tracker (QUESTIONS.md Q11). Failures are logged as error lines either way.
   onCallbackFailure: (error, report) => {},
+});
+services.domains.verification = createVerificationService(services, {
+  numberGuard, // W2-RULES's guard (QUESTIONS.md Q16); required
 });
 ```
 
@@ -38,6 +47,7 @@ The service reads `knowledge`, `contacts`, `verification`, `tasks` and `events` 
 - **Closures close the openings** (QUESTIONS.md Q5).
 - **Changes that wait for the staff** are stored in `appointment_change_requests`, raise `appointment.change_requested`, and leave the appointment as it was (Q241).
 - **A message is never lost to its callback** (contracts Q234). The message is written first; createCallback runs in the savepoint `messages_callback`, and any failure answers `not_arranged`, is logged as an error with the organization and the message, and goes to `onCallbackFailure` (QUESTIONS.md Q11).
+- **Verification** (contracts Q21, Q131, Q239). Attempts are per call; the PIN lock and the cap of texted codes count over all calls. A code goes out only from the organization's number on the call, through the carrier and account that hold it (`phone_numbers.carrier`, `credential_id` read with `byId`); when either can't be used the answer is `unavailable`, and nothing moves to another carrier or account (QUESTIONS.md Q17). PINs and codes are kept only as hashes.
 - **Retries.** Booking the same slot again on the same call answers the same appointment; repeating a change on the same call answers the first result (`appointment_tool_changes`).
 
 ## Tests
