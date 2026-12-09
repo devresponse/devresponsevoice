@@ -4,6 +4,10 @@
 
 import { createRouter } from '@devresponse/voice-api-kit';
 import { registerContactRoutes } from './contact-routes.ts';
+import { registerOpsOrgRoutes } from './ops-org-routes.ts';
+import { registerOrgRoutes } from './org-routes.ts';
 
 export const routes = createRouter();
 registerContactRoutes(routes);
+registerOrgRoutes(routes);
+registerOpsOrgRoutes(routes);

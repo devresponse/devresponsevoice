@@ -31,3 +31,39 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** 10.4 "Contacts": CRUD. Other owners' tables (tasks, consents, bookings, messages) point at contacts with foreign keys of their own, which they declare.
 
 **Reading.** `DELETE /v1/contacts/{id}` deletes the row in one statement and lets those foreign keys decide: one that keeps the contact refuses, and the API answers 409 `conflict`. Do-not-call entries survive a contact's deletion (L-2), which W2-CONS's table already provides.
+
+### Q6. How does `GET /v1/org` show a window half with no calls?
+
+**Design.** `orgs.outbound_window` can hold null for weekdays or weekends ("no calls on those days", contracts `OrgCallingWindow`), while the API's `CallingWindow` has four times and no way to say "none".
+
+**Reading.** `PATCH /v1/org` never writes a null half: it always stores both halves, each checked to lie within L-3's window with its start before its end. A null half that reached the column some other way is shown as an empty window, start equal to end (both L-3's start), so no client reads it as permission to call. A null column shows L-3's window.
+
+### Q7. When does a patch "change" an outbound setting under `DR-Act-As`?
+
+**Design.** Contracts Q242: "`PATCH /v1/org` refuses a change to the outbound settings" under the header.
+
+**Reading.** When the outbound settings as `GET /v1/org` would show them differ after the patch. Sending back the values in force, defaults included, is no change, so an operator saving the settings form for another field isn't refused. `auto_callback` counts as an outbound setting (it places calls).
+
+### Q8. Which organizations does `GET /v1/ops/orgs?suspended=true` list?
+
+**Design.** 10.4 gives the filter; `OpsOrg.suspended_at` is the operator's suspension. Contracts Q255: an organization is suspended in Voice by the operator or by the kit's explicit `suspended` or `deleted`.
+
+**Reading.** Suspended in Voice, by either: `true` lists those, `false` lists organizations neither the operator nor the kit has suspended.
+
+### Q9. What does `PUT /v1/ops/orgs/{id}` do for an organization already enabled?
+
+**Reading.** The same checks (the kit must answer `active`), then it sets the name, time zone and locale given, as a PUT does, and answers 200. It never clears a suspension. A kit that can't be read answers 503 and enables nothing.
+
+### Q10. Where does a suspension's reason go?
+
+**Design.** `POST /v1/ops/orgs/{id}/suspend|resume` take a `reason`; `orgs` has no column for it.
+
+**Reading.** It is logged with the organization and the staff member (`organization suspended by the operator`), and the request is in the audit log. No column is added: the audit row and the log are the record.
+
+### Q11. Which organizations does the sync read?
+
+**Reading.** Every `orgs` row, deleted ones included, every 5 minutes, four at a time, in one exclusive job that is never retried (the next run reads again). The kit answers a deleted organization from its own record, so reading it again costs nothing and keeps an explicit change visible. The alert counts from `kit_synced_at`, or from when the organization was enabled if it was never read.
+
+### Q12. Which kit client does a job use?
+
+**Reading.** The server may register one per `Services` with `useKitClient(services, client)`, so the people lookup and the sync share one token; without it, one is built from this package's settings and `KIT_URL` the first time, and kept for that `Services` object.

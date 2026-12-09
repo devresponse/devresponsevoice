@@ -5,5 +5,8 @@
 export * from './audit-log.ts';
 export * from './contacts.ts';
 export { env as orgApiEnv, type OrgApiEnvValues } from './env.ts';
+export * from './kit.ts';
 export * from './kit-client.ts';
+export * from './org-settings.ts';
+export * from './org-sync.ts';
 export * from './people.ts';

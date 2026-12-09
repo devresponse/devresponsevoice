@@ -1,6 +1,6 @@
 # packages/org-api
 
-`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). This one holds the people lookup with the kit's platform client, contacts and the audit log's writer.
+`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org` and `/v1/ops/orgs`.
 
 | Path | What |
 | --- | --- |
@@ -9,6 +9,10 @@
 | `src/contacts.ts` | `PgContactService`, the contracts' `ContactService` (Q24), and the methods `/v1/contacts` uses. |
 | `src/contact-routes.ts` | `/v1/contacts` (10.4 "Contacts"). |
 | `src/audit-log.ts` | `createAuditLog`, the API kit's `RequestAudit` over `audit_log` (api-kit QUESTIONS.md Q6). |
+| `src/kit.ts` | `useKitClient` and `kitClientFor`: the kit client of one `Services` (QUESTIONS.md Q12). |
+| `src/org-sync.ts`, `src/jobs.ts` | The kit organization sync (6.4), job `orgs.sync` every 5 minutes: only an explicit `suspended` or `deleted` changes the status; the operator's alert after 30 minutes without a good read. |
+| `src/org-settings.ts`, `src/org-routes.ts` | `GET` and `PATCH /v1/org`: settings that only narrow the defaults (contracts Q119, Q120, Q252), retention, the safety net, act-as refused on outbound settings (Q242). |
+| `src/ops-org-routes.ts` | `/v1/ops/orgs`: enable from the kit, managed terms through `limits` (Q253), suspend and resume (Q255). |
 | `src/routes.ts` | This package's router. |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
@@ -22,8 +26,11 @@ import { createAuditLog, createContactService, createPeopleDirectory, kitPlatfor
 const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL);
 services.domains.people = createPeopleDirectory({ kit, now: services.now });   // one per process: it holds the cache
 services.domains.contacts = createContactService({ now: services.now });
+useKitClient(services, kit);   // the organization sync and PUT /v1/ops/orgs/{id} read with the same client
 createApiApp({ ..., audit: createAuditLog({ db: services.db }) });
 ```
+
+`/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
 
 Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email through it). Without the two settings the server still starts; every lookup then throws `PeopleLookupError` with reason `not_configured`, which those jobs retry.
 

@@ -12,3 +12,15 @@ W1-CRED's, W1-LIM's and W1-APPT's emails go through the people lookup, which rea
 ## The audit log
 
 Every write through `/v1`, every `/v1/ops` request and every act-as request is a row in `audit_log`. If the insert fails, the request answers 500 and the log has `audit write failed`: the database refused the row. Check the database first; no request succeeds without its row.
+
+## `organization sync has had no good read from the kit for 30 minutes`
+
+Error line with `alert: org_sync`, one per organization per run (every 5 minutes) while it lasts. The sync never suspends on a failed read, so calls go on as before; only a kit suspension or deletion made meanwhile is not yet applied. The line before it (`organization sync could not read the kit`) names the `reason`: the same codes as for people lookups above, plus `not_found` (the kit answered 404: an ID it never had, never taken for a deletion). For `not_found`, check the organization's ID in the kit; if the kit really deleted it without its deletion record, suspend it by hand (`POST /v1/ops/orgs/{id}/suspend`).
+
+## Enabling an organization
+
+`PUT /v1/ops/orgs/{id}` with its time zone and locale. The kit must answer `active` for it: 404 means the kit has no such ID, 409 that the kit has it suspended or deleted, 503 that the kit couldn't be read (see above). No billing account is opened: it starts on Free until a plan or managed terms are set.
+
+## Suspending an organization
+
+`POST /v1/ops/orgs/{id}/suspend` with a reason: inbound calls go to its safety net and outbound tasks pause (6.4). `resume` undoes it. A suspension by the kit (its status `suspended` or `deleted`) is separate and only the kit lifts it.
