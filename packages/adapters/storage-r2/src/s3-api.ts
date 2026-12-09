@@ -7,8 +7,8 @@
 // - `put`: PutObject, the body read whole first, so a body that fails stores nothing.
 // - `get`: GetObject, streamed; with `maxBytes`, the stream stops after that many bytes and ends with
 //   the contracts' BlobTooLargeError (Q14, Q87).
-// - `head`: HeadObject. Its error answers carry no body, so an ambiguous one (400, 403, 503) is read
-//   again as a one-byte GetObject to learn the error code (Q194).
+// - `head`: HeadObject. Its error answers carry no body, so an ambiguous one (400, 403, 404, 503) is
+//   read again as a one-byte GetObject to learn the error code (Q194; QUESTIONS.md Q10).
 // - `copy`: CopyObject with `x-amz-metadata-directive: REPLACE`, the checked type and
 //   `Content-Disposition: attachment` (Q88). S3 can answer 200 with an error inside: it is read.
 // - `delete`: DeleteObject; a missing key is not an error.
@@ -89,6 +89,25 @@ const AUTH_CODES = new Set([
 
 const utf8 = new TextEncoder();
 
+/** A request on its way: its answer's start, and the timer that limits the rest. */
+interface Sent {
+  response: Response;
+  /** Stops the timer. */
+  done: () => void;
+  /** Starts the timer again from zero. */
+  restart: () => void;
+  /** Whether the timer ran out and aborted the request. */
+  aborted: () => boolean;
+}
+
+/** An answer read whole. */
+interface Answer {
+  status: number;
+  ok: boolean;
+  headers: Headers;
+  text: string;
+}
+
 export class S3ApiStore implements BlobStore {
   readonly id: BlobStore['id'];
   readonly #endpoint: S3Endpoint | { missing: readonly string[] };
@@ -114,8 +133,7 @@ export class S3ApiStore implements BlobStore {
       headers: { 'content-type': meta?.contentType ?? DEFAULT_CONTENT_TYPE },
       body: bytes,
     });
-    if (!response.ok) throw await this.#failure(response, 'put');
-    await response.body?.cancel();
+    if (!response.ok) throw this.#failure(response, 'put');
   }
 
   async get(key: string, maxBytes?: number): Promise<ReadableStream<Uint8Array> | null> {
@@ -125,31 +143,30 @@ export class S3ApiStore implements BlobStore {
     }
     const sent = await this.#sendStreaming('GET', key);
     const { response } = sent;
-    if (response.status === 404) {
-      sent.done();
-      await response.body?.cancel();
-      return null;
-    }
     if (!response.ok) {
-      const failure = await this.#failure(response, 'get');
-      sent.done();
-      throw failure;
+      const answer = await this.#answer(sent);
+      // A missing key is null; a missing bucket is a failure (QUESTIONS.md Q10).
+      if (answer.status === 404 && errorCode(answer.text) !== 'NoSuchBucket') return null;
+      throw this.#failure(answer, 'get');
     }
+    // The timer stops until the caller reads (Q4).
+    sent.done();
     return this.#streamed(response, sent, key, maxBytes);
   }
 
   async head(key: string): Promise<{ size: number; contentType: string } | null> {
     this.#checkKey(key);
     const response = await this.#send('HEAD', key);
-    if (response.status === 404) return null;
     if (!response.ok) {
-      if (response.status === 400 || response.status === 403 || response.status === 503) {
-        // HEAD answers carry no body. Read the error code the same request gets as a GET.
+      if (response.status === 400 || response.status === 403 || response.status === 404 || response.status === 503) {
+        // HEAD answers carry no body. Read the error code the same request gets as a GET: it tells an
+        // account problem from a refused key, and a missing bucket from a missing key (Q3, Q10).
         const again = await this.#send('GET', key, { headers: { range: 'bytes=0-0' } });
-        if (!again.ok && again.status !== 404) throw await this.#failure(again, 'head');
-        await again.body?.cancel();
+        const code = errorCode(again.text);
+        if (response.status === 404 && code !== 'NoSuchBucket') return null;
+        if (!again.ok && (again.status !== 404 || code === 'NoSuchBucket')) throw this.#failure(again, 'head');
       }
-      throw await this.#failure(response, 'head');
+      throw this.#failure(response, 'head');
     }
     const size = Number(response.headers.get('content-length') ?? Number.NaN);
     if (!Number.isSafeInteger(size) || size < 0) throw this.#error('unavailable', 'head answered without a size');
@@ -168,17 +185,18 @@ export class S3ApiStore implements BlobStore {
         'content-disposition': meta.disposition,
       },
     });
-    if (!response.ok) throw await this.#failure(response, 'copy');
-    // CopyObject can fail after answering 200: the error is then the body (S3 API reference).
-    const text = await response.text();
-    if (/<Error>/.test(text)) throw this.#failureOf(errorCode(text), 500, 'copy', response.headers);
+    if (!response.ok) throw this.#failure(response, 'copy');
+    // CopyObject can fail after answering 200: the error is then the body (S3 API reference). The
+    // body is read under the timer, so a copy that stalls after its 200 ends as `timeout`.
+    if (/<Error>/.test(response.text)) throw this.#failureOf(errorCode(response.text), 500, 'copy', response.headers);
   }
 
   async delete(key: string): Promise<void> {
     this.#checkKey(key);
     const response = await this.#send('DELETE', key);
-    if (!response.ok && response.status !== 404) throw await this.#failure(response, 'delete');
-    await response.body?.cancel();
+    // A missing key is not an error; a missing bucket is (Q10).
+    if (response.ok || (response.status === 404 && errorCode(response.text) !== 'NoSuchBucket')) return;
+    throw this.#failure(response, 'delete');
   }
 
   async deletePrefix(prefix: string): Promise<{ deleted: number; failedKeys: string[] }> {
@@ -212,8 +230,7 @@ export class S3ApiStore implements BlobStore {
 
   async check(): Promise<void> {
     const response = await this.#send('GET', null, { query: { 'list-type': '2', 'max-keys': '1' } });
-    if (!response.ok) throw await this.#failure(response, 'check');
-    await response.body?.cancel();
+    if (!response.ok) throw this.#failure(response, 'check');
   }
 
   // Listing and deleting ---------------------------------------------------------------------------
@@ -229,8 +246,8 @@ export class S3ApiStore implements BlobStore {
       };
       if (token !== null) query['continuation-token'] = token;
       const response = await this.#send('GET', null, { query });
-      if (!response.ok) throw await this.#failure(response, 'list');
-      const xml = await response.text();
+      if (!response.ok) throw this.#failure(response, 'list');
+      const xml = response.text;
       const entries = elements(xml, 'Contents').map((contents) => {
         const key = urlDecoded(text(contents, 'Key') ?? '');
         const size = Number(text(contents, 'Size') ?? Number.NaN);
@@ -263,8 +280,8 @@ export class S3ApiStore implements BlobStore {
       },
       body,
     });
-    if (!response.ok) throw await this.#failure(response, 'deletePrefix');
-    const xml = await response.text();
+    if (!response.ok) throw this.#failure(response, 'deletePrefix');
+    const xml = response.text;
     // R2 and S3 answer 200 even when a key failed: each failure is an <Error> inside (7.7, step 4).
     const failed = elements(xml, 'Error').map((error) => text(error, 'Key') ?? '');
     const deleted = elements(xml, 'Deleted').length;
@@ -290,6 +307,11 @@ export class S3ApiStore implements BlobStore {
     const bytes = utf8.encode(key).length;
     if (bytes === 0 || bytes > MAX_KEY_BYTES) {
       throw this.#error('invalid_request', `a key has 1 to ${MAX_KEY_BYTES} UTF-8 bytes`);
+    }
+    // A URL parser resolves `.` and `..` segments, so such a key would address another key, or on a
+    // path-style URL another bucket (QUESTIONS.md Q11).
+    if (key.split('/').some((segment) => segment === '.' || segment === '..')) {
+      throw this.#error('invalid_request', 'a key has no `.` or `..` segment');
     }
   }
 
@@ -355,15 +377,47 @@ export class S3ApiStore implements BlobStore {
     });
   }
 
-  /** Sends a request and waits for the start of its answer, within the timeout. */
+  /**
+   * Sends a request and reads its whole answer under the timer, re-armed for each piece, so an answer
+   * that stalls ends as `timeout` and one cut short as `unavailable`, both VendorErrors (QUESTIONS.md Q4).
+   */
   async #send(
     method: string,
     key: string | null,
     init: { query?: Record<string, string>; headers?: Record<string, string>; body?: Uint8Array } = {},
-  ): Promise<Response> {
-    const sent = await this.#sendStreaming(method, key, init);
-    sent.done();
-    return sent.response;
+  ): Promise<Answer> {
+    return this.#answer(await this.#sendStreaming(method, key, init));
+  }
+
+  /** Reads a sent request's whole answer under its timer, then stops the timer. */
+  async #answer(sent: Sent): Promise<Answer> {
+    const { response } = sent;
+    try {
+      const body = response.body;
+      const parts: Uint8Array[] = [];
+      if (body !== null) {
+        const reader = body.getReader();
+        for (;;) {
+          sent.restart();
+          let piece: Awaited<ReturnType<typeof reader.read>>;
+          try {
+            piece = await reader.read();
+          } catch (cause) {
+            throw this.#error(sent.aborted() ? 'timeout' : 'unavailable', 'the answer stopped arriving', cause);
+          }
+          if (piece.done) break;
+          parts.push(piece.value);
+        }
+      }
+      return {
+        status: response.status,
+        ok: response.ok,
+        headers: response.headers,
+        text: new TextDecoder().decode(concat(parts)),
+      };
+    } finally {
+      sent.done();
+    }
   }
 
   /**
@@ -374,7 +428,7 @@ export class S3ApiStore implements BlobStore {
     method: string,
     key: string | null,
     init: { query?: Record<string, string>; headers?: Record<string, string>; body?: Uint8Array } = {},
-  ): Promise<{ response: Response; done: () => void; restart: () => void; aborted: () => boolean }> {
+  ): Promise<Sent> {
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -397,12 +451,7 @@ export class S3ApiStore implements BlobStore {
     }
   }
 
-  #streamed(
-    response: Response,
-    sent: { done: () => void; restart: () => void; aborted: () => boolean },
-    key: string,
-    maxBytes: number | undefined,
-  ): ReadableStream<Uint8Array> {
+  #streamed(response: Response, sent: Sent, key: string, maxBytes: number | undefined): ReadableStream<Uint8Array> {
     const body = response.body;
     if (body === null) {
       sent.done();
@@ -412,10 +461,13 @@ export class S3ApiStore implements BlobStore {
     let seen = 0;
     return new ReadableStream<Uint8Array>({
       pull: async (controller) => {
+        // The timer runs only while a read waits for the store, never while a chunk waits for the
+        // caller, so a slow reader is never reported as the store's timeout.
         sent.restart();
         let piece: Awaited<ReturnType<typeof reader.read>>;
         try {
           piece = await reader.read();
+          sent.done();
         } catch (cause) {
           sent.done();
           const kind = sent.aborted() ? 'timeout' : 'unavailable';
@@ -450,14 +502,8 @@ export class S3ApiStore implements BlobStore {
   // Failures ----------------------------------------------------------------------------------------
 
   /** The VendorError for a failed answer, from its error code when it has one (Q6, Q194). */
-  async #failure(response: Response, method: string): Promise<VendorError> {
-    let body = '';
-    try {
-      body = await response.text();
-    } catch {
-      // The code is only a hint; the status still classifies the failure.
-    }
-    return this.#failureOf(errorCode(body), response.status, method, response.headers);
+  #failure(answer: Answer, method: string): VendorError {
+    return this.#failureOf(errorCode(answer.text), answer.status, method, answer.headers);
   }
 
   #failureOf(code: string | null, status: number, method: string, headers: Headers): VendorError {
@@ -467,7 +513,9 @@ export class S3ApiStore implements BlobStore {
       kind,
       adapter: this.id,
       status,
-      message: `${this.id} ${method} failed: ${status}${code === null ? '' : ` ${code}`}`,
+      message: `${this.id} ${method} failed: ${status}${code === null ? '' : ` ${code}`}${
+        code === 'NoSuchBucket' ? ': the bucket does not exist; check the bucket setting (QUESTIONS.md Q10)' : ''
+      }`,
       ...(Number.isFinite(retryAfter) && retryAfter >= 0 ? { retryAfterMs: retryAfter * 1000 } : {}),
     });
   }
@@ -481,7 +529,10 @@ export class S3ApiStore implements BlobStore {
 export function failureKind(code: string | null, status: number): VendorFailureKind {
   if (status === 402 || (code !== null && QUOTA_CODES.has(code))) return 'quota';
   if (status === 429 || (code !== null && THROTTLE_CODES.has(code))) return 'rate_limited';
-  if (code === 'NoSuchKey' || code === 'NoSuchBucket') return 'not_found';
+  // A missing bucket is a configuration failure, like missing settings (Q2): never `not_found`, which
+  // would let a mistyped bucket pass as missing keys (QUESTIONS.md Q10).
+  if (code === 'NoSuchBucket') return 'auth';
+  if (code === 'NoSuchKey') return 'not_found';
   if (code !== null && AUTH_CODES.has(code)) return 'auth';
   if (code === 'RequestTimeout') return 'timeout';
   return failureKindForStatus(status);
@@ -495,14 +546,16 @@ function errorCode(xml: string): string | null {
 async function readAll(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = body.getReader();
   const parts: Uint8Array[] = [];
-  let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value);
-    size += value.byteLength;
   }
-  const bytes = new Uint8Array(size);
+  return concat(parts);
+}
+
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+  const bytes = new Uint8Array(parts.reduce((size, part) => size + part.byteLength, 0));
   let offset = 0;
   for (const part of parts) {
     bytes.set(part, offset);
