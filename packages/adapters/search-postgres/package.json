@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-adapter-search-postgres",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The Postgres knowledge search index: full-text and pgvector in Voice's own database, fused by reciprocal rank fusion in one query (W1-KNOW, design 7.6, 10.6).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "kysely": "0.29.9"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "pg": "8.23.1",
+    "@types/pg": "8.23.1"
+  }
+}
