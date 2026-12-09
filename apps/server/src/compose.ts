@@ -32,7 +32,12 @@ import {
 } from '@devresponse/voice-appointments';
 import { createBillingLimits } from '@devresponse/voice-billing-limits';
 import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-runner';
-import { type CredentialResolver, referenceNumberGuard, type ToolServices } from '@devresponse/voice-contracts';
+import {
+  type BlobStore,
+  type CredentialResolver,
+  referenceNumberGuard,
+  type ToolServices,
+} from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import {
   createKeyWrapper,
@@ -101,6 +106,12 @@ export interface ComposeOptions {
    * a whole call runs through the assembled services with no vendor.
    */
   adapters?: (context: CodedAdaptersOptions) => AdapterFactories;
+  /**
+   * The deletion log's bucket (7.7 "Restores"; deletion-log.ts), never the files bucket. Default: R2's,
+   * from its own settings (`r2DeletionLogSettingsFromEnv`). Check 1 on fakes passes a fake store, as it
+   * passes the vendors' fakes, and reads the entries a deletion logged.
+   */
+  deletionLogStore?: BlobStore;
 }
 
 export interface ComposedServices {
@@ -213,7 +224,11 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   // W1-UPL, W1-PARSE's greeting converter, and the deletion log's own bucket (never `storage`).
   domains.uploads = createUploadService({ db, adapters: lookup, logger, now });
   domains.greetings = createLocalGreetingConverter(parserClientSettingsFromEnv());
-  domains.deletionLog = createDeletionLog({ store: createR2Store(r2DeletionLogSettingsFromEnv()), now, logger });
+  domains.deletionLog = createDeletionLog({
+    store: options.deletionLogStore ?? createR2Store(r2DeletionLogSettingsFromEnv()),
+    now,
+    logger,
+  });
 
   // W1-API: one kit client for the people lookup and the organization sync.
   const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL, { now });
