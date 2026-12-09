@@ -13,17 +13,16 @@ docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
 You own: packages/calls/setup/. Write nowhere else. Need a contract change? Open a contract change
 request.
-Build: the webhook handlers of 10.1, one per webhook route in the call route catalog. An engine's
-webhook: check its signature with the route token's credential; find the organization from the
-dialled number, or from its task for an Out-B bridge; refuse a number not served (404) and a blocked
-caller (603); pass the call on (503) when the organization is out of minutes or suspended; sign the
-call token; write the call row; answer with the session plan, which opens with the fixed inbound
-notice and carries the plan's call limit; hand the call to the runners; and pass the engine's call
-events on to them. A carrier's webhook: call statuses to the dialer, the answering machine reply, text
-segments to the limits, and text opt-outs to consent.
+Build: a handler for every webhook route in the call route catalog (10.1). An engine's: check the
+signature with the route token's credential; find the organization from the dialled number, or an
+Out-B bridge's task; refuse a number not served (404) and a blocked caller (603); pass the call on
+(503) when out of minutes or suspended; write the call row and sign the call token; answer with the
+session plan (the fixed notice first, the plan's call limit); hand the call and its webhook events
+to the runners. A carrier's: leg statuses to the dialer, the answering machine reply, text segments
+to the limits, opt-outs to consent.
 Done when: every reject path is tested; call setup's p95 is under 300 ms in a local benchmark; a
-webhook never reads or writes another organization's rows than the one its number or task names;
-plus the definition of done in AGENTS.md.
+webhook touches only the rows of the organization its number or task names; plus the definition of
+done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
 Record anything the design doesn't answer in packages/calls/setup/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.

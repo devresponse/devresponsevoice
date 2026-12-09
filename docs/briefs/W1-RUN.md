@@ -12,17 +12,15 @@ design sections 4.4, 6.2 (the "Call runner" row), 9.1, 9.3, 10.2 (the GPT-Live s
 Read nothing else of the design unless a question forces you to.
 You own: packages/calls/runner/. Write nowhere else. Need a contract change? Open a contract change
 request.
-Build: the CallHandoff that call setup and the dialer hand calls to, and the CallCommands that the
-transferCall and endCall tools queue commands through; leases with epochs in call_state, renewed
-while a runner follows the call, and a sweeper on every copy that takes over lapsed ones; following
-each call (the GPT-Live sideband through VoiceEngine.follow, and the events call setup delivers from
-webhooks); transcript turns; the greeting nudge; silence, goodbye and call-limit hang-ups, with the
-warning; the keypad PIN; the commands, once the agent stops speaking; usage and the running clock;
-the call's finish, with its summary and recording jobs; drain mode for deploys.
-Done when: a crashed runner's calls are taken over within 10 s; a drained runner keeps its calls to
-the end and takes no new ones; the whole loop works against the GPT-Live fake; your CallHandoff passes
-callHandoffContract and your CallCommands passes callCommandsContract on Bun and Node 24; plus the
-definition of done in AGENTS.md.
+Build: CallHandoff (call setup and the dialer hand calls over) and CallCommands (the transferCall
+and endCall tools queue commands); leases with epochs in call_state, and a sweeper on every copy that
+takes over lapsed ones; following each call (VoiceEngine.follow, plus the webhook events call setup
+delivers); transcript turns; the greeting nudge; silence, goodbye and call-limit hang-ups; the keypad
+PIN; commands once the agent stops speaking; usage and the running clock; the finish, with summary
+and recording jobs; drain mode for deploys.
+Done when: a crashed runner's calls are taken over within 10 s; a drained runner keeps its calls and
+takes no new ones; the loop works against the GPT-Live fake; CallHandoff passes callHandoffContract
+and CallCommands callCommandsContract on Bun and Node 24; plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
 Record anything the design doesn't answer in packages/calls/runner/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
