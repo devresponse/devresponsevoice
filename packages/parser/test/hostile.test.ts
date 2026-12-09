@@ -361,6 +361,16 @@ describe('hostile files (16 "Hostile files")', () => {
         '<w:p><w:pPr><w:pStyle w:val="Child"/></w:pPr><w:r><w:t>HIDDEN</w:t></w:r></w:p>',
       ],
       [
+        'a style named in another letter case',
+        '<w:style w:type="character" w:styleId="HiddenStyle"><w:rPr><w:vanish/></w:rPr></w:style>',
+        '<w:p><w:r><w:rPr><w:rStyle w:val="hiddenstyle"/></w:rPr><w:t>HIDDEN</w:t></w:r></w:p>',
+      ],
+      [
+        'a base style named in another letter case',
+        '<w:style w:type="paragraph" w:styleId="Base"><w:rPr><w:vanish/></w:rPr></w:style><w:style w:type="paragraph" w:styleId="Child"><w:basedOn w:val="BASE"/></w:style>',
+        '<w:p><w:pPr><w:pStyle w:val="Child"/></w:pPr><w:r><w:t>HIDDEN</w:t></w:r></w:p>',
+      ],
+      [
         'the default character style, when the style named is unknown',
         '<w:style w:type="character" w:default="1" w:styleId="Plain"><w:rPr><w:vanish/></w:rPr></w:style>',
         '<w:p><w:r><w:rPr><w:rStyle w:val="Missing"/></w:rPr><w:t>HIDDEN</w:t></w:r></w:p>',
