@@ -74,10 +74,30 @@ export interface AppointmentToolChangesTable {
   created_at: TimestampDefault;
 }
 
+/** packages/db SCHEMA.md `messages` (migrations/20261209190000_appointments_messages.sql). */
+export interface MessagesTable {
+  id: string;
+  org_id: string;
+  call_id: string | null;
+  contact_id: string | null;
+  from_number: string | null;
+  name: string | null;
+  callback_number: string | null;
+  body: string;
+  urgent: ColumnType<boolean, boolean | undefined, boolean>;
+  /** contracts MessageCallback. */
+  callback: string;
+  callback_task_id: string | null;
+  handled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
 export interface AppointmentTables {
   staff: StaffTable;
   availability_rules: AvailabilityRulesTable;
   appointments: AppointmentsTable;
   appointment_change_requests: AppointmentChangeRequestsTable;
   appointment_tool_changes: AppointmentToolChangesTable;
+  messages: MessagesTable;
 }

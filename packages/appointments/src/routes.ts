@@ -1,5 +1,6 @@
-// W1-APPT's routes (design 10.4 "Appointments"), each implemented with the catalog's own route
-// object, so its schema and scope stay as declared (packages/api-kit README, "Implementing a route").
+// W1-APPT's routes (design 10.4 "Appointments" and "Messages"), each implemented with the catalog's
+// own route object, so its schema and scope stay as declared (packages/api-kit README, "Implementing
+// a route").
 // Setting `reminder_call` to true also needs `voice.outbound.manage`, and is refused under
 // `DR-Act-As` (contracts APPOINTMENT_FIELD_EXTRA_PERMISSIONS, `extraPermissionAllowed`; Q242):
 // staff acting for an organization read and write appointments but never turn on a reminder call.
@@ -29,6 +30,7 @@ import {
   requireAppointment,
 } from './appointment-api.ts';
 import { depsFromServices } from './deps.ts';
+import { listMessages, type MessagePosition, requireMessage, setMessageStatus } from './message-api.ts';
 
 export const routes = createRouter();
 
@@ -131,4 +133,44 @@ routes.openapi(calls.deleteAppointment, async (c) => {
     await deleteAppointment(tx, depsFromServices(s), current);
   });
   return c.body(null, 204);
+});
+
+routes.openapi(calls.listMessages, async (c) => {
+  const query = c.req.valid('query');
+  let after: MessagePosition | undefined;
+  if (query.cursor !== undefined) {
+    const position = decodeCursor(query.cursor);
+    if (typeof position.c !== 'string' || typeof position.id !== 'string' || Number.isNaN(Date.parse(position.c))) {
+      throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
+    }
+    after = { createdAt: position.c, id: position.id };
+  }
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listMessages(tx, {
+      limit: query.limit,
+      ...(query.status === undefined ? {} : { status: query.status }),
+      ...(query.urgent === undefined ? {} : { urgent: query.urgent === 'true' }),
+      ...(after === undefined ? {} : { after }),
+    }),
+  );
+  return c.json(
+    {
+      items: page.items,
+      next_cursor: page.next === null ? null : encodeCursor({ c: page.next.createdAt, id: page.next.id }),
+    },
+    200,
+  );
+});
+
+routes.openapi(calls.patchMessage, async (c) => {
+  const { id } = c.req.valid('param');
+  const { status } = c.req.valid('json');
+  const s = services(c);
+  const changed = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    assertIfMatch(c, etagOf(await requireMessage(tx, id, true)));
+    return setMessageStatus(tx, id, status, s.now());
+  });
+  // There is no GET of one message, so the answer carries the ETag the next change names (Q11).
+  c.header('etag', etagOf(changed));
+  return c.json(changed, 200);
 });

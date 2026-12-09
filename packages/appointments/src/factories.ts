@@ -1,11 +1,12 @@
 // The factories the composition root wires into `Services` (AGENTS.md "Services"; packages/api-kit
 // README, "Reaching the database and other services"): `appointments`, the contracts'
-// AppointmentService. The tool server (W1-TOOLS) and the dialer (W2-DIAL) read it as
-// `domain(services, 'appointments')`.
+// AppointmentService, and `messages`, its MessageService. The tool server (W1-TOOLS) and the dialer
+// (W2-DIAL) read them as `domain(services, 'appointments')` and `domain(services, 'messages')`.
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { PostgresAppointmentService } from './appointments.ts';
 import { depsFromServices } from './deps.ts';
+import { type CallbackFailureReport, PostgresMessageService } from './messages.ts';
 
 /**
  * The `appointments` service. It holds no state of its own, so one per process is enough; every
@@ -14,4 +15,19 @@ import { depsFromServices } from './deps.ts';
  */
 export function createAppointmentService(services: Services): PostgresAppointmentService {
   return new PostgresAppointmentService({ deps: depsFromServices(services) });
+}
+
+/**
+ * The `messages` service, stateless like `appointments`. Its callbacks are made through
+ * `domain(services, 'tasks')` (W2-TASK). `onCallbackFailure` is the hook for an error tracker; every
+ * failure is logged as an error line whether or not it is given (QUESTIONS.md Q11).
+ */
+export function createMessageService(
+  services: Services,
+  options: { onCallbackFailure?: (error: unknown, report: CallbackFailureReport) => void } = {},
+): PostgresMessageService {
+  return new PostgresMessageService({
+    deps: depsFromServices(services),
+    ...(options.onCallbackFailure === undefined ? {} : { onCallbackFailure: options.onCallbackFailure }),
+  });
 }

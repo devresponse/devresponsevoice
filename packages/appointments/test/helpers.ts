@@ -7,8 +7,11 @@
 
 import type {
   AppointmentId,
+  CallbackTaskInput,
+  CallbackTaskResult,
   CallContext,
   CallId,
+  CallTask,
   CallTaskId,
   ContactId,
   ContactRecord,
@@ -21,6 +24,7 @@ import type {
   OrgTransaction,
   ServiceBooking,
   ServiceId,
+  TaskService,
   VerifyCallerMethod,
 } from '@devresponse/voice-contracts';
 import {
@@ -30,13 +34,20 @@ import {
   FakeKnowledgeService,
   FakeTaskService,
 } from '@devresponse/voice-contracts/fakes';
-import type { AppointmentServiceDriver, AppointmentSuiteAppointment } from '@devresponse/voice-contracts/suites';
+import type {
+  AppointmentServiceDriver,
+  AppointmentSuiteAppointment,
+  MessageCallbackRequest,
+  MessageServiceDriver,
+} from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { sql } from 'kysely';
 import { PostgresAppointmentService } from '../src/appointments.ts';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import type { AppointmentDeps } from '../src/deps.ts';
+import { PostgresMessageService } from '../src/messages.ts';
 import type { AppointmentTables } from '../src/tables.ts';
 import { instantsOf, parseMinutes, weekdayNumber } from '../src/time.ts';
 
@@ -134,6 +145,44 @@ export class KnowledgeWithBooking implements Pick<KnowledgeService, 'findService
   }
 }
 
+/**
+ * FakeTaskService as the services see it, recording each callback task made, with what it answered
+ * (MessageServiceDriver.callbackRequests), and failing the next createCallback of an organization on
+ * request with a failed SQL statement, which aborts the transaction unless the caller took a
+ * savepoint (QUESTIONS.md Q234).
+ */
+export class RecordingCallbacks implements Pick<TaskService, 'get' | 'createCallback'> {
+  readonly #tasks: FakeTaskService;
+  readonly #requests: Array<{ orgId: OrgId } & MessageCallbackRequest> = [];
+  readonly #failing = new Set<OrgId>();
+
+  constructor(tasks: FakeTaskService) {
+    this.#tasks = tasks;
+  }
+
+  get(tx: OrgTransaction, id: CallTaskId): Promise<CallTask | null> {
+    return this.#tasks.get(tx, id);
+  }
+
+  async createCallback(tx: OrgTransaction, input: CallbackTaskInput): Promise<CallbackTaskResult> {
+    if (this.#failing.delete(tx.orgId)) {
+      await sql`select 1 / 0`.execute(orgDb(tx));
+      throw new Error('unreachable: the statement above fails');
+    }
+    const made = await this.#tasks.createCallback(tx, input);
+    this.#requests.push({ orgId: tx.orgId, input, taskId: made.task.id, callback: made.callback });
+    return made;
+  }
+
+  failNext(orgId: OrgId): void {
+    this.#failing.add(orgId);
+  }
+
+  requests(orgId: OrgId): MessageCallbackRequest[] {
+    return this.#requests.flatMap(({ orgId: of, ...request }) => (of === orgId ? [request] : []));
+  }
+}
+
 export interface Harness {
   clock: ManualClock;
   knowledge: KnowledgeWithBooking;
@@ -145,6 +194,11 @@ export interface Harness {
   tasks: FakeTaskService;
   deps: AppointmentDeps;
   appointments: PostgresAppointmentService;
+  messages: PostgresMessageService;
+  /** The TaskService the services were given: `tasks`, recording the callbacks asked for. */
+  callbacks: RecordingCallbacks;
+  /** The createCallback errors `messages` reported (onCallbackFailure), oldest first. */
+  callbackFailures: Array<{ orgId: OrgId; error: unknown }>;
 }
 
 export function harness(options: { logger?: Logger } = {}): Harness {
@@ -154,7 +208,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
   const events = new FakeEventSink({ now: clock.now });
   const verificationBook = new FakeAppointmentBook({ now: clock.now });
   const verification = new FakeCallerVerification({ book: verificationBook, attemptsPerCall: 3 });
-  const holder: { appointments?: PostgresAppointmentService } = {};
+  const holder: { appointments?: PostgresAppointmentService; messages?: PostgresMessageService } = {};
   const tasks = new FakeTaskService({
     now: clock.now,
     callbackDelaySeconds: 0,
@@ -164,20 +218,46 @@ export function harness(options: { logger?: Logger } = {}): Harness {
         return holder.appointments.get(tx, id);
       },
     },
+    messages: {
+      get: (tx, id) => {
+        if (holder.messages === undefined) throw new Error('not wired');
+        return holder.messages.get(tx, id);
+      },
+    },
   });
   const logger = options.logger ?? silentLogger;
+  const callbackFailures: Array<{ orgId: OrgId; error: unknown }> = [];
+  const callbacks = new RecordingCallbacks(tasks);
   const deps: AppointmentDeps = {
     now: clock.now,
     logger: () => logger,
     knowledge: () => knowledge,
     contacts: () => contacts,
     verification: () => verification,
-    tasks: () => tasks,
+    tasks: () => callbacks,
     events: () => events,
   };
   const appointments = new PostgresAppointmentService({ deps });
   holder.appointments = appointments;
-  return { clock, knowledge, contacts, events, verification, verificationBook, tasks, deps, appointments };
+  const messages = new PostgresMessageService({
+    deps,
+    onCallbackFailure: (error, report) => callbackFailures.push({ orgId: report.orgId, error }),
+  });
+  holder.messages = messages;
+  return {
+    clock,
+    knowledge,
+    contacts,
+    events,
+    verification,
+    verificationBook,
+    tasks,
+    deps,
+    appointments,
+    messages,
+    callbacks,
+    callbackFailures,
+  };
 }
 
 /** Inserts the organization's `orgs` row and its agent unless it has them. */
@@ -210,6 +290,7 @@ export function agentOf(orgId: OrgId): string {
 export async function clearAppointments(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     const db = platformDb<Db>(tx);
+    await db.deleteFrom('messages').execute();
     await db.deleteFrom('appointment_tool_changes').execute();
     await db.deleteFrom('appointment_change_requests').execute();
     await db.deleteFrom('appointments').execute();
@@ -401,4 +482,22 @@ export async function verifyOnCall(
     h.verificationBook.addContact(orgId, { id: contact, phone, name: 'Contact' });
   }
   h.verification.markVerified(orgId, callId, contact, method);
+}
+
+/** The MessageService contract's driver over the harness (contracts suites/messages.ts). */
+export function messageDriver(database: TestDatabaseHandle, h: Harness): MessageServiceDriver {
+  return {
+    inTransaction: async (orgId, work) => {
+      await ensureOrg(database, orgId);
+      return database.driver.inTransaction(orgId, work);
+    },
+    setAutoCallback: async (orgId, on) => h.tasks.setAutoCallback(orgId, on),
+    refuseCallsTo: async (orgId, phone, reason) =>
+      h.tasks.setMayCallAnswer(orgId, phone, { allow: false, reason, nextAttemptAt: null }),
+    callbackRequests: async (orgId) => h.callbacks.requests(orgId),
+    failNextCallback: async (orgId) => h.callbacks.failNext(orgId),
+    reportedCallbackFailures: async (orgId) =>
+      h.callbackFailures.flatMap((failure) => (failure.orgId === orgId ? [failure.error] : [])),
+    startCall: (ctx) => startCall(database, ctx),
+  };
 }

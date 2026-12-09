@@ -29,3 +29,7 @@ A booking or reschedule with a staff member takes a transaction lock on that per
 - 422 on `POST /v1/appointments`: the contact, service or staff member isn't the organization's, or the service has no duration (an appointment needs an end; set the service's duration in its facts).
 - 409: that staff member already has a live appointment overlapping that time. Move or cancel it, or book with nobody named.
 - 403 on `reminder_call: true`: the key needs `voice.outbound.manage`; operators acting for an organization can never turn reminder calls on (design 10.4).
+
+## Callers' callbacks come out `not_arranged`
+
+takeMessage answers `not_arranged` when the task service failed to make the callback task. Each one logs the error line "a callback a caller asked for could not be arranged; the message was kept", with `orgId`, `messageId`, `callId` and the error. The message is in `GET /v1/messages` with its number to call back, so staff can call by hand. Fix the task service (W2-TASK) from the error; nothing here retries the callback on its own.
