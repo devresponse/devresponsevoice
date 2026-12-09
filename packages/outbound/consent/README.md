@@ -12,6 +12,7 @@ Started with Wave 1 for the pilot (design 20.5): a caller can say "stop calling 
 | `src/keys.ts` | `DO_NOT_CALL_HMAC_KEYS`: `parseDoNotCallKeys`, and the number's HMAC under every key (`digestsOf`) |
 | `src/env.ts` | `DO_NOT_CALL_HMAC_KEYS`, required on the edge and the runner |
 | `src/routes.ts`, `src/api.ts` | `GET /v1/contacts/{id}/consents`, `POST /v1/consents`, `GET`, `POST`, `DELETE /v1/do-not-call` (below) |
+| `src/purge.ts`, `src/jobs.ts` | `consent.do_not_call_purge`, nightly at 03:53 UTC: deletes expired do-not-call entries in batches, as the platform, and logs one error line (`UNKNOWN_KEY_ALERT`) when rows sit under a kid no longer in `DO_NOT_CALL_HMAC_KEYS` |
 | `src/deps.ts` | What the service reads from other packages (`verification`, `contacts`, `events`), resolved when a method runs |
 | `src/factories.ts` | `createConsentService(services)`, which the server wires as `consent` |
 | `migrations/` | `consents` (append-only), `do_not_call`, `dncl_scrubs` |
@@ -30,7 +31,7 @@ The service reads `verification` (W1-APPT), `contacts` (W1-API) and `events` (W1
 ## Rules it keeps
 
 - **Per organization.** Every method runs in the organization's transaction; forced row-level security keeps each organization to its own records, entries and scrubs (L-1: "consent per organization").
-- **Append-only.** `consents` takes only inserts from the organization's role; the platform may delete them, which only the organization purge does. Records are never purged on their own in Wave 1 (briefs QUESTIONS.md Q42).
+- **Append-only.** `consents` takes only inserts from the organization's role; the platform may delete them, which only the organization purge does. Records are never purged on their own in Wave 1 (briefs QUESTIONS.md Q42); the nightly job purges only expired do-not-call entries.
 - **Order.** Records are ordered by their own `at`, when the consent was given; at the same `at` a withdrawal wins over a grant, and otherwise the order appended decides (contracts Q125; QUESTIONS.md Q1).
 - **"Stop calling me".** A record with channel `voice`, purpose `any` and status `withdrawn` puts the number on the do-not-call list in the same transaction, whichever method appends it and from any source: a call, the API, an import, a message (11.3; L-2). Ending the call politely is the agent's, not this package's.
 - **Do-not-call by HMAC.** The list stores HMAC-SHA-256 of the E.164 string under the newest key of `DO_NOT_CALL_HMAC_KEYS`, with the key's kid, never the number, and has no link to contacts, so it survives a contact's deletion (L-2). Lookups try every key; adding a number listed under an older key moves it to the newest, in one transaction (contracts Q162). An entry lasts 1 calendar year from when it was added, in UTC (contracts Q161), and stops counting at `expires_at`.
@@ -59,4 +60,4 @@ Removing an entry reads the keys of the service the server wired (`createConsent
 
 ## Testing
 
-`bun test packages/outbound/consent` and `node toolchain/testing/src/run-node.ts packages/outbound/consent`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `consentServiceContract` with every feature (`contacts`, `stored-rows`, `key-rotation`); `test/service.test.ts` covers the event, the shared transaction, the stored HMAC and its move to a new key, additions at the same time and row-level security; `test/api.test.ts` covers every route, paging, the sources kept, `DR-Act-As` and one organization never reaching another's records.
+`bun test packages/outbound/consent` and `node toolchain/testing/src/run-node.ts packages/outbound/consent`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/contract.test.ts` runs the contracts' `consentServiceContract` with every feature (`contacts`, `stored-rows`, `key-rotation`); `test/service.test.ts` covers the event, the shared transaction, the stored HMAC and its move to a new key, additions at the same time and row-level security; `test/purge.test.ts` the nightly purge and its error line; `test/api.test.ts` covers every route, paging, the sources kept, `DR-Act-As` and one organization never reaching another's records.
