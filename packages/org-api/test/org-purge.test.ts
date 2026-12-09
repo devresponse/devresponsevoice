@@ -3,13 +3,19 @@
 // fakes and the real catalog, the store counts kept across a retried attempt, and the other
 // organization left alone.
 
-import { FakeAdapterLookup, FakeBlobStore, FakeDeletionLog, fakeBinding } from '@devresponse/voice-contracts/fakes';
+import {
+  FakeAdapterLookup,
+  FakeBlobStore,
+  FakeDeletionLog,
+  FakeKnowledgePurge,
+  fakeBinding,
+} from '@devresponse/voice-contracts/fakes';
 import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { purgeOrgJob, sweepPurgesJob } from '../src/jobs.ts';
-import type { KnowledgePurge } from '../src/knowledge-purge.ts';
 import {
   duePurges,
   KEPT_TABLES,
@@ -29,28 +35,6 @@ const RECENT = 'org_purge_recent';
 const SHORT = 'org_purge_short';
 const ACTIVE = 'org_purge_active';
 const DAY = 86_400_000;
-
-class FakeKnowledgePurge implements KnowledgePurge {
-  calls: string[] = [];
-  deleted: Array<Record<string, number>> = [];
-  failing = false;
-  async dropSpaces(orgId: string) {
-    this.calls.push(`dropSpaces:${orgId}`);
-    if (this.failing) throw new Error('index unavailable');
-    return [
-      {
-        store: 'search_index' as const,
-        adapter: 'turbopuffer',
-        counts: { index_spaces: 1 },
-        verified_at: clock.now().toISOString(),
-      },
-    ];
-  }
-  async afterPurge(orgId: string, deleted: Readonly<Record<string, number>>): Promise<void> {
-    this.calls.push(`afterPurge:${orgId}`);
-    this.deleted.push({ ...deleted });
-  }
-}
 
 let r2: FakeBlobStore;
 let s3: FakeBlobStore;
@@ -77,7 +61,7 @@ function services() {
     now: clock.now,
     send,
     adapters,
-    domains: { deletionLog: log, knowledgePurge: knowledge } as never,
+    domains: { deletionLog: log, knowledgePurge: knowledge },
   });
 }
 
@@ -182,7 +166,9 @@ beforeEach(async () => {
   r2 = new FakeBlobStore({ id: 'r2' });
   s3 = new FakeBlobStore({ id: 's3' });
   log = new FakeDeletionLog({ now: clock.now });
-  knowledge = new FakeKnowledgePurge();
+  knowledge = new FakeKnowledgePurge({ now: clock.now });
+  await knowledge.addSpace('turbopuffer', { orgId: ORG, generation: 1, fingerprint: 'fp1' }, 2);
+  await knowledge.addSpace('turbopuffer', { orgId: OTHER, generation: 1, fingerprint: 'fp1' }, 2);
   sent = [];
 });
 
@@ -248,6 +234,17 @@ describe('purging an organization (7.7)', () => {
     expect(at('phone_numbers')).toBeLessThan(at('agents'));
     expect(at('phone_numbers')).toBeLessThan(at('trunks'));
     expect(tables).toContain('org_facts');
+    // Append-only for voice_app, deleted as the platform (W1-APPT), before the appointments it refers to.
+    expect(at('appointment_change_requests')).toBeGreaterThanOrEqual(0);
+    expect(at('appointment_change_requests')).toBeLessThan(at('appointments'));
+    // The purge deletes as the platform role, so it needs DELETE on every one of them.
+    const refused = await withPlatform(database.db, async (tx) => {
+      const rows = await sql<{ name: string }>`
+        select t as name from unnest(${tables}::text[]) as t
+        where not has_table_privilege('voice_platform', t, 'DELETE')`.execute(platformDb(tx));
+      return rows.rows.map((row) => row.name);
+    });
+    expect(refused).toEqual([]);
   });
 
   it('deletes its objects and rows, keeps its usage, scrubs its row and verifies the record', async () => {
@@ -256,8 +253,12 @@ describe('purging an organization (7.7)', () => {
     const deletionId = await started();
     expect(await purgeOrg(services(), { orgId: ORG, deletionId })).toBe('verified');
 
-    expect(knowledge.calls).toEqual([`dropSpaces:${ORG}`, `afterPurge:${ORG}`]);
-    expect(knowledge.deleted).toEqual([{ agents: 1, call_turns: 1, calls: 1, contacts: 1 }]);
+    expect(knowledge.dropCalls).toEqual([ORG]);
+    expect(knowledge.afterPurgeCalls).toEqual([
+      { orgId: ORG, deleted: { agents: 1, call_turns: 1, calls: 1, contacts: 1 } },
+    ]);
+    expect(await knowledge.count('turbopuffer', { orgId: ORG, generation: 1, fingerprint: 'fp1' })).toBe(0);
+    expect(await knowledge.count('turbopuffer', { orgId: OTHER, generation: 1, fingerprint: 'fp1' })).toBe(2);
     for (const table of ['agents', 'calls', 'call_turns', 'contacts']) expect(await count(table, ORG)).toBe(0);
     expect(await count('usage', ORG)).toBe(1);
     expect(r2.keys().filter((k) => k.startsWith(`orgs/${ORG}/`))).toEqual([]);
@@ -322,8 +323,9 @@ describe('purging an organization (7.7)', () => {
   it('deletes nothing while an index can’t drop the organization’s spaces', async () => {
     await seedContent(ORG);
     const deletionId = await started();
-    knowledge.failing = true;
-    await expect(purgeOrg(services(), { orgId: ORG, deletionId })).rejects.toThrow('index unavailable');
+    knowledge.failIndex('turbopuffer', true);
+    await expect(purgeOrg(services(), { orgId: ORG, deletionId })).rejects.toThrow();
+    expect(knowledge.afterPurgeCalls).toEqual([]);
     expect(await count('calls', ORG)).toBe(1);
     expect(r2.keys().filter((k) => k.startsWith(`orgs/${ORG}/`))).toHaveLength(2);
   });

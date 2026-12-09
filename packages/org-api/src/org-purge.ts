@@ -26,12 +26,12 @@ import {
   type DeletionRecord,
   DeletionRecordSchema,
   type DeletionStoreRecord,
+  type OrgId,
   RETENTION_DEFAULTS,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { type DeletionsTable, type PlatformTransaction, platformDb, withPlatform } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
-import { knowledgePurgeOf } from './knowledge-purge.ts';
 import { releaseNumber } from './numbers.ts';
 
 /** Rows deleted per statement, each in its own transaction, so none holds many locks for long. */
@@ -340,13 +340,13 @@ export async function purgeOrg(s: Services, task: OrgPurgeTask): Promise<OrgPurg
   const released = await releaseNumbers(s, orgId);
   if (released > 0) s.logger.info('organization purge released its numbers', { org: orgId, numbers: released });
 
-  const knowledge = knowledgePurgeOf(s);
+  const knowledge = domain(s, 'knowledgePurge');
   // Every call answers for every index, so the answer of the call that finishes replaces the last one.
-  for (const space of await knowledge.dropSpaces(orgId)) await saveStore(s, deletionId, space, true);
+  for (const space of await knowledge.dropSpaces(orgId as OrgId)) await saveStore(s, deletionId, space, true);
 
   await purgeObjects(s, deletionId, orgId);
   const deleted = await purgeRows(s, deletionId, orgId);
-  await knowledge.afterPurge(orgId, deleted);
+  await knowledge.afterPurge(orgId as OrgId, deleted);
   await scrubOrg(s, orgId);
 
   const verified = await withPlatform(s.db, (tx) =>
