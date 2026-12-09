@@ -493,6 +493,14 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "source": {
+            "type": "string",
+            "enum": [
+              "call",
+              "voicemail"
+            ],
+            "description": "`call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10)."
+          },
           "call_id": {
             "type": [
               "string",
@@ -500,7 +508,7 @@
             ],
             "minLength": 1,
             "maxLength": 128,
-            "description": "Null for a voicemail the safety net recorded."
+            "description": "Null for a voicemail the safety net recorded, and once the call is deleted (the message stays)."
           },
           "from": {
             "type": [
@@ -560,6 +568,7 @@
         },
         "required": [
           "id",
+          "source",
           "call_id",
           "from",
           "name",

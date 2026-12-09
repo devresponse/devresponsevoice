@@ -3242,7 +3242,7 @@ export type components = {
         };
         Message: {
             body: string;
-            /** @description Null for a voicemail the safety net recorded. */
+            /** @description Null for a voicemail the safety net recorded, and once the call is deleted (the message stays). */
             call_id: string | null;
             /** @enum {string} */
             callback: "automatic" | "staff_will_call" | "not_possible" | "not_arranged" | "not_requested";
@@ -3253,6 +3253,11 @@ export type components = {
             from: string | null;
             id: string;
             name: string | null;
+            /**
+             * @description `call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10).
+             * @enum {string}
+             */
+            source: "call" | "voicemail";
             status: components["schemas"]["MessageStatus"];
             /** Format: date-time */
             updated_at: string;
