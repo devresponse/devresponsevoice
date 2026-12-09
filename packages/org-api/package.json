@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-org-api",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The organization and operator API: /v1/org, agents, numbers, contacts, calls, usage and audit, /v1/ops for organizations, jobs, calls and health, the kit organization sync, the people lookup cache, the audit log's writer and the purges (W1-API, design 6.4, 10.4, 12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
