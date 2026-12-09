@@ -17,6 +17,7 @@ import { createCallRunner } from '@devresponse/voice-calls-runner';
 import {
   type CallContext,
   type Dependency,
+  type E164,
   type KitCaller,
   METRICS,
   VOICE_PERMISSIONS,
@@ -53,11 +54,12 @@ afterAll(() => {
   for (const name of added.splice(0)) delete process.env[name];
 });
 
-/** The services this build wires; consent (W2-CONS), tasks (W2-TASK) and dialer (W2-DIAL) come later. */
+/** The services this build wires; the dialer (W2-DIAL) comes later. */
 const WIRED: readonly DomainServiceKey[] = [
   'appointments',
   'callTokens',
   'calls',
+  'consent',
   'contacts',
   'credentials',
   'deletionLog',
@@ -73,6 +75,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'messages',
   'people',
   'platformEvents',
+  'tasks',
   'terminationSecrets',
   'toolDispatcher',
   'uploads',
@@ -99,17 +102,42 @@ async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
 }
 
 describe('composeServices', () => {
-  it("wires every merged package's service, and only Wave 2's are missing", async () => {
+  it("wires every merged package's service, and only the dialer is missing", async () => {
     const composed = await compose('edge');
     try {
       expect(Object.keys(composed.services.domains).sort()).toEqual([...WIRED].sort());
-      for (const key of ['consent', 'tasks', 'dialer'] as const) {
-        expect(() => domain(composed.services, key)).toThrow(ServiceNotWiredError);
-      }
+      expect(() => domain(composed.services, 'dialer')).toThrow(ServiceNotWiredError);
       // Call setup signs with the instance the tool routes check with (6.3).
       expect(composed.services.domains.callTokens).toBe(composed.callTokens);
       // Nothing may send a job before start().
       await expect(composed.services.jobs.metrics()).rejects.toThrow('have not started');
+    } finally {
+      await composed.stop();
+    }
+  });
+
+  it("wires consent with check-env's do-not-call key, and tasks with the stand-in that holds every call (briefs Q38, Q39)", async () => {
+    await database.ready();
+    await database.seedOrg('org_outbound');
+    const composed = await compose('edge');
+    try {
+      const { services } = composed;
+      const phone = '+15145550123' as E164;
+      const source = { kind: 'api', ref: 'user_outbound' } as const;
+      await withOrg(database.db, 'org_outbound', async (tx) => {
+        const contact = await domain(services, 'contacts').findOrCreate(tx, { phone, name: 'Sam' });
+        // No task is dialled in Wave 1: the stand-in refuses every one for a standing reason.
+        await expect(
+          domain(services, 'tasks').create(tx, {
+            contactId: contact.id,
+            purpose: 'follow_up',
+            goal: 'Ask how it went.',
+          }),
+        ).resolves.toEqual({ created: false, reason: 'outbound_disabled' });
+        // The list keeps only an HMAC under DO_NOT_CALL_HMAC_KEYS, and finds the number by it.
+        await domain(services, 'consent').addDoNotCall(tx, { phone, source });
+        await expect(domain(services, 'consent').doNotCall(tx, phone)).resolves.toMatchObject({ source });
+      });
     } finally {
       await composed.stop();
     }

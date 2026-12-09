@@ -7,6 +7,18 @@
 3. If the record is there but the entry isn't, the entry expired, or was removed with `DELETE /v1/do-not-call` (the audit log says who). The record still makes `optedOut` true until a later grant on that channel, so the dialer still refuses the number.
 4. If neither is there, the agent didn't call recordPreference: look at the call's transcript and tool calls.
 
+## The nightly purge
+
+`consent.do_not_call_purge` runs at 03:53 UTC on the runner. It deletes every organization's `do_not_call` rows whose `expires_at` has passed, 1,000 per transaction, and logs `do-not-call purge done` with the count. Lookups already ignore an expired entry, so a purge that fails or is late changes nothing for calling: it is retried 3 times, then goes to the dead letters (`GET /v1/ops/jobs`), where an operator can retry it. Consent records are never purged by it (briefs Q42).
+
+## Alert: "do-not-call rows are stored under a key no longer in DO_NOT_CALL_HMAC_KEYS"
+
+The purge found `entries` do-not-call rows (and `scrubs` scrub rows) whose `key_id` isn't in the variable. No lookup can find them, so those numbers are **callable again**. Act now:
+
+1. Find which kids, with the counts below.
+2. Put the missing `kid:secret` pairs back at the end of `DO_NOT_CALL_HMAC_KEYS` on the edge and the runner (from the secret store's history), and restart. The rows are found again at once.
+3. If the secret is lost, the numbers can't be recovered from their HMACs. Ask the organizations to re-add them, and keep the rows until they expire (the purge removes them then).
+
 ## A number on the list isn't found
 
 A lookup finds a row only under a kid that is still in `DO_NOT_CALL_HMAC_KEYS`. If a key left the variable too early, its rows can't be found until it is put back (at the end of the list). Count rows whose kid isn't in the variable, as the platform:

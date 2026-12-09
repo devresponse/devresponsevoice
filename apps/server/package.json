@@ -42,6 +42,8 @@
     "@devresponse/voice-knowledge": "workspace:*",
     "@devresponse/voice-observability": "workspace:*",
     "@devresponse/voice-org-api": "workspace:*",
+    "@devresponse/voice-outbound-consent": "workspace:*",
+    "@devresponse/voice-outbound-tasks": "workspace:*",
     "@devresponse/voice-parser": "workspace:*",
     "@devresponse/voice-tools": "workspace:*",
     "@devresponse/voice-uploads": "workspace:*",

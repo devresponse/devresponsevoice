@@ -262,6 +262,22 @@ export class PostgresConsentService implements ConsentService {
   }
 
   /**
+   * Takes the number off the organization's do-not-call list, under whichever key it is stored, and
+   * answers whether it was there (`DELETE /v1/do-not-call`; 10.4). Not part of ConsentService: only
+   * the organization's own people remove an entry (contracts Q242). The consent records stay, so a
+   * "stop calling me" record still makes `optedOut` true until a later grant on that channel.
+   */
+  async removeDoNotCall(tx: OrgTransaction, phone: E164): Promise<boolean> {
+    assertE164(phone);
+    const removed = await db(tx)
+      .deleteFrom('do_not_call')
+      .where('org_id', '=', tx.orgId)
+      .where(anyDigest(this.#digests(phone)))
+      .executeTakeFirst();
+    return Number(removed.numDeletedRows) > 0;
+  }
+
+  /**
    * The number's HMAC under every key, newest first. For W5-CAMP's scrubs (a change request then) and
    * this package's tests; never returned by the service's methods.
    */
