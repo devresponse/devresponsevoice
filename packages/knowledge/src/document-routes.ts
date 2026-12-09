@@ -1,10 +1,11 @@
 // The knowledge document endpoints (design 10.4 "Knowledge"; 7.7): create from an upload, list with
-// counts per status, read, read the extracted text, download the original, and reprocess after a
-// retryable failure. Delete and search come with their own pull requests (README.md).
+// counts per status, read, read the extracted text, download the original, reprocess after a
+// retryable failure, and search as the agent does. Delete comes with its own pull request (README.md).
 
 import { type createRouter, domain, encodeCursor, files, services } from '@devresponse/voice-api-kit';
 import {
   DomainError,
+  KNOWLEDGE_SEARCH,
   type OrgTransaction,
   UPLOAD_LIMITS,
   uploadFinalKey,
@@ -26,6 +27,7 @@ import {
 import { extractedText, loadExtraction } from './extraction-file.ts';
 import { pageAfter } from './fact-routes.ts';
 import { processDocumentJob } from './jobs.ts';
+import { KnowledgeSearch } from './search.ts';
 
 type Router = ReturnType<typeof createRouter>;
 
@@ -154,5 +156,17 @@ export function registerDocumentRoutes(routes: Router): void {
       return queued;
     });
     return c.json(documentJson(row), 202);
+  });
+
+  // The agent's search, as an admin tries it on the knowledge screen: the same index, fallback and
+  // embedding, answered as chunks with their pages and scores (QUESTIONS.md Q23).
+  routes.openapi(files.searchKnowledge, async (c) => {
+    const body = c.req.valid('json');
+    const s = services(c);
+    const search = new KnowledgeSearch({ now: s.now, logger: s.logger, adapters: s.adapters, domains: s.domains });
+    const results = await withOrg(s.db, c.get('orgId'), (tx) =>
+      search.documentChunks(tx, body.query, body.limit ?? KNOWLEDGE_SEARCH.TOP_K),
+    );
+    return c.json({ results }, 200);
   });
 }

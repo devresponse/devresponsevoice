@@ -4,12 +4,14 @@
 // order: an external index (`turbopuffer`) is active, with Postgres's stand-in as the fallback. The
 // chunks, documents, facts and index states are real rows, read back under row-level security.
 
+import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import {
   type CallContext,
   DomainError,
   type IndexHit,
   type IndexQuery,
   type IndexSpace,
+  type KitCaller,
   KNOWLEDGE_SEARCH,
   knowledgeTokens,
   type OfferedService,
@@ -17,6 +19,7 @@ import {
   type OrgOpeningHours,
   SearchKnowledgeOutputSchema,
   type ToolPassage,
+  type VoicePermission,
 } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
@@ -27,11 +30,12 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { type KnowledgeServiceDriver, knowledgeServiceContract } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { chunkLanguage } from '../src/chunking.ts';
 import { checkedClosure, checkedService, FactStore, offeredService } from '../src/facts.ts';
+import { routes } from '../src/routes.ts';
 import { QUERY_EMBEDDING_WAIT_MS } from '../src/search.ts';
 import { createKnowledgeService, type PgKnowledgeService } from '../src/service.ts';
 import type { KnowledgeDatabase } from '../src/tables.ts';
@@ -104,6 +108,7 @@ interface World {
   /** Postgres's stand-in: the fallback, and the active index when `activeIndex` is `postgres`. */
   postgres: RankedIndex;
   embedder: SlowEmbedder;
+  lookup: FakeAdapterLookup;
   failover: FakeFailover;
   service: PgKnowledgeService;
 }
@@ -123,7 +128,7 @@ function world(options: { activeIndex?: 'turbopuffer' | 'postgres' } = {}): Worl
   });
   const failover = new FakeFailover({ lookup, now: clock.now });
   const service = createKnowledgeService({ now: clock.now, logger, adapters: lookup, domains: { failover } });
-  return { clock, active, postgres, embedder, failover, service };
+  return { clock, active, postgres, embedder, lookup, failover, service };
 }
 
 /** Deletes every row the tests write, so each starts with no facts and no knowledge. */
@@ -538,6 +543,100 @@ describe('warm', () => {
     await seed(w, ORG_A, QUESTION, [PARKING]);
     await withOrg(database.db, ORG_A, (tx) => w.service.warm(tx));
     expect(w.failover.recorder.samples).toEqual([]);
+  });
+});
+
+describe('POST /v1/knowledge/search', () => {
+  beforeEach(clean);
+
+  const callers: Record<string, [VoicePermission[], OrgId]> = {
+    admin: [['voice.knowledge.manage'], ORG_A],
+    manager: [['voice.agents.manage'], ORG_A],
+  };
+
+  async function post(w: World, token: string, body: unknown): Promise<{ status: number; body: unknown }> {
+    const verifier: KitTokenVerifier = {
+      verify: async (presented) => {
+        const [permissions, orgId] = callers[presented] ?? [[], ORG_A];
+        const now = w.clock.now();
+        const caller: KitCaller = {
+          userId: 'usr_1',
+          orgId,
+          permissions,
+          source: { kind: 'session', id: 'ses_1' },
+          tokenId: 'tok_1',
+          issuedAt: new Date(now.getTime() - 60_000),
+          expiresAt: new Date(now.getTime() + 600_000),
+        };
+        return caller;
+      },
+    };
+    const services: Services = {
+      db: database.db,
+      notifications: new FakeNotifications(),
+      adapters: w.lookup,
+      jobs: {
+        send: async () => null,
+        retry: async () => false,
+        cancel: async () => false,
+        metrics: async () => [],
+        list: async () => ({ items: [], next: null }),
+        get: async () => null,
+      },
+      now: w.clock.now,
+      logger,
+      domains: { failover: w.failover },
+    };
+    const { app } = createApiApp({ verifier, routers: [routes], logger, now: w.clock.now, services });
+    const res = await app.request(
+      new Request('http://voice.test/v1/knowledge/search', {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          'idempotency-key': `search-${Math.random()}`,
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+    const text = await res.text();
+    return { status: res.status, body: text === '' ? null : JSON.parse(text) };
+  }
+
+  it("answers the documents' chunks the agent's search finds, best first, with their pages and the index's scores", async () => {
+    const w = world();
+    const faq: ToolPassage = { text: 'Is there parking?\nYes.', kind: 'faq', document_id: null };
+    const notReady = document('Parking moved to the garage.', 'doc_processing');
+    const [parking, , , hours] = await seed(w, ORG_A, QUESTION, [PARKING, faq, notReady, HOURS]);
+    await withOrg(database.db, ORG_A, async (tx) => {
+      const db = orgDb<KnowledgeDatabase>(tx);
+      await db
+        .updateTable('kb_chunks')
+        .set({ page: 3 })
+        .where('id', '=', parking as string)
+        .execute();
+      await db.updateTable('kb_docs').set({ status: 'processing' }).where('id', '=', 'doc_processing').execute();
+    });
+    const answer = await post(w, 'admin', { query: QUESTION, limit: 20 });
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({
+      results: [
+        { document_id: 'doc_parking', chunk_id: parking, text: PARKING.text, page: 3, score: 1 },
+        { document_id: 'doc_hours', chunk_id: hours, text: HOURS.text, page: null, score: 0.25 },
+      ],
+    });
+    expect(w.active.searches[0]?.query.topK).toBe(20);
+  });
+
+  it('asks for KNOWLEDGE_SEARCH.TOP_K without a limit, needs voice.knowledge.manage, and answers 503 when no index answers', async () => {
+    const w = world();
+    await seed(w, ORG_A, QUESTION, [PARKING]);
+    expect((await post(w, 'admin', { query: QUESTION })).status).toBe(200);
+    expect(w.active.searches[0]?.query.topK).toBe(KNOWLEDGE_SEARCH.TOP_K);
+    expect((await post(w, 'manager', { query: QUESTION })).status).toBe(403);
+    w.active.failNext('timeout', { method: 'search' });
+    w.postgres.failNext('timeout', { method: 'search' });
+    expect((await post(w, 'admin', { query: QUESTION })).status).toBe(503);
   });
 });
 

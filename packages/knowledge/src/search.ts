@@ -72,10 +72,35 @@ export class KnowledgeSearch {
   }
 
   /**
-   * The best passages for the question, best first, trimmed to SEARCH_KNOWLEDGE_MAX_TOKENS. Refuses
-   * with `unavailable` when neither the active index nor Postgres answers in time.
+   * searchKnowledge's answer: the best passages for the question, best first, trimmed to
+   * SEARCH_KNOWLEDGE_MAX_TOKENS. Refuses with `unavailable` when neither the active index nor Postgres
+   * answers in time.
    */
   async search(tx: OrgTransaction, text: string): Promise<ToolPassage[]> {
+    const hits = await this.#hits(tx, text, KNOWLEDGE_SEARCH.TOP_K);
+    return trimPassages(await passagesOf(tx, hits), SEARCH_KNOWLEDGE_MAX_TOKENS);
+  }
+
+  /**
+   * `POST /v1/knowledge/search` (10.4): the same search as the agent's, answered as the documents'
+   * chunks it found, best first, each with its page and the index's score, untrimmed. FAQs and services
+   * are left out, since a result names its document (QUESTIONS.md Q23).
+   */
+  async documentChunks(tx: OrgTransaction, text: string, topK: number): Promise<DocumentChunkHit[]> {
+    const hits = await this.#hits(tx, text, topK);
+    if (hits.length === 0) return [];
+    const rows = await readableChunks(tx, hits);
+    const found: DocumentChunkHit[] = [];
+    for (const hit of hits) {
+      const row = rows.get(hit.chunkId);
+      if (row === undefined || row.kind !== 'document' || row.doc_id === null) continue;
+      found.push({ document_id: row.doc_id, chunk_id: row.id, text: row.text, page: row.page, score: hit.score });
+    }
+    return found;
+  }
+
+  /** The index's hits for the question, best first: the active index's, or Postgres's when it fails. */
+  async #hits(tx: OrgTransaction, text: string, topK: number): Promise<IndexHit[]> {
     const { adapters, logger } = this.#deps;
     const failover = this.#deps.domains?.failover;
     if (adapters === undefined || failover === undefined) {
@@ -87,16 +112,11 @@ export class KnowledgeSearch {
     if (spaces.size === 0) return [];
 
     const vector = await this.#queryVector(tx.orgId, text, spaces, adapters, failover);
+    const timeoutMs = KNOWLEDGE_SEARCH.TIMEOUT_MS;
     const queryFor = (space: IndexSpace): IndexQuery =>
       vector !== null && vector.fingerprint === space.fingerprint
-        ? {
-            text,
-            vector: vector.vector,
-            mode: 'hybrid',
-            topK: KNOWLEDGE_SEARCH.TOP_K,
-            timeoutMs: KNOWLEDGE_SEARCH.TIMEOUT_MS,
-          }
-        : { text, mode: 'keyword', topK: KNOWLEDGE_SEARCH.TOP_K, timeoutMs: KNOWLEDGE_SEARCH.TIMEOUT_MS };
+        ? { text, vector: vector.vector, mode: 'hybrid', topK, timeoutMs }
+        : { text, mode: 'keyword', topK, timeoutMs };
 
     let hits: IndexHit[] | null = null;
     // The index failover ran the search on; none when it refused before calling it (an open breaker).
@@ -119,9 +139,7 @@ export class KnowledgeSearch {
       }
       logger?.warn('knowledge.search_fell_back', { org_id: tx.orgId, adapter: failedOn, ...failureOf(error) });
     }
-
-    if (hits === null) hits = await this.#postgres(tx, spaces, queryFor);
-    return trimPassages(await passagesOf(tx, hits), SEARCH_KNOWLEDGE_MAX_TOKENS);
+    return hits ?? (await this.#postgres(tx, spaces, queryFor));
   }
 
   /**
@@ -298,33 +316,47 @@ async function within<T>(work: Promise<T>, ms: number): Promise<Within<T>> {
   }
 }
 
+/** A document chunk as `POST /v1/knowledge/search` answers it (10.4 KnowledgeSearchResult). */
+export interface DocumentChunkHit {
+  document_id: string;
+  chunk_id: string;
+  text: string;
+  page: number | null;
+  score: number;
+}
+
 /**
- * The hits' chunks as passages, in the hits' order, read as the organization (row-level security
- * drops any ID it doesn't own; 7.6 "Search"), keeping a document's chunks only while it is `ready`,
- * so a document leaves calls the moment its deletion commits (7.7). FAQs and services have no
- * document; their chunks go with their fact.
+ * The hits' chunks that calls may use, by ID, read as the organization: row-level security drops any
+ * ID it doesn't own (7.6 "Search"), and a document's chunks count only while it is `ready`, so a
+ * document leaves calls the moment its deletion commits (7.7). FAQs and services have no document;
+ * their chunks go with their fact.
  */
-async function passagesOf(tx: OrgTransaction, hits: readonly IndexHit[]): Promise<ToolPassage[]> {
-  if (hits.length === 0) return [];
+async function readableChunks(tx: OrgTransaction, hits: readonly IndexHit[]) {
   const rows = await orgDb<KnowledgeDatabase>(tx)
     .selectFrom('kb_chunks as c')
     .leftJoin('kb_docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
-    .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'd.status'])
+    .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'c.page', 'd.status'])
     .where(
       'c.id',
       'in',
       hits.map((hit) => hit.chunkId),
     )
     .execute();
-  const byId = new Map(rows.map((row) => [row.id, row]));
+  return new Map(rows.filter((row) => row.kind !== 'document' || row.status === 'ready').map((row) => [row.id, row]));
+}
+
+/** The hits' chunks as passages, in the hits' order, each once (readableChunks). */
+async function passagesOf(tx: OrgTransaction, hits: readonly IndexHit[]): Promise<ToolPassage[]> {
+  if (hits.length === 0) return [];
+  const rows = await readableChunks(tx, hits);
   const passages: ToolPassage[] = [];
   const seen = new Set<string>();
   for (const hit of hits) {
-    const row = byId.get(hit.chunkId);
+    const row = rows.get(hit.chunkId);
     if (row === undefined || seen.has(row.id)) continue;
     seen.add(row.id);
     if (row.kind === 'document') {
-      if (row.status !== 'ready' || row.doc_id === null) continue;
+      if (row.doc_id === null) continue;
       passages.push({ text: row.text, kind: 'document', document_id: row.doc_id });
     } else {
       passages.push({ text: row.text, kind: row.kind, document_id: null });

@@ -143,3 +143,9 @@ No `deletions` row per document: the organization's own record covers them.
 **Design.** 7.6 "Failover": "An external search that fails or passes its timeout is answered by Postgres instead". The contract: searchKnowledge "refuses with `unavailable` when neither the index nor Postgres answered in time".
 
 **Reading.** With Postgres active, a failed or late search is refused as `unavailable` at once, never asked of Postgres a second time. An external index that holds no space of the organization yet (still filling from the outbox) is passed over for Postgres, which holds everything, and that is no failure. Postgres as the fallback gets its own `KNOWLEDGE_SEARCH.TIMEOUT_MS`, so a search waits at most twice that after the embedding. An organization with no active space anywhere (nothing indexed yet) gets no passages without any index being asked. `warm` holds the call's start at most `KNOWLEDGE_SEARCH.TIMEOUT_MS`; a slower warm-up carries on alone and counts only if it fails.
+
+### Q23. What does `POST /v1/knowledge/search` answer?
+
+**Design.** 10.4 "Knowledge" lists the route. The catalog calls it "Search the organization's documents as the agent does", takes a `query` and a `limit` of 1 to 50, and answers results of `{ document_id, chunk_id, text, page, score }`.
+
+**Reading.** The agent's own search: the same embedding, active index, timeout and Postgres fallback, asking the index for `limit` chunks (`KNOWLEDGE_SEARCH.TOP_K` without one), answered best first with the index's score, untrimmed. Only document chunks: a result names its document, so FAQs and services, which the agent also gets, are left out here, as are documents that aren't `ready`. Neither index answering is 503 `unavailable`. The question's embedding is cached for that request only: the cache belongs to the service the tools use.
