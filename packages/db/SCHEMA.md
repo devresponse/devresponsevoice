@@ -2,11 +2,11 @@
 
 <!-- Generated from packages/db/src/spec/tables.ts by `bun run spec:schema` in packages/db. Edit that file, not this one. -->
 
-Every table of design sections 8 and 14.7 (46 entries), the tables the merged contracts add, and the migration runner's own table: its owner, who may read it, and every column (design 20.5 F2). F2 creates the shared tables in `packages/db/migrations`; every other table is created by its owner package, in its own `migrations/` folder, as written here. Column names the design doesn't give are proposals (`packages/db/QUESTIONS.md`), which the owner may settle with the integrator.
+Every table of design sections 8 and 14.7 (47 entries), the tables the merged contracts add, the tables owner packages added of their own (each note names the question that records why), and the migration runner's own table: its owner, who may read it, and every column (design 20.5 F2). F2 creates the shared tables in `packages/db/migrations`; every other table is created by its owner package, in its own `migrations/` folder, as written here. Column names the design doesn't give are proposals (`packages/db/QUESTIONS.md`), which the owner may settle with the integrator.
 
 Conventions: IDs are text, made by `newId` in `@devresponse/voice-core` (`con_…`), and organizations keep the kit's IDs. Times are `timestamptz`. Money is integer minor units with its currency. Codes are text with a `CHECK`. A child references its parent on `(org_id, parent_id)`, so a row never points into another organization. Organization tables call `voice_org_table` in their migration, platform tables `voice_platform_table` (`packages/db/README.md`, "Row-level security").
 
-Owners: F2, W1-CRED, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
+Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
 
 | Table | Owner | Access |
 | --- | --- | --- |
@@ -28,19 +28,28 @@ Owners: F2, W1-CRED, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS, W5-CAMP, W1-LIM
 | [`deletions`](#deletions) | F2 | org |
 | [`voice_migrations`](#voice_migrations) | F2 | platform |
 | [`credentials`](#credentials) | W1-CRED | org |
+| [`termination_credentials`](#termination_credentials) | W1-CRED | platform |
+| [`failover_breakers`](#failover_breakers) | W1-FAIL | platform |
+| [`org_api_copies`](#org_api_copies) | W1-API | platform |
 | [`org_facts`](#org_facts) | W1-KNOW | org |
 | [`kb_docs`](#kb_docs) | W1-KNOW | org |
 | [`kb_chunks`](#kb_chunks) | W1-KNOW | org |
 | [`kb_vectors`](#kb_vectors) | W1-KNOW | org |
 | [`kb_index_state`](#kb_index_state) | W1-KNOW | org |
 | [`kb_index_outbox`](#kb_index_outbox) | W1-KNOW | org |
+| [`kb_unanswered_questions`](#kb_unanswered_questions) | W1-KNOW | org |
 | [`uploads`](#uploads) | W1-UPL | org |
+| [`staff`](#staff) | W1-APPT | org |
 | [`appointments`](#appointments) | W1-APPT | org |
 | [`availability_rules`](#availability_rules) | W1-APPT | org |
 | [`messages`](#messages) | W1-APPT | org |
 | [`contact_pins`](#contact_pins) | W1-APPT | org |
 | [`contact_text_codes`](#contact_text_codes) | W1-APPT | org |
 | [`appointment_change_requests`](#appointment_change_requests) | W1-APPT | org |
+| [`appointment_tool_changes`](#appointment_tool_changes) | W1-APPT | org |
+| [`call_verifications`](#call_verifications) | W1-APPT | org |
+| [`call_verified_contacts`](#call_verified_contacts) | W1-APPT | org |
+| [`call_staff_emails`](#call_staff_emails) | W1-APPT | org |
 | [`call_tasks`](#call_tasks) | W2-TASK | org |
 | [`consents`](#consents) | W2-CONS | org |
 | [`do_not_call`](#do_not_call) | W2-CONS | org |
@@ -48,6 +57,10 @@ Owners: F2, W1-CRED, W1-KNOW, W1-UPL, W1-APPT, W2-TASK, W2-CONS, W5-CAMP, W1-LIM
 | [`campaigns`](#campaigns) | W5-CAMP | org |
 | [`billing_accounts`](#billing_accounts) | W1-LIM | org |
 | [`billing_periods`](#billing_periods) | W1-LIM | org |
+| [`billing_live_calls`](#billing_live_calls) | W1-LIM | org |
+| [`billing_counted_calls`](#billing_counted_calls) | W1-LIM | org |
+| [`billing_text_counts`](#billing_text_counts) | W1-LIM | org |
+| [`billing_alerts`](#billing_alerts) | W1-LIM | org |
 | [`billing_plans`](#billing_plans) | W4-CAT | platform |
 | [`billing_prices`](#billing_prices) | W4-CAT | platform |
 | [`billing_runs`](#billing_runs) | W4-CAT | platform |
@@ -568,7 +581,7 @@ Keys and constraints:
 
 Owner: **W1-CRED** (`packages/credentials`). Design: 8, 7.5, 12; contracts Q5, Q11. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-An organization's own key at a vendor, envelope-encrypted per row (12). One row per version: a superseded version stays readable until every call and leg that started on it is final (contracts Q5). The operator's defaults are environment variables (`env:<vendor>`), never rows.
+An organization's own key at a vendor, envelope-encrypted per row (12). One row per version: a superseded version stays readable until every call and leg that started on it is final (contracts Q5). The operator's defaults are environment variables (`env:<vendor>`), never rows. Every version carries its credential's `route_token`, so the token is unique among current versions only (credentials QUESTIONS.md Q1).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -584,17 +597,106 @@ An organization's own key at a vendor, envelope-encrypted per row (12). One row 
 | `route_token` | `text` | no |  | The token in webhook paths that names this credential (10.1). |
 | `status` | `text` | no | `'unverified'` | `unverified`, `valid` or `invalid`. |
 | `validated_at` | `timestamptz` | yes |  |  |
+| `quota_told_at` | `timestamptz` | yes |  | When the owners were last emailed that the account's quota ran out: at most once per `ORG_CREDENTIALS.RECHECK_INTERVAL_MS` per credential (credentials QUESTIONS.md Q2). |
 | `superseded_at` | `timestamptz` | yes |  | Set when a newer version is saved. |
 | `removed_at` | `timestamptz` | yes |  | Set on every version by `DELETE /v1/credentials/{vendor}`. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `invalid_told_at` | `timestamptz` | yes |  | When the owners were last emailed that the vendor refused the key: at most once per `ORG_CREDENTIALS.RECHECK_INTERVAL_MS`. |
+| `carrier_told_at` | `timestamptz` | yes |  | When the owners were last emailed that their own carrier account's breaker opened (`carrier_waiting`): at most once per `ORG_CREDENTIALS.RECHECK_INTERVAL_MS`. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id, version)`
+- `UNIQUE (org_id, id, version)`
+- `UNIQUE (org_id, vendor) WHERE superseded_at IS NULL AND removed_at IS NULL`
+- `UNIQUE (route_token) WHERE superseded_at IS NULL AND removed_at IS NULL`
+- `INDEX (route_token)`
+- `INDEX (status, id) WHERE superseded_at IS NULL AND removed_at IS NULL`
+- `CHECK (vendor IN ('openai', 'twilio', 'ultravox', 'elevenlabs', 'telnyx'))`
+- `CHECK (status IN ('unverified', 'valid', 'invalid'))`
+
+### `termination_credentials`
+
+Owner: **W1-CRED** (`packages/credentials`). Design: 7.3, 7.5, 12; contracts Q244; briefs QUESTIONS.md Q7. Access: Platform only (`voice_platform_table`).
+
+A trunk's termination password (12: rotated monthly), one row per version, behind `TerminationSecrets` (contracts Q244). A version is waiting (issued, not yet active), active, or retired (replaced while waiting, or superseded once a newer one is active). Envelope-encrypted as `credentials` are, with a data key per row bound to the row; a retired row keeps no password. A platform table, since a trunk may be the platform's. No foreign key to `trunks`: a version may be written before its trunk's row, and removing a trunk forgets its versions (credentials QUESTIONS.md Q16, Q19).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `trunk_id` | `text` | no |  | The trunk (`trunks.id`). |
+| `version` | `int` | no |  | From 1. |
+| `username` | `text` | no |  | Letters, digits and underscores. |
+| `password_ciphertext` | `bytea` | yes |  | The password, encrypted with the data key; null once retired. |
+| `wrapped_data_key` | `bytea` | yes |  | The data key, wrapped by the key wrapper (7.5); null once retired. |
+| `key_ref` | `text` | yes |  | Which wrapping key wrapped it; null once retired. |
+| `issued_at` | `timestamptz` | no |  |  |
+| `activated_at` | `timestamptz` | yes |  | When it became the active version. |
+| `retired_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
 Keys and constraints:
 
-- `PRIMARY KEY (id, version)`
-- `UNIQUE (org_id, vendor) WHERE superseded_at IS NULL AND removed_at IS NULL`
-- `UNIQUE (route_token)`
-- `CHECK (status IN ('unverified', 'valid', 'invalid'))`
+- `PRIMARY KEY (trunk_id, version)`
+- `UNIQUE (trunk_id) WHERE activated_at IS NULL AND retired_at IS NULL`
+- `UNIQUE (trunk_id) WHERE activated_at IS NOT NULL AND retired_at IS NULL`
+- `INDEX (activated_at, trunk_id) WHERE activated_at IS NOT NULL AND retired_at IS NULL`
+- `CHECK (version >= 1)`
+- `CHECK (username ~ '^[A-Za-z0-9_]+$')`
+- `CHECK ((retired_at IS NULL) = (password_ciphertext IS NOT NULL AND wrapped_data_key IS NOT NULL AND key_ref IS NOT NULL))`
+
+### `failover_breakers`
+
+Owner: **W1-FAIL** (`packages/failover`). Design: 7.3 "Breakers per account", `vendor_health`; review item 63; contracts Q70. Access: Platform only (`voice_platform_table`).
+
+The breakers' own state, kept beside `vendor_health`, one row per breaker: the platform's default account has one per dependency and adapter, and each organization account (one organization credential) has one, whatever adapter its samples came from (contracts Q70). A breaker's attempts are its account's `vendor_health` rows with an `id` above `counted_after_id`, so opening or closing it starts the count again without deleting a sample. Every writer locks the row before it inserts the sample.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `breaker_key` | `text` | no |  | Primary key, made by `breakerKeyOf`: the default account's dependency and adapter, or the organization credential. |
+| `account_kind` | `text` | no |  | `default` or `org`. |
+| `dependency` | `text` | yes |  | Set for the default account only. |
+| `adapter` | `text` | yes |  | Set for the default account only. |
+| `credential_id` | `text` | yes |  | Set for an organization account only: the credential whose account it is. |
+| `opened_at` | `timestamptz` | yes |  | When it opened; null while closed. |
+| `counted_after_id` | `bigint` | no | `0` | The last `vendor_health` row that no longer counts: the one that opened or closed the breaker. |
+| `failed_probes_in_a_row` | `int` | no | `0` | Failed probes in a row on the platform's own account (review item 63; `BREAKER_RULE.FAILED_PROBES_IN_A_ROW`). |
+| `probes_in_flight` | `timestamptz[]` | no | `'{}'` | When each call let through as the probe after `OPEN_MS` started (`BREAKER_RULE.PROBES_AFTER_OPEN`). |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (breaker_key)`
+- `CHECK (account_kind IN ('default', 'org'))`
+- `CHECK ((account_kind = 'default' AND dependency IS NOT NULL AND adapter IS NOT NULL AND credential_id IS NULL) OR (account_kind = 'org' AND dependency IS NULL AND adapter IS NULL AND credential_id IS NOT NULL))`
+- `CHECK (failed_probes_in_a_row >= 0)`
+
+### `org_api_copies`
+
+Owner: **W1-API** (`packages/org-api`). Design: 10.4 "Health", 13.4; briefs QUESTIONS.md Q11. Access: Platform only (`voice_platform_table`).
+
+The running copies of the server, for `GET /v1/ops/health`. Each edge and runner copy writes its row when it starts and refreshes `last_seen_at` on a short interval; the route lists the copies seen lately. The parser has no database, so its copies are never here.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `copy_` and a random UUID, unless the server names the copy. |
+| `role` | `text` | no |  | `edge`, `runner` or `parser`. |
+| `runtime` | `text` | no |  | `bun` or `node`. |
+| `version` | `text` | no |  | The build it runs, 1 to 128 characters. |
+| `started_at` | `timestamptz` | no |  |  |
+| `last_seen_at` | `timestamptz` | no |  |  |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `CHECK (role IN ('edge', 'runner', 'parser'))`
+- `CHECK (runtime IN ('bun', 'node'))`
+- `CHECK (length(version) BETWEEN 1 AND 128)`
+- `INDEX (last_seen_at)`
 
 ### `org_facts`
 
@@ -615,7 +717,10 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `UNIQUE (org_id) WHERE kind = 'hours'`
 - `CHECK (kind IN ('hours', 'closure', 'service', 'faq'))`
+- `CHECK (jsonb_typeof(payload) = 'object')`
+- `INDEX (org_id, kind, created_at, id)`
 
 ### `kb_docs`
 
@@ -643,32 +748,41 @@ A knowledge document. After a verified purge it stays as a tombstone with IDs on
 | `purged_at` | `timestamptz` | yes |  | Set when the purge is verified. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `parse_kills` | `int` | no | `0` | How many times the parser was killed on this document. At `PARSER_LIMITS.KILLS_BEFORE_FAILURE` the document fails as `parse_limit_exceeded` and is never tried again, across job attempts and reprocessing. |
+| `progress_event_at` | `timestamptz` | yes |  | When the last `knowledge_document.progress` event went out: at most one every `DOC_PROGRESS_EVENT_MIN_INTERVAL_MS`, whichever runner works the document. |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `CHECK (type IN ('pdf', 'docx', 'txt', 'md'))`
 - `CHECK (status IN ('queued', 'processing', 'ready', 'failed', 'deleting'))`
+- `CHECK (stage IN ('extracting', 'chunking', 'embedding', 'indexing'))`
 - `CHECK (progress BETWEEN 0 AND 100)`
+- `CHECK (jsonb_typeof(warnings) = 'array')`
+- `CHECK (parse_kills >= 0)`
+- `INDEX (org_id, status, created_at, id)`
 
 ### `kb_chunks`
 
-Owner: **W1-KNOW** (`packages/knowledge`). Design: 8, 7.6, 7.7. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-KNOW** (`packages/knowledge`). Design: 8, 7.6, 7.7; knowledge QUESTIONS.md Q7. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-With `kb_docs`, the system of record for every search index (7.6). Tighter autovacuum settings (7.7).
+With `kb_docs`, the system of record for every search index (7.6). It holds the chunks of documents and of FAQs and services (`kind`, `IndexedChunk.kind`): a document's chunk names its document, and a FAQ's or service's names its `org_facts` row and goes with it (knowledge QUESTIONS.md Q7). Tighter autovacuum settings (7.7).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | no |  | Primary key: `chk_…` (core `newId`). |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
-| `doc_id` | `text` | no |  |  |
-| `seq` | `int` | no |  | Order within the document. |
+| `kind` | `text` | no | `'document'` | `document`, `faq` or `service`. |
+| `doc_id` | `text` | yes |  | Set exactly for a document chunk. |
+| `fact_id` | `text` | yes |  | Set exactly for a FAQ or service chunk. |
+| `seq` | `int` | no |  | Order within the document or fact. |
 | `text` | `text` | no |  |  |
-| `tsv` | `tsvector` | no |  | Full-text vector, by the chunk's language. |
-| `token_count` | `int` | no |  |  |
 | `language` | `text` | no |  | `en` or `fr` (`DocumentLangSchema`). |
+| `tsv` | `tsvector` | yes |  | Full-text vector, by the chunk's language: generated (`STORED`) from `text` and `language`, so never written, and never null in practice. |
+| `token_count` | `int` | no |  |  |
 | `page` | `int` | yes |  |  |
-| `source` | `text` | no |  | `text_layer` or `ocr`. |
+| `source` | `text` | no | `'text_layer'` | `text_layer`, `ocr` or `fact`. |
 | `ocr_confidence` | `int` | yes |  | 0 to 100, for OCR text. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 
@@ -677,26 +791,39 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `FOREIGN KEY (org_id, doc_id) REFERENCES kb_docs (org_id, id)`
+- `FOREIGN KEY (org_id, fact_id) REFERENCES org_facts (org_id, id) ON DELETE CASCADE`
+- `CHECK (kind IN ('document', 'faq', 'service'))`
+- `CHECK ((kind = 'document') = (doc_id IS NOT NULL))`
+- `CHECK ((kind = 'document') = (fact_id IS NULL))`
+- `CHECK (language IN ('en', 'fr'))`
+- `CHECK (source IN ('text_layer', 'ocr', 'fact'))`
+- `CHECK (ocr_confidence BETWEEN 0 AND 100)`
 - `GIN INDEX (tsv)`
+- `INDEX (org_id, doc_id, seq)`
+- `INDEX (org_id, fact_id)`
 
 ### `kb_vectors`
 
-Owner: **W1-KNOW** (`packages/knowledge`). Design: 8, 7.6. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-KNOW** (`packages/knowledge`). Design: 8, 7.6 "Generations"; knowledge QUESTIONS.md Q8, Q9. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-One 1024-dimension vector per chunk and embedding model; one partial HNSW index per active fingerprint (7.6).
+One row per chunk and index generation, with the generation's embedding model fingerprint: a chunk is in a generation exactly when it has a row for it (knowledge QUESTIONS.md Q8). `embedding` is null while the chunk is in the generation by keyword only, during a re-embed (7.6). Built with one HNSW index on every row (inner product on unit vectors), which searches filter by organization and generation, where design 8 has one partial index per active fingerprint (knowledge Q9); whether to keep the index at all is knowledge Q19. Tighter autovacuum settings (7.7).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `chunk_id` | `text` | no |  |  |
+| `generation` | `int` | no |  | The index generation (`kb_index_state.generation`). |
 | `fingerprint` | `text` | no |  | The embedding model fingerprint. |
-| `embedding` | `vector(1024)` | no |  | `EMBEDDING_DIMENSIONS`. |
+| `embedding` | `vector(1024)` | yes |  | `EMBEDDING_DIMENSIONS`; null while the chunk is in the generation by keyword only. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 
 Keys and constraints:
 
-- `PRIMARY KEY (chunk_id, fingerprint)`
-- `FOREIGN KEY (org_id, chunk_id) REFERENCES kb_chunks (org_id, id)`
+- `PRIMARY KEY (chunk_id, generation)`
+- `FOREIGN KEY (org_id, chunk_id) REFERENCES kb_chunks (org_id, id) ON DELETE CASCADE`
+- `CHECK (generation >= 1)`
+- `INDEX (org_id, generation)`
+- `HNSW INDEX (embedding vector_ip_ops)`
 
 ### `kb_index_state`
 
@@ -744,6 +871,29 @@ Keys and constraints:
 - `CHECK (operation IN ('upsert', 'remove', 'drop_space'))`
 - `INDEX (created_at) WHERE applied_at IS NULL`
 
+### `kb_unanswered_questions`
+
+Owner: **W1-KNOW** (`packages/knowledge`). Design: 10.3 `noteUnansweredQuestion`; knowledge QUESTIONS.md Q1. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+A question a caller asked that the knowledge couldn't answer, kept with the call it was asked on for the organization to add the answer. It is call content: deleting the call for good takes it, and a purge by the organization's transcript retention is to follow (knowledge QUESTIONS.md Q1). No route reads it yet.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `unq_…` (core `newPrefixedId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  | The call it was asked on. |
+| `question` | `text` | no |  | 1 to 500 characters. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
+- `CHECK (length(question) BETWEEN 1 AND 500)`
+- `INDEX (org_id, created_at, id)`
+- `INDEX (org_id, call_id)`
+
 ### `uploads`
 
 Owner: **W1-UPL** (`packages/uploads`). Design: 8, 10.9 "Signed uploads"; contracts uploads.ts. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
@@ -775,24 +925,48 @@ Keys and constraints:
 - `CHECK (kind IN ('knowledge_document', 'greeting'))`
 - `CHECK (status IN ('pending', 'ready', 'rejected', 'attached'))`
 
+### `staff`
+
+Owner: **W1-APPT** (`packages/appointments`). Design: 8, 10.4; appointments QUESTIONS.md Q1; briefs QUESTIONS.md Q17. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+The people appointments are with, whom `findOpenings` names and `/v1/staff` manages. Removing one takes their availability rules with them and leaves their appointments with nobody named.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `stf_…` (core `newPrefixedId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `name` | `text` | no |  | 1 to 120 characters, trimmed. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `CHECK (char_length(btrim(name)) BETWEEN 1 AND 120)`
+- `INDEX (org_id, lower(btrim(name)))`
+
 ### `appointments`
 
-Owner: **W1-APPT** (`packages/appointments`). Design: 8, 10.3, IN-3. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-APPT** (`packages/appointments`). Design: 8, 10.3, IN-3; appointments QUESTIONS.md Q3. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-A booking. A withheld caller books under the number they give (review item 26).
+A booking. A withheld caller books under the number they give (review item 26). A slot is held by one live appointment at most, so two bookings of one slot end with one appointment (contracts Q137).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | no |  | Primary key: `appt_…` (core `newId`). |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `contact_id` | `text` | no |  |  |
-| `service_id` | `text` | no |  | The service fact. |
+| `service_id` | `text` | no |  | The service fact, read through `KnowledgeService.findService`. |
 | `staff_id` | `text` | yes |  |  |
+| `name` | `text` | no |  | The name it is under, as the caller or the organization gave it; 1 to 120 characters. |
 | `starts_at` | `timestamptz` | no |  |  |
 | `ends_at` | `timestamptz` | no |  |  |
 | `status` | `text` | no |  | `requested`, `booked`, `confirmed` or `cancelled` (`AppointmentStatusSchema`). |
 | `reminder_call` | `bool` | no | `false` |  |
 | `call_id` | `text` | yes |  | The call it was booked on. |
+| `slot_key` | `text` | yes |  | The slot it holds (`findOpenings`' slot ID); null for a time of its own, which holds none. |
+| `version` | `int` | no | `0` | Grows with every change, so a retried change is told from a new one. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
@@ -802,38 +976,53 @@ Keys and constraints:
 - `UNIQUE (org_id, id)`
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
+- `FOREIGN KEY (org_id, staff_id) REFERENCES staff (org_id, id) ON DELETE SET NULL (staff_id)`
 - `CHECK (status IN ('requested', 'booked', 'confirmed', 'cancelled'))`
+- `CHECK (starts_at < ends_at)`
+- `CHECK (char_length(btrim(name)) BETWEEN 1 AND 120)`
+- `CHECK (version >= 0)`
+- `UNIQUE (org_id, slot_key) WHERE slot_key IS NOT NULL AND status <> 'cancelled'`
+- `INDEX (org_id, starts_at)`
+- `INDEX (org_id, contact_id, starts_at)`
+- `INDEX (org_id, staff_id, starts_at) WHERE staff_id IS NOT NULL`
+- `INDEX (org_id, call_id) WHERE call_id IS NOT NULL`
 
 ### `availability_rules`
 
 Owner: **W1-APPT** (`packages/appointments`). Design: 8, IN-3. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-Weekly opening rules from which findOpenings builds slots, in the organization's time zone.
+Weekly opening rules from which findOpenings builds slots, in the organization's time zone, managed through `/v1/availability-rules` (briefs QUESTIONS.md Q17).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | no |  | Primary key: `avr_…` (core `newId`). |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
-| `service_id` | `text` | yes |  |  |
-| `staff_id` | `text` | yes |  |  |
+| `service_id` | `text` | yes |  | The service the window is for; null for every service. |
+| `staff_id` | `text` | yes |  | Who the slots are with; null when it doesn't matter. |
 | `weekday` | `int` | no |  | 0 (Sunday) to 6. |
 | `start_time` | `time` | no |  |  |
-| `end_time` | `time` | no |  |  |
-| `valid_from` | `date` | yes |  |  |
-| `valid_to` | `date` | yes |  |  |
+| `end_time` | `time` | no |  | `24:00:00` is midnight at the end of the day. |
+| `valid_from` | `date` | yes |  | The first date the rule holds; null for no bound. |
+| `valid_to` | `date` | yes |  | The last date the rule holds, inclusive; null for no bound. |
+| `slot_minutes` | `int` | yes |  | How long each slot is; null for the service's duration, or the whole window when it has none (appointments QUESTIONS.md Q2). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id, staff_id) REFERENCES staff (org_id, id) ON DELETE CASCADE`
 - `CHECK (weekday BETWEEN 0 AND 6 AND start_time < end_time)`
+- `CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_from <= valid_to)`
+- `CHECK (slot_minutes > 0)`
+- `INDEX (org_id, weekday)`
 
 ### `messages`
 
 Owner: **W1-APPT** (`packages/appointments`). Design: 8, IN-2; contracts messages.ts. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-A message taken on a call or imported from a safety-net voicemail.
+A message taken on a call, or imported from a safety-net voicemail (IN-10; `call_id` null). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -846,7 +1035,7 @@ A message taken on a call or imported from a safety-net voicemail.
 | `callback_number` | `text` | yes |  |  |
 | `body` | `text` | no |  |  |
 | `urgent` | `bool` | no | `false` |  |
-| `callback` | `text` | no |  | What the caller asked for (`MessageCallback`). |
+| `callback` | `text` | no |  | What the caller asked for and what was arranged (`MessageCallback`; contracts Q18). |
 | `callback_task_id` | `text` | yes |  |  |
 | `handled_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
@@ -857,12 +1046,17 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
+- `CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))`
+- `CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))`
+- `INDEX (org_id, created_at DESC, id DESC)`
+- `INDEX (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL`
+- `INDEX (org_id, call_id) WHERE call_id IS NOT NULL`
 
 ### `contact_pins`
 
 Owner: **W1-APPT** (`packages/appointments`). Design: IN-5; contracts Q239 (`CallerPinSchema`, `CALLER_VERIFICATION`). Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-A contact's keypad PIN and its lock, counted over all calls (the lock can't live in a call's state). Only staff setting a new PIN unlock it.
+A contact's keypad PIN and its lock, counted over all calls (the lock can't live in a call's state). Only staff setting a new PIN unlock it. It goes with its contact (appointments QUESTIONS.md Q13).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -878,7 +1072,7 @@ A contact's keypad PIN and its lock, counted over all calls (the lock can't live
 Keys and constraints:
 
 - `PRIMARY KEY (contact_id)`
-- `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
+- `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id) ON DELETE CASCADE`
 - `CHECK (wrong_entries >= 0)`
 
 ### `contact_text_codes`
@@ -916,13 +1110,119 @@ A change the organization makes itself, stored where the API can read it (`chang
 | `slot_id` | `text` | yes |  | The slot asked for, on a reschedule. |
 | `call_id` | `text` | no |  |  |
 | `requested_at` | `timestamptz` | no | `now()` |  |
+| `seq` | `bigint` | no |  | Insertion order, generated, which orders requests made at the same instant (appointments QUESTIONS.md Q3). |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
-- `FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id)`
+- `UNIQUE (seq) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id) ON DELETE CASCADE`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
-- `INDEX (appointment_id, requested_at)`
+- `CHECK (action IN ('cancel', 'reschedule', 'confirm'))`
+- `CHECK ((action = 'reschedule') = (slot_id IS NOT NULL))`
+- `INDEX (org_id, appointment_id, requested_at)`
+
+### `appointment_tool_changes`
+
+Owner: **W1-APPT** (`packages/appointments`). Design: 10.3 `changeAppointment`; appointments QUESTIONS.md Q4. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+What `changeAppointment` answered on a call, so a retried tool call changes nothing more. Goes with its call and with its appointment.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `bigint` | no |  | Primary key, generated. |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `appointment_id` | `text` | no |  |  |
+| `input_key` | `text` | no |  | The tool input, as JSON `[action, slot, mode]`. |
+| `version` | `int` | no |  | The appointment's version after the change: a retry answers `result` only while it still holds. |
+| `result` | `text` | no |  | `cancelled`, `rescheduled`, `confirmed` or `requested`. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY`
+- `UNIQUE (org_id, call_id, appointment_id, input_key)`
+- `FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id) ON DELETE CASCADE`
+- `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
+- `CHECK (result IN ('cancelled', 'rescheduled', 'confirmed', 'requested'))`
+
+### `call_verifications`
+
+Owner: **W1-APPT** (`packages/appointments`). Design: IN-5, OUT-6, 10.3 `verifyCaller`, 11.3; contracts Q131, Q134, Q239; appointments QUESTIONS.md Q13, Q14. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+What one call has verified so far: its attempts left, the check waiting for its value (a texted code only as a hash) and the proof words of `confirm_subject`. Goes with its call.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `attempts_left` | `int` | no |  |  |
+| `subject_confirmed` | `bool` | no | `false` | `confirm_subject` succeeded on this outbound call (OUT-6). |
+| `proof` | `text` | yes |  | The person's own words `confirm_subject` verified with (contracts Q134); gone with the organization's transcripts (appointments QUESTIONS.md Q14). |
+| `pending_method` | `text` | yes |  | The check waiting for its value: `pin` (keypad) or `text_code`. |
+| `pending_contact_id` | `text` | yes |  |  |
+| `pending_since` | `timestamptz` | yes |  |  |
+| `pending_code_hash` | `text` | yes |  | The texted code's hash, while a `text_code` check waits. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
+- `CHECK (attempts_left >= 0)`
+- `CHECK (pending_method IN ('pin', 'text_code'))`
+- `CHECK ((pending_method IS NULL) = (pending_contact_id IS NULL))`
+- `CHECK ((pending_method IS NULL) = (pending_since IS NULL))`
+- `CHECK ((pending_code_hash IS NOT NULL) = (pending_method IS NOT DISTINCT FROM 'text_code'))`
+
+### `call_verified_contacts`
+
+Owner: **W1-APPT** (`packages/appointments`). Design: IN-5, 10.3 `verifyCaller`; appointments QUESTIONS.md Q13. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+Each contact a call has verified, and how. Goes with its call.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `seq` | `bigint` | no |  | Insertion order, generated. |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `contact_id` | `text` | no |  |  |
+| `method` | `text` | no |  | `pin`, `text_code` or `confirm_subject`. |
+| `verified_at` | `timestamptz` | no |  |  |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, call_id, contact_id, method)`
+- `UNIQUE (seq) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id, call_id) REFERENCES call_verifications (org_id, call_id) ON DELETE CASCADE`
+- `CHECK (method IN ('pin', 'text_code', 'confirm_subject'))`
+
+### `call_staff_emails`
+
+Owner: **W1-APPT** (`packages/appointments`). Design: 10.4 "Staff emails"; contracts Q241, Q243; appointments QUESTIONS.md Q18. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+What a call's staff email has already told, as counts, so a later run for the same call tells only what is new and a retried run sends nothing twice. IDs and counts only, never the caller's details. Goes with its call.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `messages` | `int` | no | `0` |  |
+| `bookings` | `int` | no | `0` |  |
+| `changes` | `int` | no | `0` |  |
+| `outcome` | `text` | no |  | `sent`, or `no_recipients` when the organization had nobody to email (an error line is logged). |
+| `sent_at` | `timestamptz` | no |  |  |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
+- `CHECK (messages >= 0 AND bookings >= 0 AND changes >= 0)`
+- `CHECK (outcome IN ('sent', 'no_recipients'))`
 
 ### `call_tasks`
 
@@ -1049,24 +1349,30 @@ Keys and constraints:
 
 ### `billing_accounts`
 
-Owner: **W1-LIM** (`packages/billing-limits`). Design: 8, 14.5, 14.7; contracts Q196, Q235. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 8, 14.5, 14.7; contracts Q196, Q235, Q253; billing-limits QUESTIONS.md Q1, Q2. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-An organization's plan state; used from phase 1 for managed plans.
+An organization's plan state; used from phase 1 for managed plans. Opened as `free` the first time the limits read it (contracts Q253), or by `PUT /v1/ops/billing/accounts/{org}/managed`.
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `org_id` | `text` | no |  | Primary key. References `orgs`. |
-| `state` | `text` | no |  | `BillingAccountState`. |
+| `state` | `text` | no |  | `BillingAccountState`: `free`, `managed`, `active`, `past_due` or `canceled`. |
 | `provider` | `text` | yes |  |  |
 | `provider_customer_id` | `text` | yes |  |  |
 | `provider_subscription_id` | `text` | yes |  |  |
 | `price_id` | `text` | yes |  | With its version. |
-| `currency` | `text` | no |  |  |
+| `currency` | `text` | no |  | Three capital letters, such as `CAD`. |
 | `cycle_start` | `timestamptz` | no |  |  |
 | `cycle_end` | `timestamptz` | no |  |  |
+| `cycle_anchor` | `timestamptz` | no |  | Cycles end on whole months from this instant, on its day of the month or the month's last (BL-6). |
 | `cap_minor` | `bigint` | yes |  | The overage cap, in minor units. |
-| `managed_allowances` | `jsonb` | yes |  | A managed account's allowances, set by the operator. |
-| `call_limit_seconds` | `int` | yes |  | A managed account's call limit (review item 47; contracts Q196). |
+| `managed_allowances` | `jsonb` | yes |  | A managed account's allowances, set by the operator: `{ voice_minutes, text_segments, transfers, phone_numbers }`. |
+| `plan_allowances` | `jsonb` | yes |  | A paid plan's allowances, in the same shape, until W4-CAT's catalog answers them from `price_id` (billing-limits QUESTIONS.md Q2). |
+| `overage_prices` | `jsonb` | yes |  | Unit prices past the allowance, in `currency`: `{ per_minute, per_text_segment, per_transfer }` (billing-limits QUESTIONS.md Q2). |
+| `call_limit_seconds` | `int` | yes |  | The longest one call may last: the operator's on a managed account, the plan's on a paid one; null for `PLAN_CALL_LIMIT_SECONDS` (review item 47; contracts Q196). |
+| `outbound` | `text` | no | `'off'` | The plan's or the operator's outbound (14.3): `off`, `callbacks_and_reminders` or `all`. `paused` is a state's effect, never stored. |
+| `overage_allowed` | `bool` | no | `false` | A managed account's calls may go past its allowance (contracts Q128). |
+| `past_due_since` | `timestamptz` | yes |  | When the payment failed: its 7 days of grace run from then (14.5). |
 | `paid_until` | `timestamptz` | yes |  | The end of the paid period of a canceled account; null in every other state (contracts Q235). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
@@ -1074,36 +1380,155 @@ An organization's plan state; used from phase 1 for managed plans.
 Keys and constraints:
 
 - `PRIMARY KEY (org_id)`
+- `CHECK (state IN ('free', 'managed', 'active', 'past_due', 'canceled'))`
+- `CHECK (currency ~ '^[A-Z]{3}$')`
+- `CHECK (cycle_end > cycle_start)`
+- `CHECK (cap_minor >= 0)`
+- `CHECK (call_limit_seconds > 0)`
 - `CHECK (state = 'canceled' OR paid_until IS NULL)`
+- `CHECK (state = 'past_due' OR past_due_since IS NULL)`
+- `CHECK ((state = 'managed') = (managed_allowances IS NOT NULL))`
+- `CHECK (state IN ('free', 'managed') OR plan_allowances IS NOT NULL)`
+- `CHECK (outbound IN ('off', 'callbacks_and_reminders', 'all'))`
+- `CHECK (jsonb_typeof(managed_allowances) = 'object'), and the same on plan_allowances and overage_prices`
+- `INDEX (cycle_end)`
 
 ### `billing_periods`
 
-Owner: **W1-LIM** (`packages/billing-limits`). Design: 8, 14.7. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 8, 14.4, 14.7; contracts Q236; billing-limits QUESTIONS.md Q1, Q3. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-Each allowance cycle's allowance and counters.
+Each allowance cycle's allowance and counters (14.4). Ended cycles are kept as they were, for `billing.closeCycle` to rate (14.8; contracts Q236).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `cycle_start` | `timestamptz` | no |  |  |
 | `cycle_end` | `timestamptz` | no |  |  |
-| `included_seconds` | `bigint` | no |  |  |
-| `used_seconds` | `bigint` | no | `0` |  |
-| `outbound_seconds` | `bigint` | no | `0` |  |
+| `included_seconds` | `bigint` | no |  | The included seconds of the allowances that applied at the last count; answers compute it afresh (billing-limits QUESTIONS.md Q3). |
+| `used_seconds` | `bigint` | no | `0` | Seconds counted against the allowance, inbound and outbound together. |
+| `overage_seconds` | `bigint` | no | `0` | Seconds past the allowance, rated per cycle (14.4 "Overage minutes"). |
+| `outbound_seconds` | `bigint` | no | `0` | Every counted outbound second, whoever paid: what outbound's 50% share is measured by (contracts Q118). |
 | `own_key_seconds` | `bigint` | no | `0` |  |
 | `segments` | `bigint` | no | `0` |  |
+| `own_key_segments` | `bigint` | no | `0` |  |
 | `transfers` | `bigint` | no | `0` |  |
-| `reserved_seconds` | `bigint` | no | `0` |  |
-| `overage_minor` | `bigint` | no | `0` |  |
+| `reserved_seconds` | `bigint` | no | `0` | The outbound reservations held in this cycle and not yet settled (14.5). |
+| `overage_minor` | `bigint` | no | `0` | The cycle's overage priced as the spending cap counts it (BL-8; contracts Q130), in `currency`. |
 | `currency` | `text` | no |  |  |
-| `inbound_blocked` | `bool` | no | `false` |  |
-| `outbound_blocked` | `bool` | no | `false` |  |
+| `inbound_blocked` | `bool` | no | `false` | Not set in Wave 1 (billing-limits QUESTIONS.md Q3). |
+| `outbound_blocked` | `bool` | no | `false` | Not set in Wave 1 (billing-limits QUESTIONS.md Q3). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, cycle_start)`
+- `CHECK (cycle_end > cycle_start)`
+- `CHECK (currency ~ '^[A-Z]{3}$')`
+- `CHECK (included_seconds >= 0), and the same on every other counter`
+
+### `billing_live_calls`
+
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 14.5 "Dialer", "During a call"; billing-limits QUESTIONS.md Q1. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+Each call in progress, with its outbound reservation and its latest reading; deleted when the call is counted. No foreign key to `calls`: the dialer reserves before it writes the call row (9.2), and a deleted call is still counted.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `direction` | `text` | no |  | `inbound` or `outbound`. |
+| `paid_by` | `text` | no |  | `deployment` or `org`. |
+| `reserved_seconds` | `int` | no | `0` | The outbound reservation it holds. |
+| `connected_seconds` | `int` | no | `0` | The latest reading of its running clock. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, call_id)`
+- `CHECK (direction IN ('inbound', 'outbound'))`
+- `CHECK (paid_by IN ('deployment', 'org'))`
+- `CHECK (reserved_seconds >= 0 AND connected_seconds >= 0)`
+
+### `billing_counted_calls`
+
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 14.4, 14.5; contracts `BillingLimits.countCall`, Q261; billing-limits QUESTIONS.md Q1. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+What `countCall` counted for each call, so a second count answers what the first did.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `call_id` | `text` | no |  |  |
+| `cycle_start` | `timestamptz` | no |  | The cycle it was counted in. |
+| `direction` | `text` | no |  | `inbound` or `outbound`. |
+| `paid_by` | `text` | no |  | `deployment` or `org`. |
+| `allowance_seconds` | `int` | no |  |  |
+| `overage_seconds` | `int` | no |  |  |
+| `own_key_seconds` | `int` | no |  |  |
+| `transfers` | `int` | no |  |  |
+| `free` | `text` | yes |  | Why the call cost nothing, when it didn't: `rejected`, `unanswered` or `under_10_seconds`. |
+| `counted_at` | `timestamptz` | no | `now()` |  |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id, cycle_start) REFERENCES billing_periods (org_id, cycle_start)`
+- `CHECK (direction IN ('inbound', 'outbound'))`
+- `CHECK (paid_by IN ('deployment', 'org'))`
+- `CHECK (allowance_seconds >= 0 AND overage_seconds >= 0 AND own_key_seconds >= 0 AND transfers >= 0)`
+- `CHECK (free IN ('rejected', 'unanswered', 'under_10_seconds'))`
+
+### `billing_text_counts`
+
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 14.4 "Text segments"; billing-limits QUESTIONS.md Q1. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+Each text's last settled segment count, so a correction moves the cycle's counter by the difference.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `carrier_message_id` | `text` | no |  | The carrier's message ID, 1 to 200 characters. |
+| `segments` | `int` | no |  |  |
+| `paid_by` | `text` | no |  | `deployment` or `org`. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, carrier_message_id)`
+- `CHECK (length(carrier_message_id) BETWEEN 1 AND 200)`
+- `CHECK (segments >= 0)`
+- `CHECK (paid_by IN ('deployment', 'org'))`
+
+### `billing_alerts`
+
+Owner: **W1-LIM** (`packages/billing-limits`). Design: 14.5; contracts Q35; billing-limits QUESTIONS.md Q1. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+The allowance and cap alerts of each cycle, each at most once per cycle, and the outbox the billing managers' emails are sent from (`billing-limits.email_alert`).
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `balert_…` (core `newPrefixedId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `cycle_start` | `timestamptz` | no |  |  |
+| `kind` | `text` | no |  | `voice_80`, `voice_100`, `text_segments_80`, `text_segments_100`, `transfers_80`, `transfers_100` or `cap_reached`. |
+| `data` | `jsonb` | no |  | The event's payload, as emitted (contracts Q35): what the email says. |
+| `emailed_at` | `timestamptz` | yes |  | When the email job finished with it: sent, or nobody to send to (the operator was alerted). |
+| `email_outcome` | `text` | yes |  | `sent` or `no_billing_managers`. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `UNIQUE (org_id, cycle_start, kind)`
+- `FOREIGN KEY (org_id, cycle_start) REFERENCES billing_periods (org_id, cycle_start)`
+- `CHECK (kind IN ('voice_80', 'voice_100', 'text_segments_80', 'text_segments_100', 'transfers_80', 'transfers_100', 'cap_reached'))`
+- `CHECK (jsonb_typeof(data) = 'object')`
+- `CHECK (email_outcome IN ('sent', 'no_billing_managers'))`
+- `INDEX (created_at) WHERE emailed_at IS NULL`
 
 ### `billing_plans`
 
@@ -1300,7 +1725,7 @@ Where outgoing webhooks go; `org_id` null for the operator's own endpoints.
 | `url` | `text` | no |  |  |
 | `secret_ciphertext` | `bytea` | no |  | The Standard Webhooks signing secret, encrypted. |
 | `secret_last4` | `text` | no |  | The secret's last 4 characters, which listing shows without unwrapping it (catalog `secret_last4`; packages/events QUESTIONS.md Q4). |
-| `event_types` | `text[]` | no |  |  |
+| `event_types` | `text[]` | no | `'{}'` |  |
 | `enabled` | `bool` | no | `true` |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
@@ -1322,7 +1747,7 @@ Each delivery holds its own payload copy and is retried for 72 hours (`EVENT_DEL
 | `endpoint_id` | `text` | no |  |  |
 | `event_id` | `bigint` | no |  | The `events` row (`webhook-id`). |
 | `payload` | `jsonb` | no |  | Its own copy: `events` keeps 24 hours. |
-| `status` | `text` | no |  | `pending`, `delivered` or `failed`. |
+| `status` | `text` | no | `'pending'` | `pending`, `delivered` or `failed`. |
 | `attempts` | `int` | no | `0` |  |
 | `next_attempt_at` | `timestamptz` | yes |  |  |
 | `retry_until` | `timestamptz` | no |  | When retrying stops: 72 hours after the delivery was queued, or after a replay (`EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS`; packages/events QUESTIONS.md Q6). |

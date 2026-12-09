@@ -11,7 +11,8 @@
   },
   "scripts": {
     "migrate": "bun src/cli.ts migrate",
-    "spec:schema": "bun src/cli.ts spec"
+    "spec:schema": "bun src/cli.ts spec",
+    "spec:drift": "bun src/cli.ts drift"
   },
   "dependencies": {
     "@devresponse/voice-contracts": "workspace:*",

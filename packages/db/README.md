@@ -59,7 +59,7 @@ A child table references its parent on `(org_id, parent_id)`, so a row can never
 
 ## The schema spec
 
-[SCHEMA.md](SCHEMA.md) lists every table of design 8 and 14.7, its owner package, who may read it and every column. Owner packages build their migrations from it. Change `src/spec/tables.ts`, then run `bun run spec:schema` in this package; a test fails while the two differ, and another checks F2's tables in a migrated database against the spec.
+[SCHEMA.md](SCHEMA.md) lists every table of design 8 and 14.7, its owner package, who may read it and every column. Owner packages build their migrations from it. Change `src/spec/tables.ts`, then run `bun run spec:schema` in this package; a test fails while the two differ, and another checks F2's tables in a migrated database against the spec. Other packages' migrations may add tables and columns of their own (AGENTS.md rule 5), so the spec can fall behind them: `bun run spec:drift` in this package, after `bun run migrate`, lists every table and column of the database at `DATABASE_URL` that the spec lacks or describes differently, and exits 1 while there are any. The integrator runs it after builders' migrations merge, and brings the spec up to date (`src/spec/drift.ts`).
 
 ## Testing
 
