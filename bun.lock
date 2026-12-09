@@ -517,6 +517,21 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/outbound/tasks": {
+      "name": "@devresponse/voice-outbound-tasks",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/parser": {
       "name": "@devresponse/voice-parser",
       "version": "0.0.0",
@@ -768,6 +783,8 @@
     "@devresponse/voice-org-api": ["@devresponse/voice-org-api@workspace:packages/org-api"],
 
     "@devresponse/voice-outbound-consent": ["@devresponse/voice-outbound-consent@workspace:packages/outbound/consent"],
+
+    "@devresponse/voice-outbound-tasks": ["@devresponse/voice-outbound-tasks@workspace:packages/outbound/tasks"],
 
     "@devresponse/voice-parser": ["@devresponse/voice-parser@workspace:packages/parser"],
 
