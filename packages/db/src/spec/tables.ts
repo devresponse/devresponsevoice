@@ -91,6 +91,33 @@ export const TABLES: readonly TableSpec[] = [
         'The last successful read from the kit; the operator is alerted after 30 minutes without one (6.4).',
       ),
       ...timestamps(),
+      // Added after the first migration, so after the timestamps (contracts Q252).
+      col(
+        'outbound_window',
+        'jsonb?',
+        'The organization\'s narrower outbound window in the callee\'s local time (10.4; contracts `OrgCallingWindow`): `{ "weekdays", "weekends" }`, each `{ "start", "end" }` or null for no calls; null when it set none, so L-3\'s applies alone (contracts Q120, Q252).',
+      ),
+      col(
+        'outbound_calls_at_once',
+        'int?',
+        'Outbound calls at once; null for the default, 2 (`OUTBOUND_CAPS.ORG_CALLS_AT_ONCE`; contracts Q119).',
+      ),
+      col(
+        'outbound_calls_per_day',
+        'int?',
+        "Outbound calls placed per day, the organization's local day; null for the default, 50 (`OUTBOUND_CAPS.ORG_CALLS_PER_DAY`).",
+      ),
+      col(
+        'outbound_minutes_percent',
+        'double precision?',
+        "The share of the cycle's included minutes outbound may use, in percent; null for the default, 50 (contracts `OrgOutboundCaps.monthlyMinutesPercent`). A higher setting changes nothing (Q119).",
+      ),
+      col(
+        'outbound_leave_voicemail',
+        'bool',
+        'Whether an outbound call that reaches a machine leaves the voicemail (9.2 step 4; 10.4 "voicemail"); default on.',
+        { default: 'true' },
+      ),
     ],
     keys: [
       'PRIMARY KEY (id)',
@@ -98,6 +125,10 @@ export const TABLES: readonly TableSpec[] = [
       "CHECK (safety_net_mode <> 'forward' OR backup_number IS NOT NULL)",
       "CHECK (kit_status IN ('active', 'suspended', 'deleted'))",
       "CHECK (backup_number ~ '^\\+[1-9][0-9]{1,14}$')",
+      "CHECK (jsonb_typeof(outbound_window) = 'object')",
+      'CHECK (outbound_calls_at_once >= 0)',
+      'CHECK (outbound_calls_per_day >= 0)',
+      'CHECK (outbound_minutes_percent BETWEEN 0 AND 100)',
       'CHECK (recording_retention_days > 0 AND transcript_retention_days > 0)',
     ],
   },
@@ -289,6 +320,12 @@ export const TABLES: readonly TableSpec[] = [
       col('recording_key', 'text?', 'The object key of the recording, once stored.'),
       col('summary', 'text?', 'The summary written after the call.'),
       ...timestamps(),
+      // Added after the first migration, so after the timestamps (contracts Q252).
+      col(
+        'archived_at',
+        'timestamptz?',
+        'When the organization archived the call (10.4 "Calls": archive): it leaves the default list and keeps everything else; null while not archived.',
+      ),
     ],
     keys: [
       'PRIMARY KEY (id)',
