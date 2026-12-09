@@ -1,5 +1,5 @@
 import { FakeAdapterLookup, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
-import type { VoiceDatabase } from '@devresponse/voice-db';
+import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
 import { createRouter } from '../src/app.ts';
@@ -29,6 +29,7 @@ function testServices(domains: Services['domains'] = {}): Services {
       cancel: async () => false,
       metrics: async () => [],
     },
+    notifications: new FakeNotifications(),
     now: () => NOW,
     logger: silentLogger,
     domains,
@@ -109,5 +110,7 @@ describe('services: what routes and jobs reach beyond their own package', () => 
     expect(jobServices({ services: found })).toBe(found);
     expect(() => jobServices({ services: undefined })).toThrow(ServicesMissingError);
     expect(() => jobServices({ services: { db: {} } })).toThrow(/started without services/);
+    const { notifications: _dropped, ...withoutNotifications } = found;
+    expect(() => jobServices({ services: withoutNotifications })).toThrow(/started without services/);
   });
 });

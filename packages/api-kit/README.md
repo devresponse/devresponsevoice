@@ -47,6 +47,7 @@ A handler never opens a database pool, an adapter lookup or a jobs handle, and n
 | `adapters` | The contracts' `AdapterLookup`: the active adapter for each dependency (7.2). |
 | `jobs` | The jobs handle without `stop`: `send`, and `retry`, `cancel` and `metrics` for the operator's job routes. |
 | `now()` | The clock. Use it, not `new Date()`, so a test can fix the time. |
+| `notifications` | LISTEN on the process's one notification connection (`packages/db`, `Notifications`): `listen(channel, { onNotify, onReconnect })` resolves to a function that stops listening. A notification is a hint to look, never the data: one sent while the connection was down is lost, and `onReconnect` says to catch up. Tests pass `FakeNotifications` from `@devresponse/voice-db`, with `notify` and `drop`. |
 | `logger` | The server's logger. |
 | `domains` | Other packages' services by contracts interface, as the server has wired them so far. Read one with `domain(services(c), key)`, which throws `ServiceNotWiredError` (a logged 500) while its package hasn't merged. |
 
