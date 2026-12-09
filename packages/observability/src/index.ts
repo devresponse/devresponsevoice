@@ -48,6 +48,7 @@ export {
 export {
   BREAKER_STUCK_RUNBOOK,
   DIGEST_LOG_LINES,
+  DO_NOT_CALL_KEY_RUNBOOK,
   KNOWLEDGE_DELETION_OVERDUE,
   PAGED_LOG_LINES,
   SAFETY_NET_RUNBOOK,
@@ -83,6 +84,7 @@ export {
 } from './rules.ts';
 export {
   breakerCouldNotMoveRule,
+  doNotCallUnknownKeyRule,
   logLineCondition,
   SIGNAL_WINDOW_MS,
   safetyNetCondition,

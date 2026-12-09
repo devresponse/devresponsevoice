@@ -82,6 +82,7 @@ The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the f
 | `slo_fast_burn` | an SLO burns at 14.4x over 1 h and 5 min, or 6x over 6 h and 30 min, with 3 bad events or more | `docs/runbooks/slo-fast-burn.md` |
 | `safety_net_took_calls` | the safety net took a call in the last 10 minutes (not for limits), or W1-SAFE logged calls for numbers Voice doesn't hold | `docs/runbooks/safety-net-took-calls.md` |
 | `breaker_could_not_move` | W1-FAIL logged a breaker whose new work couldn't move, in the last 10 minutes | `docs/runbooks/breaker-could-not-move.md` |
+| `do_not_call_unknown_key` | W2-CONS's nightly purge logged do-not-call rows under a key no longer configured, in the last 25 hours | `docs/runbooks/do-not-call-key-dropped.md` |
 
 Each resolves after its condition has been false for 5 minutes in a row (QUESTIONS.md Q5, Q9).
 
