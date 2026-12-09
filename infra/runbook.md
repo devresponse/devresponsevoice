@@ -25,9 +25,90 @@ Do it for staging first, then production.
    railway config apply --file infra/railway/project.ts
    ```
    For production, link it and add `PROMOTE_IMAGE` and `POSTGRES_COMMIT` (see "Promote"). The plan must show production's app services on an image digest with auto-updates off, and `postgres` with no branch (QUESTIONS.md Q3). Read every plan against "Reading a plan" below before you apply it.
-5. **Variables Railway keeps.** On `postgres`: `POSTGRES_PASSWORD` and `VOICE_DB_PASSWORD` (long random values; make them sealed), `AWS_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the backups token), `WALG_PGP_KEY` (the **public** key). On `edge`: `KIT_URL`, `VOICE_UI_ORIGIN`. Other packages' variables are added as they arrive (their `env.ts`).
+5. **Variables Railway keeps.** On `postgres`: `POSTGRES_PASSWORD` and `VOICE_DB_PASSWORD` (long random values; make them sealed), `AWS_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the backups token), `WALG_PGP_KEY` (the **public** key). On `edge` and `runner`: the values in "The app services' variables" below; the parser needs none.
 6. **Domains.** On `edge`, add the custom domain `staging.voice.devresponse.com` (staging) or `voice.devresponse.com` (production). Put the targets and verification records Railway shows into `infra/dns/zones/voice.devresponse.com.yaml` through a pull request, replacing the `.invalid` placeholders (and the list in `test/files.test.ts`). Delegate `voice.devresponse.com` from `devresponse.com` with the NS records Cloudflare gives. Then, with a zone-scoped `CLOUDFLARE_TOKEN` in your shell: `octodns-sync --config-file=infra/dns/config.yaml` (prints the plan), then again with `--doit`.
 7. **Check.** Postgres's log shows `voice-backup: base backup done`; `wal-g backup-list` in its shell lists one. That first backup usually comes before the first migration, so its report of the `backups` switch fails and is logged (`could not report the backups switch`); once the edge has migrated, `rm /var/lib/postgresql/voice/last-backup` in the postgres shell takes a round within 10 minutes and the switch reports (see "Alert" under "Backups"). The edge answers `https://<domain>/healthz`. Deploy staging twice and check in the runner's deployment that the old copy stays up during its draining time (1,860 s; QUESTIONS.md Q6). Then run the drill below on staging.
+
+## The app services' variables
+
+The file names every variable a package declares for a role (its `env.ts`), so `railway config apply` creates each one on the service, empty until a person sets it, and never deletes one that is set (QUESTIONS.md Q11). The file sets these itself: `ROLE`, `PORT` and `NODE_ENV` on every app service, and `DATABASE_URL` and `PARSER_URL` (the parser's private address) on the edge and the runner. The image sets `VOICE_VERSION`. The parser reads only `ROLE`, `PORT`, `NODE_ENV`, `VOICE_VERSION` and `LOG_LEVEL`: it holds no key (7.7). The edge and the runner read the same variables, apart from `RUNNER_CLIENT_DELEGATION`, which only the runner reads, so set each value on both, and seal every secret. A value in the wrong form stops the role at start with "invalid configuration", naming the variable (apps/server runbook). Each environment gets its own values from its own vendor accounts, unless a row says otherwise.
+
+### Before the first deploy
+
+The edge and the runner don't start without these.
+
+| Variable | What to set |
+| --- | --- |
+| `CALL_TOKEN_KEYS` | `k1:` followed by a new secret from `openssl rand -base64 32`. Rotation: packages/api-kit runbook, "Rotating the call token keys". |
+| `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (packages/outbound/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
+| `KIT_URL` | DevResponse Kit's public origin, which is also the `iss` of its tokens (kit `docs/configuration.md`, "Connecting Voice, step by step", step 2): the same in both environments (below, "One kit, two environments"). |
+| `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; packages/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
+| `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (packages/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | From the environment's own Twilio account or subaccount: its `AC…` SID, an API key made in it (`SK…` and its secret), and its auth token, which checks Twilio's webhook signatures. Each environment needs its own account, since the safety net keeps one Function and one map per account under fixed names (apps/server QUESTIONS.md Q12). |
+
+### Before Check 1 on staging
+
+The roles start without these, but the part named fails until they are set.
+
+| Variable | What to set |
+| --- | --- |
+| `VOICE_PUBLIC_ORIGIN` | `https://staging.voice.devresponse.com`, or `https://voice.devresponse.com` in production: the edge's domain (step 6), with no path or trailing slash. Vendors send webhooks there and engines reach the tools there; buying a number refuses without it. The kit's own `VOICE_PUBLIC_ORIGIN` names the same origin. |
+| `VOICE_PLATFORM_TRUNK_NAME` | `voice-staging`, or `voice-production` in production. The runner makes the operator's trunk at the carrier under that name within a minute, which buying a number needs (apps/server runbook, "Buying a number answers 503, or the runner logs "platform trunk: ...""). |
+| `VOICE_OPERATOR_ORG_ID` | The kit ID of DevResponse's own organization, the same UUID as the kit's `VOICE_OPERATOR_ORG_ID`. The operator keys count only on its tokens, so `/v1/ops` refuses everyone without it. |
+| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (packages/org-api runbook). The kit allows one active platform client, so while both environments use the one kit (below), it is the same pair in both. |
+| `VOICE_UI_ORIGIN` | The Voice UI's origin, once `app-voice` is deployed: the only browser origin the API allows (10.8). |
+| `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The Cloudflare account ID, `voice-files-<env>`, and an R2 token with Object Read & Write on that bucket only (step 1): uploads, documents, greetings and recordings. |
+| `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | `voice-deletion-log-<env>` and a second token with Object Read & Write on that bucket only (step 1): the deletion log a restore replays. |
+| `SES_FROM`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, `SES_REGION`, `SES_CONFIGURATION_SET` | Email's live adapter: a sender on a verified SES identity, such as `DevResponse <alerts@voice.devresponse.com>`, and the access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity`. The region defaults to `ca-central-1`; the configuration set is optional. An account still in SES's sandbox sends only to verified addresses, which is enough for staging; production needs SES's production access. |
+| `KMS_AWS_ACCESS_KEY_ID`, `KMS_AWS_SECRET_ACCESS_KEY`, `KMS_REGION` | The access key of an IAM user allowed only `kms:Encrypt` and `kms:Decrypt` on that key, since Railway has no AWS role to take. The region defaults to `ca-central-1`. |
+| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated. Unset, pages and the digest are off (packages/observability runbook). |
+
+### Before production takes calls
+
+Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production pages a person. Set these on staging first, so each switch is tried there.
+
+| Variable | What to set |
+| --- | --- |
+| `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL` | The LLM jobs' fallback: the platform's Anthropic key. The model defaults to `claude-haiku-5-5`. |
+| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization; with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
+| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address, once a paging tool is chosen. |
+
+### Later
+
+| Variable | What to set |
+| --- | --- |
+| `COHERE_API_KEY`, `VOYAGE_API_KEY` | The embeddings' fallbacks, Coded in phase 1 (7.4): a key when one is made Ready. |
+| `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Storage's fallback, Coded in phase 1: the AWS bucket and an IAM user limited to it. The region defaults to `ca-central-1`. |
+| `ULTRAVOX_API_KEY`, `ULTRAVOX_WEBHOOK_SECRET`, `ELEVENLABS_API_KEY`, `ELEVENLABS_WEBHOOK_SECRET`, `TELNYX_API_KEY`, `TELNYX_WEBHOOK_SECRET` | The phase 3 voice engines and carrier, once their adapters are Ready. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Export to a monitoring provider, if one is used: Voice keeps its own metric store either way (packages/observability runbook, "The OTLP export"). |
+
+### Leave as they are
+
+The file or the image sets the first ones; the others' defaults are the design's, or a reading in the package named.
+
+| Variable | Why |
+| --- | --- |
+| `ROLE`, `PORT`, `NODE_ENV`, `DATABASE_URL`, `PARSER_URL` | The file sets them. |
+| `VOICE_VERSION` | The image sets it to the commit it was built from. |
+| `LOG_LEVEL` | `info`. |
+| `API_RATE_LIMIT_PER_MINUTE`, `API_IDEMPOTENCY_WINDOW_SECONDS`, `API_BODY_LIMIT_BYTES` | packages/api-kit QUESTIONS.md Q1, Q2, Q7. |
+| `DATABASE_POOL_MAX`, `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` | 10 and 4 connections a process, a 2-second poll, a 30-second stop. |
+| `KMS_TIMEOUT_MS` | 5 seconds. |
+| `CREDENTIALS_KEY_WRAPPER`, `CREDENTIALS_LOCAL_KEY` | `kms`. The local wrapper is for development and tests only, and refuses to start here. |
+| `OPENAI_TEXT_MODEL`, `OPENAI_TEXT_REASONING_EFFORT` | `gpt-6-luna`, with no reasoning. |
+| `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
+| `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
+
+### One kit, two environments
+
+DevResponse Kit has one deployment, on its production database, so for now staging and production both use it, staging first, as the kit's own guide has it:
+
+- `KIT_URL`, `VOICE_OPERATOR_ORG_ID` and the platform client are the same in both. The kit allows one active platform client, and it reads every organization's people.
+- The kit mints Voice tokens for one Voice origin, its own `VOICE_PUBLIC_ORIGIN`: set it to staging's. Every Voice token carries the same audience, `devresponse-voice` (10.4), so each environment would also accept a token minted for the other.
+- Both read the same people and organizations, so give staging only test organizations.
+
+Before production takes calls beside staging, staging needs a kit of its own, or the kit has to name both origins: an open question for Yuri (apps/server QUESTIONS.md Q13).
 
 ## Reading a plan
 
