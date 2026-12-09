@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-tools",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The tool server: the ToolDispatcher every tool call goes through, one transaction per tool as the organization, and the routes /mcp (MCP over Streamable HTTP) and /tools/{name} (W1-TOOLS, design 6.3, 10.3).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
