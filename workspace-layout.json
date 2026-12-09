@@ -40,8 +40,14 @@
       "database": "none"
     },
     "adapter": {
-      "description": "One vendor behind one interface. The only place a vendor SDK may be imported (design 3, 7).",
-      "internal": ["@devresponse/voice-contracts", "@devresponse/voice-core", "@devresponse/voice-testing"],
+      "description": "One vendor behind one interface, or code several adapters share (design 20.5 W1-SUPB). The only place a vendor SDK may be imported (design 3, 7).",
+      "internal": [
+        "@devresponse/voice-contracts",
+        "@devresponse/voice-core",
+        "@devresponse/voice-testing",
+        "@devresponse/voice-adapter-s3-api",
+        "@devresponse/voice-adapter-embed-http"
+      ],
       "vendorSdks": true,
       "database": "none"
     },
@@ -376,6 +382,13 @@
       "kind": "adapter"
     },
     {
+      "path": "packages/adapters/embed-http",
+      "name": "@devresponse/voice-adapter-embed-http",
+      "owner": "W1-SUPB",
+      "kind": "adapter",
+      "note": "Code the embedders share: JSON requests with a time limit, failure reading, batches and unit vectors (design 20.5 W1-SUPB). Not an adapter of its own."
+    },
+    {
       "path": "packages/adapters/storage-r2",
       "name": "@devresponse/voice-adapter-storage-r2",
       "owner": "W1-SUPB",
@@ -386,6 +399,13 @@
       "name": "@devresponse/voice-adapter-storage-s3",
       "owner": "W1-SUPB",
       "kind": "adapter"
+    },
+    {
+      "path": "packages/adapters/s3-api",
+      "name": "@devresponse/voice-adapter-s3-api",
+      "owner": "W1-SUPB",
+      "kind": "adapter",
+      "note": "Code the R2 and S3 stores share: the S3 API client, and its HTTP-level fake as a test-only export (design 20.5 W1-SUPB). Not an adapter of its own."
     },
     {
       "path": "packages/adapters/kms-aws",
