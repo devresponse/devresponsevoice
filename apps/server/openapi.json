@@ -345,6 +345,420 @@
         ],
         "description": "Status only, never secrets."
       },
+      "WebhookPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Webhook"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      },
+      "Webhook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "call.started",
+                "call.updated",
+                "call.turn",
+                "call.ended",
+                "call.transfer_failed",
+                "call_task.updated",
+                "call_task.skipped",
+                "call_task.completed",
+                "message.created",
+                "appointment.created",
+                "appointment.changed",
+                "appointment.cancelled",
+                "appointment.change_requested",
+                "campaign.progress",
+                "campaign.completed",
+                "consent.changed",
+                "credential.invalid",
+                "knowledge_document.created",
+                "knowledge_document.progress",
+                "knowledge_document.ready",
+                "knowledge_document.failed",
+                "knowledge_document.updated",
+                "knowledge_document.deleted",
+                "billing.plan_changed",
+                "billing.allowance_80",
+                "billing.allowance_exhausted",
+                "billing.cap_reached",
+                "billing.past_due",
+                "billing.invoice_paid",
+                "vendor.failover",
+                "vendor.switched_back",
+                "job.dead",
+                "search_index.progress"
+              ]
+            },
+            "description": "The events sent; empty sends every webhook event."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "secret_last4": {
+            "type": "string",
+            "description": "The signing secret is shown whole only when the endpoint is created."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "events",
+          "enabled",
+          "secret_last4",
+          "created_at",
+          "updated_at"
+        ]
+      },
+      "WebhookCreated": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "call.started",
+                "call.updated",
+                "call.turn",
+                "call.ended",
+                "call.transfer_failed",
+                "call_task.updated",
+                "call_task.skipped",
+                "call_task.completed",
+                "message.created",
+                "appointment.created",
+                "appointment.changed",
+                "appointment.cancelled",
+                "appointment.change_requested",
+                "campaign.progress",
+                "campaign.completed",
+                "consent.changed",
+                "credential.invalid",
+                "knowledge_document.created",
+                "knowledge_document.progress",
+                "knowledge_document.ready",
+                "knowledge_document.failed",
+                "knowledge_document.updated",
+                "knowledge_document.deleted",
+                "billing.plan_changed",
+                "billing.allowance_80",
+                "billing.allowance_exhausted",
+                "billing.cap_reached",
+                "billing.past_due",
+                "billing.invoice_paid",
+                "vendor.failover",
+                "vendor.switched_back",
+                "job.dead",
+                "search_index.progress"
+              ]
+            },
+            "description": "The events sent; empty sends every webhook event."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "secret_last4": {
+            "type": "string",
+            "description": "The signing secret is shown whole only when the endpoint is created."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "secret": {
+            "type": "string",
+            "description": "The Standard Webhooks signing secret. Shown once."
+          }
+        },
+        "required": [
+          "id",
+          "url",
+          "events",
+          "enabled",
+          "secret_last4",
+          "created_at",
+          "updated_at",
+          "secret"
+        ]
+      },
+      "WebhookCreate": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri",
+            "description": "An https URL."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "call.started",
+                "call.updated",
+                "call.turn",
+                "call.ended",
+                "call.transfer_failed",
+                "call_task.updated",
+                "call_task.skipped",
+                "call_task.completed",
+                "message.created",
+                "appointment.created",
+                "appointment.changed",
+                "appointment.cancelled",
+                "appointment.change_requested",
+                "campaign.progress",
+                "campaign.completed",
+                "consent.changed",
+                "credential.invalid",
+                "knowledge_document.created",
+                "knowledge_document.progress",
+                "knowledge_document.ready",
+                "knowledge_document.failed",
+                "knowledge_document.updated",
+                "knowledge_document.deleted",
+                "billing.plan_changed",
+                "billing.allowance_80",
+                "billing.allowance_exhausted",
+                "billing.cap_reached",
+                "billing.past_due",
+                "billing.invoice_paid",
+                "vendor.failover",
+                "vendor.switched_back",
+                "job.dead",
+                "search_index.progress"
+              ]
+            },
+            "maxItems": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      },
+      "WebhookPatch": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2000,
+            "format": "uri",
+            "description": "An https URL."
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "call.started",
+                "call.updated",
+                "call.turn",
+                "call.ended",
+                "call.transfer_failed",
+                "call_task.updated",
+                "call_task.skipped",
+                "call_task.completed",
+                "message.created",
+                "appointment.created",
+                "appointment.changed",
+                "appointment.cancelled",
+                "appointment.change_requested",
+                "campaign.progress",
+                "campaign.completed",
+                "consent.changed",
+                "credential.invalid",
+                "knowledge_document.created",
+                "knowledge_document.progress",
+                "knowledge_document.ready",
+                "knowledge_document.failed",
+                "knowledge_document.updated",
+                "knowledge_document.deleted",
+                "billing.plan_changed",
+                "billing.allowance_80",
+                "billing.allowance_exhausted",
+                "billing.cap_reached",
+                "billing.past_due",
+                "billing.invoice_paid",
+                "vendor.failover",
+                "vendor.switched_back",
+                "job.dead",
+                "search_index.progress"
+              ]
+            },
+            "maxItems": 100
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebhookDeliveryPage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebhookDelivery"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      },
+      "WebhookDelivery": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string",
+            "enum": [
+              "call.started",
+              "call.updated",
+              "call.turn",
+              "call.ended",
+              "call.transfer_failed",
+              "call_task.updated",
+              "call_task.skipped",
+              "call_task.completed",
+              "message.created",
+              "appointment.created",
+              "appointment.changed",
+              "appointment.cancelled",
+              "appointment.change_requested",
+              "campaign.progress",
+              "campaign.completed",
+              "consent.changed",
+              "credential.invalid",
+              "knowledge_document.created",
+              "knowledge_document.progress",
+              "knowledge_document.ready",
+              "knowledge_document.failed",
+              "knowledge_document.updated",
+              "knowledge_document.deleted",
+              "billing.plan_changed",
+              "billing.allowance_80",
+              "billing.allowance_exhausted",
+              "billing.cap_reached",
+              "billing.past_due",
+              "billing.invoice_paid",
+              "vendor.failover",
+              "vendor.switched_back",
+              "job.dead",
+              "search_index.progress"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "delivered",
+              "failed"
+            ]
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_status_code": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "next_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "event_id",
+          "event_type",
+          "status",
+          "attempts",
+          "last_status_code",
+          "next_attempt_at",
+          "created_at"
+        ]
+      },
       "VendorBindings": {
         "type": "object",
         "properties": {
@@ -2937,420 +3351,6 @@
         "required": [
           "period",
           "lines"
-        ]
-      },
-      "WebhookPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Webhook"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `cursor` for the next page; null on the last page."
-          }
-        },
-        "required": [
-          "items",
-          "next_cursor"
-        ]
-      },
-      "Webhook": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "url": {
-            "type": "string",
-            "format": "uri"
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "call.started",
-                "call.updated",
-                "call.turn",
-                "call.ended",
-                "call.transfer_failed",
-                "call_task.updated",
-                "call_task.skipped",
-                "call_task.completed",
-                "message.created",
-                "appointment.created",
-                "appointment.changed",
-                "appointment.cancelled",
-                "appointment.change_requested",
-                "campaign.progress",
-                "campaign.completed",
-                "consent.changed",
-                "credential.invalid",
-                "knowledge_document.created",
-                "knowledge_document.progress",
-                "knowledge_document.ready",
-                "knowledge_document.failed",
-                "knowledge_document.updated",
-                "knowledge_document.deleted",
-                "billing.plan_changed",
-                "billing.allowance_80",
-                "billing.allowance_exhausted",
-                "billing.cap_reached",
-                "billing.past_due",
-                "billing.invoice_paid",
-                "vendor.failover",
-                "vendor.switched_back",
-                "job.dead",
-                "search_index.progress"
-              ]
-            },
-            "description": "The events sent; empty sends every webhook event."
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "secret_last4": {
-            "type": "string",
-            "description": "The signing secret is shown whole only when the endpoint is created."
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "url",
-          "events",
-          "enabled",
-          "secret_last4",
-          "created_at",
-          "updated_at"
-        ]
-      },
-      "WebhookCreated": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "url": {
-            "type": "string",
-            "format": "uri"
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "call.started",
-                "call.updated",
-                "call.turn",
-                "call.ended",
-                "call.transfer_failed",
-                "call_task.updated",
-                "call_task.skipped",
-                "call_task.completed",
-                "message.created",
-                "appointment.created",
-                "appointment.changed",
-                "appointment.cancelled",
-                "appointment.change_requested",
-                "campaign.progress",
-                "campaign.completed",
-                "consent.changed",
-                "credential.invalid",
-                "knowledge_document.created",
-                "knowledge_document.progress",
-                "knowledge_document.ready",
-                "knowledge_document.failed",
-                "knowledge_document.updated",
-                "knowledge_document.deleted",
-                "billing.plan_changed",
-                "billing.allowance_80",
-                "billing.allowance_exhausted",
-                "billing.cap_reached",
-                "billing.past_due",
-                "billing.invoice_paid",
-                "vendor.failover",
-                "vendor.switched_back",
-                "job.dead",
-                "search_index.progress"
-              ]
-            },
-            "description": "The events sent; empty sends every webhook event."
-          },
-          "enabled": {
-            "type": "boolean"
-          },
-          "secret_last4": {
-            "type": "string",
-            "description": "The signing secret is shown whole only when the endpoint is created."
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "secret": {
-            "type": "string",
-            "description": "The Standard Webhooks signing secret. Shown once."
-          }
-        },
-        "required": [
-          "id",
-          "url",
-          "events",
-          "enabled",
-          "secret_last4",
-          "created_at",
-          "updated_at",
-          "secret"
-        ]
-      },
-      "WebhookCreate": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "maxLength": 2000,
-            "format": "uri",
-            "description": "An https URL."
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "call.started",
-                "call.updated",
-                "call.turn",
-                "call.ended",
-                "call.transfer_failed",
-                "call_task.updated",
-                "call_task.skipped",
-                "call_task.completed",
-                "message.created",
-                "appointment.created",
-                "appointment.changed",
-                "appointment.cancelled",
-                "appointment.change_requested",
-                "campaign.progress",
-                "campaign.completed",
-                "consent.changed",
-                "credential.invalid",
-                "knowledge_document.created",
-                "knowledge_document.progress",
-                "knowledge_document.ready",
-                "knowledge_document.failed",
-                "knowledge_document.updated",
-                "knowledge_document.deleted",
-                "billing.plan_changed",
-                "billing.allowance_80",
-                "billing.allowance_exhausted",
-                "billing.cap_reached",
-                "billing.past_due",
-                "billing.invoice_paid",
-                "vendor.failover",
-                "vendor.switched_back",
-                "job.dead",
-                "search_index.progress"
-              ]
-            },
-            "maxItems": 100
-          },
-          "enabled": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "url"
-        ]
-      },
-      "WebhookPatch": {
-        "type": "object",
-        "properties": {
-          "url": {
-            "type": "string",
-            "maxLength": 2000,
-            "format": "uri",
-            "description": "An https URL."
-          },
-          "events": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "enum": [
-                "call.started",
-                "call.updated",
-                "call.turn",
-                "call.ended",
-                "call.transfer_failed",
-                "call_task.updated",
-                "call_task.skipped",
-                "call_task.completed",
-                "message.created",
-                "appointment.created",
-                "appointment.changed",
-                "appointment.cancelled",
-                "appointment.change_requested",
-                "campaign.progress",
-                "campaign.completed",
-                "consent.changed",
-                "credential.invalid",
-                "knowledge_document.created",
-                "knowledge_document.progress",
-                "knowledge_document.ready",
-                "knowledge_document.failed",
-                "knowledge_document.updated",
-                "knowledge_document.deleted",
-                "billing.plan_changed",
-                "billing.allowance_80",
-                "billing.allowance_exhausted",
-                "billing.cap_reached",
-                "billing.past_due",
-                "billing.invoice_paid",
-                "vendor.failover",
-                "vendor.switched_back",
-                "job.dead",
-                "search_index.progress"
-              ]
-            },
-            "maxItems": 100
-          },
-          "enabled": {
-            "type": "boolean"
-          }
-        }
-      },
-      "WebhookDeliveryPage": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/WebhookDelivery"
-            }
-          },
-          "next_cursor": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Pass as `cursor` for the next page; null on the last page."
-          }
-        },
-        "required": [
-          "items",
-          "next_cursor"
-        ]
-      },
-      "WebhookDelivery": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128
-          },
-          "event_id": {
-            "type": "string"
-          },
-          "event_type": {
-            "type": "string",
-            "enum": [
-              "call.started",
-              "call.updated",
-              "call.turn",
-              "call.ended",
-              "call.transfer_failed",
-              "call_task.updated",
-              "call_task.skipped",
-              "call_task.completed",
-              "message.created",
-              "appointment.created",
-              "appointment.changed",
-              "appointment.cancelled",
-              "appointment.change_requested",
-              "campaign.progress",
-              "campaign.completed",
-              "consent.changed",
-              "credential.invalid",
-              "knowledge_document.created",
-              "knowledge_document.progress",
-              "knowledge_document.ready",
-              "knowledge_document.failed",
-              "knowledge_document.updated",
-              "knowledge_document.deleted",
-              "billing.plan_changed",
-              "billing.allowance_80",
-              "billing.allowance_exhausted",
-              "billing.cap_reached",
-              "billing.past_due",
-              "billing.invoice_paid",
-              "vendor.failover",
-              "vendor.switched_back",
-              "job.dead",
-              "search_index.progress"
-            ]
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "pending",
-              "delivered",
-              "failed"
-            ]
-          },
-          "attempts": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "last_status_code": {
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "next_attempt_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        },
-        "required": [
-          "id",
-          "event_id",
-          "event_type",
-          "status",
-          "attempts",
-          "last_status_code",
-          "next_attempt_at",
-          "created_at"
         ]
       },
       "AuditEntryPage": {
@@ -7740,6 +7740,1111 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OpsCredential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/events/stream": {
+      "get": {
+        "operationId": "streamEvents",
+        "tags": [
+          "Events"
+        ],
+        "summary": "Live events for the organization",
+        "description": "Each event is sent only when the token may read its object (contracts `streamEventRouteGroup`).",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "events",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage",
+              "voice.agents.manage",
+              "voice.knowledge.manage",
+              "voice.outbound.manage",
+              "voice.credentials.manage",
+              "voice.billing.read",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,18}$",
+              "description": "The last event ID received; the stream resends what came after it, up to 24 hours back."
+            },
+            "required": false,
+            "description": "The last event ID received; the stream resends what came after it, up to 24 hours back.",
+            "name": "last-event-id",
+            "in": "header"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events. Each event's `id` is the event ID, its `event` the event type, and its `data` one EventEnvelope as JSON (contracts `EventEnvelopeSchema`). A comment heartbeat every 15 s; the stream closes when the token expires.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/events/stream": {
+      "get": {
+        "operationId": "streamOpsEvents",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Live events of every organization, plus vendor, job and credential events",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.events",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,18}$",
+              "description": "The last event ID received; the stream resends what came after it, up to 24 hours back."
+            },
+            "required": false,
+            "description": "The last event ID received; the stream resends what came after it, up to 24 hours back.",
+            "name": "last-event-id",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Server-sent events. Each event's `id` is the event ID, its `event` the event type, and its `data` one EventEnvelope as JSON (contracts `EventEnvelopeSchema`). A comment heartbeat every 15 s; the stream closes when the token expires.",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks": {
+      "get": {
+        "operationId": "listWebhooks",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "List webhook endpoints",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of endpoints.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createWebhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Add a webhook endpoint",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The endpoint, with its signing secret.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookCreated"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id}": {
+      "get": {
+        "operationId": "getWebhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Get a webhook endpoint",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The endpoint.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchWebhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Change a webhook endpoint",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebhookPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The endpoint as changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Webhook"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteWebhook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Remove a webhook endpoint",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The ETag read before the change. A change made since answers 412."
+            },
+            "required": false,
+            "description": "The ETag read before the change. A change made since answers 412.",
+            "name": "if-match",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed."
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id}/deliveries": {
+      "get": {
+        "operationId": "listWebhookDeliveries",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "An endpoint's delivery log",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of deliveries.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDeliveryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/webhooks/{id}/deliveries/{delivery_id}/replay": {
+      "post": {
+        "operationId": "replayWebhookDelivery",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Send a delivery again",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "webhooks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.credentials.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "delivery_id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The delivery, queued again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebhookDelivery"
                 }
               }
             }
@@ -12876,132 +13981,6 @@
         }
       }
     },
-    "/v1/events/stream": {
-      "get": {
-        "operationId": "streamEvents",
-        "tags": [
-          "Events"
-        ],
-        "summary": "Live events for the organization",
-        "description": "Each event is sent only when the token may read its object (contracts `streamEventRouteGroup`).",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "events",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.calls.read",
-              "voice.calls.manage",
-              "voice.agents.manage",
-              "voice.knowledge.manage",
-              "voice.outbound.manage",
-              "voice.credentials.manage",
-              "voice.billing.read",
-              "voice.billing.manage"
-            ]
-          },
-          "act_as": "read_write",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^[1-9]\\d{0,18}$",
-              "description": "The last event ID received; the stream resends what came after it, up to 24 hours back."
-            },
-            "required": false,
-            "description": "The last event ID received; the stream resends what came after it, up to 24 hours back.",
-            "name": "last-event-id",
-            "in": "header"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Server-sent events. Each event's `id` is the event ID, its `event` the event type, and its `data` one EventEnvelope as JSON (contracts `EventEnvelopeSchema`). A comment heartbeat every 15 s; the stream closes when the token expires.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/v1/numbers": {
       "get": {
         "operationId": "listNumbers",
@@ -15272,884 +16251,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/webhooks": {
-      "get": {
-        "operationId": "listWebhooks",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "List webhook endpoints",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "The `next_cursor` of the page before; leave out for the first page."
-            },
-            "required": false,
-            "description": "The `next_cursor` of the page before; leave out for the first page.",
-            "name": "cursor",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "integer",
-              "description": "At most this many items (1 to 200)."
-            },
-            "required": false,
-            "description": "At most this many items (1 to 200).",
-            "name": "limit",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A page of endpoints.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookPage"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "post": {
-        "operationId": "createWebhook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Add a webhook endpoint",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebhookCreate"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "The endpoint, with its signing secret.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookCreated"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/webhooks/{id}": {
-      "get": {
-        "operationId": "getWebhook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Get a webhook endpoint",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The endpoint.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Webhook"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "operationId": "patchWebhook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Change a webhook endpoint",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WebhookPatch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The endpoint as changed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Webhook"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "operationId": "deleteWebhook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Remove a webhook endpoint",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "description": "The ETag read before the change. A change made since answers 412."
-            },
-            "required": false,
-            "description": "The ETag read before the change. A change made since answers 412.",
-            "name": "if-match",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "Removed."
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "412": {
-            "description": "If-Match names a version that is no longer current.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/webhooks/{id}/deliveries": {
-      "get": {
-        "operationId": "listWebhookDeliveries",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "An endpoint's delivery log",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 512,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "The `next_cursor` of the page before; leave out for the first page."
-            },
-            "required": false,
-            "description": "The `next_cursor` of the page before; leave out for the first page.",
-            "name": "cursor",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "integer",
-              "description": "At most this many items (1 to 200)."
-            },
-            "required": false,
-            "description": "At most this many items (1 to 200).",
-            "name": "limit",
-            "in": "query"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
-            },
-            "required": false,
-            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
-            "name": "dr-act-as",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "A page of deliveries.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookDeliveryPage"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/webhooks/{id}/deliveries/{delivery_id}/replay": {
-      "post": {
-        "operationId": "replayWebhookDelivery",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Send a delivery again",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "webhooks",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.credentials.manage"
-            ]
-          },
-          "act_as": "read_only",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128
-            },
-            "required": true,
-            "name": "delivery_id",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "The delivery, queued again.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WebhookDelivery"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -23099,107 +23200,6 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/events/stream": {
-      "get": {
-        "operationId": "streamOpsEvents",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Live events of every organization, plus vendor, job and credential events",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.events",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "pattern": "^[1-9]\\d{0,18}$",
-              "description": "The last event ID received; the stream resends what came after it, up to 24 hours back."
-            },
-            "required": false,
-            "description": "The last event ID received; the stream resends what came after it, up to 24 hours back.",
-            "name": "last-event-id",
-            "in": "header"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Server-sent events. Each event's `id` is the event ID, its `event` the event type, and its `data` one EventEnvelope as JSON (contracts `EventEnvelopeSchema`). A comment heartbeat every 15 s; the stream closes when the token expires.",
-            "content": {
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
             "content": {
               "application/problem+json": {
                 "schema": {
