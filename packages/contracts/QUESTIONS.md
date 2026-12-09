@@ -1705,6 +1705,14 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** Two columns on `trunks` (packages/db, the integrator's change to F2's table): `name`, the trunk's name at the carrier, unique per carrier account (`UNIQUE (carrier, credential_id, name)`), and `termination_credential_ref`, the carrier's credential list, set when the trunk has termination and unique per carrier account too: rotating a list replaces what it holds (W1-TW's adapter adds the new username before removing the old one), so a list two trunks shared would lock one of them out. Whoever creates a trunk writes both with the row; the rotation job (W1-CRED) and the `voice.inbound` switch effect read them, bind the carrier to the row's `credential_id`, and send the same name. The geo permissions are the same for every trunk, `TOLL_FRAUD_CONTROLS.TERMINATION_GEO` (`['CA', 'US']`), not a column. The username and password come from `TerminationSecrets` (Q244). Who creates trunks and writes their rows (the platform's through `drv ops prepare carrier`, 7.3; an organization's own Twilio account's, 7.5 "Trunks") is the integrator's to assign in the briefs that need one. The integrator's reading.
 
+## Telephony: the address engines dial out through
+
+### Q251. In what form does a carrier give its termination address, and an engine take it?
+
+**Design.** 6.1 draws the carrier and the engine joined by "SIP/TLS + SRTP", and 9.1's sequence sends the INVITE over TLS. 4.2 Out-A has the engine dial "the carrier's termination URI". `TrunkRef.terminationUri` and `TerminationRef.uri` said only "the trunk's termination SIP URI", so the Twilio adapter answered `sip:<domain>` while OpenAI's Live API takes only a `sips:` `provider_url` (W1-OA's QUESTIONS.md Q11): Out-A would have failed with `invalid_request` on every call (found in the review of W1-OA's pull request).
+
+**Reading.** The termination address is a `sips:` URI with its port, such as `sips:<host>:5061`: engines reach the carrier over TLS, so a carrier adapter answers its TLS address, with the port so no engine depends on DNS SRV records the carrier may not publish. An engine adapter passes it on in its vendor's form (GPT-Live as given; an engine that wants `sip:…;transport=tls` rewrites it). The carrier suite requires a `sips:` URI, the fakes answer one, and the Twilio adapter answers `sips:<trunk domain>:5061`, the form phase 0's Out-A check already dials (`phase0/src/checks/live-common.ts`). Whether Twilio also needs its `Secure` flag (SRTP) for an engine stays phase 0's (W1-TW's QUESTIONS.md Q11). The integrator's reading.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

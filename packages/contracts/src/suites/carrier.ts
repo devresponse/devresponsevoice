@@ -716,7 +716,8 @@ export function carrierContract(subject: string, options: CarrierContractOptions
         });
         const dialling = await carrier.ensureTrunk(spec);
         const terminationUri = present(dialling.terminationUri, 'the termination URI');
-        expect(terminationUri.length).toBeGreaterThan(0);
+        // Engines dial out over SIP/TLS (6.1, 9.1): a `sips:` URI (QUESTIONS.md Q251).
+        expect(terminationUri).toMatch(/^sips:[^\s]+$/);
         const state = present(await driver.trunk(dialling.carrierTrunkId), 'the trunk at the carrier');
         expect(state.terminationUri).toBe(terminationUri);
         const held = present(state.termination, 'the termination at the carrier');

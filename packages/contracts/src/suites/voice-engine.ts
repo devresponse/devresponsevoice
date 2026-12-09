@@ -380,7 +380,7 @@ const TASK_ID: CallTaskId = 'task_contract_1';
 const FIXTURE_URL = `${EDGE_URL}/fixtures/greeting.wav`;
 const TRUNK: TerminationRef = {
   carrier: 'twilio',
-  uri: 'sip:contract-termination.example.test',
+  uri: 'sips:contract-termination.example.test:5061',
   auth: { username: 'contract-termination', password: new Secret('contract-termination-password') },
 };
 const RECORDING: VoiceEngineRecordingInput = {

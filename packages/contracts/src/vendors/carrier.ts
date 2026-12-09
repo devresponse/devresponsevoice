@@ -54,7 +54,12 @@ export interface TrunkRef {
   carrier: CarrierId;
   /** The carrier's own trunk ID. */
   carrierTrunkId: string;
-  /** Set when the trunk has termination. */
+  /**
+   * Set when the trunk has termination: where engines dial out through it (Out-A), as a `sips:` URI
+   * with its port, such as `sips:<host>:5061`. Engines reach the carrier over SIP/TLS with SRTP (6.1, 9.1),
+   * so a carrier adapter answers its TLS address, and an engine adapter passes it on in its vendor's
+   * form (TerminationRef.uri; QUESTIONS.md Q251).
+   */
   terminationUri: string | null;
   /**
    * The Voice credential whose account holds the trunk (8, `trunks.credential_id`): an organization's
