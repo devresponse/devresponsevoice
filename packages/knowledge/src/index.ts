@@ -4,13 +4,17 @@
 
 export { CHUNK_MAX_TOKENS, chunkPages } from './chunking.ts';
 export { DELETION_BATCH, deletionRecord } from './deletion.ts';
+export { DRIFT_BATCH, orgFilesPrefix, STUCK_DOCUMENT_MS } from './drift.ts';
 export * from './facts.ts';
 export * from './hours.ts';
 export {
   DELETION_RECHECK_AFTER_MS,
   deleteDocumentJob,
+  driftJob,
+  driftOrgJob,
   embedFactJob,
   LONGEST_PROCESSING_MS,
+  ORPHAN_AFTER_MS,
   ocrDocumentJob,
   processDocumentJob,
   recheckDeletionJob,

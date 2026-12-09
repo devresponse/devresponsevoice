@@ -18,11 +18,11 @@ Searches go by keyword alone while the question's embedding fails or is late (`k
 
 ## A FAQ or service isn't found by meaning
 
-Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built have no chunk until they are next changed.
+Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built get their chunk from the next daily drift run (04:13 UTC).
 
 ## A document stays `processing`
 
-Look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `stage` `extracting` and a `progress` set, it waits for the OCR queue (`knowledge.ocr`), which works one document at a time per runner; check that queue's age in `GET /v1/ops/jobs`. A retryable error (`embedding_unavailable`, `ocr_failed`, `internal_error`) is retried by the job up to 3 times, then the document fails and an admin may reprocess it. If the job went to the dead letters without settling the document (QUESTIONS.md Q18), retry the job by ID, or set nothing by hand: the drift job fails it.
+Look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `stage` `extracting` and a `progress` set, it waits for the OCR queue (`knowledge.ocr`), which works one document at a time per runner; check that queue's age in `GET /v1/ops/jobs`. A retryable error (`embedding_unavailable`, `ocr_failed`, `internal_error`) is retried by the job up to 3 times, then the document fails and an admin may reprocess it. If the job went to the dead letters without settling the document (QUESTIONS.md Q18), retry the job by ID, or set nothing by hand: the daily drift job fails a document unchanged for a day as `processing_timeout` (`knowledge.document_stuck`), and an admin may then reprocess it (Q30).
 
 ## A document deletion stays `running`
 
@@ -46,3 +46,6 @@ The restore runbook's replay writes every deletion logged after the restore poin
 - `knowledge.deletion_overdue` (error): a document deletion still `running` past `DELETION_AND_BACKUPS.ACTIVE_SYSTEMS_PURGE_WITHIN_MS`; see "A document deletion stays `running`".
 - `knowledge.deletion_recheck_found` (warn), with the stores: the recheck after the longest processing time found and deleted something a write racing the deletion left (QUESTIONS.md Q28). The record has the counts. Many of these point at a writer that doesn't check the document's status.
 - `knowledge.deletion_without_document` (warn): a deletion's document has no row at all (a restore to before it existed). Its index entries and rows are checked; its files are left to the drift job's orphan sweep.
+- `knowledge.document_stuck` (warn): the drift job failed a document no job had changed for a day (QUESTIONS.md Q30). One now and then is a runner killed mid-attempt; many point at the processing jobs' timeouts or the OCR queue's age.
+- `knowledge.orphan_deleted` (info), with the store and the key: the drift job deleted an object no upload or document owned (QUESTIONS.md Q32).
+- `knowledge.orphan_delete_failed` (warn): a store refused to delete an orphan; the organization's drift run fails and is tried again, and the next day's run tries the object again.
