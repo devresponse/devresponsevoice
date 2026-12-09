@@ -14,3 +14,9 @@ Nothing a failed tool call did is kept: its transaction rolled back.
 ## A service keeps refusing
 
 Refusals the model can act on (`not_found`, `conflict`, `not_verified` and the like) are logged at `info` as `a tool call was refused by its service`, with `code` only. Refusals by the gates (a tool not offered on the call, input that fails its schema, verification or the call's identity not yet confirmed, a transfer the task doesn't allow) are not logged: they are the catalog working as designed (contracts Q21, Q23).
+
+## An engine gets 401 or 403 from the tool server
+
+- 401 with `The call token is invalid or has expired`: api-kit refused it (signature, key or expiry); its log line `call token rejected` has the reason. After rotating `CALL_TOKEN_KEYS`, calls that started before still carry tokens signed with the old key: keep it second until they end (api-kit runbook).
+- 401 with `the call it was issued for has ended`: the log line `call token refused: its call has ended or does not match` has `reason`: `call_ended` (the call ended: expected for an engine that calls a tool after hanging up), `call_not_found` (no such call in the token's organization: a bug in whoever minted it, or the call was deleted), or `claims_do_not_match_call` (the token's agent, direction or task isn't the call's: a bug in call setup or the dialer).
+- 403 `not_allowed`: the token doesn't name that tool. Call setup or the dialer decides the token's tools (10.3).
