@@ -44,6 +44,31 @@
         "railway": "3.20.3",
       },
     },
+    "packages/adapters/email-postmark": {
+      "name": "@devresponse/voice-adapter-email-postmark",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/adapters/email-ses": {
+      "name": "@devresponse/voice-adapter-email-ses",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "aws4fetch": "1.0.20",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/embed-cohere": {
       "name": "@devresponse/voice-adapter-embed-cohere",
       "version": "0.0.0",
@@ -83,6 +108,30 @@
       "version": "0.0.0",
       "dependencies": {
         "@aws-sdk/client-kms": "3.1186.0",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/adapters/llm-anthropic": {
+      "name": "@devresponse/voice-adapter-llm-anthropic",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/adapters/llm-openai": {
+      "name": "@devresponse/voice-adapter-llm-openai",
+      "version": "0.0.0",
+      "dependencies": {
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
         "zod": "4.6.7",
@@ -229,6 +278,22 @@
         "@types/pg": "8.23.1",
       },
     },
+    "packages/uploads": {
+      "name": "@devresponse/voice-uploads",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "phase0": {
       "name": "@devresponse/voice-phase0",
       "version": "0.0.0",
@@ -330,6 +395,10 @@
 
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.10", "", { "os": "win32", "cpu": "x64" }, "sha512-JxmB7xWbMJxYhuEh/3E3GuVyp0aU1Yzw2RZDF6IstobKAlpXvh3FjBx1F6g66sETvqPuBzE6l2CNGWdptIILPA=="],
 
+    "@devresponse/voice-adapter-email-postmark": ["@devresponse/voice-adapter-email-postmark@workspace:packages/adapters/email-postmark"],
+
+    "@devresponse/voice-adapter-email-ses": ["@devresponse/voice-adapter-email-ses@workspace:packages/adapters/email-ses"],
+
     "@devresponse/voice-adapter-embed-cohere": ["@devresponse/voice-adapter-embed-cohere@workspace:packages/adapters/embed-cohere"],
 
     "@devresponse/voice-adapter-embed-openai": ["@devresponse/voice-adapter-embed-openai@workspace:packages/adapters/embed-openai"],
@@ -337,6 +406,10 @@
     "@devresponse/voice-adapter-embed-voyage": ["@devresponse/voice-adapter-embed-voyage@workspace:packages/adapters/embed-voyage"],
 
     "@devresponse/voice-adapter-kms-aws": ["@devresponse/voice-adapter-kms-aws@workspace:packages/adapters/kms-aws"],
+
+    "@devresponse/voice-adapter-llm-anthropic": ["@devresponse/voice-adapter-llm-anthropic@workspace:packages/adapters/llm-anthropic"],
+
+    "@devresponse/voice-adapter-llm-openai": ["@devresponse/voice-adapter-llm-openai@workspace:packages/adapters/llm-openai"],
 
     "@devresponse/voice-adapter-storage-r2": ["@devresponse/voice-adapter-storage-r2@workspace:packages/adapters/storage-r2"],
 
@@ -369,6 +442,8 @@
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
 
     "@devresponse/voice-testing": ["@devresponse/voice-testing@workspace:toolchain/testing"],
+
+    "@devresponse/voice-uploads": ["@devresponse/voice-uploads@workspace:packages/uploads"],
 
     "@graphql-typed-document-node/core": ["@graphql-typed-document-node/core@3.2.0", "", { "peerDependencies": { "graphql": "^0.8.0 || ^0.9.0 || ^0.10.0 || ^0.11.0 || ^0.12.0 || ^0.13.0 || ^14.0.0 || ^15.0.0 || ^16.0.0 || ^17.0.0" } }, "sha512-mB9oAsNCm9aM3/SOv4YtBMqZbYj10R7dkq8byBqxGY/ncFwhf2oQzMV+LCRlWoDSEBJ3COiR1yeDvMtsoOsuFQ=="],
 

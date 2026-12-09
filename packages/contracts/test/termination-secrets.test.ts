@@ -39,7 +39,11 @@ describe('FakeTerminationSecrets', () => {
   it('gives every issue a different password', async () => {
     const secrets = new FakeTerminationSecrets();
     const seen = new Set<string>();
-    for (let index = 0; index < 50; index += 1) seen.add((await secrets.issue(`trunk_${index % 5}`)).password.reveal());
+    for (let index = 0; index < 50; index += 1) {
+      const issued = await secrets.issue(`trunk_${index % 5}`);
+      seen.add(issued.password.reveal());
+      await secrets.activate(issued.trunkId, issued.version);
+    }
     expect(seen.size).toBe(50);
   });
 });

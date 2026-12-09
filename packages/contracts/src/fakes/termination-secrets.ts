@@ -4,7 +4,11 @@
 
 import type { TrunkId } from '../common.ts';
 import { TOLL_FRAUD_CONTROLS } from '../constants.ts';
-import type { TerminationCredential, TerminationSecrets } from '../domains/termination-secrets.ts';
+import {
+  type TerminationCredential,
+  TerminationRotationBusyError,
+  type TerminationSecrets,
+} from '../domains/termination-secrets.ts';
 import { Secret } from '../vendors/credentials.ts';
 
 export interface FakeTerminationSecretsOptions {
@@ -58,6 +62,14 @@ export class FakeTerminationSecrets implements TerminationSecrets {
       state = { username: usernameFor(trunkId), versions: [], active: null, waiting: null };
       this.#trunks.set(trunkId, state);
     }
+    const now = this.#now();
+    const waiting = state.versions.find((item) => item.version === state.waiting);
+    if (waiting !== undefined) {
+      // Another rotation is in progress, unless its lease ran out: then it crashed, and is replaced (Q249).
+      const age = now.getTime() - waiting.issuedAt.getTime();
+      const lease = TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
+      if (age < lease) throw new TerminationRotationBusyError(trunkId, lease - age);
+    }
     const version = (state.versions.at(-1)?.version ?? 0) + 1;
     this.#counter += 1;
     const credential: TerminationCredential = {
@@ -65,7 +77,7 @@ export class FakeTerminationSecrets implements TerminationSecrets {
       version,
       username: state.username,
       password: new Secret(password(this.#counter)),
-      issuedAt: this.#now(),
+      issuedAt: now,
       activatedAt: null,
     };
     state.versions.push(credential);

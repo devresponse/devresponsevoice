@@ -23,6 +23,7 @@ import type {
   KeyWrapper,
   OrgTransaction,
   PeopleDirectory,
+  TerminationSecrets,
   ToolServices,
   UploadService,
 } from '@devresponse/voice-contracts';
@@ -47,6 +48,11 @@ export interface DomainServices extends ToolServices {
   keys: KeyWrapper;
   /** W1-CRED: whose vendor account a piece of work uses (7.5 "Resolution"). */
   credentials: CredentialResolver;
+  /**
+   * W1-CRED: each trunk's termination password, which `drv ops prepare` and the rotation job set around
+   * `Carrier.ensureTrunk` and the dialer reads (7.3; contracts Q244).
+   */
+  terminationSecrets: TerminationSecrets;
   /** W1-FAIL: runs work on the active adapter and records the outcome (7.2). */
   failover: Failover;
   /** W1-FAIL: health samples and breakers (7.3). */

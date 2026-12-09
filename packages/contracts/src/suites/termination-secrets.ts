@@ -7,7 +7,11 @@
 import { describe, expect } from '@devresponse/voice-testing';
 import type { TrunkId } from '../common.ts';
 import { TOLL_FRAUD_CONTROLS } from '../constants.ts';
-import type { TerminationCredential, TerminationSecrets } from '../domains/termination-secrets.ts';
+import {
+  type TerminationCredential,
+  TerminationRotationBusyError,
+  type TerminationSecrets,
+} from '../domains/termination-secrets.ts';
 import { type CreateInstance, driverMethod, type SkipOption, type SuiteInstance, testOrSkip } from './instance.ts';
 
 type Awaitable<T> = T | Promise<T>;
@@ -30,6 +34,7 @@ type Instance = SuiteInstance<TerminationSecrets, TerminationSecretsDriver>;
 
 const DAY_MS = 86_400_000;
 const ROTATION_MS = TOLL_FRAUD_CONTROLS.TERMINATION_CREDENTIAL_ROTATION_DAYS * DAY_MS;
+const LEASE_MS = TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
 const TRUNK: TrunkId = 'trunk_contract_1';
 const OTHER: TrunkId = 'trunk_contract_2';
 
@@ -105,17 +110,49 @@ export function terminationSecretsContract(name: string, options: TerminationSec
       expect((await subject.active(TRUNK))?.version).toBe(2);
     });
 
-    test('issuing again before activate replaces the waiting version', async ({ subject }) => {
+    test('one rotation at a time: issuing again while a version waits is refused, and stores nothing (Q249)', async ({
+      subject,
+    }) => {
       await rotate(subject, TRUNK);
-      const replaced = await subject.issue(TRUNK);
-      const latest = await subject.issue(TRUNK);
-      expect(latest.version).toBeGreaterThan(replaced.version);
-      expect(latest.password.reveal()).not.toBe(replaced.password.reveal());
-      await expectRejects(subject.activate(TRUNK, replaced.version));
-      expect((await subject.active(TRUNK))?.version).toBe(1);
-      await subject.activate(TRUNK, latest.version);
-      expect((await subject.active(TRUNK))?.version).toBe(latest.version);
+      const waiting = await subject.issue(TRUNK);
+      let busy: unknown = null;
+      try {
+        await subject.issue(TRUNK);
+      } catch (error) {
+        busy = error;
+      }
+      expect(busy).toBeInstanceOf(TerminationRotationBusyError);
+      if (!(busy instanceof TerminationRotationBusyError)) return;
+      expect(busy.trunkId).toBe(TRUNK);
+      expect(busy.retryAfterMs).toBeGreaterThan(0);
+      expect(busy.retryAfterMs).toBeLessThanOrEqual(LEASE_MS);
+      // Another trunk is not held up.
+      expect((await subject.issue(OTHER)).version).toBe(1);
+      // The waiting version is untouched, and once active the next rotation may start.
+      await subject.activate(TRUNK, waiting.version);
+      expect((await subject.active(TRUNK))?.password.reveal()).toBe(waiting.password.reveal());
+      expect((await subject.issue(TRUNK)).version).toBe(waiting.version + 1);
     });
+
+    test(
+      "issuing again once a waiting version's lease ran out replaces it: a crashed rotation's late activate throws (Q249)",
+      async ({ subject, driver }) => {
+        const advance = driverMethod(driver, 'advance');
+        await rotate(subject, TRUNK);
+        const crashed = await subject.issue(TRUNK);
+        await advance(LEASE_MS - 1);
+        await expectRejects(subject.issue(TRUNK));
+        await advance(1);
+        const latest = await subject.issue(TRUNK);
+        expect(latest.version).toBeGreaterThan(crashed.version);
+        expect(latest.password.reveal()).not.toBe(crashed.password.reveal());
+        await expectRejects(subject.activate(TRUNK, crashed.version));
+        expect((await subject.active(TRUNK))?.version).toBe(1);
+        await subject.activate(TRUNK, latest.version);
+        expect((await subject.active(TRUNK))?.version).toBe(latest.version);
+      },
+      'clock',
+    );
 
     test('activating the active version again does nothing', async ({ subject }) => {
       const issued = await rotate(subject, TRUNK);
@@ -171,9 +208,9 @@ export function terminationSecretsContract(name: string, options: TerminationSec
         const late = new Date(start.getTime() + ROTATION_MS + 2 * DAY_MS);
         expect(await subject.dueForRotation(late)).toEqual([OTHER, TRUNK]);
         await advance(ROTATION_MS + DAY_MS);
-        await subject.issue(OTHER);
-        expect(await subject.dueForRotation(late)).toEqual([OTHER, TRUNK]);
         const next = await subject.issue(OTHER);
+        // A waiting version doesn't take the trunk off the list; its activation does.
+        expect(await subject.dueForRotation(late)).toEqual([OTHER, TRUNK]);
         await subject.activate(OTHER, next.version);
         expect(await subject.dueForRotation(late)).toEqual([TRUNK]);
       },

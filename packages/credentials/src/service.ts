@@ -183,9 +183,8 @@ export class OrgCredentials implements CredentialResolver {
             error: error instanceof Error ? error.message : String(error),
           });
           if (CARRIER_VENDORS.includes(vendor)) {
-            throw new Error(`The organization's own ${vendor} credential can't be read now; its work waits.`, {
-              cause: error,
-            });
+            // Its work waits, as for the other reasons (contracts Q247; QUESTIONS.md Q18).
+            throw new OwnCarrierUnavailableError({ orgId, vendor, credentialId: current.id, reason: 'unreadable' });
           }
           return this.#default(vendor);
         }
@@ -238,10 +237,13 @@ export class OrgCredentials implements CredentialResolver {
     return row === undefined ? null : this.#decode(row);
   }
 
-  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void> {
+  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string, version?: number): Promise<void> {
     if (isDefaultId(id)) return; // the platform's breakers and probes watch the operator's keys (Q74)
     const row = await this.#currentRow(id);
     if (row === null) return;
+    // A refusal of a version the owner has replaced since says nothing about the current one
+    // (contracts Q248; QUESTIONS.md Q17).
+    if (version !== undefined && version !== row.version) return;
     const vendor = row.vendor as Vendor;
     if (kind === 'auth') {
       const turned = await this.#markInvalid(row.org_id, id);
