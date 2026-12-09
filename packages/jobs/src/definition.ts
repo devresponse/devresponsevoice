@@ -6,9 +6,9 @@
 // and keep their own retention (packages/db SCHEMA.md, `pgboss.*`). Work on Voice tables runs inside
 // the job through `withOrg` or `withPlatform`, never on pg-boss's connection.
 
-import type { OrgId } from '@devresponse/voice-contracts';
+import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import type { VoiceDatabase } from '@devresponse/voice-db';
+import type { PlatformTransaction, VoiceDatabase } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import type { z } from 'zod';
 
@@ -85,13 +85,22 @@ export interface JobSchedule<D> {
 export interface SendOptions {
   /**
    * With policy `singleton`, `stately`, `exclusive` or `short`: the policy applies per key, such as an
-   * organization ID. With `standard`: at most one job with this key waits at a time.
+   * organization ID. With `standard`, a key turns nothing away: every send makes a job (pg-boss 12
+   * reads a standard queue's keys only for throttling, which this library doesn't offer).
    */
   singletonKey?: string;
   /** Run no earlier than this. */
   startAfter?: Date;
   /** Higher runs first. Default 0. */
   priority?: number;
+  /**
+   * Sends the job in this open transaction (`withOrg` or `withPlatform`), so it exists only if the
+   * transaction commits, and no worker can start it before then (design 7.7 "Lifecycle": "every job
+   * has a document from its first second"; 10.9 step 5; QUESTIONS.md Q10). Without it the job is
+   * inserted at once on pg-boss's own connection, and may start before the caller's transaction
+   * commits, or even after it rolls back. A test's own `JobSender` may ignore it.
+   */
+  tx?: OrgTransaction | PlatformTransaction;
 }
 
 /**

@@ -14,11 +14,18 @@
 // privilege on any Voice table, so pg-boss's connections touch only its own schema; a job's work on
 // Voice tables goes through `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
 
-import type { EventSink, OrgId } from '@devresponse/voice-contracts';
+import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { dbEnv, type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
-import { type JobResult, type JobWithMetadata, PgBoss } from 'pg-boss';
+import {
+  DB_ROLES,
+  dbEnv,
+  type PlatformTransaction,
+  transactionOf,
+  type VoiceDatabase,
+  withPlatform,
+} from '@devresponse/voice-db';
+import { CompiledQuery, type Kysely, sql } from 'kysely';
+import { type Db, type JobResult, type JobWithMetadata, PgBoss } from 'pg-boss';
 import { checkData, type JobDefinition, type JobSender, orgIdOf, RESERVED_PREFIX } from './definition.ts';
 
 export type { SendOptions } from './definition.ts';
@@ -165,6 +172,31 @@ export interface Jobs {
   stop(): Promise<void>;
 }
 
+/**
+ * pg-boss's `db` option over the caller's open transaction (`SendOptions.tx`; QUESTIONS.md Q10). Each
+ * statement pg-boss runs for the send runs in that transaction as voice_jobs, the only role with rights
+ * on pg-boss's schema, and the transaction's own role (voice_app or voice_platform) is put back right
+ * after, so the caller's work goes on under row-level security. The organization setting is left as
+ * it was. A statement that fails aborts the caller's transaction, which then rolls back with its
+ * role; nothing is put back on a transaction that can't run another statement.
+ */
+function inTransaction(tx: OrgTransaction | PlatformTransaction): Db {
+  const trx = transactionOf(tx);
+  return {
+    async executeSql(text: string, values: unknown[] = []) {
+      const before = await sql<{ role: string }>`select current_setting('role') as role`.execute(trx);
+      const role = before.rows[0]?.role;
+      if (role !== DB_ROLES.app && role !== DB_ROLES.platform) {
+        throw new Error(`jobs: sending in a transaction needs one withOrg or withPlatform opened, not role ${role}`);
+      }
+      await sql`select set_config('role', ${JOBS_ROLE}, true)`.execute(trx);
+      const result = await trx.executeQuery(CompiledQuery.raw(text, values));
+      await sql`select set_config('role', ${role}, true)`.execute(trx);
+      return { rows: [...result.rows] };
+    },
+  };
+}
+
 /** Starts pg-boss, creates the queues and, with `work`, the workers and schedules. */
 export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
   if (options.work && options.events === undefined) {
@@ -252,6 +284,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
       ...(sendOptions.singletonKey === undefined ? {} : { singletonKey: sendOptions.singletonKey }),
       ...(sendOptions.startAfter === undefined ? {} : { startAfter: sendOptions.startAfter }),
       ...(sendOptions.priority === undefined ? {} : { priority: sendOptions.priority }),
+      ...(sendOptions.tx === undefined ? {} : { db: inTransaction(sendOptions.tx) }),
     });
   };
 

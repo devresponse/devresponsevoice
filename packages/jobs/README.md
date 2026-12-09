@@ -54,6 +54,7 @@ export const jobs = [rateUsage, rateAll];
 - **Schedules.** A schedule's data is fixed. Give a recurring job empty data and let its run send one job per organization, as above. A schedule for one organization needs a `key` of its own, so two of them don't replace each other.
 - **Sending from a run.** `job.send` sends another job with the same checks as `Jobs.send`. A run that sends and then fails sends again on its retry, so pass a `singletonKey` wherever a second copy would do harm, as the fan-out above does.
 - **Singletons.** A policy holds across every runner; `send(job, data, { singletonKey: orgId })` narrows it to one key, such as one per organization.
+- **Sending in your transaction.** A route or a run that queues a job for rows it is writing passes its transaction: `send(job, data, { tx })`, with the handle `withOrg` or `withPlatform` gave it. The job then exists only if that transaction commits, so no worker starts it before the rows are there, and a rollback takes it away too (design 7.7 "Lifecycle", 10.9 step 5; QUESTIONS.md Q10). Without `tx`, a job sent inside a transaction can start before it commits and find nothing.
 
 ## Starting jobs (the runner role)
 

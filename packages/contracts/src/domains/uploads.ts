@@ -13,7 +13,8 @@
 //   and `uploads` (7.6 "Drift"; 7.7 "Orphans"). An attached greeting has no `kb_docs` row, so only this
 //   read keeps the storage reconciler from deleting an agent's greeting.
 // - `release`: what happens when a document or an agent is deleted (below).
-// - `uploadStagingKey`, `uploadFolder` and `uploadFinalKey`: the keys of 10.9 steps 2 and 4.
+// - `uploadStagingKey`, `uploadFolder` and `uploadFinalKey`: the keys of 10.9 steps 2 and 4, and
+//   `greetingClipKey`: where a recorded greeting's converted clips go, in its upload's folder (Q256).
 //
 // Rows go before objects. Whoever deletes an upload deletes its row in a transaction, and its objects
 // only after that commits, so they never go while the row stands and a rollback never loses them:
@@ -42,6 +43,7 @@ import type { OrgId, OrgTransaction, UploadId } from '../common.ts';
 import type { UploadKind, UploadStatus } from '../documents.ts';
 import type { ExtractableType } from '../vendors/document-extractor.ts';
 import type { GreetingType } from '../vendors/greeting-converter.ts';
+import type { FixtureFormat } from '../vendors/voice-engine.ts';
 
 /**
  * The types an upload's bytes may show, by kind (10.9 step 2: "documents: PDF, DOCX, TXT, MD up to 25
@@ -247,6 +249,24 @@ export function uploadFolder(orgId: OrgId, id: UploadId): string {
  */
 export function uploadFinalKey(orgId: OrgId, id: UploadId): string {
   return `${uploadFolder(orgId, id)}original`;
+}
+
+/** The extension a clip of each fixture content type is stored with (`greetingClipKey`). */
+const CLIP_EXTENSION: Readonly<Record<FixtureFormat['contentType'], string>> = {
+  'audio/wav': 'wav',
+  'audio/mpeg': 'mp3',
+};
+
+/**
+ * Where a recorded greeting's clip in `format` is stored, in its upload's folder:
+ * `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}` (10.9 step 5; QUESTIONS.md Q256). W1-API's
+ * conversion job writes one for each clip format among the engines that play clips; call setup reads
+ * the active engine's to sign `GreetingPlan.fixtureUrl`, and a missing clip means the engine speaks the
+ * greeting's text (Q201). In the folder, the drift job keeps it while the upload is live and it goes
+ * with the folder (Q182). Throws a TypeError as `uploadStagingKey` does.
+ */
+export function greetingClipKey(orgId: OrgId, id: UploadId, format: FixtureFormat): string {
+  return `${uploadFolder(orgId, id)}clip-${format.sampleRateHz}-${format.channels}.${CLIP_EXTENSION[format.contentType]}`;
 }
 
 /** What an ID in an object key may hold (uploadStagingKey). */
