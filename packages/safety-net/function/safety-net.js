@@ -37,8 +37,8 @@ const VOICES = {
   fr: { language: 'fr-CA', voice: 'Polly.Chantal' },
 };
 
-// Drafts for Yuri's approval (packages/safety-net/QUESTIONS.md Q1). No organization name: the map
-// holds only numbers, modes and languages (9.1).
+// Approved by Yuri on 9 December 2026 (packages/safety-net/QUESTIONS.md Q1). No organization name:
+// the map holds only numbers, modes and languages (9.1).
 const TEXTS = {
   en: {
     voicemail:

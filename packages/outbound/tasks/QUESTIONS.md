@@ -30,6 +30,8 @@ Questions the design and the contracts didn't answer, with the reading this pack
 
 **Reading.** As declared: only people with `voice.outbound.manage` list or cancel held callbacks. Staff who read messages (`voice.calls.read`) see the callback on the message (`callback: staff_will_call`, `callback_task_id`) but can't list or close the task. **For Yuri, through the integrator:** whether reading tasks should also be allowed with `voice.calls.read`, which would be a contracts change.
 
+**Decided** (Yuri, 9 December 2026, item 9 of the open decisions after Wave 1): `voice.calls.read` lists and reads call tasks; cancelling one stays with `voice.outbound.manage`. The integrator changes the `call_tasks` group's read permission in the contracts and the design; the routes need no change of their own.
+
 ### Q6. What does `POST /v1/call-tasks` answer before `tasks` is wired?
 
 **Reading.** The route asks `domain(services, 'tasks')`, so it uses the mayCall the server wired, and answers a logged 500 (`ServiceNotWiredError`) until the integrator wires `createTaskService`. The other three routes read and write the table directly and work as soon as the router is discovered; cancel emits through `domain(services, 'events')`.

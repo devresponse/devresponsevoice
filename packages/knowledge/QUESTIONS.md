@@ -156,6 +156,8 @@ No `deletions` row per document: the organization's own record covers them.
 
 **Reading.** Nothing can be held yet, so every delete goes ahead: the step-1 transaction has the place for the check (`startDeletion`) and nothing to read. When holds get a data model (a design change, then a contract change: a column or table naming what is held, and who may set and lift it), a held document's delete is refused with 409 `conflict` before anything changes. Until then a hold is an operator's step outside Voice, as the design's bucket and backup holds are.
 
+**Decided** (Yuri, 9 December 2026, item 16 of the open decisions after Wave 1): as read.
+
 ### Q25. When is a deletion `failed`?
 
 **Design.** Contracts `DeletionStatusSchema`: `failed` "when a store could not be verified". 7.7: "Every step can safely run twice, so a crash resumes the purge"; the privacy notice promises active systems purged within 24 hours.

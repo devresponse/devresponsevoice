@@ -12,7 +12,9 @@ Questions the design didn't answer while building the OpenAI adapter of LLM jobs
 
 **Design.** 7.1 "LLM jobs: OpenAI" names no model; the jobs are short summaries and translations.
 
-**Reading.** `gpt-6-luna`, OpenAI's cheapest current model for high-volume work in December 2026 ($0.10 / $0.50 per million input / output tokens). `OPENAI_TEXT_MODEL` changes it without a deploy of code. *(Yuri: confirm, or name another.)*
+**Reading.** `gpt-6-luna`, OpenAI's cheapest current model for high-volume work in December 2026 ($0.10 / $0.50 per million input / output tokens). `OPENAI_TEXT_MODEL` changes it without a deploy of code.
+
+**Decided** (Yuri, 9 December 2026, item 14 of the open decisions after Wave 1): `gpt-6-luna`.
 
 ### Q3. What happens to `temperature` on a model that refuses it?
 
