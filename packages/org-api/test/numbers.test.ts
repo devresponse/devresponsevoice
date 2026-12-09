@@ -17,6 +17,7 @@ import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db'
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { orgTrunkName, usePublicOrigin } from '../src/numbers.ts';
+import { keepOrgTrunks } from '../src/org-trunks.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
 import { ManualClock, madeUp } from './helpers.ts';
 
@@ -28,6 +29,7 @@ const NOW = clock.now();
 const ORIGIN = 'https://voice.test';
 const SAFETY_NET = `${ORIGIN}/hooks/twilio/safety-net`;
 const PLATFORM_TRUNK = 'trk_numbers_platform';
+const OWN_SAFETY_NET = 'https://own-account.example.test/safety-net';
 
 const CALLERS: Record<string, KitCaller> = {
   buyer: caller(['voice.agents.manage', 'voice.billing.manage'], ORG, NOW),
@@ -83,6 +85,27 @@ function ownTwilio(orgId: string) {
     { status: 'valid' },
   );
 }
+
+function ownOpenAi(orgId: string) {
+  return credentials.save(
+    { orgId, vendor: 'openai', projectId: `proj_${orgId}`, apiKey: madeUp('key'), webhookSecret: madeUp('webhook') },
+    { status: 'valid' },
+  );
+}
+
+async function ownTrunkRow(orgId: string) {
+  return withOrg(database.db, orgId, (tx) =>
+    orgDb(tx).selectFrom('trunks').selectAll().where('name', '=', orgTrunkName(orgId)).executeTakeFirstOrThrow(),
+  );
+}
+
+/** The SIP address GPT-Live, the binding's first engine, has on the organization's trunk at the carrier. */
+function firstEngineAt(orgId: string): string | undefined {
+  return carrier.trunks.find((t) => t.name === orgTrunkName(orgId))?.origination[0]?.uri;
+}
+
+const gptLiveAt = (credential: Parameters<FakeVoiceEngine['sipUriOf']>[0]) =>
+  new FakeVoiceEngine({ engine: 'gpt-live', credentials }).sipUriOf(credential);
 
 beforeEach(async () => {
   await withPlatform(database.db, async (tx) => {
@@ -157,28 +180,74 @@ describe('/v1/numbers', () => {
     expect(carrier.numbers).toEqual([]);
   });
 
-  it('buys in the organization’s own carrier account, on a trunk of its own (briefs Q13)', async () => {
+  it('buys in the organization’s own carrier account, on a trunk of its own with that account’s safety net (briefs Q13)', async () => {
     managed(ORG, 2);
     const own = ownTwilio(ORG);
     const res = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+14165550101' });
     expect(res.status).toBe(201);
-    const trunk = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('trunks').selectAll().where('name', '=', orgTrunkName(ORG)).executeTakeFirstOrThrow(),
-    );
-    expect(trunk).toMatchObject({ org_id: ORG, credential_id: own.id, disaster_recovery_url: SAFETY_NET });
+    const trunk = await ownTrunkRow(ORG);
+    // No disaster recovery URL from here: the safety net's sync gives it the account's own (QUESTIONS.md Q34).
+    expect(trunk).toMatchObject({ org_id: ORG, credential_id: own.id, disaster_recovery_url: null });
     expect(carrier.trunks.find((t) => t.name === orgTrunkName(ORG))).toMatchObject({
       account: own.id,
-      disasterRecoveryUrl: SAFETY_NET,
+      disasterRecoveryUrl: null,
     });
     expect(carrier.numbers).toHaveLength(1);
     expect(carrier.numbers[0]).toMatchObject({
       account: own.id,
       smsUrl: `${ORIGIN}/hooks/twilio/${own.routeToken}/sms`,
     });
+    // The sync points the trunk at the account's own Function; buying again keeps that URL.
+    await carrier
+      .bound({ credential: own })
+      .ensureTrunk({ name: orgTrunkName(ORG), disasterRecoveryUrl: OWN_SAFETY_NET });
+    await withOrg(database.db, ORG, (tx) =>
+      orgDb(tx)
+        .updateTable('trunks')
+        .set({ disaster_recovery_url: OWN_SAFETY_NET })
+        .where('id', '=', trunk.id)
+        .execute(),
+    );
     const second = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+14165550102' });
     expect(second.status).toBe(201);
-    const trunks = await withOrg(database.db, ORG, (tx) => orgDb(tx).selectFrom('trunks').select('id').execute());
-    expect(trunks).toHaveLength(1);
+    const trunks = await withOrg(database.db, ORG, (tx) => orgDb(tx).selectFrom('trunks').selectAll().execute());
+    expect(trunks.map((row) => [row.id, row.disaster_recovery_url])).toEqual([[trunk.id, OWN_SAFETY_NET]]);
+    expect(carrier.trunks.find((t) => t.name === orgTrunkName(ORG))?.disasterRecoveryUrl).toBe(OWN_SAFETY_NET);
+  });
+
+  it('gives a trunk of its own in the operator’s account the platform trunk’s safety net (QUESTIONS.md Q34)', async () => {
+    managed(ORG, 1);
+    const key = ownOpenAi(ORG);
+    const res = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' });
+    expect(res.status).toBe(201);
+    const trunk = await ownTrunkRow(ORG);
+    expect(trunk).toMatchObject({ credential_id: 'env:twilio', disaster_recovery_url: SAFETY_NET });
+    expect(carrier.trunks.find((t) => t.name === orgTrunkName(ORG))).toMatchObject({
+      account: 'env:twilio',
+      disasterRecoveryUrl: SAFETY_NET,
+    });
+    expect(firstEngineAt(ORG)).toBe(gptLiveAt(key));
+  });
+
+  it('keeps buying onto the trunk of its own while its key is refused, so the keeper brings the number back (Q34)', async () => {
+    managed(ORG, 2);
+    const key = ownOpenAi(ORG);
+    expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(201);
+    const trunk = await ownTrunkRow(ORG);
+    credentials.setStatus(key.id, 'invalid');
+    expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' })).status).toBe(201);
+    const numbers = await withOrg(database.db, ORG, (tx) =>
+      orgDb(tx).selectFrom('phone_numbers').select(['e164', 'trunk_id']).orderBy('e164').execute(),
+    );
+    expect(numbers).toEqual([
+      { e164: '+15145550101', trunk_id: trunk.id },
+      { e164: '+15145550102', trunk_id: trunk.id },
+    ]);
+    // Bought while the key is refused, the trunk points at the operator's project, as the keeper has it.
+    expect(firstEngineAt(ORG)).toBe(gptLiveAt(credentials.defaultCredential('openai')));
+    credentials.setStatus(key.id, 'valid');
+    expect((await keepOrgTrunks(api.services, { orgIds: [ORG] })).changed).toEqual([trunk.id]);
+    expect(firstEngineAt(ORG)).toBe(gptLiveAt(key));
   });
 
   it('answers 503 while its own carrier account can’t be used, never buying in the operator’s', async () => {
