@@ -4,6 +4,7 @@
 
 import { createRouter } from '@devresponse/voice-api-kit';
 import { registerAgentRoutes } from './agent-routes.ts';
+import { registerCallRoutes } from './call-routes.ts';
 import { registerContactRoutes } from './contact-routes.ts';
 import { registerNumberRoutes } from './number-routes.ts';
 import { registerOpsOrgRoutes } from './ops-org-routes.ts';
@@ -15,3 +16,4 @@ registerOrgRoutes(routes);
 registerOpsOrgRoutes(routes);
 registerAgentRoutes(routes);
 registerNumberRoutes(routes);
+registerCallRoutes(routes);

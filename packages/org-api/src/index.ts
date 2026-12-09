@@ -4,6 +4,7 @@
 
 export * from './agents.ts';
 export * from './audit-log.ts';
+export * from './calls.ts';
 export * from './contacts.ts';
 export { env as orgApiEnv, type OrgApiEnvValues } from './env.ts';
 export * from './greetings.ts';
@@ -13,3 +14,4 @@ export * from './numbers.ts';
 export * from './org-settings.ts';
 export * from './org-sync.ts';
 export * from './people.ts';
+export * from './usage-audit.ts';

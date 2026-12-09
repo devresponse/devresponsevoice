@@ -121,3 +121,27 @@ What the design and the brief don't answer, with the reading this package takes 
 ### Q22. Which settings does a number's text URL read?
 
 **Reading.** The API kit's `VOICE_PUBLIC_ORIGIN`, read when a number is bought (or set per `Services` with `usePublicOrigin`). Without it, buying answers 503 and logs an error, as briefs Q13 says.
+
+### Q23. Which status does the API show for a call?
+
+**Design.** `CallStatusSchema` is `ringing`, `in_progress`, `ended` or `failed`; `calls.status` is the call packages' own code (packages/db SCHEMA.md: "checked as codes, not listed").
+
+**Reading.** A stored code that is one of the four is shown as it is. Any other is read from the call's times: ended once `ended_at` is set, in progress once answered, ringing before. The call packages may map their codes to the four themselves later; this stays correct for them.
+
+### Q24. `contact_id` and `carrier` on a call
+
+**Design.** `CallSchema` has `contact_id` and a non-null `carrier`; `calls` has no contact column, and `carrier` is null until known.
+
+**Reading.** `contact_id` is null until a column holds it (a change request for F2 if a call package needs it). A null carrier is shown as an empty string.
+
+### Q25. Can a call in progress be deleted?
+
+**Design.** 10.4: "Delete a call for good, with its transcript and recording".
+
+**Reading.** No: a call not ended or failed answers 409, because the runner is still writing its turns and recording. Deleting removes the row (its legs, turns, state and commands go with it; its usage stays with `call_id` null), then the recording object in every store. A store that fails the delete is logged as an error and the answer is still 204, since the row is gone; the retention purge's next run does not see it, so the runbook asks the operator to delete it by hand.
+
+### Q26. What do an audit entry's `action`, `path` and `operator` hold?
+
+**Design.** `AuditEntrySchema` has `action`, `method` and `path`; `audit_log` stores the route template (`route`) and the method.
+
+**Reading.** `path` is the stored route (a template such as `/v1/agents/{id}`, or the path of a replayed request), and `action` is `<method> <route>`. `operator` is true for staff acting as the organization and for every `/v1/ops` request that named it. `?operator=true|false` filters on the same rule. Newest first, by the row's ID.

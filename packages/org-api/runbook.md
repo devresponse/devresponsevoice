@@ -42,3 +42,8 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 - `a number bought and not kept could not be released at the carrier: release it by hand`: a purchase raced the allowance or another organization's number and the automatic release failed. Release the number (`carrier_number_id` in the log line) in the carrier's console, in the account the line names, or it stays billed.
 - `released a number whose carrier account was removed`: the organization removed its own carrier credential first. The number is still in their own carrier account; they release it there.
 - An organization with its own carrier account or OpenAI project gets a trunk named `voice-<org id>` in the account that buys its numbers, with the platform trunk's safety net. Moving numbers when the organization adds or removes its own OpenAI project later is not automatic yet (briefs Q13).
+
+## Calls and recordings
+
+- `a call names a recording that is in no store`: the call's `recording_key` points at an object neither store has. The API answers 404 for its recording. Check the runner's recording upload for that call.
+- `an object could not be deleted from a store` with a `key` under `orgs/<org>/recordings/`: a call was deleted for good but its recording is still in that store. Delete the key in that store by hand; nothing else will.
