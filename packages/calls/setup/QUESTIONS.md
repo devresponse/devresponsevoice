@@ -22,6 +22,8 @@ Reading: the configured origin when it is set, the request's own origin otherwis
 
 ## Q4. The hours check repeats a contracts reading
 
+**Answered by #112** (contracts Q263): call setup now uses the contracts' `referenceOpeningAt`, `localDateAt` and `wallClockMs`; its copy (`src/hours.ts`) is gone.
+
 6.2 and the brief have call setup tell the agent whether the organization is open now and when it next opens. The contracts give the reading only in a fake (`referenceOpenAt` in `src/fakes/rules.ts`), which product code may not import, and W1-KNOW keeps its own copy (`packages/knowledge/src/hours.ts`).
 
 Reading: `src/hours.ts` applies the same reading (OrgOpeningInterval and OrgClosure, contracts Q153: a skipped time moves forward, a repeated one is its first pass), and adds the next opening within 15 days. **Change request, for the integrator:** move `referenceOpenAt` into the contracts' main entry with a next-opening helper, as appointments Q16 does for `referenceNumberGuard`, so that call setup, W1-KNOW and the dialer can't drift apart; this package then drops its copy.
@@ -46,6 +48,8 @@ Reading: call setup writes only `engine_call_id` on the dialer's row (so a retri
 
 ## Q8. The outbound opening without a first name, and in French
 
+**Answered by #112** (contracts Q264): `outboundOpening` is in the contracts beside `inboundNotice`, with these sentences; call setup imports it.
+
 9.2 "Opening": "Hello, this is the automated assistant for {organization}. This call is recorded. Am I speaking with {first name}?". A contact may have no name (8 `contacts.name`), and the design gives no French wording. No contract builds the opening, which the dialer (W2-DIAL) needs too.
 
 Reading: the first name is the first word of the contact's name. Without a name, the question is left out. In French (the language the callee prefers, else the agent's first): "Bonjour, ici l'assistant automatisé de {organization}. Cet appel est enregistré. Est-ce que je parle à {first name}?", a draft beside the inbound notice's for Yuri (review item 104). **Change request, for the integrator:** an `outboundOpening` helper in the contracts, beside `inboundNotice`, which call setup and the dialer both use.
@@ -63,6 +67,8 @@ Contracts Q258: the answer, `call.started` and the hand-over commit in one trans
 Reading: the caller keeps the agent (the tools work, since the row was committed before the answer), the webhook returns the engine's answer, and the error line `call_setup.handoff_failed` names the call, so the operator knows no runner followed it (runbook). The row stays `ringing` until the operator ends it (runbook).
 
 ## Q11. Which organization a text's status belongs to
+
+**Answered by #112** (contracts Q265): the parameter is `CARRIER_STATUS_URL_PARAMS.number`, and `Carrier.sendText`'s documentation tells senders to add it.
 
 10.1 sends a text's status to `/hooks/{carrier}/{routeToken}/sms`, and `sms.status` carries only the carrier's message ID and segments, not the sending number. The limits count segments per organization (14.4), and a credential of the operator's default account holds every organization's numbers, so the credential alone doesn't name one.
 

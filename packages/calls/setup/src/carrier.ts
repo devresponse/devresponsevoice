@@ -9,16 +9,17 @@
 //   is dropped, since phase 1 has no inbox.
 
 import { type ApiEnv, ApiProblem, domain, type Services, services } from '@devresponse/voice-api-kit';
-import { type CarrierEvent, E164Schema, type LegProgress, type VerifiedHook } from '@devresponse/voice-contracts';
+import {
+  CARRIER_STATUS_URL_PARAMS,
+  type CarrierEvent,
+  E164Schema,
+  type LegProgress,
+  type VerifiedHook,
+} from '@devresponse/voice-contracts';
 import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { paidByOf } from './inbound.ts';
 import { rawRequest, toResponse } from './webhook.ts';
-
-/** The query parameter the dialer puts the call's ID in, on a leg's status URL (contracts Q174). */
-export const STATUS_CALL_PARAM = 'call';
-/** The query parameter a sender puts the sending number in, on a text's status URL (QUESTIONS.md Q11). */
-export const STATUS_NUMBER_PARAM = 'number';
 
 /**
  * A reply that is only one of these words, in any case, with spaces around it ignored, withdraws the
@@ -105,7 +106,7 @@ async function callStatus(
   event: Extract<CarrierEvent, { type: 'call.status' }>,
 ): Promise<void> {
   const progress = legProgressOf(event);
-  const callId = hook.query[STATUS_CALL_PARAM];
+  const callId = hook.query[CARRIER_STATUS_URL_PARAMS.call];
   if (progress === null) return;
   if (callId === undefined || callId === '') {
     s.logger.warn('call_setup.status_without_call', { adapter: carrier, event_id: hook.eventId });
@@ -168,7 +169,7 @@ async function numberOrg(s: Services, e164: string, hook: VerifiedHook): Promise
 
 /**
  * A text's settled segments, counted in the organization of the number that sent it (14.4). The sender
- * names that number in its status URL (STATUS_NUMBER_PARAM; QUESTIONS.md Q11), which the carrier's
+ * names that number in its status URL (CARRIER_STATUS_URL_PARAMS.number; contracts Q265), which the carrier's
  * signature covers.
  */
 async function textStatus(
@@ -178,7 +179,7 @@ async function textStatus(
   event: Extract<CarrierEvent, { type: 'sms.status' }>,
 ): Promise<void> {
   if (event.segments === null) return;
-  const sender = hook.query[STATUS_NUMBER_PARAM] ?? '';
+  const sender = hook.query[CARRIER_STATUS_URL_PARAMS.number] ?? '';
   const orgId = E164Schema.safeParse(sender).success ? await numberOrg(s, sender, hook) : null;
   if (orgId === null) {
     s.logger.warn('call_setup.text_status_not_ours', { adapter: carrier, event_id: hook.eventId });
