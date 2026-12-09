@@ -7,6 +7,8 @@
 # After both succeed it reports the `backups` dead man's switch (design 13.4): the age of the oldest
 # base backup kept, written to the voice database (voice-backups-switch.sql). W1-OPS pages when no
 # report came for 26 hours or the age passes 32 days, so a failed backup or delete reports nothing.
+# Every round it also reports what the volume holds against its size (voice-volume-report.sql), and
+# W1-OPS pages at 80% (docs/briefs/QUESTIONS.md Q44).
 # Runs as the postgres user beside the server (voice-entrypoint.sh). A failed round is logged and
 # retried at the next check; the archive of WAL segments goes on meanwhile.
 set -u
@@ -27,6 +29,22 @@ report_backups() {
   echo "voice-backup: reported the backups switch: the oldest base backup kept is ${age} ms old" >&2
 }
 
+# Reports what the volume holds, in bytes: every file under its mount (the data, the WAL and the
+# marker), against VOICE_VOLUME_BYTES, the size given to the volume on Railway. A size that isn't a
+# whole number of bytes is sent empty, saved as unknown: nothing pages, and the digest says why.
+# Fails, reporting nothing, when du gives no number or the database refuses, such as before the
+# first migration made the function; the caller logs that and goes on.
+report_volume() {
+  used=$(du -sxB1 /var/lib/postgresql 2>/dev/null | cut -f1)
+  case $used in '' | *[!0-9]*) return 1 ;; esac
+  size=${VOICE_VOLUME_BYTES:-}
+  case $size in '' | *[!0-9]*) size= ;; esac
+  [ "${#size}" -le 18 ] || size=
+  PGOPTIONS='-c statement_timeout=60s' psql -X -q -At -v ON_ERROR_STOP=1 -h /var/run/postgresql \
+    -U "${POSTGRES_USER:-postgres}" -d voice -v used="$used" -v size="$size" \
+    -f /usr/local/share/voice/voice-volume-report.sql >/dev/null || return 1
+}
+
 until pg_isready -q -h /var/run/postgresql; do sleep 2; done
 # Recovery ends with a promotion; a base backup taken before it would belong to the old timeline.
 while [ "$(psql -h /var/run/postgresql -U "${POSTGRES_USER:-postgres}" -d postgres -Atc 'SELECT pg_is_in_recovery()' 2>/dev/null)" != "f" ]; do
@@ -34,6 +52,7 @@ while [ "$(psql -h /var/run/postgresql -U "${POSTGRES_USER:-postgres}" -d postgr
 done
 
 while true; do
+  report_volume || echo "voice-backup: could not report what the volume holds; after an hour without a report the digest says so" >&2
   now=$(date -u +%s)
   last=$(cat "$marker" 2>/dev/null || echo 0)
   if [ $((now - last)) -ge "$VOICE_BACKUP_INTERVAL_SECONDS" ]; then

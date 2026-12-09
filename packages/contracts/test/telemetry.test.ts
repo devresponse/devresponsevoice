@@ -1,6 +1,7 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { DELETION_AND_BACKUPS, SLO_TARGETS } from '../src/constants.ts';
 import {
+  DATABASE_VOLUME,
   DEAD_MANS_SWITCH_NAMES,
   DEAD_MANS_SWITCHES,
   type DeadMansSwitchSpec,
@@ -160,5 +161,17 @@ describe("telemetry: dead man's switches", () => {
   it('fires on a backup older than the 30 days kept, the day its base backup may add and a day for the daily delete', () => {
     expect(DEAD_MANS_SWITCHES.backups.maxAgeMs).toBe((DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS + 2) * DAY_MS);
     expect(DEAD_MANS_SWITCHES.backups.staleAfterMs).toBe(26 * 60 * MINUTE_MS);
+  });
+});
+
+describe('telemetry: the database volume (docs/briefs/QUESTIONS.md Q44)', () => {
+  it('pages at 80% of the volume, from a report every 10 minutes that goes stale after an hour', () => {
+    // packages/db migration 20261210130000: CHECK (volume ~ '^[a-z][a-z0-9_]{0,62}$').
+    expect(DATABASE_VOLUME.volume).toMatch(/^[a-z][a-z0-9_]{0,62}$/);
+    expect(DATABASE_VOLUME.pageAtShare).toBe(0.8);
+    expect(DATABASE_VOLUME.everyMs).toBe(10 * MINUTE_MS);
+    expect(DATABASE_VOLUME.staleAfterMs).toBe(60 * MINUTE_MS);
+    // A late round, or one stretched by a base backup, doesn't make the report stale.
+    expect(DATABASE_VOLUME.staleAfterMs).toBeGreaterThan(2 * DATABASE_VOLUME.everyMs);
   });
 });

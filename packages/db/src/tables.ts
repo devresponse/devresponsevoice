@@ -277,6 +277,17 @@ export interface DeadMansSwitchesTable {
   reported_at: TimestampDefault;
 }
 
+/**
+ * A volume's newest report of what it holds (volumes.ts; 13.4; docs/briefs/QUESTIONS.md Q44).
+ * Written only through the SQL function `voice_report_volume`.
+ */
+export interface VolumeReportsTable {
+  volume: string;
+  used_bytes: ColumnType<string, string | number | bigint, string | number | bigint>;
+  size_bytes: ColumnType<string | null, string | number | bigint | null | undefined, string | number | bigint | null>;
+  reported_at: TimestampDefault;
+}
+
 /** The shared tables F2 creates. */
 export interface VoiceDatabase {
   orgs: OrgsTable;
@@ -296,4 +307,5 @@ export interface VoiceDatabase {
   vendor_health: VendorHealthTable;
   deletions: DeletionsTable;
   dead_mans_switches: DeadMansSwitchesTable;
+  volume_reports: VolumeReportsTable;
 }

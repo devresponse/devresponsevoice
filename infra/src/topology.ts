@@ -157,6 +157,9 @@ export const POSTGRES: PostgresService = {
     AWS_ACCESS_KEY_ID: 'kept',
     AWS_SECRET_ACCESS_KEY: 'kept',
     WALG_PGP_KEY: 'kept',
+    // The volume's size in bytes, which the backup loop reports with what it holds (Q44 in
+    // docs/briefs/QUESTIONS.md); unset, nothing pages at 80% and the digest says why.
+    VOICE_VOLUME_BYTES: 'kept',
     VOICE_ARCHIVE_TIMEOUT_SECONDS: { literal: String(DELETION_AND_BACKUPS.MAX_DATA_LOSS_MS / 1000) },
     VOICE_BACKUP_RETENTION_DAYS: { literal: String(DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS) },
   }),
