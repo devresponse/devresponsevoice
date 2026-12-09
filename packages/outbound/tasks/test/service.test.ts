@@ -1,6 +1,6 @@
 // What the contract suite doesn't cover: the Wave 1 stand-in for mayCall (briefs Q38), the
-// call_task events (10.5, 10.9), cancel (10.4), row-level security on `call_tasks` (12) and the
-// factory's options (contracts Q111).
+// call_task events (10.5, 10.9), cancel (10.4), the events of the step that erases a person (12;
+// contracts Q273), row-level security on `call_tasks` (12) and the factory's options (contracts Q111).
 
 import type { E164, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { isDomainError } from '@devresponse/voice-contracts';
@@ -224,6 +224,37 @@ describe('cancel (10.4 POST /v1/call-tasks/{id}/cancel)', () => {
     );
     expect(await code(run(ORG_A, (tx) => h.service.cancel(tx, task.id)))).toBe('conflict');
     expect(await code(run(ORG_A, (tx) => h.service.cancel(tx, 'task_missing')))).toBe('not_found');
+  });
+});
+
+describe('eraseContact (12 "Erasing a person"; contracts Q273)', () => {
+  it('announces each open task it cancels, once, and nothing for a closed task or a refused erase', async () => {
+    const h = harness();
+    const first = await heldCallback(h);
+    const second = await heldCallback(h);
+    const contactId = first.task.contactId;
+    expect(second.task.contactId).toBe(contactId);
+    h.clock.advance(CALLBACK_DELAY_SECONDS * 1000);
+    await run(ORG_A, (tx) => h.service.startAttempt(tx, first.task.id));
+    h.events.clear();
+    expect(await code(run(ORG_A, (tx) => h.service.eraseContact(tx, contactId)))).toBe('conflict');
+    expect(h.events.emitted).toEqual([]);
+    await run(ORG_A, (tx) =>
+      h.service.finishAttempt(tx, {
+        taskId: first.task.id,
+        result: { kind: 'called', callId: 'call_erase', observed: 'completed' },
+      }),
+    );
+    h.events.clear();
+    const erased = await run(ORG_A, (tx) => h.service.eraseContact(tx, contactId));
+    expect([...erased.deleted].sort()).toEqual([first.task.id, second.task.id].sort());
+    expect(erased.cancelled).toEqual([second.task.id]);
+    expect(h.events.emitted.map((e) => [e.type, e.data])).toEqual([
+      [
+        'call_task.updated',
+        { task_id: second.task.id, campaign_id: null, status: 'cancelled', attempts: 0, next_attempt_at: null },
+      ],
+    ]);
   });
 });
 

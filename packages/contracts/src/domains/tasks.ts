@@ -224,6 +224,17 @@ export interface CallTaskFinishInput {
   result: CallTaskAttemptResult;
 }
 
+/**
+ * What TaskService.eraseContact removed (12 "Erasing a person"; QUESTIONS.md Q273): task IDs only, in
+ * no particular order.
+ */
+export interface CallTaskErasure {
+  /** Every task the contact had, now deleted. */
+  deleted: CallTaskId[];
+  /** Those of them that were open (`held` or `scheduled`), cancelled before they were deleted. */
+  cancelled: CallTaskId[];
+}
+
 /** What every TaskService implementation, the fake included, takes (OUT-8; QUESTIONS.md Q18). */
 export interface TaskServiceOptions {
   /**
@@ -361,4 +372,23 @@ export interface TaskService {
    * Out-B's voicemail) and by W1-RUN when an answered call ends.
    */
   finishAttempt(tx: OrgTransaction, input: CallTaskFinishInput): Promise<CallTask>;
+
+  /**
+   * Erases the contact's call tasks, for the step that erases a person (12 "Erasing a person"; Yuri,
+   * 9 December 2026; QUESTIONS.md Q273). It cancels the open ones (`held`, `scheduled`) as `POST
+   * /v1/call-tasks/{id}/cancel` does, raising `call_task.updated` for each, then deletes every task the
+   * contact has, the closed ones included. Nothing else changes: a call or a message that named a
+   * deleted task keeps its ID, which then answers 404, as after the nightly purge of closed tasks. A
+   * contact with no task, or not in the organization, erases nothing. The contact itself stays: its
+   * owner deletes it.
+   *
+   * Refuses with `conflict`, and changes nothing, while one of the contact's tasks is `in_progress`:
+   * its call is under way, and the step can run once the attempt finishes (finishAttempt), as a cancel
+   * can. Of an eraseContact and a startAttempt of one of the contact's tasks at the same time, either
+   * the claim wins and the erase is refused, or the erase wins and the claim answers `not_found`.
+   *
+   * Called by W1-API's `DELETE /v1/contacts/{id}`, in the transaction that also removes the person
+   * from their appointments and deletes the contact (12).
+   */
+  eraseContact(tx: OrgTransaction, contactId: ContactId): Promise<CallTaskErasure>;
 }

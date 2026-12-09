@@ -499,6 +499,7 @@ class StubServices {
         setOutcome: serve('setTaskOutcome'),
         startAttempt: unused('tasks.startAttempt'),
         finishAttempt: unused('tasks.finishAttempt'),
+        eraseContact: unused('tasks.eraseContact'),
       },
     };
   }
