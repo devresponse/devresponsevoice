@@ -3,6 +3,7 @@
 // day), references that aren't the organization's (Q20), DR-Act-As, PINs that are never answered,
 // and another organization's rows (12).
 
+import { encodeCursor } from '@devresponse/voice-api-kit';
 import { orgDb, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -85,6 +86,21 @@ describe('/v1/staff', () => {
     expect(second.body.items.map((s: { name: string }) => s.name)).toEqual(['Cal', 'Dee']);
     expect(second.body.next_cursor).toBeNull();
     expect((await api.call('GET', '/v1/staff?cursor=bm90LWEtY3Vyc29y', 'manager')).status).toBe(422);
+  });
+
+  it('refuses a cursor whose date or time the calendar lacks with a 422, on every list', async () => {
+    for (const at of ['2026-02-30T00:00:00.000000Z', '2026-12-07T25:00:00.000000Z']) {
+      for (const [path, key] of [
+        ['/v1/staff', 'at'],
+        ['/v1/availability-rules', 'at'],
+        ['/v1/messages', 'c'],
+      ] as const) {
+        const cursor = encodeCursor({ [key]: at, id: 'x' });
+        expect((await api.call('GET', `${path}?cursor=${cursor}`, 'manager')).status).toBe(422);
+      }
+    }
+    const appointments = encodeCursor({ s: 'not a time', id: 'x' });
+    expect((await api.call('GET', `/v1/appointments?cursor=${appointments}`, 'manager')).status).toBe(422);
   });
 
   it('refuses an empty name, and needs voice.agents.manage to write', async () => {

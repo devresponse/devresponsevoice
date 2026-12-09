@@ -11,7 +11,7 @@
 | `src/messages.ts` | `PostgresMessageService`: takeMessage, with the callback made through `tasks.createCallback` in a savepoint, and `message.created`; `get` |
 | `src/routes.ts` (PINs) | `PUT`, `DELETE /v1/contacts/{id}/pin` (Contacts group; answers 204 and never the PIN; `DELETE` answers 204 when there was none) |
 | `src/message-api.ts` | `GET /v1/messages` (newest first, `status` and `urgent` filters) and `PATCH /v1/messages/{id}` (handled or new again) |
-| `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin` until the PIN routes exist |
+| `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin`, which `PUT` and `DELETE /v1/contacts/{id}/pin` call |
 | `src/secrets.ts` | The slow hash of PINs (scrypt) and the hash of texted codes (QUESTIONS.md Q15) |
 | `src/staff-emails.ts`, `src/jobs.ts` | The staff email after a call (`appointments.staff_email`), and the nightly retention purge (`appointments.retention`, 03:27 UTC) |
 | `src/retention.ts` | Messages and proof words go with the organization's transcripts (QUESTIONS.md Q14) |
