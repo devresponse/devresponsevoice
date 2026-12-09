@@ -745,10 +745,12 @@ A signed upload, from the PUT URL to its attachment. Deleted when released (cont
 | `kind` | `text` | no |  | `knowledge_document` or `greeting`. |
 | `file_name` | `text` | no |  | As declared; gone with the row. |
 | `declared_type` | `text` | no |  |  |
+| `declared_size_bytes` | `bigint` | no |  | The size `POST /v1/uploads` was given, shown until `/complete` reads the real one (packages/uploads QUESTIONS.md Q2). |
 | `checked_type` | `text` | yes |  | What the bytes showed at `/complete`. |
 | `size_bytes` | `bigint` | yes |  | The real size read at `/complete`. |
 | `staging_key` | `text` | no |  | `staging/{org}/{upload}`. |
 | `final_key` | `text` | yes |  | `orgs/{org}/files/{upload}/original`. |
+| `storage_id` | `text` | no |  | The object store that signed the PUT URL and holds the staging object and the final copy, so `/complete` and the cleanup reach it after a failover (packages/uploads QUESTIONS.md Q3). |
 | `status` | `text` | no | `'pending'` | `pending`, `ready`, `rejected` or `attached`. |
 | `expires_at` | `timestamptz` | no |  | 24 hours after creation unless attached. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
