@@ -22599,7 +22599,9 @@
           "rule": {
             "kind": "any",
             "permissions": [
-              "voice.outbound.manage"
+              "voice.outbound.manage",
+              "voice.calls.read",
+              "voice.calls.manage"
             ]
           },
           "act_as": "listed_writes",
@@ -22756,7 +22758,9 @@
           "rule": {
             "kind": "any",
             "permissions": [
-              "voice.outbound.manage"
+              "voice.outbound.manage",
+              "voice.calls.read",
+              "voice.calls.manage"
             ]
           },
           "act_as": "listed_writes",
@@ -22954,6 +22958,128 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/messages/{id}/recording": {
+      "get": {
+        "operationId": "getMessageRecording",
+        "tags": [
+          "Messages"
+        ],
+        "summary": "A voicemail's recording: a redirect to a signed URL valid 5 minutes, as an attachment",
+        "description": "Only a message whose `source` is `voicemail` has one (9.1 \"Safety net\"), until the organization's recording retention deletes it (12). Any other message answers 404.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "messages",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "302": {
+            "description": "Redirect to the recording.",
+            "headers": {
+              "location": {
+                "schema": {
+                  "type": "string",
+                  "description": "A signed URL, valid for a few minutes, served as an attachment."
+                },
+                "required": true,
+                "description": "A signed URL, valid for a few minutes, served as an attachment."
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
