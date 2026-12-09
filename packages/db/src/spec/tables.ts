@@ -1394,7 +1394,7 @@ export const TABLES: readonly TableSpec[] = [
     package: 'packages/calls/runner',
     design: '9.1 4b, 10.1; contracts QUESTIONS.md Q260',
     access: 'org',
-    note: "Call events an engine sent by webhook, kept for the runner that follows the call: once per provider event ID within the call, in the order given. Call setup writes them in its own transaction (`CallHandoff.deliverEvents`); the runner reads those past its cursor in `call_state.state` and deletes them when it finishes the call. Deleted with their call.",
+    note: 'Call events an engine sent by webhook, kept for the runner that follows the call: once per provider event ID within the call, in the order given. Call setup writes them in its own transaction (`CallHandoff.deliverEvents`); the runner reads those past its cursor in `call_state.state` and deletes them when it finishes the call. Deleted with their call.',
     columns: [
       orgId(),
       col('call_id', 'text', ''),
