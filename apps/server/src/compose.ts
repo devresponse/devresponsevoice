@@ -46,6 +46,7 @@ import { createDatabase, createNotifications } from '@devresponse/voice-db';
 import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 import { createFailoverServices } from '@devresponse/voice-failover';
 import {
+  type AdapterFactories,
   bindingStore,
   collectJobs,
   createAdapterLookup,
@@ -69,7 +70,7 @@ import { createTaskService, outboundDisabledMayCall } from '@devresponse/voice-o
 import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
 import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
 import { createUploadService } from '@devresponse/voice-uploads';
-import { codedAdapters } from './adapters.ts';
+import { type CodedAdaptersOptions, codedAdapters } from './adapters.ts';
 import { callTokensFromConfig } from './app.ts';
 import { callCapacity } from './capacity.ts';
 import { createDeletionLog } from './deletion-log.ts';
@@ -93,6 +94,13 @@ export interface ComposeOptions {
    * and, in the runner, the evaluator. Default true. Off, the metrics and spans stay no-ops.
    */
   observability?: boolean;
+  /**
+   * The adapters the lookup serves, by dependency and adapter ID, given what the coded ones are given
+   * (W1-CRED's resolver, the database, the logger, the clock). Default: every coded adapter
+   * (adapters.ts). Check 1 on fakes (design 20.7) passes the contracts' fakes under the same IDs, so
+   * a whole call runs through the assembled services with no vendor.
+   */
+  adapters?: (context: CodedAdaptersOptions) => AdapterFactories;
 }
 
 export interface ComposedServices {
@@ -134,7 +142,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
 
   const lookup = createAdapterLookup({
     store: bindingStore(db),
-    adapters: codedAdapters({ credentials: resolver, db, logger, now }),
+    adapters: (options.adapters ?? codedAdapters)({ credentials: resolver, db, logger, now }),
     now: () => now().getTime(),
     logger,
   });

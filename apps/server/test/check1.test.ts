@@ -1,0 +1,636 @@
+// Check 1 on fakes (design 20.7, "Check 1 (inbound)"): whole inbound calls through the assembled
+// server. The edge and the runner are composed as main.ts composes them (compose.ts, the discovered
+// routers, buildEdgeApp, createCallRunner), each with its own database pool, jobs and LISTEN, over one
+// test database. Only what lies outside Voice is replaced: every vendor by the contracts' fakes under
+// the adapter IDs the first bindings name (one vendor side for both roles, as one vendor serves both
+// processes), and the kit's token check by a verifier that knows three callers. The organizations are
+// set up through /v1 and /v1/ops: an agent, a service with weekly availability, a managed plan and a
+// number bought at the carrier.
+//
+// Covered here: an answered call followed by the runner, a booking through the tools over /mcp as
+// GPT-Live calls them, the turns on /v1/events/stream, the hang-up the agent asks for, and the call
+// in /v1/calls with its recording and summary; a callback request held for the staff and "stop
+// calling me"; and an organization out of minutes refused with 503, which sends the call to the
+// carrier's safety net. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs elsewhere or later.
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { createPostgresSearchIndex } from '@devresponse/voice-adapter-search-postgres';
+import { env as apiKitEnv } from '@devresponse/voice-api-kit';
+import { type CallRunner, createCallRunner } from '@devresponse/voice-calls-runner';
+import {
+  type E164,
+  type KitCaller,
+  OPERATOR_PERMISSIONS,
+  type SessionPlan,
+  VOICE_PERMISSIONS,
+  type VoicePermission,
+} from '@devresponse/voice-contracts';
+import {
+  FakeBlobStore,
+  FakeCarrier,
+  FakeDocumentExtractor,
+  FakeEmbedder,
+  FakeMailer,
+  FakeTextModel,
+  FakeVoiceEngine,
+  TELEPHONY_FAKE_EDGE_ORIGIN,
+} from '@devresponse/voice-contracts/fakes';
+import { createLogger, findRepoRoot, newId } from '@devresponse/voice-core';
+import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import type { AdapterFactories } from '@devresponse/voice-jobs';
+import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import type { CodedAdaptersOptions } from '../src/adapters.ts';
+import { buildEdgeApp } from '../src/app.ts';
+import { type ComposedServices, composeServices } from '../src/compose.ts';
+import { discoverRouters, servicePackages } from '../src/discovery.ts';
+import { env as serverEnv } from '../src/env.ts';
+
+const database = useTestDatabase();
+const quiet = createLogger({ write: () => {} });
+
+const ORG_A = 'org_check1_a';
+const ORG_B = 'org_check1_b';
+const OPERATOR_ORG = 'org_check1_operator';
+const CALLER = '+15145550120' as E164;
+const SECOND_CALLER = '+15145550121' as E164;
+/** The operator's default OpenAI credential's route token (packages/credentials, defaults.ts). */
+const ROUTE_TOKEN = 'env_openai';
+const EDGE = TELEPHONY_FAKE_EDGE_ORIGIN;
+const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
+
+// The settings -----------------------------------------------------------------------------------
+
+// The roles read their settings from the environment, as on Railway: the checks' made-up values
+// (check-env.json) for whatever this process lacks, and the fakes' edge as VOICE_PUBLIC_ORIGIN, which
+// the fake engine signs its webhooks for and the plan gives the engine for the tools.
+const placeholders = JSON.parse(readFileSync(join(findRepoRoot(), 'apps/server/check-env.json'), 'utf8')) as Record<
+  string,
+  string
+>;
+const restore: Array<() => void> = [];
+
+function setEnv(name: string, value: string): void {
+  const before = process.env[name];
+  process.env[name] = value;
+  restore.push(() => {
+    if (before === undefined) delete process.env[name];
+    else process.env[name] = before;
+  });
+}
+
+// The callers -------------------------------------------------------------------------------------
+
+const ORG_PERMISSIONS: VoicePermission[] = VOICE_PERMISSIONS.filter(
+  (permission) => !(OPERATOR_PERMISSIONS as readonly string[]).includes(permission),
+);
+
+function caller(orgId: string, permissions: VoicePermission[]): KitCaller {
+  return {
+    userId: `user_${orgId}`,
+    orgId,
+    permissions,
+    source: { kind: 'api_key', id: `key_${orgId}` },
+    tokenId: `tok_${orgId}`,
+    issuedAt: new Date(),
+    expiresAt: new Date(Date.now() + 3_600_000),
+  };
+}
+
+/** The kit's token check, which Check 1 on staging does for real: each bearer names its caller. */
+const CALLERS: Readonly<Record<string, KitCaller>> = {
+  a: caller(ORG_A, ORG_PERMISSIONS),
+  b: caller(ORG_B, ORG_PERMISSIONS),
+  operator: caller(OPERATOR_ORG, [...VOICE_PERMISSIONS]),
+};
+
+// The vendors -------------------------------------------------------------------------------------
+
+interface Vendors {
+  engine: FakeVoiceEngine;
+  carrier: FakeCarrier;
+  mailer: FakeMailer;
+  textModel: FakeTextModel;
+  storage: FakeBlobStore;
+}
+
+let vendors: Vendors | undefined;
+
+/**
+ * compose.ts's `adapters`: the contracts' fakes under the coded adapters' IDs. The first composition
+ * makes them with its credential resolver; the second gets the same ones, so the runner follows the
+ * calls the edge answered.
+ */
+function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
+  const now = () => new Date();
+  vendors ??= {
+    engine: new FakeVoiceEngine({ engine: 'gpt-live', credentials: context.credentials, now }),
+    carrier: new FakeCarrier({ carrier: 'twilio', credentials: context.credentials, now }),
+    mailer: new FakeMailer({ id: 'ses' }),
+    textModel: new FakeTextModel({ id: 'openai', vendor: 'openai', credentials: context.credentials }),
+    storage: new FakeBlobStore({ id: 'r2', now }),
+  };
+  const { engine, carrier, mailer, textModel, storage } = vendors;
+  const embedder = new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials: context.credentials });
+  const search = createPostgresSearchIndex({ db: context.db });
+  const extractor = new FakeDocumentExtractor({ id: 'local' });
+  return {
+    'voice.inbound': { 'gpt-live': (bind) => engine.bound(bind) },
+    'voice.outbound': { 'gpt-live': (bind) => engine.bound(bind) },
+    carrier: { twilio: (bind) => carrier.bound(bind) },
+    'carrier.numbers': { twilio: (bind) => carrier.bound(bind) },
+    email: { ses: () => mailer },
+    'llm.jobs': { openai: (bind) => textModel.bound(bind) },
+    embeddings: { openai: (bind) => embedder.bound(bind) },
+    'search.index': { postgres: () => search },
+    storage: { r2: () => storage },
+    'document.extraction': { local: () => extractor },
+  };
+}
+
+function fakes(): Vendors {
+  if (vendors === undefined) throw new Error('the fakes are made when the edge is composed');
+  return vendors;
+}
+
+// The server --------------------------------------------------------------------------------------
+
+let edge: ComposedServices;
+let runnerSide: ComposedServices;
+let runner: CallRunner;
+let fetchEdge: (request: Request) => Response | Promise<Response>;
+const RUNNER_TIMINGS = { leaseMs: 60_000, agentQuietMs: 50, turnGapMs: 200 };
+
+async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
+  const composed = composeServices({
+    role,
+    logger: quiet,
+    version: 'check1',
+    connectionString: database.url,
+    adapters: fakeAdapters,
+    // Two roles in one process: the telemetry and the evaluator are W1-OPS's own tests'.
+    observability: false,
+  });
+  await composed.start();
+  return composed;
+}
+
+let idempotencyKeys = 0;
+
+/** A request to the edge as a client of /v1 or /v1/ops makes it, with a JSON body when given. */
+async function api(
+  who: keyof typeof CALLERS,
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  path: string,
+  body?: unknown,
+  // biome-ignore lint/suspicious/noExplicitAny: tests read the JSON answers field by field
+): Promise<{ status: number; body: any }> {
+  const headers: Record<string, string> = { authorization: `Bearer ${who}` };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (method === 'POST') headers['idempotency-key'] = `check1-${++idempotencyKeys}`;
+  const res = await fetchEdge(
+    new Request(`${EDGE}${path}`, { method, headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }),
+  );
+  const text = await res.text();
+  return { status: res.status, body: text === '' ? null : JSON.parse(text) };
+}
+
+function expectStatus(answer: { status: number; body: unknown }, status: number): void {
+  if (answer.status !== status)
+    throw new Error(`expected ${status}, got ${answer.status}: ${JSON.stringify(answer.body)}`);
+}
+
+// Waiting -----------------------------------------------------------------------------------------
+
+/** Reads until `ok` holds, every 25 ms, or fails after `timeoutMs` with what it read last. */
+async function eventually<T>(what: string, read: () => T | Promise<T>, ok: (value: T) => boolean, timeoutMs = 20_000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await read();
+    if (ok(value)) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}; last read: ${JSON.stringify(value)}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// The events stream -------------------------------------------------------------------------------
+
+interface StreamedEvent {
+  id: string;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+/** Opens /v1/events/stream and keeps every event it sends, parsed, until closed. */
+async function openStream(who: keyof typeof CALLERS) {
+  const res = await fetchEdge(new Request(`${EDGE}/v1/events/stream`, { headers: { authorization: `Bearer ${who}` } }));
+  expect(res.status).toBe(200);
+  expect(res.headers.get('content-type')).toContain('text/event-stream');
+  const body = res.body;
+  if (body === null) throw new Error('the stream has no body');
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  const events: StreamedEvent[] = [];
+  let buffer = '';
+  const pumping = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      for (let end = buffer.indexOf('\n\n'); end !== -1; end = buffer.indexOf('\n\n')) {
+        const block = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        const fields = new Map<string, string>();
+        for (const line of block.split('\n')) {
+          if (line.startsWith(':')) continue;
+          const colon = line.indexOf(':');
+          fields.set(line.slice(0, colon), line.slice(colon + 1).trimStart());
+        }
+        const data = fields.get('data');
+        if (data === undefined) continue;
+        const envelope = JSON.parse(data) as { id: string; type: string; data: Record<string, unknown> };
+        expect(fields.get('id')).toBe(envelope.id);
+        expect(fields.get('event')).toBe(envelope.type);
+        events.push({ id: envelope.id, type: envelope.type, data: envelope.data });
+      }
+    }
+  })().catch(() => undefined);
+  return {
+    events,
+    /** The events of one call, once each (10.9: clients drop a repeated ID). */
+    ofCall(callId: string): StreamedEvent[] {
+      const seen = new Set<string>();
+      return events.filter((event) => {
+        if (event.data.call_id !== callId || seen.has(event.id)) return false;
+        seen.add(event.id);
+        return true;
+      });
+    },
+    async close(): Promise<void> {
+      await reader.cancel().catch(() => undefined);
+      await pumping;
+    },
+  };
+}
+
+// The engine's side of a call ---------------------------------------------------------------------
+
+/** Rings the number as the engine's webhook does (9.1 step 2), and answers the plan it accepted with. */
+async function ring(from: E164, to: E164) {
+  const { request, engineCallId } = await fakes().engine.signedIncomingCall({ routeToken: ROUTE_TOKEN, from, to });
+  const res = await fetchEdge(
+    new Request(request.url, {
+      method: request.method,
+      headers: { ...request.headers },
+      body: request.body.slice().buffer as ArrayBuffer,
+    }),
+  );
+  await res.body?.cancel();
+  return { status: res.status, engineCallId, plan: fakes().engine.call(engineCallId)?.plan ?? null };
+}
+
+let rpcIds = 0;
+
+/** One tool, called over the edge's /mcp with the plan's call token, as GPT-Live calls it (10.3). */
+async function tool(plan: SessionPlan, name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const res = await fetchEdge(
+    new Request(`${plan.tools.edgeUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${plan.tools.callToken}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcIds, method: 'tools/call', params: { name, arguments: args } }),
+    }),
+  );
+  const text = await res.text();
+  if (res.status !== 200) throw new Error(`${name}: HTTP ${res.status}: ${text}`);
+  const rpc = JSON.parse(text) as {
+    result?: {
+      content: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    };
+  };
+  if (rpc.result === undefined || rpc.result.isError === true || rpc.result.structuredContent === undefined) {
+    throw new Error(`${name} failed: ${text}`);
+  }
+  return rpc.result.structuredContent;
+}
+
+/** A whole turn from the engine's transcript, as the sideband sends it. */
+function say(engineCallId: string, who: 'caller' | 'agent', text: string): void {
+  fakes().engine.emit(engineCallId, { type: 'said', who, text, final: true });
+}
+
+/** The runner's intervals, run once: what it read is handled, then its timers run. */
+async function runnerStep(): Promise<void> {
+  await runner.poll();
+  await runner.tick();
+}
+
+/** Lets the agent finish speaking, so the runner carries out the hang-up the agent asked for (10.3 endCall). */
+async function hangUpAsAsked(callId: string): Promise<void> {
+  await eventually(
+    'the call to end',
+    async () => {
+      await runner.poll();
+      await pause(RUNNER_TIMINGS.agentQuietMs + 10);
+      await runner.tick();
+      return (await api('a', 'GET', `/v1/calls/${callId}`)).body as { status: string };
+    },
+    (call) => call.status === 'ended',
+  );
+}
+
+// Setting up an organization ----------------------------------------------------------------------
+
+/**
+ * The operator's own trunk at the carrier, with its row (org_id null), as `drv ops prepare carrier`
+ * will make it (STATUS.md, W1-SAFE's row: nothing makes it yet). Numbers on the operator's accounts
+ * go on it (org-api `chooseTrunk`).
+ */
+async function preparePlatformTrunk(): Promise<void> {
+  const { carrier, engine } = fakes();
+  const openai = await edge.services.domains.credentials?.byId('env:openai');
+  if (openai === undefined || openai === null) throw new Error("the operator's OpenAI credential is missing");
+  const origination = [{ uri: await engine.sipUri(openai), priority: 0 }];
+  const ref = await carrier.ensureTrunk({
+    name: 'voice-platform',
+    origination,
+    disasterRecoveryUrl: 'https://safety-net.example.test/voice',
+  });
+  await withPlatform(database.db, (tx) =>
+    platformDb(tx)
+      .insertInto('trunks')
+      .values({
+        id: newId('trunk', Date.now()),
+        org_id: null,
+        name: 'voice-platform',
+        carrier: ref.carrier,
+        carrier_trunk_id: ref.carrierTrunkId,
+        credential_id: ref.credentialId,
+        origination: JSON.stringify(origination),
+        termination_uri: ref.terminationUri,
+        disaster_recovery_url: 'https://safety-net.example.test/voice',
+      })
+      .execute(),
+  );
+}
+
+/**
+ * An organization as Check 1 needs it: Voice enabled (the kit's organization, as the kit sync makes
+ * it), a managed plan with these voice minutes, an agent, a bookable service open every day from 9
+ * to 5, and a number bought for the agent. Answers the number.
+ */
+async function setUpOrg(who: 'a' | 'b', orgId: string, name: string, voiceMinutes: number): Promise<E164> {
+  await database.seedOrg(orgId, { name, timezone: 'America/Toronto', locale: 'en-CA' });
+  expectStatus(
+    await api('operator', 'PUT', `/v1/ops/billing/accounts/${orgId}/managed`, {
+      allowances: { voice_minutes: voiceMinutes, text_segments: 50, transfers: 5, phone_numbers: 1 },
+    }),
+    200,
+  );
+  const agent = await api(who, 'POST', '/v1/agents', {
+    name: 'Front desk',
+    languages: ['en-CA'],
+    voices: { 'gpt-live': 'marin' },
+    greeting: { text: `Thanks for calling ${name}.` },
+  });
+  expectStatus(agent, 201);
+  const service = await api(who, 'POST', '/v1/services', { name: 'Cleaning', duration_minutes: 30, booking: 'book' });
+  expectStatus(service, 201);
+  for (const day of WEEK) {
+    expectStatus(await api(who, 'POST', '/v1/availability-rules', { day, starts: '09:00', ends: '17:00' }), 201);
+  }
+  const offered = await api(who, 'GET', '/v1/numbers/available?country=CA&area_code=514');
+  expectStatus(offered, 200);
+  const phone = (offered.body as { items: Array<{ phone: E164 }> }).items[0]?.phone;
+  if (phone === undefined) throw new Error('the carrier offers no number');
+  expectStatus(await api(who, 'POST', '/v1/numbers', { phone, agent_id: agent.body.id }), 201);
+  return phone;
+}
+
+/** Today in Toronto, as the agent's instructions give it to the model. */
+function torontoToday(): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date());
+}
+
+// The check ---------------------------------------------------------------------------------------
+
+let numberA: E164;
+let numberB: E164;
+
+describe('Check 1 on fakes: inbound calls through the assembled server', () => {
+  beforeAll(async () => {
+    await database.ready();
+    for (const [name, value] of Object.entries(placeholders)) {
+      if (name !== 'DATABASE_URL' && process.env[name] === undefined) setEnv(name, value);
+    }
+    setEnv('VOICE_PUBLIC_ORIGIN', EDGE);
+    edge = await compose('edge');
+    runnerSide = await compose('runner');
+    const routers = (await discoverRouters(servicePackages())).map((found) => found.router);
+    const { app } = buildEdgeApp({
+      config: { ...serverEnv.read(), ...apiKitEnv.read() },
+      routers,
+      logger: quiet,
+      verifier: {
+        verify: async (token) => {
+          const known = CALLERS[token];
+          if (known === undefined) throw new Error('unknown token');
+          return known;
+        },
+      },
+      services: edge.services,
+      audit: edge.audit,
+      callTokens: edge.callTokens,
+    });
+    fetchEdge = (request) => app.fetch(request);
+    // The runner role's call runner, with its timers off: the test runs its intervals (runnerStep).
+    runner = createCallRunner({
+      services: runnerSide.services,
+      timers: false,
+      delegation: false,
+      timings: RUNNER_TIMINGS,
+    });
+    await runner.start();
+    await preparePlatformTrunk();
+    numberA = await setUpOrg('a', ORG_A, 'Clinique Alpha', 100);
+    numberB = await setUpOrg('b', ORG_B, 'Bravo Dental', 0);
+  });
+
+  afterAll(async () => {
+    // A call a failed test left up is abandoned, as a crashed runner leaves it (drain would wait for it).
+    await runner?.stop();
+    await runnerSide?.stop();
+    await edge?.stop();
+    for (const undo of restore.splice(0).reverse()) undo();
+  });
+
+  it('answers a call, follows it, books through the tools, streams the turns and hangs up when asked', async () => {
+    const stream = await openStream('a');
+    try {
+      const { status, engineCallId, plan } = await ring(CALLER, numberA);
+      expect(status).toBe(200);
+      if (plan === null) throw new Error('the engine got no plan');
+      const engineCall = fakes().engine.call(engineCallId);
+      expect(engineCall?.state).toBe('answered');
+      expect(plan.orgId).toBe(ORG_A);
+      expect(plan.greeting.text).toBe('Thanks for calling Clinique Alpha.');
+      expect(plan.tools.edgeUrl).toBe(EDGE);
+      for (const name of ['findOpenings', 'bookAppointment', 'takeMessage', 'recordPreference', 'endCall'] as const) {
+        expect(plan.tools.allowedTools).toContain(name);
+      }
+      const { callId } = plan;
+
+      // The edge handed the call over: a runner takes it and follows it at the engine (the sideband).
+      await eventually(
+        'the runner to take the call',
+        () => runner.held,
+        (held) => held.includes(callId),
+      );
+      expect(fakes().engine.call(engineCallId)?.followers).toBe(1);
+
+      say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+      say(engineCallId, 'caller', 'I would like to book a cleaning.');
+      await runnerStep();
+
+      // The model asks the tools, over /mcp, for an opening and books the first one.
+      const openings = (await tool(plan, 'findOpenings', { service: 'Cleaning', date_from: torontoToday() })) as {
+        slots: Array<{ id: string; starts_at: string }>;
+      };
+      expect(openings.slots.length).toBeGreaterThan(0);
+      const slot = openings.slots[0];
+      if (slot === undefined) throw new Error('no slot');
+      const booking = await tool(plan, 'bookAppointment', {
+        service: 'Cleaning',
+        slot: slot.id,
+        name: 'Sam Tremblay',
+        mode: 'book',
+      });
+      expect(booking.status).toBe('booked');
+
+      say(engineCallId, 'agent', 'You are booked. Anything else?');
+      say(engineCallId, 'caller', 'No, thanks. Goodbye.');
+      await runnerStep();
+      expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+      await hangUpAsAsked(callId);
+      expect(fakes().engine.call(engineCallId)?.hungUp).toBe(true);
+
+      // The call, its turns and the booking, as the Voice UI reads them through /v1.
+      const call = (await api('a', 'GET', `/v1/calls/${callId}`)).body;
+      expect(call).toMatchObject({ id: callId, direction: 'inbound', status: 'ended', outcome: 'completed' });
+      expect((call.turns as Array<{ speaker: string; text: string }>).map((turn) => [turn.speaker, turn.text])).toEqual(
+        [
+          ['agent', 'Thanks for calling Clinique Alpha. How can I help?'],
+          ['caller', 'I would like to book a cleaning.'],
+          ['agent', 'You are booked. Anything else?'],
+          ['caller', 'No, thanks. Goodbye.'],
+        ],
+      );
+      const appointments = (await api('a', 'GET', '/v1/appointments')).body as {
+        items: Array<Record<string, unknown>>;
+      };
+      expect(appointments.items).toHaveLength(1);
+      expect(appointments.items[0]).toMatchObject({ id: booking.appointment_id, status: 'booked' });
+
+      // What the Voice UI shows live: the stream carried the call from start to end.
+      const streamed = await eventually(
+        'call.ended on the stream',
+        () => stream.ofCall(callId),
+        (events) => events.some((event) => event.type === 'call.ended'),
+      );
+      const types = streamed.map((event) => event.type);
+      expect(types[0]).toBe('call.started');
+      expect(types.at(-1)).toBe('call.ended');
+      expect(streamed.filter((event) => event.type === 'call.turn').map((event) => event.data.seq)).toEqual([
+        0, 1, 2, 3,
+      ]);
+      // The booking's own event names the appointment, not the call.
+      await eventually(
+        'appointment.created on the stream',
+        () => stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data),
+        (booked) => booked.length > 0,
+      );
+      expect(stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data)).toEqual([
+        { appointment_id: booking.appointment_id, status: 'booked' },
+      ]);
+
+      // After the call (IN-8): the recording is kept and the summary written, by the runner's jobs.
+      const done = await eventually(
+        'the recording and the summary',
+        async () => (await api('a', 'GET', `/v1/calls/${callId}`)).body as Record<string, unknown>,
+        (detail) => detail.summary !== null && detail.recording !== null,
+        30_000,
+      );
+      expect(typeof done.summary).toBe('string');
+    } finally {
+      await stream.close();
+    }
+  });
+
+  it('holds a callback the caller asks for, for the staff, and puts "stop calling me" on the do-not-call list', async () => {
+    const { status, engineCallId, plan } = await ring(SECOND_CALLER, numberA);
+    expect(status).toBe(200);
+    if (plan === null) throw new Error('the engine got no plan');
+    await eventually(
+      'the runner to take the call',
+      () => runner.held,
+      (held) => held.includes(plan.callId),
+    );
+    say(engineCallId, 'caller', 'Can someone call me back about my bill? And stop calling me with offers.');
+    await runnerStep();
+
+    // No call is dialled in Wave 1: the callback is held for the staff (briefs Q38), and said so.
+    const message = await tool(plan, 'takeMessage', {
+      name: 'Alex Roy',
+      body: 'Wants a call back about the bill.',
+      wants_callback: true,
+    });
+    expect(message.callback).toBe('staff_will_call');
+    const task = await api('a', 'GET', `/v1/call-tasks/${String(message.callback_task_id)}`);
+    expectStatus(task, 200);
+    expect(task.body).toMatchObject({ purpose: 'callback', phone: SECOND_CALLER, status: 'held' });
+
+    const preference = await tool(plan, 'recordPreference', {
+      channel: 'voice',
+      purpose: 'any',
+      status: 'withdrawn',
+      wording: 'Agent: Shall we stop calling you? Caller: Yes, stop calling me.',
+    });
+    expect(typeof preference.consent_id).toBe('string');
+    const listed = await api('a', 'GET', `/v1/do-not-call?phone=${encodeURIComponent(SECOND_CALLER)}`);
+    expectStatus(listed, 200);
+    expect(listed.body).toMatchObject({ listed: true });
+
+    expect(await tool(plan, 'endCall', { reason: 'message taken' })).toBeDefined();
+    await hangUpAsAsked(plan.callId);
+  });
+
+  it('refuses a call with 503 when the organization is out of minutes, so the carrier sends it to the safety net', async () => {
+    const before = fakes().engine.calls.length;
+    const { status, engineCallId, plan } = await ring(CALLER, numberB);
+    // The engine's webhook is answered; the call itself is refused at the engine with 503 (IN-7), and
+    // the carrier then sends it to the trunk's disaster recovery URL, the safety net (13.1).
+    expect(status).toBe(200);
+    expect(plan).toBeNull();
+    expect(fakes().engine.calls).toHaveLength(before + 1);
+    expect(fakes().engine.rejectedWith(engineCallId)).toBe(503);
+    // The refusal leaves an ended call, never answered, which no runner takes.
+    const calls = await withOrg(database.db, ORG_B, (tx) =>
+      orgDb(tx).selectFrom('calls').select(['id', 'status', 'outcome', 'answered_at']).execute(),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ status: 'ended', outcome: 'out_of_minutes', answered_at: null });
+    expect(await runner.sweep()).toBe(0);
+    expect(runner.held).not.toContain(calls[0]?.id);
+  });
+});
