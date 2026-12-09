@@ -126,10 +126,13 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     const vendor = vendorOf(picked);
     let adapter = picked;
     let account: HealthAccount = { kind: 'default' };
+    // The version the work ran on, so a refusal of a key replaced since isn't pinned on the new one (contracts Q248).
+    let version: number | undefined;
     if (orgId !== undefined && vendor !== null) {
       // OwnCarrierUnavailableError passes through: fn isn't called and nothing is recorded (Q202).
       const credential = await this.#credentials().credentialFor(orgId, vendor);
       account = healthAccountOf(credential);
+      version = credential.version;
       const bound = this.#lookup.adapter(dependency, id, { credential });
       if (bound === null) throw new Error(`the lookup has no ${dependency} adapter ${id}`);
       adapter = bound;
@@ -158,7 +161,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
       result = await fn(adapter);
     } catch (error) {
       if (isVendorError(error)) {
-        await this.#recordWork(dependency, id, account, error.kind, started, error.message);
+        await this.#recordWork(dependency, id, account, error.kind, started, error.message, version);
       } else if (probe !== null) {
         // An error of the work itself says nothing about the vendor: free the probe's place (Q70).
         await this.#breakers.release(probe.key, probe.at).catch((releaseError: unknown) => {
@@ -169,7 +172,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     }
     let failure: VendorFailureKind | null = null;
     if (options.failureOf !== undefined) failure = options.failureOf(result);
-    await this.#recordWork(dependency, id, account, failure, started, null);
+    await this.#recordWork(dependency, id, account, failure, started, null, version);
     return result;
   }
 
@@ -231,6 +234,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     failure: VendorFailureKind | null,
     started: number,
     message: string | null,
+    version: number | undefined,
   ): Promise<void> {
     const ended = this.#now();
     const base = {
@@ -257,6 +261,7 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
           account.credentialId,
           failure,
           message ?? `the ${adapter} adapter reported ${failure}`,
+          version,
         );
       } catch (error) {
         this.#logger?.error('failover: reporting a credential failure failed', { error: messageOf(error) });
