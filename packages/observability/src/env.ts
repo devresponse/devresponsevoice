@@ -6,10 +6,33 @@
 // "Monitoring": changing the monitoring provider stays configuration). They are declared here so the
 // server checks their form at start, on the edge and the runner. The parser holds no secret (7.7), and
 // OTEL_EXPORTER_OTLP_HEADERS usually carries the provider's token, so the parser declares none of them
-// and gets no OTLP export unless that is decided otherwise (QUESTIONS.md Q2). OTEL_EXPORTER_OTLP_HEADERS can hold the provider's token: it is never printed.
+// and gets no OTLP export unless that is decided otherwise (QUESTIONS.md Q2). The headers' token is never printed.
 
+import { DEAD_MANS_SWITCH_NAMES, type DeadMansSwitchName } from '@devresponse/voice-contracts';
 import { defineEnv, urlVar } from '@devresponse/voice-core';
 import { z } from 'zod';
+
+/** A comma-separated list, each item checked by `item`; unset or empty is an empty list. */
+function listVar<T>(item: z.ZodType<T>, max: number) {
+  return z
+    .string()
+    .max(4_096)
+    .optional()
+    .transform((raw, ctx) => {
+      const items = (raw ?? '')
+        .split(',')
+        .map((one) => one.trim())
+        .filter((one) => one.length > 0);
+      if (items.length > max) ctx.addIssue({ code: 'custom', message: `at most ${max} items` });
+      const out: T[] = [];
+      items.forEach((one, index) => {
+        const parsed = item.safeParse(one);
+        if (parsed.success) out.push(parsed.data);
+        else ctx.addIssue({ code: 'custom', message: `item ${index + 1} is not valid` });
+      });
+      return [...new Set(out)];
+    });
+}
 
 /** The hosts on this computer, where plain http is allowed (the rule api-kit's env.ts keeps for KIT_URL). */
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -37,6 +60,30 @@ export const env = defineEnv({
     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: otlpUrl,
     /** `key=value` pairs, comma separated, sent with every export: usually the provider's API key. */
     OTEL_EXPORTER_OTLP_HEADERS: z.string().min(1).max(4_096).optional(),
+
+    // Pages and the digest (docs/briefs QUESTIONS.md Q31): email through the `email` dependency.
+    /** Where pages go, comma separated: the paging tool's email address once there is one, the on-call person's until then. Unset: pages are off. */
+    OBSERVABILITY_PAGE_EMAILS: listVar(z.email(), 10),
+    /** Where the daily digest goes, comma separated. Unset: the digest is off. */
+    OBSERVABILITY_DIGEST_EMAILS: listVar(z.email(), 10),
+    /**
+     * Requested after each evaluator run in which every page went out, so the paging tool's own
+     * heartbeat check pages a person when Voice can't evaluate or send. It can carry a token: never
+     * logged. Unset: no heartbeat.
+     */
+    OBSERVABILITY_HEARTBEAT_URL: z
+      .url({ protocol: /^https$/ })
+      .max(2_048)
+      .optional(),
+    /**
+     * Dead man's switches this environment doesn't run, comma separated, which the evaluator leaves out:
+     * `wal_archive` and `backups` where nothing archives (local runs, CI, a staging without backups;
+     * docs/briefs QUESTIONS.md Q36).
+     */
+    OBSERVABILITY_SWITCHES_OFF: listVar(
+      z.custom<DeadMansSwitchName>((value) => DEAD_MANS_SWITCH_NAMES.includes(value as DeadMansSwitchName)),
+      DEAD_MANS_SWITCH_NAMES.length,
+    ),
   },
 });
 export type ObservabilityEnvValues = ReturnType<typeof env.read>;

@@ -1,11 +1,40 @@
 // @devresponse/voice-observability (W1-OPS, design 13.4): the OpenTelemetry SDK with Voice's own
-// store of the SLO metrics and an optional OTLP export, /v1/ops/slos and the log tap. The server
-// wires `startTelemetry` in every role and `createLogTap` on every role's logger (README.md).
+// store of the SLO metrics and an optional OTLP export, /v1/ops/slos, the log tap, and the evaluator of
+// the dead man's switches and the page rules. The server wires `startTelemetry` in every role,
+// `createLogTap` on every role's logger and `startEvaluator` in each runner copy (README.md).
 
+export {
+  type AlertState,
+  applyConditions,
+  markPageSent,
+  type OwedPage,
+  owedPages,
+  pageMail,
+  pageSubject,
+  readAlerts,
+} from './alerts.ts';
 export { env, type ObservabilityEnvValues } from './env.ts';
+export {
+  createEvaluator,
+  EVALUATOR,
+  type EvaluationRun,
+  type Evaluator,
+  type EvaluatorOptions,
+  startEvaluator,
+} from './evaluator.ts';
 export { createLogTap, LOG_TAP, type LogTap } from './log-tap.ts';
 export { COUNTED_LOG_LEVELS, OBSERVABILITY_METRICS } from './metrics.ts';
 export { routes } from './routes.ts';
+export {
+  type AlertCondition,
+  type AlertRule,
+  deadMansSwitchRule,
+  type EvaluationContext,
+  PAGE_RULES,
+  RESOLVE_AFTER_MS,
+  SWITCHES_RUNBOOK,
+  switchCondition,
+} from './rules.ts';
 export { currentSlos, monthStart, type SloEvents, type SloReport, sloEvents, sloReport } from './slos.ts';
 export {
   METRIC_STORE,
@@ -15,6 +44,7 @@ export {
   STORED_METRICS,
   type StoredSeries,
 } from './store.ts';
+export { jobQueueAgeMs, type OwnSwitchReports, reportOwnSwitches, walArchiveAgeMs } from './switches.ts';
 export type { ObservabilityTables } from './tables.ts';
 export {
   otlpConfigured,

@@ -7,7 +7,38 @@ import { env } from '../src/index.ts';
 describe('the settings', () => {
   it('are all optional, for the edge and the runner only', () => {
     expect([...env.roles]).toEqual(['edge', 'runner']);
-    expect(env.read({}).OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+    expect(env.read({})).toMatchObject({
+      OTEL_EXPORTER_OTLP_ENDPOINT: undefined,
+      OBSERVABILITY_PAGE_EMAILS: [],
+      OBSERVABILITY_DIGEST_EMAILS: [],
+      OBSERVABILITY_HEARTBEAT_URL: undefined,
+      OBSERVABILITY_SWITCHES_OFF: [],
+    });
+  });
+
+  it('reads lists of addresses and switches, and names no value it refuses', () => {
+    const read = env.read({
+      OBSERVABILITY_PAGE_EMAILS: ' oncall@example.test, pager@example.test ,oncall@example.test',
+      OBSERVABILITY_SWITCHES_OFF: 'wal_archive,backups',
+    });
+    expect(read.OBSERVABILITY_PAGE_EMAILS).toEqual(['oncall@example.test', 'pager@example.test']);
+    expect(read.OBSERVABILITY_SWITCHES_OFF).toEqual(['wal_archive', 'backups']);
+    let message = '';
+    try {
+      env.read({ OBSERVABILITY_PAGE_EMAILS: 'oncall@example.test,secret-not-an-address' });
+    } catch (error) {
+      message = String(error);
+    }
+    expect(message).toContain('item 2 is not valid');
+    expect(message).not.toContain('secret-not-an-address');
+    expect(() => env.read({ OBSERVABILITY_SWITCHES_OFF: 'nightly' })).toThrow();
+  });
+
+  it('takes an https heartbeat URL only', () => {
+    expect(() => env.read({ OBSERVABILITY_HEARTBEAT_URL: 'http://localhost/ping' })).toThrow();
+    expect(
+      env.read({ OBSERVABILITY_HEARTBEAT_URL: 'https://heartbeat.example.test/ping' }).OBSERVABILITY_HEARTBEAT_URL,
+    ).toBe('https://heartbeat.example.test/ping');
   });
 
   it('take an https OTLP endpoint, or http on this computer only', () => {

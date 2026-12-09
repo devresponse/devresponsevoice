@@ -16,6 +16,33 @@ export interface ObservabilityMetricPointsTable {
   buckets: ColumnType<string[] | null, number[] | null, number[] | null>;
 }
 
+type Timestamp = ColumnType<Date, Date | string, Date | string>;
+type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+
+export interface ObservabilityEvaluatorTable {
+  id: ColumnType<number, number | undefined, number>;
+  holder: string;
+  lease_expires_at: Timestamp;
+  first_run_at: Timestamp;
+  last_run_at: Timestamp;
+}
+
+export interface ObservabilityAlertsTable {
+  key: string;
+  rule: string;
+  firing: boolean;
+  fired_at: Timestamp;
+  false_since: NullableTimestamp;
+  resolved_at: NullableTimestamp;
+  summary: string;
+  runbook: string;
+  fired_page_sent_at: NullableTimestamp;
+  resolved_page_sent_at: NullableTimestamp;
+  updated_at: ColumnType<Date, Date | string | undefined, Date | string>;
+}
+
 export interface ObservabilityTables {
   observability_metric_points: ObservabilityMetricPointsTable;
+  observability_evaluator: ObservabilityEvaluatorTable;
+  observability_alerts: ObservabilityAlertsTable;
 }

@@ -20,3 +20,9 @@ Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and the token in `OTEL_EXPORTER_OTLP_HEADERS`
 ## Finding the lines behind a log count
 
 The digest and the pages quote a log message and its count (`voice.log.lines`), never the lines. Search the host's logs (Railway's log view of the edge and runner services) for `"msg":"<the message>"` in the period named.
+
+## Pages and the evaluator
+
+Each alert's runbook is in `docs/runbooks/` ([index](../../docs/runbooks/README.md)): a dead man's switch, and the heartbeat gone quiet. To see what fires now, as the platform: `select key, firing, fired_at, summary from observability_alerts order by firing desc, fired_at desc;`. The evaluator's lease: `select * from observability_evaluator;`.
+
+Settings per environment: production sets `OBSERVABILITY_PAGE_EMAILS` and `OBSERVABILITY_HEARTBEAT_URL`; staging may page a different address; local runs and CI set `OBSERVABILITY_SWITCHES_OFF=wal_archive,backups`, and so does a staging without WAL archiving or backups. A switch left on where nothing reports it pages once the evaluator has run for its `staleAfterMs`.
