@@ -3,4 +3,6 @@
 // `toolDispatcher` (api-kit DomainServices); the routes and the runner's client delegation use that
 // one instance. README.md shows the wiring.
 
+export * from './answers.ts';
+export * from './call-context.ts';
 export * from './dispatcher.ts';
