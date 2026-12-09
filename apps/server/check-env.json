@@ -1,1 +1,12 @@
-{ "KIT_URL": "https://kit.invalid", "DATABASE_URL": "postgres://localhost:5432/voice_check" }
+{
+  "KIT_URL": "https://kit.invalid",
+  "DATABASE_URL": "postgres://localhost:5432/voice_check",
+  "KMS_KEY_ID": "arn:aws:kms:ca-central-1:000000000000:alias/voice-credentials-check",
+  "OPENAI_API_KEY": "placeholder-openai-api-key-not-real",
+  "OPENAI_PROJECT_ID": "proj_placeholder",
+  "OPENAI_WEBHOOK_SECRET": "whsec_placeholdernotreal0000",
+  "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000000",
+  "TWILIO_API_KEY_SID": "SK00000000000000000000000000000000",
+  "TWILIO_API_KEY_SECRET": "placeholder-not-real-0000",
+  "TWILIO_AUTH_TOKEN": "placeholder-not-real-0000"
+}
