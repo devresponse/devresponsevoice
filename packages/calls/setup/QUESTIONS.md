@@ -96,3 +96,9 @@ Reading:
 - **Out-B bridges** count too: a bridge is the same webhook, and its answer is what the callee waits on. The metric has no direction attribute.
 - **Not counted:** a retried webhook for a call that has a row (the platform read), and a copy that lost the race to write the row (unique violation). A refusal that leaves no row (404) has nothing to find a retry by, so a retried 404 records `rejected` again. That inflates `rejected`, which no SLO counts.
 - Signature failures and unknown route tokens (401, 404 before the call is read) aren't incoming calls Voice answered, so they record nothing.
+
+## Q15. Reporting a refused organization key
+
+7.5 "On failure": a key the vendor refuses is marked invalid at once and its owners and the operator are told. Call setup's answers and rejects recorded only a health sample (found by Check 1, Voice PR #167).
+
+Reading: after every health sample (the answer and the reject, inbound and Out-B alike), a failure of `auth` or `quota` on a credential whose `source` is `org` is reported with `CredentialResolver.reportFailure(id, kind, reason, version)`, at the webhook credential's version, with the reason `the <adapter> adapter reported <kind>` (as failover's `#recordWork`). The vendor's own message isn't passed, since call setup logs and stores codes only. The operator's credential is never reported. A report that fails is logged (`call_setup.credential_report_failed`) and the call goes on. What the call itself should do meanwhile is open for Yuri (apps/server QUESTIONS.md Q11): today it goes to the safety net.
