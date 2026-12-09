@@ -24,6 +24,22 @@ export interface CredentialsTable {
   updated_at: Generated<Date>;
 }
 
+/** Trunk termination passwords, one row per version (migrations/…_credentials_termination.sql). */
+export interface TerminationCredentialsTable {
+  trunk_id: string;
+  version: number;
+  username: string;
+  password_ciphertext: Uint8Array | null;
+  wrapped_data_key: Uint8Array | null;
+  key_ref: string | null;
+  issued_at: Date;
+  activated_at: Date | null;
+  retired_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface CredentialTables {
   credentials: CredentialsTable;
+  termination_credentials: TerminationCredentialsTable;
 }

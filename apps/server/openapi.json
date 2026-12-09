@@ -345,6 +345,121 @@
         ],
         "description": "Status only, never secrets."
       },
+      "VendorBindings": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VendorBinding"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "VendorBinding": {
+        "type": "object",
+        "properties": {
+          "dependency": {
+            "type": "string",
+            "enum": [
+              "voice.inbound",
+              "voice.outbound",
+              "carrier",
+              "carrier.numbers",
+              "outbound.routes",
+              "email",
+              "llm.jobs",
+              "embeddings",
+              "search.index",
+              "storage",
+              "payments",
+              "document.extraction"
+            ]
+          },
+          "active_adapter": {
+            "type": "string"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "manual"
+            ]
+          },
+          "adapters": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "level": {
+                  "type": "string",
+                  "enum": [
+                    "coded",
+                    "ready",
+                    "live"
+                  ]
+                },
+                "healthy": {
+                  "type": "boolean"
+                },
+                "breaker": {
+                  "type": "string",
+                  "enum": [
+                    "closed",
+                    "open",
+                    "half_open"
+                  ]
+                },
+                "checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "level",
+                "healthy",
+                "breaker",
+                "checked_at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "dependency",
+          "active_adapter",
+          "mode",
+          "adapters"
+        ]
+      },
+      "VendorSwitch": {
+        "type": "object",
+        "properties": {
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "The adapter to move to; the next Ready one when left out."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "reason"
+        ]
+      },
       "Org": {
         "type": "object",
         "properties": {
@@ -5216,121 +5331,6 @@
           "reason"
         ]
       },
-      "VendorBindings": {
-        "type": "object",
-        "properties": {
-          "items": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/VendorBinding"
-            }
-          }
-        },
-        "required": [
-          "items"
-        ]
-      },
-      "VendorBinding": {
-        "type": "object",
-        "properties": {
-          "dependency": {
-            "type": "string",
-            "enum": [
-              "voice.inbound",
-              "voice.outbound",
-              "carrier",
-              "carrier.numbers",
-              "outbound.routes",
-              "email",
-              "llm.jobs",
-              "embeddings",
-              "search.index",
-              "storage",
-              "payments",
-              "document.extraction"
-            ]
-          },
-          "active_adapter": {
-            "type": "string"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "auto",
-              "manual"
-            ]
-          },
-          "adapters": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "id": {
-                  "type": "string"
-                },
-                "level": {
-                  "type": "string",
-                  "enum": [
-                    "coded",
-                    "ready",
-                    "live"
-                  ]
-                },
-                "healthy": {
-                  "type": "boolean"
-                },
-                "breaker": {
-                  "type": "string",
-                  "enum": [
-                    "closed",
-                    "open",
-                    "half_open"
-                  ]
-                },
-                "checked_at": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                }
-              },
-              "required": [
-                "id",
-                "level",
-                "healthy",
-                "breaker",
-                "checked_at"
-              ]
-            }
-          }
-        },
-        "required": [
-          "dependency",
-          "active_adapter",
-          "mode",
-          "adapters"
-        ]
-      },
-      "VendorSwitch": {
-        "type": "object",
-        "properties": {
-          "to": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
-            "description": "The adapter to move to; the next Ready one when left out."
-          },
-          "reason": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 500
-          }
-        },
-        "required": [
-          "reason"
-        ]
-      },
       "SearchIndex": {
         "type": "object",
         "properties": {
@@ -7740,6 +7740,530 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OpsCredential"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/vendors": {
+      "get": {
+        "operationId": "listVendors",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Bindings, levels, health and breakers",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.vendors",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "Every binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBindings"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/vendors/{dependency}/failover": {
+      "post": {
+        "operationId": "failoverVendor",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Move a dependency to another adapter",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.vendors",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "x-voice-extra-permissions": [
+          {
+            "table": "VENDOR_SWITCH_EXTRA_PERMISSIONS",
+            "when": "`dependency` is `payments`",
+            "permission": "voice.billing.manage"
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "voice.inbound",
+                "voice.outbound",
+                "carrier",
+                "carrier.numbers",
+                "outbound.routes",
+                "email",
+                "llm.jobs",
+                "embeddings",
+                "search.index",
+                "storage",
+                "payments",
+                "document.extraction"
+              ]
+            },
+            "required": true,
+            "name": "dependency",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorSwitch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBinding"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/vendors/{dependency}/switch-back": {
+      "post": {
+        "operationId": "switchBackVendor",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Move a dependency back to its first adapter",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.vendors",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "x-voice-extra-permissions": [
+          {
+            "table": "VENDOR_SWITCH_EXTRA_PERMISSIONS",
+            "when": "`dependency` is `payments`",
+            "permission": "voice.billing.manage"
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "voice.inbound",
+                "voice.outbound",
+                "carrier",
+                "carrier.numbers",
+                "outbound.routes",
+                "email",
+                "llm.jobs",
+                "embeddings",
+                "search.index",
+                "storage",
+                "payments",
+                "document.extraction"
+              ]
+            },
+            "required": true,
+            "name": "dependency",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorSwitch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBinding"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/vendors/{dependency}/prepare": {
+      "post": {
+        "operationId": "prepareVendor",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Make an adapter ready to take over",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.vendors",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "voice.inbound",
+                "voice.outbound",
+                "carrier",
+                "carrier.numbers",
+                "outbound.routes",
+                "email",
+                "llm.jobs",
+                "embeddings",
+                "search.index",
+                "storage",
+                "payments",
+                "document.extraction"
+              ]
+            },
+            "required": true,
+            "name": "dependency",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VendorSwitch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The binding.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VendorBinding"
                 }
               }
             }
@@ -20620,530 +21144,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OpsOrg"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/vendors": {
-      "get": {
-        "operationId": "listVendors",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Bindings, levels, health and breakers",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.vendors",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "responses": {
-          "200": {
-            "description": "Every binding.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VendorBindings"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/vendors/{dependency}/failover": {
-      "post": {
-        "operationId": "failoverVendor",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Move a dependency to another adapter",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.vendors",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "x-voice-extra-permissions": [
-          {
-            "table": "VENDOR_SWITCH_EXTRA_PERMISSIONS",
-            "when": "`dependency` is `payments`",
-            "permission": "voice.billing.manage"
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "voice.inbound",
-                "voice.outbound",
-                "carrier",
-                "carrier.numbers",
-                "outbound.routes",
-                "email",
-                "llm.jobs",
-                "embeddings",
-                "search.index",
-                "storage",
-                "payments",
-                "document.extraction"
-              ]
-            },
-            "required": true,
-            "name": "dependency",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VendorSwitch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The binding.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VendorBinding"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/vendors/{dependency}/switch-back": {
-      "post": {
-        "operationId": "switchBackVendor",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Move a dependency back to its first adapter",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.vendors",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "x-voice-extra-permissions": [
-          {
-            "table": "VENDOR_SWITCH_EXTRA_PERMISSIONS",
-            "when": "`dependency` is `payments`",
-            "permission": "voice.billing.manage"
-          }
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "voice.inbound",
-                "voice.outbound",
-                "carrier",
-                "carrier.numbers",
-                "outbound.routes",
-                "email",
-                "llm.jobs",
-                "embeddings",
-                "search.index",
-                "storage",
-                "payments",
-                "document.extraction"
-              ]
-            },
-            "required": true,
-            "name": "dependency",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VendorSwitch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The binding.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VendorBinding"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/vendors/{dependency}/prepare": {
-      "post": {
-        "operationId": "prepareVendor",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "Make an adapter ready to take over",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.vendors",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "voice.inbound",
-                "voice.outbound",
-                "carrier",
-                "carrier.numbers",
-                "outbound.routes",
-                "email",
-                "llm.jobs",
-                "embeddings",
-                "search.index",
-                "storage",
-                "payments",
-                "document.extraction"
-              ]
-            },
-            "required": true,
-            "name": "dependency",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 255,
-              "pattern": "^[\\x21-\\x7E]+$",
-              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
-            },
-            "required": true,
-            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
-            "name": "idempotency-key",
-            "in": "header"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/VendorSwitch"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "The binding.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/VendorBinding"
                 }
               }
             }
