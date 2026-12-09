@@ -1,0 +1,747 @@
+// Organization credentials (design 7.5, 12; contracts Q5, Q73, Q202): the contracts'
+// CredentialResolver, and the saves, checks and removals behind /v1/credentials and
+// /v1/ops/credentials.
+//
+// - Storage: one row per version, envelope-encrypted (envelope.ts). Unwrapped data keys are cached in
+//   process memory by row, so KMS is not on the call path once a row has been read.
+// - Resolution: the organization's current version when it is `valid` and the breaker on its own
+//   account is closed (BreakerState, 7.3), otherwise the operator's default; for a phone carrier,
+//   OwnCarrierUnavailableError instead of the default (Q202).
+// - Cache: which version is current, and its status, per organization and vendor, for
+//   ORG_CREDENTIALS.CACHE_TTL_MS. Every change sends `NOTIFY credentials_changed` with the
+//   organization's ID in the same transaction; each process's listener (changes.ts) clears that
+//   organization's entries, and this process clears them at once.
+
+import type { AdapterLookup } from '@devresponse/voice-contracts';
+import {
+  type BreakerState,
+  CARRIER_VENDORS,
+  type Credential,
+  type CredentialId,
+  type CredentialOf,
+  type CredentialResolver,
+  type CredentialStatus,
+  CredentialStatusSchema,
+  type DefaultCredentialId,
+  DomainError,
+  type EventSink,
+  type KeyWrapper,
+  ORG_CREDENTIALS,
+  type OrgId,
+  type OrgTransaction,
+  OwnCarrierUnavailableError,
+  type Vendor,
+  VendorSchema,
+} from '@devresponse/voice-contracts';
+import { type Logger, newId } from '@devresponse/voice-core';
+import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, type Selectable, sql } from 'kysely';
+import { type CredentialAlert, type QueueOwnerNotice, queueSafely, REASON_MAX, raiseAlert } from './alerts.ts';
+import {
+  awaitsWebhookSecret,
+  type CredentialInput,
+  credentialFrom,
+  type RowIdentity,
+  rowValues,
+  shownSecret,
+} from './codec.ts';
+import { DEFAULT_VERSION, type DefaultCredentials, isDefaultId } from './defaults.ts';
+import { type AesKey, fieldLabel, importDataKey, newRowKey, open, seal, wrapContext } from './envelope.ts';
+import type { CredentialsTable, CredentialTables } from './tables.ts';
+import { type CheckOutcome, checkCredential } from './validation.ts';
+
+/** The NOTIFY channel every process listens on (7.5 "Cache"). */
+export const CREDENTIALS_CHANGED_CHANNEL = 'credentials_changed';
+
+/** How many unwrapped data keys a process keeps. */
+const DATA_KEY_CACHE_MAX = 10_000;
+
+type Row = Selectable<CredentialsTable>;
+
+/** What the API shows of a credential (10.4 `Credential`): never more than the last 4 characters. */
+export interface CredentialView {
+  vendor: Vendor;
+  source: 'org' | 'default';
+  status: CredentialStatus;
+  public: Record<string, string>;
+  secret_last4: string | null;
+  checked_at: string | null;
+  updated_at: string | null;
+}
+
+/** What the operator sees (10.4 `OpsCredential`): status only, never secrets. */
+export interface OpsCredentialView {
+  id: string;
+  org_id: string;
+  vendor: Vendor;
+  status: CredentialStatus;
+  checked_at: string | null;
+}
+
+export interface OrgCredentialsOptions {
+  /** The Voice database (packages/db `createDatabase`). */
+  db: Kysely<VoiceDatabase> | Kysely<unknown>;
+  /** Wraps each row's data key: AWS KMS, or the local wrapper outside production (7.5). */
+  wrapper: KeyWrapper;
+  /** The operator's defaults (defaults.ts). */
+  defaults: DefaultCredentials;
+  /** Whether the breaker on an organization credential's own account is open (W1-FAIL; 7.3). */
+  breakers: BreakerState;
+  /** Finds the adapter that checks a vendor's credentials (validation.ts). */
+  lookup: AdapterLookup;
+  /** `credential.invalid` (10.5): W1-EVT's sink. */
+  events: EventSink<OrgTransaction>;
+  /** Queues the owners' emails (the `credentials.notify_owners` job). */
+  queueOwnerNotice: QueueOwnerNotice;
+  logger: Logger;
+  now?: () => Date;
+  /** Default ORG_CREDENTIALS.CACHE_TTL_MS. */
+  cacheTtlMs?: number;
+  /** Sees every alert raised, after the operator's log line (tests read them). */
+  onAlert?: (alert: CredentialAlert) => void;
+}
+
+/** The current version of one organization's credential at one vendor, as cached. */
+interface Current {
+  id: CredentialId;
+  version: number;
+  status: CredentialStatus;
+}
+
+/** A save's result: the version stored and the status its check gave. */
+export interface SaveResult {
+  id: CredentialId;
+  version: number;
+  status: CredentialStatus;
+}
+
+export class OrgCredentials implements CredentialResolver {
+  readonly #db: Kysely<unknown>;
+  readonly #wrapper: KeyWrapper;
+  readonly #defaults: DefaultCredentials;
+  readonly #breakers: BreakerState;
+  readonly #lookup: AdapterLookup;
+  readonly #events: EventSink<OrgTransaction>;
+  readonly #queue: QueueOwnerNotice;
+  readonly #logger: Logger;
+  readonly #now: () => Date;
+  readonly #ttlMs: number;
+  readonly #onAlert: ((alert: CredentialAlert) => void) | undefined;
+  readonly #current = new Map<string, { until: number; current: Current | null }>();
+  readonly #dataKeys = new Map<string, Promise<AesKey>>();
+
+  constructor(options: OrgCredentialsOptions) {
+    this.#db = options.db as Kysely<unknown>;
+    this.#wrapper = options.wrapper;
+    this.#defaults = options.defaults;
+    this.#breakers = options.breakers;
+    this.#lookup = options.lookup;
+    this.#events = options.events;
+    this.#queue = options.queueOwnerNotice;
+    this.#logger = options.logger.child({ component: 'credentials' });
+    this.#now = options.now ?? (() => new Date());
+    this.#ttlMs = options.cacheTtlMs ?? ORG_CREDENTIALS.CACHE_TTL_MS;
+    this.#onAlert = options.onAlert;
+  }
+
+  // CredentialResolver ------------------------------------------------------------------------------
+
+  async credentialFor<V extends Vendor>(orgId: OrgId, vendor: V): Promise<CredentialOf<V>> {
+    const current = await this.#currentOf(orgId, vendor);
+    if (current !== null) {
+      // The breaker is asked only about a valid credential: a half-open breaker lets a set number of
+      // callers through, and a credential that can't be used must not take one (7.3).
+      const usable = current.status === 'valid' && !(await this.#breakers.orgAccountOpen(current.id));
+      if (usable) {
+        let credential: Credential | null;
+        try {
+          credential = await this.byId(current.id, current.version);
+        } catch (error) {
+          // A verified key that fails to load (KMS down, a damaged row) gets the default (7.5
+          // "Resolution"); a phone carrier's never does, so its work waits (Q202). Not a
+          // VendorError, so the carrier's breakers don't count it.
+          this.#logger.error('credential could not be read', {
+            alert: 'credential',
+            credential_id: current.id,
+            org_id: orgId,
+            vendor,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (CARRIER_VENDORS.includes(vendor)) {
+            throw new Error(`The organization's own ${vendor} credential can't be read now; its work waits.`, {
+              cause: error,
+            });
+          }
+          return this.#default(vendor);
+        }
+        if (credential !== null && credential.vendor === vendor) return credential as CredentialOf<V>;
+        // Removed or superseded since it was cached: read again once.
+        this.#forget(orgId);
+        return this.credentialFor(orgId, vendor);
+      }
+      if (CARRIER_VENDORS.includes(vendor)) {
+        const reason = current.status === 'valid' ? 'account_open' : current.status;
+        throw new OwnCarrierUnavailableError({ orgId, vendor, credentialId: current.id, reason });
+      }
+    }
+    return this.#default(vendor);
+  }
+
+  async byRouteToken(vendor: Vendor, routeToken: string): Promise<Credential | null> {
+    const fallback = this.#defaults[vendor];
+    if (fallback !== undefined && fallback.routeToken === routeToken) return { ...fallback };
+    const row = await withPlatform(this.#db, (tx) =>
+      platformDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .selectAll()
+        .where('route_token', '=', routeToken)
+        .where('vendor', '=', vendor)
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .executeTakeFirst(),
+    );
+    return row === undefined ? null : this.#decode(row);
+  }
+
+  async byId(id: CredentialId | DefaultCredentialId, version?: number): Promise<Credential | null> {
+    if (isDefaultId(id)) {
+      const vendor = VendorSchema.safeParse(id.slice('env:'.length));
+      const fallback = vendor.success ? this.#defaults[vendor.data] : undefined;
+      if (fallback === undefined) return null;
+      return version === undefined || version === DEFAULT_VERSION ? { ...fallback } : null;
+    }
+    if (version !== undefined && (!Number.isInteger(version) || version < 1)) return null;
+    const row = await withPlatform(this.#db, (tx) => {
+      let query = platformDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .selectAll()
+        .where('id', '=', id)
+        .where('removed_at', 'is', null);
+      query = version === undefined ? query.orderBy('version', 'desc').limit(1) : query.where('version', '=', version);
+      return query.executeTakeFirst();
+    });
+    return row === undefined ? null : this.#decode(row);
+  }
+
+  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void> {
+    if (isDefaultId(id)) return; // the platform's breakers and probes watch the operator's keys (Q74)
+    const row = await this.#currentRow(id);
+    if (row === null) return;
+    const vendor = row.vendor as Vendor;
+    if (kind === 'auth') {
+      const turned = await this.#markInvalid(row.org_id, id);
+      if (turned) await this.#alert({ credentialId: id, orgId: row.org_id, vendor, kind, reason });
+    } else {
+      // Quota: it stays valid; the breaker the same failure opened moves work meanwhile (Q6).
+      await this.#alert({ credentialId: id, orgId: row.org_id, vendor, kind, reason });
+    }
+  }
+
+  // Saves, checks and removals (/v1/credentials, /v1/ops/credentials) ------------------------------------
+
+  /**
+   * Saves a new version of the organization's credential at the vendor (7.5): encrypted, `unverified`
+   * until its vendor accepts it, which is checked at once. An OpenAI credential without its webhook
+   * secret stays `unverified` (7.5 "Webhooks"; Q5). The owners are emailed (7.5 "Access").
+   */
+  async save(input: CredentialInput): Promise<SaveResult> {
+    const values = rowValues(input);
+    const saved = await withOrg(this.#db, input.orgId, async (tx) => {
+      const db = orgDb<CredentialTables & VoiceDatabase>(tx);
+      const previous = await db
+        .selectFrom('credentials')
+        .selectAll()
+        .where('org_id', '=', input.orgId)
+        .where('vendor', '=', input.vendor)
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .forUpdate()
+        .executeTakeFirst();
+      const id = previous?.id ?? newId('credential');
+      const version = (previous?.version ?? 0) + 1;
+      const routeToken = previous?.route_token ?? newRouteToken();
+      let webhookSecret = values.webhookSecret;
+      if (webhookSecret === undefined) {
+        webhookSecret = previous === undefined ? null : await this.#openWebhookSecret(previous);
+      }
+      const { dataKey, wrapped } = await newRowKey(this.#wrapper, {
+        orgId: input.orgId,
+        credentialId: id,
+        version,
+        vendor: input.vendor,
+      });
+      const key = await importDataKey(dataKey);
+      dataKey.fill(0);
+      this.#rememberKey(id, version, key);
+      const secretCiphertext = await seal(key, fieldLabel(id, version, 'secret'), JSON.stringify(values.secrets));
+      const webhookCiphertext =
+        webhookSecret === null ? null : await seal(key, fieldLabel(id, version, 'webhook'), webhookSecret);
+      const now = this.#now();
+      if (previous !== undefined) {
+        await db
+          .updateTable('credentials')
+          .set({ superseded_at: now })
+          .where('id', '=', previous.id)
+          .where('version', '=', previous.version)
+          .execute();
+      }
+      try {
+        await db
+          .insertInto('credentials')
+          .values({
+            id,
+            version,
+            org_id: input.orgId,
+            vendor: input.vendor,
+            public_fields: JSON.stringify(values.publicFields),
+            secret_ciphertext: secretCiphertext,
+            wrapped_data_key: wrapped.ciphertext,
+            key_ref: wrapped.keyId,
+            webhook_secret_ciphertext: webhookCiphertext,
+            route_token: routeToken,
+            status: 'unverified',
+          })
+          .execute();
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new DomainError('conflict', 'Another save of this credential happened at the same time. Try again.', {
+            cause: error,
+          });
+        }
+        throw error;
+      }
+      await notifyChanged(tx, input.orgId);
+      return { id, version };
+    });
+    this.#forget(input.orgId);
+    const credential = await this.byId(saved.id, saved.version);
+    if (credential === null) throw new Error(`credential ${saved.id} version ${saved.version} vanished after its save`);
+    const status = await this.#applyCheck(credential, await checkCredential(this.#lookup, credential), {
+      alertOnRefusal: false,
+    });
+    await queueSafely(
+      { logger: this.#logger, queue: this.#queue },
+      { orgId: input.orgId, credentialId: saved.id, notice: 'saved' },
+    );
+    return { ...saved, status: status ?? 'unverified' };
+  }
+
+  /**
+   * Checks the credential's current version with its vendor now (7.5 "Validation"): the daily
+   * re-check, the re-check after a failure, `POST …/verify` and the operator's `…/recheck`. A refusal
+   * makes it `invalid`, raising `credential.invalid` and an alert when it wasn't already. Resolves to
+   * the status after the check, or null when there is no such current credential.
+   */
+  async recheck(id: CredentialId): Promise<CredentialStatus | null> {
+    const row = await this.#currentRow(id);
+    if (row === null) return null;
+    const credential = await this.#decode(row);
+    return this.#applyCheck(credential, await checkCredential(this.#lookup, credential), { alertOnRefusal: true });
+  }
+
+  /** Sets the current version's status, as the checks do. `valid` is refused while an OpenAI credential awaits its webhook secret (Q5). */
+  async setStatus(id: CredentialId, status: CredentialStatus): Promise<void> {
+    const row = await this.#currentRow(id);
+    if (row === null) throw new DomainError('not_found', `No credential ${id}.`);
+    if (status === 'valid' && row.vendor === 'openai' && row.webhook_secret_ciphertext === null) {
+      throw new DomainError('conflict', 'An OpenAI credential stays unverified until its webhook secret is saved.');
+    }
+    await this.#writeStatus(row.org_id, id, row.version, status, null);
+  }
+
+  /** The current version's status, or null when there is none. */
+  async status(id: CredentialId): Promise<CredentialStatus | null> {
+    const row = await this.#currentRow(id);
+    return row === null ? null : CredentialStatusSchema.parse(row.status);
+  }
+
+  /**
+   * Removes the organization's credential at the vendor with every version
+   * (`DELETE /v1/credentials/{vendor}`): it is back on the default, and nothing finds the credential
+   * any more (Q73). The owners are emailed. Resolves to whether there was one.
+   */
+  async remove(orgId: OrgId, vendor: Vendor): Promise<boolean> {
+    const removed = await withOrg(this.#db, orgId, async (tx) => {
+      const rows = await orgDb<CredentialTables>(tx)
+        .updateTable('credentials')
+        .set({ removed_at: this.#now() })
+        .where('org_id', '=', orgId)
+        .where('vendor', '=', vendor)
+        .where('removed_at', 'is', null)
+        .returning(['id', 'superseded_at'])
+        .execute();
+      if (rows.length > 0) await notifyChanged(tx, orgId);
+      return rows.find((row) => row.superseded_at === null)?.id ?? rows[0]?.id ?? null;
+    });
+    this.#forget(orgId);
+    if (removed === null) return false;
+    await queueSafely(
+      { logger: this.#logger, queue: this.#queue },
+      { orgId, credentialId: removed, notice: 'removed' },
+    );
+    return true;
+  }
+
+  /** Removes the credential with this ID, with every version (the contract driver's `remove`). */
+  async removeById(id: CredentialId): Promise<boolean> {
+    const row = await this.#currentRow(id);
+    return row === null ? false : this.remove(row.org_id, row.vendor as Vendor);
+  }
+
+  /** The organization's current credential at the vendor, or null. */
+  async currentId(orgId: OrgId, vendor: Vendor): Promise<CredentialId | null> {
+    return (await this.#currentOf(orgId, vendor))?.id ?? null;
+  }
+
+  /**
+   * What `GET /v1/credentials` shows: OpenAI and Twilio always, with the organization's own key or
+   * the default, and any other vendor where the organization has its own.
+   */
+  async list(orgId: OrgId): Promise<CredentialView[]> {
+    const rows = await withOrg(this.#db, orgId, (tx) =>
+      orgDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .selectAll()
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .execute(),
+    );
+    const views: CredentialView[] = [];
+    for (const vendor of ['openai', 'twilio'] as const) {
+      const row = rows.find((r) => r.vendor === vendor);
+      views.push(row === undefined ? defaultView(vendor) : await this.#view(row));
+    }
+    for (const row of rows) if (row.vendor !== 'openai' && row.vendor !== 'twilio') views.push(await this.#view(row));
+    return views;
+  }
+
+  /** The API view of the organization's credential at the vendor, or the default's. */
+  async view(orgId: OrgId, vendor: Vendor): Promise<CredentialView> {
+    return (await this.list(orgId)).find((view) => view.vendor === vendor) ?? defaultView(vendor);
+  }
+
+  /** `GET /v1/ops/credentials`: current versions across organizations, by ID, optionally of one status. */
+  async listOps(options: { status?: CredentialStatus; limit: number; after?: string }): Promise<{
+    items: OpsCredentialView[];
+    next: string | null;
+  }> {
+    const rows = await withPlatform(this.#db, (tx) => {
+      let query = platformDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .select(['id', 'org_id', 'vendor', 'status', 'validated_at'])
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null);
+      if (options.status !== undefined) query = query.where('status', '=', options.status);
+      if (options.after !== undefined) query = query.where('id', '>', options.after);
+      return query
+        .orderBy('id')
+        .limit(options.limit + 1)
+        .execute();
+    });
+    const page = rows.slice(0, options.limit);
+    return {
+      items: page.map((row) => ({
+        id: row.id,
+        org_id: row.org_id,
+        vendor: row.vendor as Vendor,
+        status: CredentialStatusSchema.parse(row.status),
+        checked_at: row.validated_at?.toISOString() ?? null,
+      })),
+      next: rows.length > options.limit ? (page.at(-1)?.id ?? null) : null,
+    };
+  }
+
+  /** The operator's view of one current credential, or null. */
+  async opsView(id: CredentialId): Promise<OpsCredentialView | null> {
+    const row = await this.#currentRow(id);
+    if (row === null) return null;
+    return {
+      id: row.id,
+      org_id: row.org_id,
+      vendor: row.vendor as Vendor,
+      status: CredentialStatusSchema.parse(row.status),
+      checked_at: row.validated_at?.toISOString() ?? null,
+    };
+  }
+
+  /** The IDs of every current credential, for the daily re-check (jobs.ts). */
+  async currentIds(): Promise<Array<{ id: CredentialId; orgId: OrgId }>> {
+    const rows = await withPlatform(this.#db, (tx) =>
+      platformDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .select(['id', 'org_id'])
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .orderBy('id')
+        .execute(),
+    );
+    return rows.map((row) => ({ id: row.id, orgId: row.org_id }));
+  }
+
+  /**
+   * Clears what this process cached about the organization, or about every organization when null:
+   * the listener calls it for each `NOTIFY credentials_changed`, and with null whenever it may have
+   * missed some (changes.ts).
+   */
+  invalidate(orgId: OrgId | null): void {
+    if (orgId === null) this.#current.clear();
+    else this.#forget(orgId);
+  }
+
+  // Internals -------------------------------------------------------------------------------------
+
+  #default<V extends Vendor>(vendor: V): CredentialOf<V> {
+    const fallback = this.#defaults[vendor];
+    if (fallback === undefined) {
+      throw new Error(`No default credential for ${vendor}: set its variables (packages/credentials/src/env.ts)`);
+    }
+    return { ...fallback } as CredentialOf<V>;
+  }
+
+  async #currentOf(orgId: OrgId, vendor: Vendor): Promise<Current | null> {
+    const key = cacheKey(orgId, vendor);
+    const now = this.#now().getTime();
+    const cached = this.#current.get(key);
+    if (cached !== undefined && cached.until > now) return cached.current;
+    const row = await withOrg(this.#db, orgId, (tx) =>
+      orgDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .select(['id', 'version', 'status'])
+        .where('org_id', '=', orgId)
+        .where('vendor', '=', vendor)
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .executeTakeFirst(),
+    );
+    const current =
+      row === undefined ? null : { id: row.id, version: row.version, status: CredentialStatusSchema.parse(row.status) };
+    this.#current.set(key, { until: now + this.#ttlMs, current });
+    return current;
+  }
+
+  #forget(orgId: OrgId): void {
+    const prefix = cacheKey(orgId, '');
+    for (const key of this.#current.keys()) if (key.startsWith(prefix)) this.#current.delete(key);
+  }
+
+  async #currentRow(id: CredentialId): Promise<Row | null> {
+    if (isDefaultId(id)) return null;
+    const row = await withPlatform(this.#db, (tx) =>
+      platformDb<CredentialTables>(tx)
+        .selectFrom('credentials')
+        .selectAll()
+        .where('id', '=', id)
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .executeTakeFirst(),
+    );
+    return row ?? null;
+  }
+
+  async #dataKey(row: Row): Promise<AesKey> {
+    const key = keyOf(row.id, row.version);
+    let found = this.#dataKeys.get(key);
+    if (found === undefined) {
+      found = this.#wrapper
+        .unwrap(
+          { keyId: row.key_ref, ciphertext: new Uint8Array(row.wrapped_data_key) },
+          wrapContext({ orgId: row.org_id, credentialId: row.id, version: row.version, vendor: row.vendor }),
+        )
+        .then(async (dataKey) => {
+          const imported = await importDataKey(dataKey);
+          dataKey.fill(0);
+          return imported;
+        });
+      this.#dataKeys.set(key, found);
+      this.#trimKeys();
+      // A failed unwrap isn't kept: the next read tries again.
+      found.catch(() => this.#dataKeys.delete(key));
+    }
+    return found;
+  }
+
+  #rememberKey(id: string, version: number, key: AesKey): void {
+    this.#dataKeys.set(keyOf(id, version), Promise.resolve(key));
+    this.#trimKeys();
+  }
+
+  #trimKeys(): void {
+    while (this.#dataKeys.size > DATA_KEY_CACHE_MAX) {
+      const oldest = this.#dataKeys.keys().next().value;
+      if (oldest === undefined) break;
+      this.#dataKeys.delete(oldest);
+    }
+  }
+
+  async #decode(row: Row): Promise<Credential> {
+    const key = await this.#dataKey(row);
+    const secrets = JSON.parse(
+      await open(key, fieldLabel(row.id, row.version, 'secret'), new Uint8Array(row.secret_ciphertext)),
+    ) as Record<string, string>;
+    const webhook =
+      row.webhook_secret_ciphertext === null
+        ? null
+        : await open(key, fieldLabel(row.id, row.version, 'webhook'), new Uint8Array(row.webhook_secret_ciphertext));
+    const identity: RowIdentity = {
+      id: row.id,
+      version: row.version,
+      orgId: row.org_id,
+      vendor: VendorSchema.parse(row.vendor),
+      routeToken: row.route_token,
+    };
+    return credentialFrom(identity, row.public_fields, secrets, webhook);
+  }
+
+  async #openWebhookSecret(row: Row): Promise<string | null> {
+    if (row.webhook_secret_ciphertext === null) return null;
+    const key = await this.#dataKey(row);
+    return open(key, fieldLabel(row.id, row.version, 'webhook'), new Uint8Array(row.webhook_secret_ciphertext));
+  }
+
+  async #view(row: Row): Promise<CredentialView> {
+    const credential = await this.#decode(row);
+    const shown: Record<string, string> = { ...row.public_fields, route_token: row.route_token };
+    if (credential.vendor !== 'twilio') shown.webhook_secret = credential.webhookSecret === null ? 'missing' : 'set';
+    return {
+      vendor: credential.vendor,
+      source: 'org',
+      status: CredentialStatusSchema.parse(row.status),
+      public: shown,
+      secret_last4: shownSecret(credential).last4.slice(-ORG_CREDENTIALS.VISIBLE_SUFFIX_CHARS),
+      checked_at: row.validated_at?.toISOString() ?? null,
+      updated_at: row.created_at.toISOString(),
+    };
+  }
+
+  /**
+   * Applies a check's outcome to the version checked, while it is still current: `valid` (or
+   * `unverified` while an OpenAI credential awaits its webhook secret), `invalid` on a refusal, and
+   * nothing when the check got no answer. Resolves to the status after it, or null when the version
+   * is no longer current.
+   */
+  async #applyCheck(
+    credential: Credential,
+    outcome: CheckOutcome,
+    options: { alertOnRefusal: boolean },
+  ): Promise<CredentialStatus | null> {
+    const id = credential.id as CredentialId;
+    const orgId = credential.orgId;
+    if (orgId === null) return null;
+    if (outcome.result === 'unchecked') {
+      this.#logger.warn('credential check got no answer', {
+        credential_id: id,
+        org_id: orgId,
+        vendor: credential.vendor,
+        reason: outcome.reason.slice(0, REASON_MAX),
+      });
+      const row = await this.#currentRow(id);
+      return row === null || row.version !== credential.version ? null : CredentialStatusSchema.parse(row.status);
+    }
+    const status: CredentialStatus =
+      outcome.result === 'refused' ? 'invalid' : awaitsWebhookSecret(credential) ? 'unverified' : 'valid';
+    const before = await this.#writeStatus(orgId, id, credential.version, status, this.#now());
+    if (before === null) return null;
+    if (status === 'invalid' && before !== 'invalid' && options.alertOnRefusal && outcome.result === 'refused') {
+      await this.#alert({ credentialId: id, orgId, vendor: credential.vendor, kind: 'auth', reason: outcome.reason });
+    }
+    return status;
+  }
+
+  /**
+   * Writes the status of one version while it is current; raises `credential.invalid` in the same
+   * transaction when it turns invalid. Resolves to the status before, or null when not current.
+   */
+  async #writeStatus(
+    orgId: OrgId,
+    id: CredentialId,
+    version: number,
+    status: CredentialStatus,
+    checkedAt: Date | null,
+  ): Promise<CredentialStatus | null> {
+    const before = await withOrg(this.#db, orgId, async (tx) => {
+      const db = orgDb<CredentialTables>(tx);
+      const row = await db
+        .selectFrom('credentials')
+        .select(['status', 'vendor'])
+        .where('id', '=', id)
+        .where('version', '=', version)
+        .where('superseded_at', 'is', null)
+        .where('removed_at', 'is', null)
+        .forUpdate()
+        .executeTakeFirst();
+      if (row === undefined) return null;
+      await db
+        .updateTable('credentials')
+        .set({ status, ...(checkedAt === null ? {} : { validated_at: checkedAt }) })
+        .where('id', '=', id)
+        .where('version', '=', version)
+        .execute();
+      if (status === 'invalid' && row.status !== 'invalid') {
+        await this.#events.emit(tx, {
+          type: 'credential.invalid',
+          data: { credential_id: id, vendor: VendorSchema.parse(row.vendor) },
+        });
+      }
+      if (status !== row.status) await notifyChanged(tx, orgId);
+      return CredentialStatusSchema.parse(row.status);
+    });
+    this.#forget(orgId);
+    return before;
+  }
+
+  /** Marks the current version invalid; resolves to whether it turned invalid now. */
+  async #markInvalid(orgId: OrgId, id: CredentialId): Promise<boolean> {
+    const row = await this.#currentRow(id);
+    if (row === null) return false;
+    const before = await this.#writeStatus(orgId, id, row.version, 'invalid', null);
+    return before !== null && before !== 'invalid';
+  }
+
+  async #alert(alert: Omit<CredentialAlert, 'at'>): Promise<void> {
+    await raiseAlert(
+      { ...alert, reason: alert.reason.slice(0, REASON_MAX), at: this.#now() },
+      {
+        logger: this.#logger,
+        queue: this.#queue,
+        ...(this.#onAlert === undefined ? {} : { record: this.#onAlert }),
+      },
+    );
+  }
+}
+
+/** Sends `NOTIFY credentials_changed` with the organization's ID, delivered when the transaction commits. */
+async function notifyChanged(tx: OrgTransaction, orgId: OrgId): Promise<void> {
+  await sql`select pg_notify(${CREDENTIALS_CHANGED_CHANNEL}, ${orgId})`.execute(orgDb(tx));
+}
+
+function defaultView(vendor: Vendor): CredentialView {
+  return {
+    vendor,
+    source: 'default',
+    status: 'valid',
+    public: {},
+    secret_last4: null,
+    checked_at: null,
+    updated_at: null,
+  };
+}
+
+function cacheKey(orgId: string, vendor: string): string {
+  return `${orgId}\u0000${vendor}`;
+}
+
+function keyOf(id: string, version: number): string {
+  return `${id}#${version}`;
+}
+
+/** A route token (10.1): 192 random bits, URL-safe. Not a secret: webhooks are verified by signature. */
+export function newRouteToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `rt_${btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')}`;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505';
+}

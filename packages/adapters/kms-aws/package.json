@@ -1,0 +1,20 @@
+{
+  "name": "@devresponse/voice-adapter-kms-aws",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The AWS KMS key wrapper: wraps each organization credential's data key with our own key in AWS KMS, bound to the row by its encryption context (W1-CRED, design 7.5, 12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@aws-sdk/client-kms": "3.1186.0",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
