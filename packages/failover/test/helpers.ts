@@ -75,7 +75,7 @@ export function contractAdapters(): {
       stub<Carrier>({ id, vendor }),
     ),
     payments: byId(FAILOVER_CONTRACT_ADAPTERS.payments, (id) => stub<BillingProvider>({ id })),
-    'search.index': byId(FAILOVER_CONTRACT_ADAPTERS['search.index'], (id) => stub<SearchIndex>({ id })),
+    'search.index': byId([...FAILOVER_CONTRACT_ADAPTERS['search.index'], 'kosha'], (id) => stub<SearchIndex>({ id })),
   };
   return { adapters, boundTo: (adapter) => bound.get(adapter) };
 }

@@ -130,6 +130,16 @@ describe('the automatic switch (7.3)', () => {
     expect(h.events.ofType('vendor.failover')).toHaveLength(0);
   });
 
+  it("hands search.index back to Postgres wherever it stands in 7.1's order, never to the next external index (contracts Q246)", async () => {
+    const h = await start([
+      fakeBinding('search.index', ['postgres', 'turbopuffer', 'kosha'], { active: 'turbopuffer' }),
+    ]);
+    for (let i = 0; i < ATTEMPTS; i += 1) await attempt(h, 'search.index', 'unavailable');
+    const { db } = await database.ready();
+    expect((await storedBinding(db, 'search.index')).active).toBe('postgres');
+    expect(h.alerts.decisions.map((decision) => [decision.outcome, decision.to])).toEqual([['switched', 'postgres']]);
+  });
+
   it('switches once when many failures arrive at the same time', async () => {
     const h = await start();
     await Promise.all(Array.from({ length: 3 * ATTEMPTS }, () => attempt(h, 'email', 'unavailable')));

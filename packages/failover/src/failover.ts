@@ -6,7 +6,7 @@ import {
   type Adapter,
   type AdapterLookup,
   type AdapterOf,
-  autoSwitchAllowed,
+  autoSwitchCandidates,
   type BreakerState as BreakerStateContract,
   type CredentialId,
   type CredentialResolver,
@@ -291,8 +291,8 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
   /**
    * The automatic switch (7.3; Q71, Q197), in the transaction that opened the platform breaker on
    * `from`: only when `from` is the binding's active adapter, its mode is `auto`, and its dependency
-   * isn't switched only by an operator. New work moves to the first later adapter in the order that is
-   * Ready, has a closed platform breaker and that an automatic switch may go to, if the capacity check
+   * isn't switched only by an operator. New work moves to the first of `autoSwitchCandidates` (a later adapter, or on `search.index`
+   * Postgres wherever it stands; contracts Q246) that is Ready, has a closed platform breaker and that an automatic switch may go to, if the capacity check
    * passes. Never back to an earlier adapter: switching back is the operator's.
    */
   async #switchFrom(tx: PlatformTransaction, opening: BreakerOpening): Promise<SwitchDecision | null> {
@@ -309,8 +309,8 @@ export class VendorFailover implements Failover, HealthRecorder, BreakerStateCon
     });
     if (binding.mode !== 'auto' || MANUAL_ONLY_DEPENDENCIES.includes(dependency)) return decide('manual_mode', null);
     let to: string | undefined;
-    for (const id of binding.order.slice(binding.order.indexOf(from) + 1)) {
-      if (!autoSwitchAllowed(dependency, id) || binding.levels[id] !== 'ready') continue;
+    for (const id of autoSwitchCandidates(binding, from)) {
+      if (binding.levels[id] !== 'ready') continue;
       if ((await Breakers.statusIn(tx, platformBreakerKey(dependency, id))) !== 'closed') continue;
       to = id;
       break;

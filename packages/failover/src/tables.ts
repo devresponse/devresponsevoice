@@ -1,4 +1,4 @@
-// Kysely types of W1-FAIL's own table (migrations/20261209012046_failover_breakers.sql). Queries widen
+// Kysely types of W1-FAIL's own table (migrations/20261209020500_failover_breakers.sql). Queries widen
 // the platform handle with it: `platformDb<FailoverDatabase>(tx)`.
 
 import type { VoiceDatabase } from '@devresponse/voice-db';

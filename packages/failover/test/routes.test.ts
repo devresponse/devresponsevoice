@@ -13,6 +13,7 @@ import {
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import { FakeVoiceEngine, fakeBinding } from '@devresponse/voice-contracts/fakes';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -106,6 +107,7 @@ async function setup(options: { wired?: boolean } = {}) {
   const found: Services = {
     db,
     adapters: h.lookup,
+    notifications: new FakeNotifications(),
     jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
     now: h.clock.now,
     logger: silentLogger,
