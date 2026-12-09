@@ -23,3 +23,9 @@ Each `conflict` means the slot was taken between the search and the booking. If 
 ## Locks
 
 A booking or reschedule with a staff member takes a transaction lock on that person (`pg_advisory_xact_lock`), and changeAppointment locks the appointment row. A slow caller transaction holds other bookings of the same person until it ends: look in `pg_stat_activity` for long transactions waiting on `advisory` locks.
+
+## Staff can't book through the API
+
+- 422 on `POST /v1/appointments`: the contact, service or staff member isn't the organization's, or the service has no duration (an appointment needs an end; set the service's duration in its facts).
+- 409: that staff member already has a live appointment overlapping that time. Move or cancel it, or book with nobody named.
+- 403 on `reminder_call: true`: the key needs `voice.outbound.manage`; operators acting for an organization can never turn reminder calls on (design 10.4).

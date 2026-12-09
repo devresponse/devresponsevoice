@@ -1,12 +1,13 @@
 # packages/appointments
 
-`@devresponse/voice-appointments` (W1-APPT; design 2.1, 7.5, 10.3 to 10.5): appointments, messages and caller verification. It implements the contracts' `AppointmentService`; `MessageService`, `CallerVerification`, the staff emails and the routes follow in later pull requests.
+`@devresponse/voice-appointments` (W1-APPT; design 2.1, 7.5, 10.3 to 10.5): appointments, messages and caller verification. It implements the contracts' `AppointmentService` and the `/v1/appointments` routes; `MessageService`, `CallerVerification`, the message routes and the staff emails follow in later pull requests.
 
 ## What's here
 
 | Path | What |
 | --- | --- |
 | `src/appointments.ts` | `PostgresAppointmentService`: findOpenings, bookAppointment, findMyAppointment, changeAppointment, `get`, `changeRequests`, with the `appointment.*` events |
+| `src/routes.ts`, `src/appointment-api.ts` | `GET`, `POST /v1/appointments`, `GET`, `PATCH`, `DELETE /v1/appointments/{id}` (with `change_requests`; `reminder_call: true` needs `voice.outbound.manage` and is refused under `DR-Act-As`) |
 | `src/slots.ts` | Slots from availability rules, and the opaque slot IDs |
 | `src/time.ts` | Wall-clock time in the organization's zone: the one place local times become instants (contracts Q22) |
 | `src/availability.ts` | Staff and availability rules, written by these functions until routes exist (briefs QUESTIONS.md Q17) |
@@ -34,4 +35,4 @@ The service reads `knowledge`, `contacts`, `verification`, `tasks` and `events` 
 
 ## Tests
 
-`test/contract.test.ts` runs the contracts' `appointmentServiceContract`; `test/time-zones.test.ts` books across both clock changes in Toronto and Adelaide, and in Tokyo and Kolkata; `test/openings.test.ts` covers rules, closures, staff and events; `test/isolation.test.ts` checks every table's row-level security. They need Postgres 18 (packages/db README, "Testing").
+`test/contract.test.ts` runs the contracts' `appointmentServiceContract`; `test/time-zones.test.ts` books across both clock changes in Toronto and Adelaide, and in Tokyo and Kolkata; `test/openings.test.ts` covers rules, closures, staff and events; `test/appointments-api.test.ts` the routes; `test/isolation.test.ts` checks every table's row-level security. They need Postgres 18 (packages/db README, "Testing").
