@@ -10561,6 +10561,204 @@
         }
       }
     },
+    "/hooks/twilio/{routeToken}/{kind}": {
+      "post": {
+        "operationId": "twilioHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Twilio webhook",
+        "description": "Texts, call status and answering machine detection (10.1), signed with the account's auth token.",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sms",
+                "call-status",
+                "amd"
+              ],
+              "description": "What the webhook reports."
+            },
+            "required": true,
+            "description": "What the webhook reports.",
+            "name": "kind",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled. The body is TwiML where Twilio expects some, and empty otherwise."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/telnyx/{routeToken}/{kind}": {
+      "post": {
+        "operationId": "telnyxHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Telnyx webhook",
+        "description": "Texts, Call Control events and answering machine detection (10.1).",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sms",
+                "call-control",
+                "amd"
+              ],
+              "description": "What the webhook reports."
+            },
+            "required": true,
+            "description": "What the webhook reports.",
+            "name": "kind",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/credentials": {
       "get": {
         "operationId": "listCredentials",
@@ -26716,204 +26914,6 @@
           },
           "default": {
             "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/hooks/twilio/{routeToken}/{kind}": {
-      "post": {
-        "operationId": "twilioHook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Twilio webhook",
-        "description": "Texts, call status and answering machine detection (10.1), signed with the account's auth token.",
-        "security": [],
-        "x-voice-auth": {
-          "kind": "vendor_signature"
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
-            },
-            "required": true,
-            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
-            "name": "routeToken",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "sms",
-                "call-status",
-                "amd"
-              ],
-              "description": "What the webhook reports."
-            },
-            "required": true,
-            "description": "What the webhook reports.",
-            "name": "kind",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Handled. The body is TwiML where Twilio expects some, and empty otherwise."
-          },
-          "401": {
-            "description": "The signature is missing or doesn't match the credential's secret.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No credential has this route token, or the kind is unknown.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this webhook takes.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "A path parameter is malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/hooks/telnyx/{routeToken}/{kind}": {
-      "post": {
-        "operationId": "telnyxHook",
-        "tags": [
-          "Webhooks"
-        ],
-        "summary": "Telnyx webhook",
-        "description": "Texts, Call Control events and answering machine detection (10.1).",
-        "security": [],
-        "x-voice-auth": {
-          "kind": "vendor_signature"
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 128,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
-            },
-            "required": true,
-            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
-            "name": "routeToken",
-            "in": "path"
-          },
-          {
-            "schema": {
-              "type": "string",
-              "enum": [
-                "sms",
-                "call-control",
-                "amd"
-              ],
-              "description": "What the webhook reports."
-            },
-            "required": true,
-            "description": "What the webhook reports.",
-            "name": "kind",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Handled."
-          },
-          "401": {
-            "description": "The signature is missing or doesn't match the credential's secret.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "No credential has this route token, or the kind is unknown.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "413": {
-            "description": "The body is larger than this webhook takes.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "A path parameter is malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
             "content": {
               "application/problem+json": {
                 "schema": {
