@@ -55,6 +55,10 @@ Each factory takes one optional argument, `{ notify?(trx) }`, which replaces the
 
 `GET /v1/events/stream` sends an organization's own events that its token may read (`streamEventRouteGroup`, contracts Q45), and `GET /v1/ops/events/stream` the operator stream (contracts Q30). Each event is `id`, `event` and `data` (the envelope as JSON); a `: heartbeat` comment every 15 seconds; the stream ends when the token expires. `Last-Event-ID` resumes, up to 24 hours back.
 
+## Metrics
+
+`voice.events.stream_lag` (13.4 "Events stream lag: p95 under 2 s"): for each live event written to an open stream, the time from the event's `at` to the write, with `stream` set to `org` or `ops`. It includes the wait for the safe horizon. Events replayed after a reconnect aren't counted (QUESTIONS.md Q16).
+
 ## Webhooks
 
 Each endpoint has a Standard Webhooks secret, shown once at creation and kept encrypted. Every delivery is the event's envelope as the body, with `webhook-id` (the event ID, as on the stream), `webhook-timestamp` and `webhook-signature` (`v1,` and the base64 HMAC-SHA256 of `id.timestamp.body`). Receivers verify like this (or with any Standard Webhooks library):
