@@ -33,6 +33,10 @@ export interface SearchIndex {
   ensureSpace(space: IndexSpace): Promise<void>;
   /** Idempotent by chunk ID. */
   upsert(space: IndexSpace, chunks: IndexedChunk[]): Promise<void>;
+  /**
+   * Idempotent. A space that was dropped, or never made, takes it and stays empty: a document's
+   * deletion removes it from every generation `kb_index_state` lists, retired ones included (Q267).
+   */
   remove(space: IndexSpace, by: { chunkIds: string[] } | { docId: string }): Promise<void>;
   /** An organization purge, or a retired generation. */
   dropSpace(space: IndexSpace): Promise<void>;
@@ -41,6 +45,7 @@ export interface SearchIndex {
   /**
    * Chunks in the space, or in one document of it, read consistently: the drift checks (7.6) and the
    * proof that a deleted document is gone (7.7 deletion step 2: "a count of zero with a consistent read").
+   * A space that was dropped, or never made, counts 0 (Q267).
    */
   count(space: IndexSpace, filter?: { docId: string }): Promise<number>;
   /** Which of these chunk IDs the space holds, read consistently: the drift checks' sample of IDs (7.6). */
