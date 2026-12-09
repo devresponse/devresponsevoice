@@ -2,7 +2,10 @@
 // integrator wires `createKnowledgeService` as the `knowledge` domain service (contracts ToolServices);
 // README.md shows the wiring.
 
+export { CHUNK_MAX_TOKENS, chunkPages } from './chunking.ts';
 export * from './facts.ts';
 export * from './hours.ts';
+export { ocrDocumentJob, processDocumentJob } from './jobs.ts';
+export { DOCUMENT_PARSE_LIMITS, MAX_CHUNKS_PER_DOCUMENT } from './processing.ts';
 export * from './service.ts';
 export type { KnowledgeDatabase, KnowledgeTables } from './tables.ts';
