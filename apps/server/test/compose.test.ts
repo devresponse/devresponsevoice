@@ -14,9 +14,9 @@ import {
   type Services,
 } from '@devresponse/voice-api-kit';
 import { createCallRunner } from '@devresponse/voice-calls-runner';
-import { type Dependency, type KitCaller, VOICE_PERMISSIONS } from '@devresponse/voice-contracts';
+import { type CallContext, type Dependency, type KitCaller, VOICE_PERMISSIONS } from '@devresponse/voice-contracts';
 import { createLogger, findRepoRoot } from '@devresponse/voice-core';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { buildEdgeApp } from '../src/app.ts';
@@ -165,6 +165,22 @@ describe('composeServices', () => {
         platformDb(tx).selectFrom('audit_log').select(['org_id', 'actor', 'status']).execute(),
       );
       expect(audited).toContainEqual({ org_id: 'org_wiring', actor: 'user_wiring', status: write.status });
+
+      // Knowledge search reads the adapter lookup and failover when it runs (W1-KNOW, #116): with
+      // nothing indexed yet it answers no passages, where a service built without them refuses.
+      const context: CallContext = {
+        orgId: 'org_wiring',
+        agentId: 'agent_wiring',
+        callId: 'call_wiring',
+        direction: 'inbound',
+        taskId: null,
+        phone: null,
+        keypad: true,
+      };
+      const searched = await withOrg(database.db, 'org_wiring', (tx) =>
+        domain(composed.services, 'knowledge').searchKnowledge(tx, context, { query: 'When are you open?' }),
+      );
+      expect(searched).toEqual({ passages: [] });
     } finally {
       await composed.stop();
     }
