@@ -17,8 +17,11 @@ import {
   FakeBillingLimits,
   FakeBlobStore,
   FakeCallHandoff,
+  FakeCarrier,
+  FakeConsentService,
   FakeContactService,
   FakeCredentialResolver,
+  FakeDialerProgress,
   FakeEventSink,
   FakeHealthRecorder,
   FakeKnowledgeService,
@@ -109,6 +112,10 @@ export interface Setup {
   events: FakeEventSink;
   handoff: DatabaseHandoff;
   storage: FakeBlobStore;
+  /** The operator's carrier (`twilio`), bound as the lookup binds it. */
+  carrier: FakeCarrier;
+  dialer: FakeDialerProgress;
+  consent: FakeConsentService;
   lookup: FakeAdapterLookup;
   lines: Array<Record<string, unknown>>;
   /** Sends a signed webhook to the app, as the vendor would. */
@@ -134,17 +141,20 @@ export function newSetup(
   const engine = new FakeVoiceEngine({ engine: 'gpt-live', credentials, now: clock.now });
   const ultravox = new FakeVoiceEngine({ engine: 'ultravox', credentials, now: clock.now });
   const storage = new FakeBlobStore({ id: 'r2' });
+  const carrier = new FakeCarrier({ carrier: 'twilio', credentials, now: clock.now });
   const lookup = new FakeAdapterLookup({
     bindings: [
       fakeBinding('voice.inbound', ['gpt-live', 'ultravox']),
       fakeBinding('voice.outbound', ['gpt-live']),
       fakeBinding('storage', ['r2']),
       fakeBinding('outbound.routes', [OUT_B_ROUTE]),
+      fakeBinding('carrier', ['twilio']),
     ],
     adapters: {
       'voice.inbound': { 'gpt-live': (bind) => engine.bound(bind), ultravox: (bind) => ultravox.bound(bind) },
       'voice.outbound': { 'gpt-live': (bind) => engine.bound(bind) },
       storage: { r2: () => storage },
+      carrier: { twilio: (bind) => carrier.bound(bind) },
       'outbound.routes': { [OUT_B_ROUTE]: () => new FakeOutboundRoute({ method: 'carrier-dials' }) },
     },
     now: clock.now,
@@ -160,6 +170,8 @@ export function newSetup(
   const tasks = new FakeTaskService({ callbackDelaySeconds: 0, now: clock.now });
   const events = new FakeEventSink({ now: clock.now });
   const handoff = new DatabaseHandoff();
+  const dialer = new FakeDialerProgress();
+  const consent = new FakeConsentService({ now: clock.now });
   const callTokens = createCallTokens({ keys: parseCallTokenKeys(madeUpKeys()), now: clock.now });
   const domains: Services['domains'] = {
     credentials,
@@ -171,6 +183,8 @@ export function newSetup(
     events,
     handoff,
     callTokens,
+    dialer,
+    consent,
   };
   for (const key of options.omit ?? []) delete domains[key];
   const { logger, lines } = memoryLogger();
@@ -211,6 +225,9 @@ export function newSetup(
     events,
     handoff,
     storage,
+    carrier,
+    dialer,
+    consent,
     lookup,
     lines,
     send: async (request) =>

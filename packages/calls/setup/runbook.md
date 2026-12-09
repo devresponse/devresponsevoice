@@ -26,3 +26,11 @@ The signature didn't match the route token's credential. Check that the organiza
 ## Out-B bridges answered 404
 
 `call_setup.bridge_not_waiting`: no outbound call of the task waits for a bridge on this engine, the webhook's credential isn't the one the dialer resolved, or the route isn't one where the carrier dials. `call_setup.bridge_without_tasks`: the task service (W2-TASK) isn't wired yet.
+
+## Carrier webhooks
+
+- `call_setup.status_not_ours`: a leg status named a call with no leg placed with that credential (or no outbound call at all). Usually harmless (a status after a purge); many of them from one organization's own account mean it is signing statuses for calls that aren't its own.
+- `call_setup.status_without_call`: a status URL without the `call` parameter; the dialer's status URL is wrong.
+- `call_setup.text_status_not_ours`: a text's status URL has no `number` parameter, or the number isn't held by that account (QUESTIONS.md Q11). The segments weren't counted.
+- `call_setup.consent_not_wired` (error): someone replied STOP and consent (W2-CONS) isn't wired, so the opt-out wasn't kept. Record it by hand once consent exists: the line's `event_id` is the carrier's event.
+- `call_setup.dialer_not_wired`: a leg status arrived while the dialer isn't wired.

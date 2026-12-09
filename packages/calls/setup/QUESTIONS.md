@@ -61,3 +61,21 @@ Reading: the organization's `locale` when the agent lists none.
 Contracts Q258: the answer, `call.started` and the hand-over commit in one transaction once the engine accepted. If that transaction fails, the engine already has the call.
 
 Reading: the caller keeps the agent (the tools work, since the row was committed before the answer), the webhook returns the engine's answer, and the error line `call_setup.handoff_failed` names the call, so the operator knows no runner followed it (runbook). The row stays `ringing` until the operator ends it (runbook).
+
+## Q11. Which organization a text's status belongs to
+
+10.1 sends a text's status to `/hooks/{carrier}/{routeToken}/sms`, and `sms.status` carries only the carrier's message ID and segments, not the sending number. The limits count segments per organization (14.4), and a credential of the operator's default account holds every organization's numbers, so the credential alone doesn't name one.
+
+Reading: whoever sends a text (W1-APPT, W2-DIAL, later W2 texts) puts the sending number on the status URL as the `number` query parameter (`STATUS_NUMBER_PARAM`), as the dialer puts the call's ID on a leg's status URL (contracts Q174). The carrier's signature covers the URL. Call setup counts the segments only when that number is in `phone_numbers` and its `credential_id` is the webhook's credential (an organization's own account can't sign for another's number); anything else is dropped with `call_setup.text_status_not_ours`. **Change request, for the integrator:** say this beside `Carrier.sendText`'s `statusUrl` in the contracts, so senders add it.
+
+## Q12. Which carrier statuses reach the dialer, and in which phase
+
+`CarrierCallStatus` has eight values and `LegProgress` three kinds.
+
+Reading: `queued` says nothing yet and `canceled` is the dialer's own hang-up, so neither is reported. `ringing` is ringing; `answered` and `completed` are answered (the AMD webhook decides human or machine, 9.2). `busy` and `no_answer` fail in phase `ringing`; `failed` fails in phase `pre_ring`. The SIP code is passed as received, and `failure` is null: the leg failed at the callee, not at a vendor. A status is reported only when the call is outbound and has a leg placed with the webhook's credential (`call_attempt_legs.credential_id`; contracts Q174). The event ID is passed on, and the dialer drops a repeat.
+
+## Q13. An opt-out while consent isn't wired
+
+11.3: a STOP reply withdraws consent to texts. ConsentService is W2-CONS's, in Wave 2.
+
+Reading: until it is wired, the opt-out is dropped, with the error line `call_setup.consent_not_wired` (no number in it); Wave 1 sends no marketing texts. Once wired, each STOP is recorded (channel `sms`, purpose `any`, `withdrawn`, source the carrier's message ID, the word as wording). A repeated STOP is recorded again: the consent log is append-only and the latest record wins (11.3). The opt-out words are STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, ARRET and ARRÊT, alone in the text, in any case; any other text is dropped, since phase 1 has no inbox.

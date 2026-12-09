@@ -1,6 +1,6 @@
 # packages/calls/setup
 
-`@devresponse/voice-calls-setup` (W1-SETUP, design 6.2, 6.3, 9.1, 9.2, 10.1): call setup, on the edge. It serves the webhooks of design 10.1 with the API kit's own route objects (`openAiHook`, `ultravoxHook`, `elevenLabsHook`; the carriers' `twilioHook` and `telnyxHook` come in the next pull request). It owns no table: it reads `phone_numbers`, `agents` and `orgs`, and writes `calls`, F2's shared tables.
+`@devresponse/voice-calls-setup` (W1-SETUP, design 6.2, 6.3, 9.1, 9.2, 10.1): call setup, on the edge. It serves the webhooks of design 10.1 with the API kit's own route objects (`openAiHook`, `ultravoxHook`, `elevenLabsHook`, and the carriers' `twilioHook` and `telnyxHook`). It owns no table: it reads `phone_numbers`, `agents` and `orgs`, and writes `calls`, F2's shared tables.
 
 ## What a webhook does
 
@@ -13,12 +13,21 @@ Every engine route runs one handler written against `VoiceEngine`, with the adap
 | Call events (Ultravox, ElevenLabs) | Handed to the runner that follows the call (`CallHandoff.deliverEvents`), in its organization; events for no call of ours answer 200. |
 | Anything else | An empty 200. |
 
+The carrier routes run one handler written against `Carrier`, with the adapter the route names; `telnyx` has no adapter yet and answers 404. Call setup passes each event on and answers with the adapter's reply:
+
+| Carrier webhook | What happens |
+| --- | --- |
+| `call-status` | An Out-B leg's progress (QUESTIONS.md Q12) to the dialer (`DialerProgress.report`) in the call's organization, named by the `call` query parameter, only when a leg of that call was placed with the webhook's credential (contracts Q174). |
+| `amd` | The adapter's reply: a human is bridged to the engine, a machine gets the voicemail (9.2). |
+| `sms`, a status | The settled segments to the limits (`BillingLimits.countTextSegments`) in the organization of the sending number, named by the `number` query parameter (QUESTIONS.md Q11). |
+| `sms`, a text | An opt-out word withdraws consent to texts (`ConsentService.record`) in the organization of the number it was sent to (QUESTIONS.md Q13); any other text is dropped. |
+
 A retried webhook (the same engine call again) answers an empty 200 and writes nothing more (QUESTIONS.md Q1). Each answer and reject is a health sample for the engine and the call's credential (`HealthRecorder`). Log lines carry IDs and codes only: never a caller's number, name or words, and never a token.
 
 ## Wiring (apps/server)
 
-The server discovers `routes` (`src/routes.ts`). Call setup reads from `services(c)`: `db`, `adapters` (`voice.inbound`, `voice.outbound`, `outbound.routes`, `storage`), `now` and `logger`, and these domains: `credentials` (W1-CRED), `health` (W1-FAIL), `contacts` (W1-API), `limits` (W1-LIM), `knowledge` (W1-KNOW), `events` (W1-EVT), `callTokens` (api-kit's `createCallTokens`), `handoff` (W1-RUN), and, when wired, `tasks` (W2-TASK; without it the open-tasks line is left out and no Out-B bridge is taken). A missing domain passes the call on (503) and logs the error. The public origin is api-kit's `VOICE_PUBLIC_ORIGIN`; `usePublicOrigin(services, origin)` sets it for one `Services` (QUESTIONS.md Q3). No variable of its own.
+The server discovers `routes` (`src/routes.ts`). Call setup reads from `services(c)`: `db`, `adapters` (`voice.inbound`, `voice.outbound`, `outbound.routes`, `storage`), `now` and `logger`, and these domains: `credentials` (W1-CRED), `health` (W1-FAIL), `contacts` (W1-API), `limits` (W1-LIM), `knowledge` (W1-KNOW), `events` (W1-EVT), `callTokens` (api-kit's `createCallTokens`), `handoff` (W1-RUN), and, when wired, `tasks` (W2-TASK; without it the open-tasks line is left out and no Out-B bridge is taken), `dialer` (W2-DIAL) and `consent` (W2-CONS; without them a leg status or an opt-out is dropped with a log line). Adapters also include `carrier`. A missing domain passes the call on (503) and logs the error. The public origin is api-kit's `VOICE_PUBLIC_ORIGIN`; `usePublicOrigin(services, origin)` sets it for one `Services` (QUESTIONS.md Q3). No variable of its own.
 
 ## Tests
 
-`bun test packages/calls/setup` and `node toolchain/testing/src/run-node.ts packages/calls/setup`, against Postgres 18 (`DATABASE_URL`; packages/db README, "Testing"), with the contracts' fakes for every vendor and domain. `test/inbound.test.ts` covers every reject path through the route, `test/bridge.test.ts` the Out-B bridge, `test/events.test.ts` call events, and `test/isolation.test.ts` that a webhook touches only its own organization's rows and that an organization's own credential can't start a call on another's number.
+`bun test packages/calls/setup` and `node toolchain/testing/src/run-node.ts packages/calls/setup`, against Postgres 18 (`DATABASE_URL`; packages/db README, "Testing"), with the contracts' fakes for every vendor and domain. `test/inbound.test.ts` covers every reject path through the route, `test/bridge.test.ts` the Out-B bridge, `test/events.test.ts` call events, `test/carrier.test.ts` the carrier webhooks, and `test/isolation.test.ts` that a webhook touches only its own organization's rows and that an organization's own credential can't start a call on another's number.
