@@ -1847,7 +1847,8 @@
                 "breaker",
                 "checked_at"
               ]
-            }
+            },
+            "description": "Every adapter of the binding, in the binding's order: the first is the primary, the one switch-back moves to."
           }
         },
         "required": [

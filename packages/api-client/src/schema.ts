@@ -3756,6 +3756,7 @@ export type components = {
         };
         VendorBinding: {
             active_adapter: string;
+            /** @description Every adapter of the binding, in the binding's order: the first is the primary, the one switch-back moves to. */
             adapters: {
                 /** @enum {string} */
                 breaker: "closed" | "open" | "half_open";
