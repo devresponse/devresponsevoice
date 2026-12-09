@@ -8,6 +8,7 @@
 | `src/hours.ts` | Opening hours by the organization's wall clock: `openAt`, `wallClock`, `instantOf` (contracts Q153: an end the clocks repeat is its first pass, one they skip moves later by the jump). |
 | `src/service.ts` | `PgKnowledgeService`, the contracts' `KnowledgeService`: getOrgHours, getServices, noteUnansweredQuestion, openingHours, findService. searchKnowledge answers `unavailable` and warm does nothing until the knowledge base arrives. |
 | `src/fact-routes.ts`, `src/routes.ts` | `/v1/hours`, `/v1/closures`, `/v1/services`, `/v1/faqs` (10.4 "Facts"). |
+| `src/purge.ts` | `PgKnowledgePurge`, the contracts' `KnowledgePurge` for W1-API's organization purge: drops the organization's spaces in external indexes and answers the deletion record's evidence for them (contracts Q257). |
 | `src/document-routes.ts` | `/v1/knowledge/documents`: create from an upload (attached, created and queued in one transaction), list with counts per status, read, `…/text`, `…/file` (a signed URL for `UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS`) and `…/reprocess`. |
 | `src/documents.ts` | `kb_docs` reads and writes, the API's `KnowledgeDocument` and the events' thin payload (contracts Q37). |
 | `src/processing.ts`, `src/jobs.ts` | `knowledge.process` (extraction through `withFailover('document.extraction')`, then chunking, embedding through `withFailover('embeddings', …, { orgId })` and saving) and `knowledge.ocr` (scanned pages, one per parser call). Kills counted per document; final and retryable failures as 7.7 "Errors" says. |
@@ -20,9 +21,15 @@
 ## Wiring (apps/server)
 
 ```ts
-import { createKnowledgeService } from '@devresponse/voice-knowledge';
+import { createKnowledgePurge, createKnowledgeService } from '@devresponse/voice-knowledge';
 
 services.domains.knowledge = createKnowledgeService({ now: services.now, logger: services.logger });
+services.domains.knowledgePurge = createKnowledgePurge({
+  db: services.db,
+  adapters: services.adapters,
+  now: services.now,
+  logger: services.logger,
+});
 ```
 
 The router (`src/routes.ts`) and the jobs (`src/jobs.ts`) are discovered like every package's. The routes and jobs reach the `uploads`, `events` and `failover` domain services, and the `storage`, `document.extraction` and `embeddings` adapters.
