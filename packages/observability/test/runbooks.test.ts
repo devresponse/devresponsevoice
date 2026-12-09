@@ -54,6 +54,22 @@ describe('runbooks', () => {
     expect(problems).toEqual([]);
   });
 
+  it('the index links every runbook in docs/runbooks', () => {
+    // Package runbooks register themselves (AGENTS.md rule 4): the integrator adds their rows, so only
+    // this folder's own files are required here.
+    const index = join(RUNBOOKS, 'README.md');
+    const linked = new Set(
+      [...readFileSync(index, 'utf8').matchAll(/\]\(([^)\s#]+)(?:#[^)\s]*)?\)/g)].map((m) =>
+        resolve(RUNBOOKS, m[1] ?? ''),
+      ),
+    );
+    const runbooks = readdirSync(RUNBOOKS)
+      .filter((name) => name.endsWith('.md') && name !== 'README.md')
+      .map((name) => join(RUNBOOKS, name));
+    expect(runbooks.length).toBeGreaterThan(5);
+    expect(runbooks.filter((file) => !linked.has(file)).map((file) => file.slice(ROOT.length + 1))).toEqual([]);
+  });
+
   it('every relative link in docs/runbooks resolves', () => {
     const problems: string[] = [];
     for (const name of readdirSync(RUNBOOKS).filter((file) => file.endsWith('.md'))) {
