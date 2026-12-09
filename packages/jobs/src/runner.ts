@@ -53,6 +53,62 @@ export interface QueueMetrics {
   oldestReadySeconds: number | null;
 }
 
+/** A job's state in pg-boss, as `GET /v1/ops/jobs` shows it (10.4; the catalog's `JobStatus`). */
+export type JobStatus = 'created' | 'retry' | 'active' | 'completed' | 'cancelled' | 'failed';
+
+/** Every JobStatus, in pg-boss's order. */
+export const JOB_STATUSES: readonly JobStatus[] = ['created', 'retry', 'active', 'completed', 'cancelled', 'failed'];
+
+/** One job as the operator sees it (10.4 `/v1/ops/jobs`; the catalog's `Job`; QUESTIONS.md Q9). */
+export interface JobRecord {
+  /** pg-boss's ID, a UUID. */
+  id: string;
+  /** The job's name, which is its queue's (JobDefinition.name). */
+  name: string;
+  /** The organization its data names as `orgId`; null when it names none. */
+  orgId: OrgId | null;
+  status: JobStatus;
+  /** Attempts started: 0 before the first, then one more for each run. */
+  attempts: number;
+  /**
+   * Why the last attempt failed, while the job waits for its retry or after it failed for good: the
+   * error's name, the only part the runner stores (Q4), or `timeout` when the attempt ran past its
+   * time. Null in every other state.
+   */
+  lastError: string | null;
+  createdAt: Date;
+  /** The latest change pg-boss records: when the job was created, last started or finished. */
+  updatedAt: Date;
+}
+
+/**
+ * Where a page of `Jobs.list` ended: pass it back, unchanged, as `after` for the next page. `at` is the
+ * last job's creation time to the microsecond, as pg-boss keeps it (a Date would lose the microseconds
+ * and skip jobs created in the same millisecond).
+ */
+export interface JobListPosition {
+  at: string;
+  id: string;
+}
+
+export interface JobListOptions {
+  /** Only jobs in this state. */
+  status?: JobStatus;
+  /** At most this many jobs, 1 to JOB_LIST_LIMIT_MAX. */
+  limit: number;
+  /** The `next` of the page before; left out for the first page. */
+  after?: JobListPosition;
+}
+
+/** A page of jobs, newest first; `next` is null on the last page. */
+export interface JobList {
+  items: JobRecord[];
+  next: JobListPosition | null;
+}
+
+/** The most jobs one `Jobs.list` page holds (the API's own page limit is lower). */
+export const JOB_LIST_LIMIT_MAX = 500;
+
 export interface StartJobsOptions {
   /** The service's database, on which jobs open `withOrg` or `withPlatform` and `job.dead` is written. */
   db: Kysely<VoiceDatabase>;
@@ -96,6 +152,15 @@ export interface Jobs {
   cancel(id: string): Promise<boolean>;
   /** Each defined queue's counts, and the dead letters', as of pg-boss's last monitor pass (every minute or so on the runner). */
   metrics(): Promise<QueueMetrics[]>;
+  /**
+   * The defined jobs pg-boss still keeps, newest first (`GET /v1/ops/jobs`, 10.4), in pages: by
+   * creation time, then ID. Jobs of the dead letters' queue aren't listed, since each is a copy of a
+   * failed job that is. Throws a TypeError for a limit outside 1 to JOB_LIST_LIMIT_MAX, an unknown
+   * status, or an `after` that isn't an earlier page's `next` (QUESTIONS.md Q9).
+   */
+  list(options: JobListOptions): Promise<JobList>;
+  /** One defined job by ID (`POST /v1/ops/jobs/{id}/retry|cancel` answer it, 10.4); null for any other ID. */
+  get(id: string): Promise<JobRecord | null>;
   /** Stops working, waits up to the stop timeout for running jobs, and closes pg-boss's pool. */
   stop(): Promise<void>;
 }
@@ -229,6 +294,46 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
       if (name === null) return false;
       return (await boss.cancel(name, id)).affected > 0;
     },
+    async list(listOptions) {
+      const { status, limit, after } = listOptions;
+      if (!Number.isInteger(limit) || limit < 1 || limit > JOB_LIST_LIMIT_MAX) {
+        throw new TypeError(`jobs.list: limit must be a whole number from 1 to ${JOB_LIST_LIMIT_MAX}`);
+      }
+      if (status !== undefined && !JOB_STATUSES.includes(status)) {
+        throw new TypeError(`jobs.list: unknown status ${String(status)}`);
+      }
+      if (after !== undefined && (!UUID.test(after.id) || !POSITION_AT.test(after.at))) {
+        throw new TypeError('jobs.list: after must be the `next` of an earlier page');
+      }
+      const values: unknown[] = [[...definitions.keys()]];
+      const where = ['name = ANY($1::text[])'];
+      if (status !== undefined) {
+        values.push(status);
+        where.push(`state = $${values.length}::${JOBS_SCHEMA}.job_state`);
+      }
+      if (after !== undefined) {
+        values.push(after.at, after.id);
+        where.push(`(created_on, id) < ($${values.length - 1}::timestamptz, $${values.length}::uuid)`);
+      }
+      values.push(limit + 1);
+      const query =
+        `SELECT ${JOB_RECORD_COLUMNS} FROM ${JOBS_SCHEMA}.job WHERE ${where.join(' AND ')} ` +
+        `ORDER BY created_on DESC, id DESC LIMIT $${values.length}`;
+      const { rows } = await boss.getDb().executeSql(query, values);
+      const page = (rows as JobRow[]).slice(0, limit);
+      const last = page.at(-1);
+      return {
+        items: page.map(jobRecord),
+        next: rows.length > limit && last !== undefined ? { at: last.created_at, id: last.id } : null,
+      };
+    },
+    async get(id) {
+      if (!UUID.test(id)) return null;
+      const query = `SELECT ${JOB_RECORD_COLUMNS} FROM ${JOBS_SCHEMA}.job WHERE id = $1::uuid AND name = ANY($2::text[]) LIMIT 1`;
+      const { rows } = await boss.getDb().executeSql(query, [id, [...definitions.keys()]]);
+      const row = rows[0] as JobRow | undefined;
+      return row === undefined ? null : jobRecord(row);
+    },
     async metrics() {
       const queues = await boss.getQueues([...definitions.keys(), DEAD_LETTER_QUEUE]);
       return queues
@@ -353,6 +458,64 @@ async function syncSchedules(
     await boss.unschedule(existing.name, existing.key ?? undefined);
     logger.info('schedule removed: no job defines it', { job: existing.name, key: existing.key ?? '' });
   }
+}
+
+/**
+ * What `Jobs.list` and `Jobs.get` read of pg-boss's job table, through pg-boss's own pool, since only
+ * the `voice_jobs` role may read it (Q1). Of the data, only its `orgId` is read.
+ */
+const JOB_RECORD_COLUMNS = [
+  'id::text AS id',
+  'name',
+  "data->>'orgId' AS org_id",
+  'state::text AS state',
+  'started_on IS NOT NULL AS started',
+  'retry_count',
+  "CASE WHEN state IN ('retry', 'failed') THEN output END AS failure",
+  'created_on',
+  `to_char(created_on AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at`,
+  'GREATEST(created_on, started_on, completed_on) AS updated_on',
+].join(', ');
+
+/** JobListPosition.at as JOB_RECORD_COLUMNS writes it: UTC, to the microsecond. */
+const POSITION_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+
+interface JobRow {
+  id: string;
+  name: string;
+  org_id: string | null;
+  state: string;
+  started: boolean;
+  retry_count: number | string;
+  failure: unknown;
+  created_on: Date | string;
+  created_at: string;
+  updated_on: Date | string;
+}
+
+/** A row of JOB_RECORD_COLUMNS as a JobRecord. */
+function jobRecord(row: JobRow): JobRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    orgId: typeof row.org_id === 'string' && row.org_id !== '' ? row.org_id : null,
+    status: row.state as JobStatus,
+    // pg-boss counts a retry when an attempt after the first starts (retry_count), so once the first
+    // attempt has started, the attempts started are one more than that (QUESTIONS.md Q9).
+    attempts: row.started ? Number(row.retry_count) + 1 : 0,
+    lastError: failureOf(row.failure),
+    createdAt: new Date(row.created_on),
+    updatedAt: new Date(row.updated_on),
+  };
+}
+
+/** The error name a failed attempt stored (`{ error }`, runBatch), or `timeout` for pg-boss's expiry. */
+function failureOf(output: unknown): string | null {
+  if (typeof output !== 'object' || output === null) return null;
+  const { error, value } = output as { error?: unknown; value?: unknown };
+  if (typeof error === 'string' && error !== '') return error;
+  const message = (value as { message?: unknown } | null | undefined)?.message;
+  return message === 'job timed out' ? 'timeout' : null;
 }
 
 /** The queue of a job, read from pg-boss's table by ID; null for an ID that isn't a job. */
