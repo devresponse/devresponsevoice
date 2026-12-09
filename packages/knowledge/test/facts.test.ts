@@ -36,6 +36,7 @@ afterEach(async () => {
   await withPlatform(database.db, async (tx) => {
     await platformDb<KnowledgeDatabase>(tx).deleteFrom('org_facts').execute();
     await platformDb<KnowledgeDatabase>(tx).deleteFrom('kb_unanswered_questions').execute();
+    await platformDb(tx).deleteFrom('calls').execute();
   });
 });
 
@@ -63,6 +64,31 @@ async function addServices(orgId: OrgId, services: Array<Omit<OfferedService, 'i
     const added: string[] = [];
     for (const service of services) added.push((await store.create(tx, 'service', checkedService(service))).id);
     return added;
+  });
+}
+
+/** Makes the call exist for its organization, with an agent, as call setup would (8 `calls`). */
+async function startCall(orgId: OrgId, callId: string): Promise<void> {
+  await withOrg(database.db, orgId, async (tx) => {
+    const db = orgDb(tx);
+    await db
+      .insertInto('agents')
+      .values({ id: `agt_${orgId}`, org_id: orgId, name: 'Front desk' })
+      .onConflict((conflict) => conflict.column('id').doNothing())
+      .execute();
+    await db
+      .insertInto('calls')
+      .values({
+        id: callId,
+        org_id: orgId,
+        agent_id: `agt_${orgId}`,
+        direction: 'inbound',
+        to_number: '+15145550199',
+        engine: 'gpt-live',
+        status: 'in_progress',
+      })
+      .onConflict((conflict) => conflict.column('id').doNothing())
+      .execute();
   });
 }
 
@@ -202,9 +228,11 @@ describe('KnowledgeService: facts', () => {
     });
   });
 
-  it('noteUnansweredQuestion keeps the question with its call, for its organization only', async () => {
+  it('noteUnansweredQuestion keeps the question with its call, for its organization only, until the call is deleted', async () => {
     const clock = new Clock();
     const service = createKnowledgeService({ now: clock.now });
+    await startCall(ORG_A, 'call_a1');
+    await startCall(ORG_B, 'call_b1');
     await withOrg(database.db, ORG_A, (tx) =>
       service.noteUnansweredQuestion(tx, callIn(ORG_A, 'call_a1'), { question: 'Do you sell gift cards?' }),
     );
@@ -217,6 +245,14 @@ describe('KnowledgeService: facts', () => {
       );
     expect(await read(ORG_A)).toEqual([{ question: 'Do you sell gift cards?', call_id: 'call_a1' }]);
     expect(await read(ORG_B)).toEqual([{ question: 'Can I pay by cheque?', call_id: 'call_b1' }]);
+    // A question can't name another organization's call.
+    await expect(
+      withOrg(database.db, ORG_B, (tx) =>
+        service.noteUnansweredQuestion(tx, callIn(ORG_B, 'call_a1'), { question: 'Whose call is this?' }),
+      ),
+    ).rejects.toThrow();
+    await withOrg(database.db, ORG_A, (tx) => orgDb(tx).deleteFrom('calls').where('id', '=', 'call_a1').execute());
+    expect(await read(ORG_A)).toEqual([]);
   });
 
   it('a call context for another organization than the transaction is refused (contracts Q24)', async () => {
@@ -361,6 +397,26 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     const second = await call('GET', `/v1/closures?limit=1&cursor=${first.body.next_cursor}`, 'manager');
     expect(second.body.items[0].reason).toBeNull();
     expect(second.body.next_cursor).toBeNull();
+    // A stored row that fails its check is left out, and never hides the page after it.
+    await withOrg(database.db, ORG_A, (tx) =>
+      orgDb<KnowledgeDatabase>(tx)
+        .updateTable('org_facts')
+        .set({ payload: JSON.stringify({ broken: true }) })
+        .where('id', '=', created.body.id)
+        .execute(),
+    );
+    const afterBad = await call('GET', '/v1/closures?limit=1', 'manager');
+    expect(afterBad.body.items).toEqual([]);
+    expect(afterBad.body.next_cursor).not.toBeNull();
+    const pastBad = await call('GET', `/v1/closures?limit=1&cursor=${afterBad.body.next_cursor}`, 'manager');
+    expect(pastBad.body.items[0].reason).toBeNull();
+    await withOrg(database.db, ORG_A, (tx) =>
+      orgDb<KnowledgeDatabase>(tx)
+        .updateTable('org_facts')
+        .set({ payload: JSON.stringify({ startDate: '2026-12-24', endDate: '2026-12-26', note: 'Christmas' }) })
+        .where('id', '=', created.body.id)
+        .execute(),
+    );
     expect((await call('GET', `/v1/closures/${created.body.id}`, 'other')).status).toBe(404);
     const backwards = await call('PATCH', `/v1/closures/${created.body.id}`, 'manager', { ends_on: '2026-12-01' });
     expect(backwards.status).toBe(422);

@@ -1137,7 +1137,8 @@
           },
           "closes": {
             "type": "string",
-            "format": "time"
+            "format": "time",
+            "description": "When it closes, after `opens`. 00:00 means midnight at the end of `day`: a period from 18:00 to 00:00 runs to the end of the day, and one from 00:00 to 00:00 lasts the whole day. Hours past midnight continue in the next day's period from 00:00."
           }
         },
         "required": [
@@ -1314,6 +1315,35 @@
             "type": "integer",
             "exclusiveMinimum": 0
           },
+          "price": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "amount_minor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "The price the agent gives callers; null when the service has no single price."
+          },
+          "price_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Words the agent gives about the price, such as \"from $40\" or \"free consultation\"; null when there are none."
+          },
           "booking": {
             "type": "string",
             "enum": [
@@ -1337,6 +1367,8 @@
           "name",
           "description",
           "duration_minutes",
+          "price",
+          "price_note",
           "booking",
           "created_at",
           "updated_at"
@@ -1362,6 +1394,37 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1440
+          },
+          "price": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "amount_minor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "The price the agent gives callers. Left out or null: no single price."
+          },
+          "price_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Words the agent gives about the price, such as \"from $40\". Left out or null: none."
           },
           "booking": {
             "type": "string",
@@ -1398,6 +1461,37 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 1440
+          },
+          "price": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "amount_minor": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "The price the agent gives callers. Left out or null: no single price."
+          },
+          "price_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Words the agent gives about the price, such as \"from $40\". Left out or null: none."
           },
           "booking": {
             "type": "string",
