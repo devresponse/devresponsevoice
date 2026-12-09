@@ -7,8 +7,8 @@
 // W1-FAIL's breakers and the jobs' sender, and the jobs need the services they hand each run. So the
 // adapters and W1-FAIL get a resolver that forwards to W1-CRED's once it is built, the sender forwards
 // to `services.jobs`, and `start()` puts the started jobs there. Nothing calls any of them before
-// `start()` resolves. The tool dispatcher reads each tool's service when the tool runs, so services
-// wired later (W2-CONS's consent, W2-TASK's tasks) reach it without a change here.
+// `start()` resolves. The tool dispatcher reads each tool's service when the tool runs, so it may be
+// built before the services its tools call.
 //
 // W1-OPS's telemetry starts first in `start()`, before any work, since core's metric and span helpers
 // do nothing until it runs; it stops last but the database, so the last minute reaches the metric
@@ -64,6 +64,8 @@ import {
   orgApiEnv,
   useKitClient,
 } from '@devresponse/voice-org-api';
+import { createConsentService } from '@devresponse/voice-outbound-consent';
+import { createTaskService, outboundDisabledMayCall } from '@devresponse/voice-outbound-tasks';
 import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
 import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
 import { createUploadService } from '@devresponse/voice-uploads';
@@ -73,6 +75,9 @@ import { callCapacity } from './capacity.ts';
 import { createDeletionLog } from './deletion-log.ts';
 import { discoverJobs, servicePackages } from './discovery.ts';
 import { currentRuntime } from './role.ts';
+
+/** How long after the caller's message a callback may first be dialled: 900 s (contracts QUESTIONS.md Q111). */
+const CALLBACK_DELAY_SECONDS = 900;
 
 export interface ComposeOptions {
   role: 'edge' | 'runner';
@@ -220,6 +225,15 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   domains.calls = createCallCommands(services);
   domains.handoff = createCallHandoff();
 
+  // W2-CONS and W2-TASK, early for the pilot. No task is dialled in Wave 1: the stand-in answers
+  // `outbound_disabled`, so every callback is held for the staff, until W2-DIAL wires its gatherer
+  // over W2-RULES's mayCall here (briefs QUESTIONS.md Q38).
+  domains.consent = createConsentService(services);
+  domains.tasks = createTaskService(services, {
+    callbackDelaySeconds: CALLBACK_DELAY_SECONDS,
+    mayCall: outboundDisabledMayCall,
+  });
+
   // The integrator's call tokens (6.3), and W1-TOOLS's dispatcher.
   const callTokens = callTokensFromConfig(apiKitEnv.read(), now);
   domains.callTokens = callTokens;
@@ -313,8 +327,8 @@ const TOOL_SERVICE_KEYS = [
 
 /**
  * The tools' services, each read from `services.domains` when a tool calls it (`domain()`), since
- * `toolHandlers` takes them when the dispatcher is built. A service not wired yet (W2-CONS's
- * `consent`, W2-TASK's `tasks`) fails that tool call with ServiceNotWiredError, as a route would.
+ * `toolHandlers` takes them when the dispatcher is built. A service that isn't wired fails that tool
+ * call with ServiceNotWiredError, as a route would.
  */
 export function toolServicesWhenCalled(services: Services): ToolServices {
   const entries = TOOL_SERVICE_KEYS.map((key) => [key, serviceWhenCalled(services, key)] as const);

@@ -42,7 +42,7 @@ When callers are affected, whatever the cause:
 | --- | --- |
 | The database is full | Not yet written (W1-INFRA): the volume's size and growth on Railway, the largest tables, and what can be purged. Until then, [infra](../../infra/runbook.md) and the dead man's switches that stop first ([dead-mans-switches.md](dead-mans-switches.md)) |
 | A deploy is stuck | [infra: deploys and promotion](../../infra/runbook.md#deploys-and-promotion-93); [apps/server: a deploy hangs on stop](../../apps/server/runbook.md#a-deploy-hangs-on-stop); [db: a migration failed](../../packages/db/runbook.md#a-migration-failed); [calls/runner: deploying runners](../../packages/calls/runner/runbook.md#deploying-runners) |
-| A bad prompt has gone live | Not yet written (W1-API, packages/org-api: an agent's settings through `/v1/agents/{id}`). Until then, put the agent's previous settings back through the API, and watch the probes and `GET /v1/ops/slos` |
+| A bad prompt has gone live | [org-api: a bad prompt has gone live](../../packages/org-api/runbook.md#a-bad-prompt-has-gone-live-134): the platform's rules roll back with the image; one organization's agent is put back through `/v1/agents/{id}` acting as the organization |
 | The parser keeps getting killed | [parser](../../packages/parser/runbook.md#the-parser-keeps-getting-killed-134) |
 | Restore to a point in time | [infra: restore to a chosen minute](../../infra/runbook.md#restore-to-a-chosen-minute-77-restores) (the deletion log replays before traffic resumes); [knowledge: after a point-in-time restore](../../packages/knowledge/runbook.md#after-a-point-in-time-restore) |
 
@@ -67,6 +67,8 @@ When callers are affected, whatever the cause:
 | [packages/knowledge](../../packages/knowledge/runbook.md) | W1-KNOW | Search, documents, deletions, the search index |
 | [packages/observability](../../packages/observability/runbook.md) | W1-OPS | SLOs, the metric store, the evaluator, probes, the daily digest |
 | [packages/org-api](../../packages/org-api/runbook.md) | W1-API | Organizations, numbers, greetings, retention and purges |
+| [packages/outbound/consent](../../packages/outbound/consent/runbook.md) | W2-CONS | Consent records, the do-not-call list, rotating its key and a leaked key |
+| [packages/outbound/tasks](../../packages/outbound/tasks/runbook.md) | W2-TASK | Call tasks, held callbacks, tasks stuck in progress |
 | [packages/parser](../../packages/parser/runbook.md) | W1-PARSE | Document parsing in its own role |
 | [packages/safety-net](../../packages/safety-net/runbook.md) | W1-SAFE | The carrier's safety net, its map and voicemails |
 | [packages/tools](../../packages/tools/runbook.md) | W1-TOOLS | The tool server |

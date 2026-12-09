@@ -36,7 +36,7 @@ Both open the database at start: the adapter lookup reads `vendor_bindings`, the
 
 ## Work fails with "no vendor binding" or "the ... service is not wired"
 
-"no vendor binding" for a dependency: its row is missing from `vendor_bindings`. The first rows come from `apps/server/migrations/` for every dependency whose live adapter is coded (QUESTIONS.md Q7); `outbound.routes` and `payments` have none yet, by design. "The \"consent\" service is not wired" (or `tasks`, `dialer`): that package hasn't merged yet (Wave 2), so the work that needs it answers a logged 500 (QUESTIONS.md Q6). Neither is fixed by a restart.
+"no vendor binding" for a dependency: its row is missing from `vendor_bindings`. The first rows come from `apps/server/migrations/` for every dependency whose live adapter is coded (QUESTIONS.md Q7); `outbound.routes` and `payments` have none yet, by design. "The \"dialer\" service is not wired": W2-DIAL hasn't merged yet (Wave 2), so the work that needs it answers a logged 500 (QUESTIONS.md Q6). Neither is fixed by a restart.
 
 ## A deploy hangs on stop
 
