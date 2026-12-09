@@ -8,6 +8,7 @@ import { registerCallRoutes } from './call-routes.ts';
 import { registerContactRoutes } from './contact-routes.ts';
 import { registerNumberRoutes } from './number-routes.ts';
 import { registerOpsOrgRoutes } from './ops-org-routes.ts';
+import { registerOpsRoutes } from './ops-routes.ts';
 import { registerOrgRoutes } from './org-routes.ts';
 
 export const routes = createRouter();
@@ -17,3 +18,4 @@ registerOpsOrgRoutes(routes);
 registerAgentRoutes(routes);
 registerNumberRoutes(routes);
 registerCallRoutes(routes);
+registerOpsRoutes(routes);

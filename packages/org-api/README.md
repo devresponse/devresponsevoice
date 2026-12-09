@@ -1,6 +1,6 @@
 # packages/org-api
 
-`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, `/v1/numbers`, `/v1/calls`, `/v1/usage` and `/v1/audit`.
+`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, `/v1/numbers`, `/v1/calls`, `/v1/usage`, `/v1/audit`, the operator's usage, jobs, calls, audit and health, the copies' heartbeat and the nightly retention purge.
 
 | Path | What |
 | --- | --- |
@@ -17,6 +17,9 @@
 | `src/greetings.ts`, `src/jobs.ts` | Job `greetings.convert` (10.9 step 5): one clip per engine clip format, through `domain(services, 'greetings')`, stored in the upload's folder (`greetingClipKey`, QUESTIONS.md Q14); parser kills given up on (Q15). |
 | `src/numbers.ts`, `src/number-routes.ts` | `/v1/numbers` (10.4 "Numbers"): numbers on offer through `carrier.numbers` bound to the organization; buying on the platform's trunk, or on the organization's own trunk made with `ensureTrunk` (briefs Q13), within the managed allowance (QUESTIONS.md Q19); releasing in the account that holds the number (Q20). |
 | `src/calls.ts`, `src/usage-audit.ts`, `src/call-routes.ts` | `/v1/calls` (newest first, archived left out unless asked; detail with turns and legs; recording redirect to `signGet` from the store that holds it; archive; delete for good, row then recording in every store), `/v1/usage` (one month in the organization's time zone) and `/v1/audit` (with the operator's entries). The page and sum helpers take any query builder, for the operator's routes. |
+| `src/ops-routes.ts` | `/v1/ops/usage` (each organization's month, QUESTIONS.md Q27), `/v1/ops/jobs` with retry and cancel (`services.jobs`), `/v1/ops/calls` and the hang-up through W1-RUN's `calls` (briefs Q12), `/v1/ops/audit` and `/v1/ops/health` (copies, `call_state` leases, `jobs.metrics()` ready counts; briefs Q11). |
+| `src/heartbeat.ts`, `src/tables.ts`, `migrations/` | `createHeartbeat`: each edge and runner copy's row in `org_api_copies` (QUESTIONS.md Q28). |
+| `src/retention.ts`, `src/jobs.ts` | Job `retention.purge`, nightly at 03:17 UTC (12; briefs Q14; QUESTIONS.md Q30). |
 | `src/routes.ts` | This package's router. |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
@@ -25,16 +28,18 @@
 
 ```ts
 import { apiKitEnv } from '@devresponse/voice-api-kit'; // KIT_URL
-import { createAuditLog, createContactService, createPeopleDirectory, kitPlatformClientFromEnv, orgApiEnv } from '@devresponse/voice-org-api';
+import { createAuditLog, createContactService, createHeartbeat, createPeopleDirectory, kitPlatformClientFromEnv, orgApiEnv, useKitClient } from '@devresponse/voice-org-api';
 
 const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL);
 services.domains.people = createPeopleDirectory({ kit, now: services.now });   // one per process: it holds the cache
 services.domains.contacts = createContactService({ now: services.now });
 useKitClient(services, kit);   // the organization sync and PUT /v1/ops/orgs/{id} read with the same client
+const heartbeat = createHeartbeat({ db: services.db, copy: { role, runtime, version }, now: services.now, logger });
+await heartbeat.start();       // edge and runner; await heartbeat.stop() on shutdown
 createApiApp({ ..., audit: createAuditLog({ db: services.db }) });
 ```
 
-`/v1/agents` needs W1-UPL's `uploads` service, and its job W1-PARSE's `greetings` converter (until then the job fails with `ServiceNotWiredError` and retries). `/v1/numbers` needs W1-CRED's `credentials` and W1-LIM's `limits`, the platform trunk at the carrier (`drv ops prepare carrier`) and the API kit's `VOICE_PUBLIC_ORIGIN`; without the last two, buying answers 503. `/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
+`/v1/agents` needs W1-UPL's `uploads` service, and its job W1-PARSE's `greetings` converter (until then the job fails with `ServiceNotWiredError` and retries). The hang-up on `/v1/ops/calls/{id}/hangup` needs W1-RUN's `calls`. `/v1/numbers` needs W1-CRED's `credentials` and W1-LIM's `limits`, the platform trunk at the carrier (`drv ops prepare carrier`) and the API kit's `VOICE_PUBLIC_ORIGIN`; without the last two, buying answers 503. `/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
 
 Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email through it). Without the two settings the server still starts; every lookup then throws `PeopleLookupError` with reason `not_configured`, which those jobs retry.
 

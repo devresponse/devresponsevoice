@@ -145,3 +145,25 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** `AuditEntrySchema` has `action`, `method` and `path`; `audit_log` stores the route template (`route`) and the method.
 
 **Reading.** `path` is the stored route (a template such as `/v1/agents/{id}`, or the path of a replayed request), and `action` is `<method> <route>`. `operator` is true for staff acting as the organization and for every `/v1/ops` request that named it. `?operator=true|false` filters on the same rule. Newest first, by the row's ID.
+
+### Q27. Which month does `/v1/ops/usage` count?
+
+**Design.** `GET /v1/ops/usage?period=YYYY-MM`; `/v1/usage` counts the organization's month in its time zone.
+
+**Reading.** Each organization's own month in its own time zone, so the operator's line for an organization equals what that organization sees for the same period. Without `period`, the current month in UTC.
+
+### Q28. The heartbeat's interval and the copies listed
+
+**Design.** Briefs Q11: "refreshes `last_seen_at` on a short interval, and the route lists the copies seen within a few intervals".
+
+**Reading.** A beat every 30 s (`HEARTBEAT_INTERVAL_MS`); a copy is listed while its last beat is within 90 s; a stopped copy deletes its row; rows not seen for a day are deleted by any copy's next beat. The copy's ID is random per start. A failed beat is logged as a warning and never stops the copy.
+
+### Q29. What does an operator's hang-up say, and what if the runner's service isn't wired?
+
+**Reading.** The `end` command's reason is `Ended by DevResponse staff: <reason>`, cut to 200 characters (`EndCallInput`). A call row with `ended_at` set answers 409 and an unknown ID 404; an outbound call without a task (which the table forbids) 409. Until W1-RUN's `calls` service is wired the route answers 500 (`ServiceNotWiredError`), as briefs Q12 says.
+
+### Q30. Retention purge: when, from what, and what if a store fails?
+
+**Design.** 12: recordings 90 days, transcripts, turns and summaries 1 year, usage 7 years; "A nightly job purges what has expired".
+
+**Reading.** Job `retention.purge` at 03:17 UTC, exclusive. Ages count from the call's start. An organization's own setting in days counts in days; the defaults count calendar years in the database (`make_interval`). A recording is deleted from every store, then its key is cleared; one a store failed on keeps its key and is tried the next night, with an error line for the operator. Turns are deleted and summaries cleared together. Usage older than 7 calendar years is deleted for all organizations. Archived calls are purged the same way.
