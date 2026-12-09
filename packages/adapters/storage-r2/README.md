@@ -4,7 +4,7 @@
 
 | Path | What |
 | --- | --- |
-| `src/index.ts` | `createR2Store(settings?)` and `r2SettingsFromEnv()` |
+| `src/index.ts` | `createR2Store(settings?)`, `r2SettingsFromEnv()` and `r2DeletionLogSettingsFromEnv()` |
 | `src/s3-api.ts` | `S3ApiStore`: the BlobStore over the S3 API. The same file is in `storage-r2` and `storage-s3` (QUESTIONS.md Q1) |
 | `src/env.ts` | The settings below, for the edge and the runner, never the parser (7.7) |
 | `test/fake-s3.ts` | An HTTP-level fake of the S3 API that checks every request's signature and expiry |
@@ -22,6 +22,11 @@ All optional, so every role starts without them (`bun run smoke`). Until they ar
 | `R2_BUCKET` | The bucket. |
 | `R2_ACCESS_KEY_ID` | An R2 API token's access key ID, with Object Read & Write on the bucket only. |
 | `R2_SECRET_ACCESS_KEY` | Its secret. |
+| `R2_DELETION_LOG_BUCKET` | The deletion log's bucket, `voice-deletion-log-<env>`, in the same account (7.7 "Restores"; infra QUESTIONS.md Q1). |
+| `R2_DELETION_LOG_ACCESS_KEY_ID` | A second R2 API token's access key ID, with Object Read & Write on the deletion log's bucket only. |
+| `R2_DELETION_LOG_SECRET_ACCESS_KEY` | Its secret. |
+
+The last three are not the adapter's: `r2DeletionLogSettingsFromEnv()` reads them for apps/server, which writes the deletion log over its own store made from them (contracts QUESTIONS.md Q254). That store is never registered as an adapter, so `adapterFor('storage')` always gives the files bucket. A missing one is named in the deletion log's failures, as above.
 
 ## What it does
 

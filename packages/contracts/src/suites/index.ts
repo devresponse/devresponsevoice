@@ -11,6 +11,7 @@ export * from './carrier.ts';
 export * from './consent.ts';
 export * from './contacts.ts';
 export * from './credentials.ts';
+export * from './deletion-log.ts';
 export * from './dialer.ts';
 export * from './document-extractor.ts';
 export * from './embedder.ts';
