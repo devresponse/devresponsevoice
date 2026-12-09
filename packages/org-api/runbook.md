@@ -47,3 +47,11 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 
 - `a call names a recording that is in no store`: the call's `recording_key` points at an object neither store has. The API answers 404 for its recording. Check the runner's recording upload for that call.
 - `an object could not be deleted from a store` with a `key` under `orgs/<org>/recordings/`: a call was deleted for good but its recording is still in that store. Delete the key in that store by hand; nothing else will.
+
+## Health and the heartbeat
+
+`GET /v1/ops/health` lists edge and runner copies whose heartbeat is under 90 s old. A copy missing from the list while it runs logs `heartbeat could not be written` (the database is unreachable from it, or the migration `org_api_copies` isn't applied). Parser copies never appear: check them with the parser checks. `leases.lapsed` above 0 for more than a minute means a runner copy died holding calls; the runner's own takeover settles them.
+
+## Retention purge (`retention.purge`, 03:17 UTC)
+
+Logs `retention purge done` with its counts. `retention purge left recordings a store could not delete` means a store failed deletes: check that store's credentials and health; the keys stay on the calls and the next night tries again. To run it now, send the job from `drv` or retry its last run in `/v1/ops/jobs`.

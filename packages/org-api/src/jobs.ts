@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
 import { syncOrganizations } from './org-sync.ts';
+import { purgeExpired } from './retention.ts';
 
 /** KIT_SYNC.ORG_SYNC_INTERVAL_MS as a cron step, in minutes. */
 const SYNC_EVERY_MINUTES = KIT_SYNC.ORG_SYNC_INTERVAL_MS / 60_000;
@@ -56,4 +57,21 @@ export const convertGreetingJob = defineJob({
   },
 });
 
-export const jobs = [syncOrgsJob, convertGreetingJob];
+/**
+ * The nightly retention purge (12; retention.ts), at 03:17 UTC, one run at a time. A failed run is
+ * tried again later in the night; anything it left is picked up the next night anyway.
+ */
+export const purgeRetentionJob = defineJob({
+  name: 'retention.purge',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 3_600,
+  retry: { limit: 2, delaySeconds: 900, backoff: false },
+  schedules: [{ cron: '17 3 * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const counts = await purgeExpired(jobServices(job));
+    job.logger.info('retention purge done', { ...counts });
+  },
+});
+
+export const jobs = [syncOrgsJob, convertGreetingJob, purgeRetentionJob];

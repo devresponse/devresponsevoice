@@ -7,13 +7,13 @@
 import type { Services } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { type CallsTable, orgDb, withOrg } from '@devresponse/voice-db';
-import type { Kysely, Selectable } from 'kysely';
+import { type Kysely, type Selectable, sql } from 'kysely';
 
 export type CallRow = Selectable<CallsTable>;
 
 /** The statuses the API shows (CallStatusSchema). */
 const API_STATUSES = ['ringing', 'in_progress', 'ended', 'failed'] as const;
-type ApiStatus = (typeof API_STATUSES)[number];
+export type ApiStatus = (typeof API_STATUSES)[number];
 
 /**
  * A call's status as the API shows it (QUESTIONS.md Q23): the stored code when it is one of the API's,
@@ -56,11 +56,21 @@ export interface CallFilter {
   outcome?: string | undefined;
   engine?: string | undefined;
   carrier?: string | undefined;
-  /** True: archived calls only. False or left out: the others (Q252). */
-  archived?: boolean | undefined;
+  /** True: archived calls only. False or left out: the others (Q252). `any`: both (the operator's list). */
+  archived?: boolean | 'any' | undefined;
   /** Operators only: one organization's calls. */
   orgId?: string | undefined;
+  /** The status as the API shows it (`apiStatus`). */
+  status?: ApiStatus | undefined;
+  route?: string | undefined;
 }
+
+/** `apiStatus` in SQL, for filtering. */
+const API_STATUS_SQL = sql<string>`case
+  when status in ('ringing', 'in_progress', 'ended', 'failed') then status
+  when ended_at is not null then 'ended'
+  when answered_at is null then 'ringing'
+  else 'in_progress' end`;
 
 /** Where the next page starts: the last call's start time and ID. */
 export interface CallPosition {
@@ -89,7 +99,9 @@ export async function pageCalls(
   if (filter.outcome !== undefined) query = query.where('outcome', '=', filter.outcome);
   if (filter.engine !== undefined) query = query.where('engine', '=', filter.engine);
   if (filter.carrier !== undefined) query = query.where('carrier', '=', filter.carrier);
-  query = query.where('archived_at', filter.archived === true ? 'is not' : 'is', null);
+  if (filter.route !== undefined) query = query.where('route', '=', filter.route);
+  if (filter.status !== undefined) query = query.where(API_STATUS_SQL, '=', filter.status);
+  if (filter.archived !== 'any') query = query.where('archived_at', filter.archived === true ? 'is not' : 'is', null);
   const after = options.after;
   if (after !== undefined) {
     const at = new Date(after.at);

@@ -86,7 +86,7 @@ export function auditJson(row: AuditLogRow) {
 export async function pageAudit(
   // biome-ignore lint/suspicious/noExplicitAny: orgDb and platformDb are both Kysely<VoiceDatabase> under different brands.
   db: Kysely<any>,
-  filter: { operator?: boolean | undefined; orgId?: string | undefined },
+  filter: { operator?: boolean | undefined; orgId?: string | undefined; actor?: string | undefined },
   options: { limit: number; before?: string | undefined },
 ): Promise<{ items: AuditLogRow[]; next: string | null }> {
   let query = db
@@ -95,6 +95,7 @@ export async function pageAudit(
     .orderBy('id', 'desc')
     .limit(options.limit + 1);
   if (filter.orgId !== undefined) query = query.where('org_id', '=', filter.orgId);
+  if (filter.actor !== undefined) query = query.where('actor', '=', filter.actor);
   if (filter.operator !== undefined) {
     const operator = sql<boolean>`(act_as or route like '/v1/ops%')`;
     query = query.where(filter.operator ? operator : sql<boolean>`not ${operator}`);
