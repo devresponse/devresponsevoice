@@ -1,13 +1,14 @@
 // This package's jobs (AGENTS.md rule 4; packages/jobs README): webhook dispatch and delivery
 // (design 10.5) and the purges of `events` after 24 hours (8) and of finished deliveries (QUESTIONS.md Q10).
 
+import { jobServices } from '@devresponse/voice-api-kit';
 import { EVENT_DELIVERY } from '@devresponse/voice-contracts';
 import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
+import { eventsOverrides, keyWrapperOf } from './context.ts';
 import { deliverOnce, takeDueDeliveries } from './delivery.ts';
-import { eventsRuntime } from './runtime.ts';
 import type { EventsDatabase } from './tables.ts';
 
 /** Finished deliveries stay in the log this long (QUESTIONS.md Q10). */
@@ -24,15 +25,16 @@ export const deliverWebhook = defineJob({
   timeoutSeconds: 60,
   concurrency: 10,
   async run(job) {
-    const runtime = eventsRuntime();
+    const services = jobServices(job);
+    const { fetch, lookup } = eventsOverrides(services);
     await deliverOnce(
       {
         db: job.db,
-        keyWrapper: runtime.keyWrapper,
+        keyWrapper: keyWrapperOf(services),
         logger: job.logger,
-        ...(runtime.fetch === undefined ? {} : { fetch: runtime.fetch }),
-        ...(runtime.lookup === undefined ? {} : { lookup: runtime.lookup }),
-        ...(runtime.now === undefined ? {} : { now: runtime.now }),
+        now: services.now,
+        ...(fetch === undefined ? {} : { fetch }),
+        ...(lookup === undefined ? {} : { lookup }),
       },
       { deliveryId: job.data.deliveryId, orgId: job.data.orgId },
     );
@@ -87,7 +89,7 @@ export const purgeEvents = defineJob({
   policy: 'exclusive',
   schedules: [{ cron: '*/10 * * * *', data: {} }],
   async run(job) {
-    const purged = await purgeExpired(job.db);
+    const purged = await purgeExpired(job.db, jobServices(job).now());
     job.logger.info('events purged', purged);
   },
 });

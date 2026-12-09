@@ -2,6 +2,7 @@
 // secret shown once and kept as an envelope, isolation between organizations, DR-Act-As read-only
 // (contracts Q242), If-Match, the delivery log and replay, and the operator's own endpoints.
 
+import type { Services } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
@@ -9,11 +10,10 @@ import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db'
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addOperatorWebhook, listOperatorWebhooks } from '../src/operator.ts';
-import { configureEvents, type EventsRuntime, eventsRuntime } from '../src/runtime.ts';
 import { openSecret, SECRET_PREFIX } from '../src/secrets.ts';
 import { createEventSink } from '../src/sink.ts';
 import type { EventsDatabase } from '../src/tables.ts';
-import { caller, eventsApp, OPERATOR_ORG, ORG_A, ORG_B, publicLookup, request } from './helpers.ts';
+import { caller, eventsApp, OPERATOR_ORG, ORG_A, ORG_B, publicLookup, request, testServices } from './helpers.ts';
 
 const database = useTestDatabase();
 const keyWrapper = new FakeKeyWrapper();
@@ -23,8 +23,8 @@ const callers: Record<string, KitCaller> = {
   b: caller(['voice.credentials.manage'], { org: ORG_B }),
   staff: caller(['voice.ops.manage', 'voice.ops.read'], { org: OPERATOR_ORG }),
 };
-let runtime: EventsRuntime;
-const app = () => eventsApp(callers, () => runtime).app;
+let services: Services;
+const app = () => eventsApp(callers, services).app;
 
 function orgTrx(tx: OrgTransaction) {
   return orgDb<EventsDatabase>(tx);
@@ -36,7 +36,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  runtime = { db: database.db, keyWrapper, lookup: publicLookup };
+  services = testServices(database.db, { keys: keyWrapper, overrides: { lookup: publicLookup } });
   await withPlatform(database.db, (tx) => platformDb<EventsDatabase>(tx).deleteFrom('webhook_endpoints').execute());
 });
 
@@ -90,7 +90,7 @@ describe('/v1/webhooks', () => {
       const response = await create('a', { url });
       expect([url, response.status]).toEqual([url, 422]);
     }
-    runtime = { ...runtime, lookup: async () => ['169.254.169.254'] };
+    services = testServices(database.db, { keys: keyWrapper, overrides: { lookup: async () => ['169.254.169.254'] } });
     expect((await create('a', { url: 'https://rebound.example.com/hook' })).status).toBe(422);
   });
 
@@ -235,13 +235,9 @@ describe('/v1/webhooks', () => {
     ).toBe(404);
   });
 
-  it('answers 503 until the server configures this package', async () => {
-    configureEvents(null);
-    const unconfigured = eventsApp(callers, eventsRuntime).app;
-    expect((await unconfigured.fetch(request('GET', '/v1/webhooks', { token: 'a' }))).status).toBe(503);
-    configureEvents(runtime);
-    expect((await unconfigured.fetch(request('GET', '/v1/webhooks', { token: 'a' }))).status).toBe(200);
-    configureEvents(null);
+  it('answers 500 while the server hasn\'t wired W1-CRED\'s key service (api-kit "Services")', async () => {
+    const unwired = eventsApp(callers, testServices(database.db)).app;
+    expect((await unwired.fetch(request('GET', '/v1/webhooks', { token: 'a' }))).status).toBe(500);
   });
 });
 

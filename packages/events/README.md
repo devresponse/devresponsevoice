@@ -32,20 +32,24 @@ await withOrg(db, orgId, async (tx) => {
 
 ## Wiring (apps/server)
 
-The integrator wires this after the merge:
+Routes read `services(c)` and jobs `jobServices(job)` (api-kit README, "Services"). This package uses `db`, `now`, `logger` and W1-CRED's key wrapper, `domain(s, 'keys')`; until that is wired, the webhook routes and the delivery job fail with `ServiceNotWiredError` (a logged 500, and a retried attempt). The streams need no key wrapper.
+
+The two sinks, for the `DomainServices` keys:
 
 ```ts
-import { configureEvents, createEventSink, EventHub } from '@devresponse/voice-events';
+import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 
-const events = createEventSink();               // both roles: domain services, and startJobs({ events }) for job.dead
-const hub = role === 'edge' ? new EventHub({ db, wake, logger }) : undefined; // wake: QUESTIONS.md Q8
-configureEvents({ db, keyWrapper, hub, logger }); // keyWrapper: W1-CRED's
-// on shutdown: hub?.stop()
+domains.events = createOrgEventSink();            // EventSink<OrgTransaction>: emit(tx, event) in withOrg
+domains.platformEvents = createPlatformEventSink(); // EventSink<PlatformTransaction>: emit(tx, event) in withPlatform
+// on the edge's shutdown: stopEventHub(services)
 ```
 
-- **Edge:** serves the streams and `/v1/webhooks` (discovered from `src/routes.ts`). It needs `hub` and `keyWrapper`. Without a database the hub logs and keeps retrying; `/healthz` still answers.
-- **Runner:** works the jobs (discovered from `src/jobs.ts`). It needs `keyWrapper` to sign deliveries, and passes the same sink to `startJobs` for `job.dead`.
-- `wake` is optional: without it, streams poll once a second.
+Each factory takes one optional argument, `{ notify?(trx) }`, which replaces the `pg_notify('events', '')` sent once per transaction (tests count it). The server passes nothing. Both roles wire both sinks; the runner also uses `platformEvents` for `job.dead`.
+
+- **Edge:** serves the streams and `/v1/webhooks` (discovered from `src/routes.ts`). The stream hub is made on the first stream request, one per `Services`, so the runner never has one. Without a database the hub logs and keeps retrying; `/healthz` still answers.
+- **Runner:** works the jobs (discovered from `src/jobs.ts`); it needs the key wrapper to sign deliveries.
+- **Wake-ups:** streams poll once a second. Once `Services` carries the database's `notifications` (QUESTIONS.md Q8), the hub listens on channel `events` through `overrideEvents(services, { wake })`, with `wake.subscribe(onWake)` on `notifications.listen('events', { onNotify: onWake, onReconnect: onWake })`.
+- `overrideEvents(services, { hub, lookup, fetch, wake })` is also how tests hand in a hub, a host lookup and a fetch.
 
 ## Streams
 

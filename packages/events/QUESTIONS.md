@@ -70,4 +70,4 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 ### Q15. How does the server hand this package its dependencies?
 
-**Reading.** Routes and jobs are discovered as modules (AGENTS.md rule 4), so they read a runtime the server sets once with `configureEvents({ db, keyWrapper, hub })`; until then routes answer `503` and jobs fail their attempt and retry. The integrator's services convention (API kit `services(c)`, jobs `jobServices(job)`) replaces this when it lands; `createEventRoutes(resolve)` already takes the dependencies through one function, so the switch is small.
+**Answered** by the integrator's services convention (PR #31): routes read `services(c)`, jobs `jobServices(job)`, and the key wrapper is `domain(s, 'keys')`. The stream hub is this package's per-process state, one per `Services` (a WeakMap), made on the first stream request. The server wires `createOrgEventSink()` and `createPlatformEventSink()` as `events` and `platformEvents`.

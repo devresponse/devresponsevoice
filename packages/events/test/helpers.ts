@@ -1,11 +1,14 @@
 // Test helpers: an API app with this package's routes and fixed callers, an SSE reader, and a
 // lookup that resolves every name to a public documentation-free address.
 
-import { type ApiAppOptions, createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
-import type { EventEnvelope, KitCaller, VoicePermission } from '@devresponse/voice-contracts';
+import { type ApiAppOptions, createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
+import type { EventEnvelope, KeyWrapper, KitCaller, VoicePermission } from '@devresponse/voice-contracts';
+import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { createEventRoutes } from '../src/routes.ts';
-import type { EventsRuntime } from '../src/runtime.ts';
+import type { VoiceDatabase } from '@devresponse/voice-db';
+import type { Kysely } from 'kysely';
+import { type EventsOverrides, overrideEvents } from '../src/context.ts';
+import { routes } from '../src/routes.ts';
 import type { HostLookup } from '../src/url-guard.ts';
 
 export const silentLogger: Logger = createLogger({ write: () => {} });
@@ -44,15 +47,36 @@ export function mapVerifier(callers: Record<string, KitCaller>): KitTokenVerifie
   };
 }
 
+/**
+ * The server's `Services` as a test builds them (api-kit README, "Services"): the test database, the
+ * key wrapper as W1-CRED's `keys` service (null: not wired), and this package's overrides.
+ */
+export function testServices(
+  db: Kysely<VoiceDatabase>,
+  options: { keys?: KeyWrapper | null; overrides?: EventsOverrides; now?: () => Date } = {},
+): Services {
+  const services: Services = {
+    db,
+    adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
+    jobs: { send: async () => null, retry: async () => false, cancel: async () => false, metrics: async () => [] },
+    now: options.now ?? (() => new Date()),
+    logger: silentLogger,
+    domains: options.keys == null ? {} : { keys: options.keys },
+  };
+  if (options.overrides !== undefined) overrideEvents(services, options.overrides);
+  return services;
+}
+
 export function eventsApp(
   callers: Record<string, KitCaller>,
-  runtime: () => EventsRuntime,
+  services: Services,
   options: Partial<ApiAppOptions> = {},
 ) {
   return createApiApp({
     verifier: mapVerifier(callers),
     logger: silentLogger,
-    routers: [createEventRoutes(runtime)],
+    routers: [routes],
+    services,
     ...options,
   });
 }

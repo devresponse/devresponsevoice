@@ -2,6 +2,7 @@
 // organizations, the operator stream, the per-token filter, Last-Event-ID replay, heartbeats and the
 // end of the stream when the token expires.
 
+import type { Services } from '@devresponse/voice-api-kit';
 import type { EventId, EventInput, KitCaller, OrgEventType } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
@@ -9,12 +10,23 @@ import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db'
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
+import { eventHubFor, stopEventHub } from '../src/context.ts';
 import { EventHub } from '../src/hub.ts';
-import type { EventsRuntime } from '../src/runtime.ts';
 import { createEventSink } from '../src/sink.ts';
 import { eventStreamResponse } from '../src/stream.ts';
 import type { EventsDatabase } from '../src/tables.ts';
-import { caller, eventsApp, OPERATOR_ORG, ORG_A, ORG_B, publicLookup, request, SseReader, sleep } from './helpers.ts';
+import {
+  caller,
+  eventsApp,
+  OPERATOR_ORG,
+  ORG_A,
+  ORG_B,
+  publicLookup,
+  request,
+  SseReader,
+  sleep,
+  testServices,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const sink = createEventSink();
@@ -164,10 +176,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 
 describe('the streams over HTTP (10.9)', () => {
   const callers: Record<string, KitCaller> = {};
-  let runtime: EventsRuntime;
+  let services: Services;
 
   beforeEach(() => {
-    runtime = { db: database.db, keyWrapper: new FakeKeyWrapper(), hub, lookup: publicLookup };
+    services = testServices(database.db, { keys: new FakeKeyWrapper(), overrides: { hub, lookup: publicLookup } });
     callers.a = caller(['voice.calls.read', 'voice.knowledge.manage'], { org: ORG_A });
     callers.aCallsOnly = caller(['voice.calls.read'], { org: ORG_A });
     callers.b = caller(['voice.calls.read', 'voice.knowledge.manage'], { org: ORG_B });
@@ -176,7 +188,7 @@ describe('the streams over HTTP (10.9)', () => {
     callers.shortLived = caller(['voice.calls.read'], { org: ORG_A, expiresInMs: 400 });
   });
 
-  const app = () => eventsApp(callers, () => runtime);
+  const app = () => eventsApp(callers, services);
 
   async function open(token: string, path = '/v1/events/stream', headers: Record<string, string> = {}) {
     const response = await app().app.fetch(request('GET', path, { token, headers }));
@@ -277,10 +289,20 @@ describe('the streams over HTTP (10.9)', () => {
     expect(hub.size).toBe(0);
   });
 
-  it('answers 503 until the server hands this package its hub', async () => {
-    runtime = { db: database.db, keyWrapper: new FakeKeyWrapper() };
-    const response = await app().app.fetch(request('GET', '/v1/events/stream', { token: 'a' }));
-    expect(response.status).toBe(503);
+  it('makes one hub per Services on the first stream, and stops it on shutdown', async () => {
+    services = testServices(database.db, { keys: new FakeKeyWrapper() });
+    const reader = await open('a');
+    const own = eventHubFor(services);
+    expect(eventHubFor(services)).toBe(own);
+    expect(own).not.toBe(hub);
+    expect(own.size).toBe(1);
+    const id = await emitIn(ORG_A, 'call.started');
+    await reader.until(() => reader.events.length >= 1);
+    expect(reader.events.map((e) => e.id)).toEqual([id]);
+    stopEventHub(services);
+    expect(own.size).toBe(0);
+    expect(eventHubFor(services)).not.toBe(own);
+    stopEventHub(services);
   });
 });
 

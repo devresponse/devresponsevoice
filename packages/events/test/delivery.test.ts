@@ -17,7 +17,7 @@ import {
   takeDueDeliveries,
   WEBHOOK_BACKOFF_MAX_MS,
 } from '../src/delivery.ts';
-import { jobs, purgeExpired } from '../src/jobs.ts';
+import { deliverWebhook, jobs, purgeExpired } from '../src/jobs.ts';
 import { addOperatorWebhook } from '../src/operator.ts';
 import { newSigningSecret, SECRET_PREFIX } from '../src/secrets.ts';
 import { signWebhook, verifyWebhook } from '../src/signing.ts';
@@ -25,7 +25,7 @@ import { createEventSink } from '../src/sink.ts';
 import type { EventsDatabase } from '../src/tables.ts';
 import { checkWebhookUrl, isInternalAddress } from '../src/url-guard.ts';
 import { createWebhookService } from '../src/webhooks.ts';
-import { ORG_A, ORG_B, publicLookup } from './helpers.ts';
+import { ORG_A, ORG_B, publicLookup, silentLogger, testServices } from './helpers.ts';
 
 const database = useTestDatabase();
 const keyWrapper = new FakeKeyWrapper();
@@ -316,6 +316,30 @@ describe('jobs', () => {
       'events.webhook_deliver',
       'events.webhook_dispatch',
     ]);
+  });
+
+  it('delivers through the job, reading the key wrapper and overrides from the Services it ran with', async () => {
+    const { endpoint } = await endpointFor(ORG_A);
+    await withOrg(database.db, ORG_A, (tx) =>
+      sink.emit(tx, { type: 'call.ended', data: EVENT_PAYLOAD_SAMPLES['call.ended'] }),
+    );
+    const [due] = await takeDueDeliveries(database.db);
+    const receiver = recordingFetch([200]);
+    const services = testServices(database.db, {
+      keys: keyWrapper,
+      overrides: { fetch: receiver.fetch, lookup: publicLookup },
+    });
+    const job = {
+      data: { deliveryId: due?.deliveryId, orgId: ORG_A },
+      db: database.db,
+      logger: silentLogger,
+      services,
+    };
+    await deliverWebhook.run(job as never);
+    expect(receiver.sent.map((sent) => sent.url)).toEqual([endpoint.url]);
+    expect((await deliveries())[0]?.status).toBe('delivered');
+    // A runner started without services fails the attempt, and the row waits for its next lease.
+    await expect(deliverWebhook.run({ ...job, services: undefined } as never)).rejects.toThrow();
   });
 
   it('purges events after 24 hours and finished deliveries after the log retention (8; QUESTIONS.md Q10)', async () => {

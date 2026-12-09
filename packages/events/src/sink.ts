@@ -146,3 +146,13 @@ async function queueDeliveries(
     )
     .execute();
 }
+
+/** The server's `events` service (api-kit `DomainServices`): organizations' events, in `withOrg`. */
+export function createOrgEventSink(options: EventSinkOptions = {}): EventSink<OrgTransaction> {
+  return createEventSink(options);
+}
+
+/** The server's `platformEvents` service: operator events, in `withPlatform`. */
+export function createPlatformEventSink(options: EventSinkOptions = {}): EventSink<PlatformTransaction> {
+  return createEventSink(options);
+}
