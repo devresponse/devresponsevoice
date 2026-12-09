@@ -317,7 +317,10 @@ export class HeldCall {
     if (event.type !== 'audio-level') {
       if (this.#seen.has(event.id)) return;
       this.#seen.add(event.id);
-      rememberId(this.#state, event.id);
+      // A transcript delta's ID is kept in call_state only with the turn that holds its text
+      // (#writeTurn): a copy that takes the call over then reads buffered text it never wrote again
+      // from the engine's replay (QUESTIONS.md Q5).
+      if (event.type !== 'said') rememberId(this.#state, event.id);
     }
     const now = this.#now();
     switch (event.type) {
@@ -389,7 +392,8 @@ export class HeldCall {
     if (partial !== null) await this.#writeTurn(partial.who, partial.text, partial.atMs, partial.ids);
   }
 
-  async #writeTurn(who: 'caller' | 'agent', raw: string, atMs: number, _ids: string[]): Promise<void> {
+  async #writeTurn(who: 'caller' | 'agent', raw: string, atMs: number, ids: string[]): Promise<void> {
+    for (const id of ids) rememberId(this.#state, id);
     const text = raw.trim();
     if (text === '') return;
     const seq = this.#state.turnSeq;
@@ -484,6 +488,14 @@ export class HeldCall {
       if (now - running.since >= this.#o.timings.transferTimeoutMs) await this.#transferFailed(null);
       return;
     }
+    // A transfer left running with nothing in call_state (written by an older copy): adopt it, so it
+    // still times out and its outcome is counted.
+    const orphan = this.#commands.find((command) => command.status === 'running');
+    if (orphan !== undefined && orphan.payload.kind === 'transfer') {
+      this.#state.runningTransfer = { commandId: orphan.id, target: orphan.payload.target, since: now };
+      await this.#write(async () => undefined);
+      return;
+    }
     if (now - this.#lastAgentSpeechAt < this.#o.timings.agentQuietMs) return;
     const next = this.#commands.find((command) => command.status === 'queued');
     if (next === undefined) return;
@@ -494,9 +506,17 @@ export class HeldCall {
       await this.#hangUp('completed', next.id);
       return;
     }
-    await this.#settle(next.id, 'running');
-    next.status = 'running';
+    // The running transfer goes into call_state in the same fenced write that marks the command
+    // running, so a copy that takes the call over finds both: it times the transfer out, counts it,
+    // and reads its answered or failed as the transfer's (9.3).
     this.#state.runningTransfer = { commandId: next.id, target: next.payload.target, since: now };
+    try {
+      await this.#settle(next.id, 'running');
+    } catch (error) {
+      this.#state.runningTransfer = null;
+      throw error;
+    }
+    next.status = 'running';
     try {
       await engine.transfer(info.engineCallId, `tel:${next.payload.number}`);
     } catch (error) {

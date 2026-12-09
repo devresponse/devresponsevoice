@@ -41,7 +41,7 @@ Keys: `PRIMARY KEY (call_id, event_id)`; `FOREIGN KEY (org_id, call_id) REFERENC
 
 **Design.** 8 `call_turns` and 10.9: final turns only, never word by word. GPT-Live sends only deltas with no end-of-turn marker (engine-gptlive `sideband.ts`: every `said` is `final: false`).
 
-**Reading.** A speaker's deltas are joined in memory and written as one turn when the other speaker starts, when the engine sends a final `said` for that speaker (which replaces what was buffered), after 2 s with no new delta from that speaker (`turnGapMs`), or when the call ends. A long pause inside one person's turn can therefore split it in two. Buffered text that a crash loses is not written; the 3-second replay after a re-attach may bring part of it back.
+**Reading.** A speaker's deltas are joined in memory and written as one turn when the other speaker starts, when the engine sends a final `said` for that speaker (which replaces what was buffered), after 2 s with no new delta from that speaker (`turnGapMs`), or when the call ends. A long pause inside one person's turn can therefore split it in two. A delta's ID is saved in `call_state` only with the turn that holds its text, so after a crash the copy that takes the call over doesn't skip the buffered deltas the engine replays: the replay (about 3 s after a re-attach) brings back the part of the lost text it covers. Text older than the replay is lost.
 
 ### Q6. When has the agent "stopped speaking", and what counts as speech?
 
@@ -95,7 +95,7 @@ Keys: `PRIMARY KEY (call_id, event_id)`; `FOREIGN KEY (org_id, call_id) REFERENC
 
 **Design.** 10.2: with client delegation the runner answers each `session.delegation.created`; the brief: from the call's transcript, running tools through the ToolDispatcher, behind a flag that is off by default.
 
-**Reading.** `RUNNER_CLIENT_DELEGATION` (default false). When on, and the call's session can answer, the runner asks the `llm.jobs` model with the last 40 turns and the question for one JSON step: an answer, or one tool to run first through the ToolDispatcher, at most twice; then it answers. Anything that fails answers "I can't answer that right now. Offer to take a message." Phase 0 decides whether this path is used at all; until then it is untested against a real engine.
+**Reading.** `RUNNER_CLIENT_DELEGATION` (default false). When on, and the call's session can answer, the runner asks the `llm.jobs` model with the last 40 turns and the question for one JSON step: an answer, or one tool to run first through the ToolDispatcher, at most twice; then it answers. Anything that fails answers "I can't answer that right now. Offer to take a message." It may run only tools the call's token offers (the tool routes refuse others): the runner rebuilds the list from the catalog's availability as call setup does, leaves out the call-control tools (transferCall, endCall, setTaskOutcome), which are the engine model's alone, and on an outbound call also the tools that depend on the task (`reschedule_tasks`, `if_allowed`), since the runner doesn't read it. A step that names any other tool answers the fallback. A contracts helper for the offered list, shared with call setup, would remove the copy. Phase 0 decides whether this path is used at all; until then it is untested against a real engine.
 
 ### Q15. Tables this package writes that SCHEMA.md lists for others
 
