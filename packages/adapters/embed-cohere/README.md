@@ -5,7 +5,6 @@
 | Path | What |
 | --- | --- |
 | `src/index.ts` | The embedder and `createCohereEmbedder` |
-| `src/http.ts` | JSON requests with a time limit, failures, batches and unit vectors. The same file is in each embedder (QUESTIONS.md Q1) |
 | `src/env.ts` | `COHERE_API_KEY` |
 | `test/fake-cohere.ts` | An HTTP-level fake of the vendor's API, built from its API reference |
 | `test/cohere.test.ts` | `embedderContract` against the fake with every feature, plus the adapter's own tests |
@@ -13,6 +12,9 @@
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## What it does
+
+Requests, failures, batches and unit vectors go through [`packages/adapters/embed-http`](../embed-http/README.md), which the three embedders share (QUESTIONS.md Q1).
+
 
 - Sends 1024 as the output dimension, and scales every vector to unit length (contracts Q82).
 - Splits any number of texts into requests of at most 96 texts, one after another, and returns the vectors in the order of the texts (Q83; QUESTIONS.md Q5).

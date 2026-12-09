@@ -1,7 +1,7 @@
 // A BlobStore over the S3 API (10.6; object storage, 7.1), on plain `fetch` with AWS Signature V4
-// from aws4fetch. Cloudflare R2 and Amazon S3 both speak it, so `storage-r2` and `storage-s3` hold the
-// same copy of this file and differ only in their settings (QUESTIONS.md Q1): adapters may import no
-// other Voice package but the contracts, core and the test API (workspace-layout.json).
+// from aws4fetch. Cloudflare R2 and Amazon S3 both speak it, so `storage-r2` and `storage-s3` build
+// their stores from this one class and differ only in their settings (design 20.2, 20.5 W1-SUPB). The
+// QUESTIONS.md references below are the stores' (storage-r2 and storage-s3 share their numbers).
 //
 // What each method sends (10.9, 7.7):
 // - `put`: PutObject, the body read whole first, so a body that fails stores nothing.

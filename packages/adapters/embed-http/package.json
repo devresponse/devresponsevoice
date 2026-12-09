@@ -1,0 +1,17 @@
+{
+  "name": "@devresponse/voice-adapter-embed-http",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Code the embedding adapters share: JSON requests with a time limit, failure reading, batches and unit vectors (W1-SUPB, design 7.1, 7.3, 20.5). Not an adapter of its own.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

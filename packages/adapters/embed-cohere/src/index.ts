@@ -3,6 +3,15 @@
 // (`vendor: null`; Q17).
 
 import {
+  batches,
+  type Classify,
+  type Fetch,
+  field,
+  requestJson,
+  unitVector,
+  wordsOf,
+} from '@devresponse/voice-adapter-embed-http';
+import {
   EMBEDDING_DIMENSIONS,
   type Embedder,
   type EmbedOptions,
@@ -10,10 +19,9 @@ import {
   VendorError,
 } from '@devresponse/voice-contracts';
 import { env } from './env.ts';
-import { batches, type Classify, type Fetch, field, requestJson, unitVector, wordsOf } from './http.ts';
 
+export type { Fetch } from '@devresponse/voice-adapter-embed-http';
 export { env } from './env.ts';
-export type { Fetch } from './http.ts';
 
 export const COHERE_EMBEDDING_MODEL = 'embed-v4.0';
 /** The adapter's ID, as `vendor_bindings` names it. */

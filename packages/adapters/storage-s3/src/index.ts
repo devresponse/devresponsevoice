@@ -1,11 +1,11 @@
 // Amazon S3, the object storage fallback (7.1), as a BlobStore (10.6). W1-SUPB.
 
+import { type Fetch, S3ApiStore } from '@devresponse/voice-adapter-s3-api';
 import { type BlobStore, Secret } from '@devresponse/voice-contracts';
 import { env } from './env.ts';
-import { type Fetch, S3ApiStore } from './s3-api.ts';
 
+export { type Fetch, S3ApiStore } from '@devresponse/voice-adapter-s3-api';
 export { env } from './env.ts';
-export { type Fetch, S3ApiStore } from './s3-api.ts';
 
 /** The store's settings: the bucket and its keys, read from `env` by `s3SettingsFromEnv`. */
 export interface S3StoreSettings {
