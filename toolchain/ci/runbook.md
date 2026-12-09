@@ -27,6 +27,20 @@ Build and check locally: `docker build --build-arg RUNTIME=bun --build-arg INSTA
 
 A build that stops at `apt-get update` could not reach Debian's archive, and refuses to build an image without Debian's updates (`Dockerfile`, `APT::Update::Error-Mode=any`). Run it again later; if it keeps failing, check Debian's status before anything else.
 
+## "Publish the checked images" fails
+
+It runs only on `main` (README, "Publishing the checked images"). A failure opens the issue "CI failed on main". Staging keeps running the image `main-bun` named before.
+
+- **"refused a token to read and write", or a push that ends in `denied` or `permission_denied`:** the job lost `packages: write`, or the package `devresponsevoice` exists and doesn't let this repository write it. In GitHub, the `devresponse` account's profile, **Packages**, `devresponsevoice`, **Package settings**, **Manage Actions access**: add the repository `devresponsevoice` with the **Write** role. Then start CI on `main` by hand (below).
+- **"was built from commit …, not …":** the image handed over is not this run's. Never tag an image by hand. Start CI on `main` by hand, which builds, checks and publishes again.
+- **"voice-bun.tar is missing":** the image job didn't save its image. The condition on its two hand-over steps must be the `publish` job's own (`test/repo.test.ts` checks this).
+- **"Could not read main's newest commit":** GitHub's API failed; start CI on `main` by hand once it answers.
+- **Not failures:** "Nothing published: main has moved on" (the newer commit's run publishes), "Nothing published: this is the merge bot's own commit" (the run the merge bot starts publishes it), "main moved past … while this run published" (the `sha-` tags are there; the newer run moves `main-`), and "is published already" (the first image published for a commit keeps its tag).
+
+**Start CI on `main` by hand** to publish `main`'s head again, for example when the merge bot's run never came: Actions, **CI**, **Run workflow**, branch `main`. The `sha-` tags that exist keep their images, and `main-bun` and `main-node` move to `main`'s head.
+
+**Staging hasn't picked up a new image:** Railway caches what a tag names for up to a few hours (infra QUESTIONS.md Q13); redeploy the service in Railway to deploy now.
+
 ## The merge bot fails
 
 A failed run opens the issue "The merge bot failed on main", or adds a comment to the open one. Close the issue when a later run passes.
