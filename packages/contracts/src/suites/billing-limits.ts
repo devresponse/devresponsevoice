@@ -1,6 +1,6 @@
 // The BillingLimits contract (W1-LIM; 14.4 "What counts", 14.5 "Limits and the account's states"):
-// the state table, call setup's check, the dialer's 5-minute reservation, the running clock, and the
-// counters. FakeBillingLimits passes it (test/billing-limits.test.ts), and so must W1-LIM's service:
+// the state table, call setup's check, the dialer's 5-minute reservation, the running clock, the
+// counters, and a managed account's terms (Q253). FakeBillingLimits passes it (test/billing-limits.test.ts), and so must W1-LIM's service:
 //
 //   billingLimitsContract('W1-LIM', { create: () => ({ subject: service, driver, dispose }) });
 //
@@ -33,9 +33,12 @@ import type {
   CountableCallUsage,
   CountedCallUsage,
   InboundLimitCheck,
+  ManagedTerms,
+  ManagedTermsChanges,
   OutboundReservation,
   OutboundReservationRefusal,
 } from '../domains/billing-limits.ts';
+import { type DomainErrorCode, isDomainError } from '../domains/errors.ts';
 import type { OutboundPurpose } from '../tools.ts';
 import type { BillingAccountState } from '../vendors/billing-provider.ts';
 import {
@@ -56,6 +59,11 @@ export interface BillingLimitsPlanSeed {
   textSegments: number;
   /** Included connected transfers per cycle (14.3 "Call transfers"). */
   transfers: number;
+  /**
+   * How many numbers the organization may hold (14.3 "Phone numbers"): what a managed account's terms
+   * show (ManagedAllowances.phoneNumbers). The limits don't count numbers. Left out: 0.
+   */
+  phoneNumbers?: number;
   /** 14.3 "Outbound": `paused` is a state's effect (14.5), never a plan's. */
   outbound: Exclude<BillingOutboundAccess, 'paused'>;
   /**
@@ -209,8 +217,16 @@ const MANAGED: BillingLimitsPlanSeed = {
   voiceMinutes: 1000,
   textSegments: 500,
   transfers: 100,
+  phoneNumbers: 3,
   outbound: 'all',
   overage: null,
+};
+
+/** MANAGED's terms as BillingLimits.managedTerms answers them, with no call limit set. */
+const MANAGED_TERMS: ManagedTerms = {
+  allowances: { voiceMinutes: 1000, textSegments: 500, transfers: 100, phoneNumbers: 3 },
+  callLimitSeconds: null,
+  outboundAllowed: true,
 };
 
 type AccountChanges = Partial<Omit<BillingLimitsAccountSeed, 'used'>> & {
@@ -355,6 +371,25 @@ class LimitsCase {
 
   texts(orgId: OrgId, carrierMessageId: string, segments: number, paidBy: PaidBy = 'deployment'): Promise<void> {
     return this.#run(orgId, (s, tx) => s.countTextSegments(tx, { carrierMessageId, segments, paidBy }));
+  }
+
+  terms(orgId: OrgId): Promise<ManagedTerms | null> {
+    return this.#run(orgId, (s, tx) => s.managedTerms(tx));
+  }
+
+  changeTerms(orgId: OrgId, changes: ManagedTermsChanges): Promise<ManagedTerms> {
+    return this.#run(orgId, (s, tx) => s.changeManagedTerms(tx, changes));
+  }
+
+  /** The DomainError code changeManagedTerms refused with, or `answered` when it changed the terms. */
+  async termsRefusal(orgId: OrgId, changes: ManagedTermsChanges): Promise<DomainErrorCode | 'answered'> {
+    try {
+      await this.changeTerms(orgId, changes);
+      return 'answered';
+    } catch (error) {
+      if (isDomainError(error)) return error.code;
+      throw error;
+    }
   }
 
   /** The catalog's Free allowance in seconds, read from a `free` account (14.3, 14.5). */
@@ -1418,6 +1453,147 @@ export function billingLimitsContract(subject: string, options: BillingLimitsCon
         await c.setNow(CYCLE_END);
         await c.roll(ORG_A);
         expect(await c.counters(ORG_B)).toMatchObject({ cycleEnd: CYCLE_END, allowanceSeconds: 900 });
+      });
+    });
+
+    describe("managed terms: the operator's allowances, call limit and outbound switch (14.7; 10.4; QUESTIONS.md Q253)", () => {
+      test('answers the terms of a managed account, and null for every other account', async (c) => {
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED });
+        await c.seed(ORG_B, {
+          state: 'managed',
+          plan: { ...MANAGED, outbound: 'off', callLimitSeconds: HOUR_MS / 1000 },
+        });
+        expect(await c.terms(ORG_A)).toEqual(MANAGED_TERMS);
+        expect(await c.terms(ORG_B)).toEqual({ ...MANAGED_TERMS, callLimitSeconds: 3600, outboundAllowed: false });
+        await c.seed(ORG_FREE, { state: 'free', plan: null });
+        expect(await c.terms(ORG_FREE)).toBeNull();
+        const others: AccountChanges[] = [
+          { state: 'active' },
+          { state: 'past_due', pastDueSince: NOW },
+          { state: 'canceled' },
+        ];
+        for (const other of others) {
+          await c.seed(ORG_C, other);
+          expect(await c.terms(ORG_C)).toBeNull();
+        }
+      });
+
+      test('new allowances apply from the next check on, to what the cycle has already counted', async (c) => {
+        const used = { allowanceSeconds: 600 * 60, transfers: 50 };
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED, used });
+        const allowances = { voiceMinutes: 2000, textSegments: 400, transfers: 40, phoneNumbers: 5 };
+        expect(await c.changeTerms(ORG_A, { allowances })).toEqual({ ...MANAGED_TERMS, allowances });
+        expect(await c.terms(ORG_A)).toEqual({ ...MANAGED_TERMS, allowances });
+        expect(await c.counters(ORG_A)).toMatchObject({
+          cycleStart: CYCLE_START,
+          cycleEnd: CYCLE_END,
+          includedSeconds: 2000 * 60,
+          allowanceSeconds: 600 * 60,
+          transfers: 50,
+        });
+        expect(await c.inbound(ORG_A)).toEqual({ allowed: true, secondsLeft: (2000 - 600) * 60 });
+        // 50 transfers counted, 40 allowed now, and no overage on this account.
+        expect(await c.use(ORG_A, { kind: 'transfer' })).toEqual({ allowed: false, reason: 'allowance_used' });
+        // Lowered below what was used: none of it is left.
+        await c.changeTerms(ORG_A, { allowances: { ...allowances, voiceMinutes: 500 } });
+        expect(await c.inbound(ORG_A)).toEqual({ allowed: false, reason: 'out_of_minutes' });
+      });
+
+      test("sets the operator's call limit, and takes it away so 30 minutes apply (QUESTIONS.md Q196)", async (c) => {
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED });
+        expect(await c.changeTerms(ORG_A, { callLimitSeconds: 45 * 60 })).toEqual({
+          ...MANAGED_TERMS,
+          callLimitSeconds: 45 * 60,
+        });
+        expect((await c.effect(ORG_A)).callLimitSeconds).toBe(45 * 60);
+        expect(await c.changeTerms(ORG_A, { callLimitSeconds: null })).toEqual(MANAGED_TERMS);
+        expect((await c.effect(ORG_A)).callLimitSeconds).toBe(PLAN_CALL_LIMIT_SECONDS);
+      });
+
+      test('outbound off refuses later reservations and leaves held ones; on gives every purpose unless it had outbound', async (c) => {
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED });
+        expect(await c.reserve(ORG_A, 'call_1')).toEqual(RESERVATION);
+        expect(await c.changeTerms(ORG_A, { outboundAllowed: false })).toEqual({
+          ...MANAGED_TERMS,
+          outboundAllowed: false,
+        });
+        expect((await c.effect(ORG_A)).outbound).toBe('off');
+        expect(await c.reserve(ORG_A, 'call_2')).toEqual(refusedReservation('outbound_not_in_plan', null));
+        // The call reserved before keeps its reservation.
+        expect((await c.counters(ORG_A)).heldOutboundSeconds).toBe(RESERVED);
+        await c.changeTerms(ORG_A, { outboundAllowed: true });
+        expect((await c.effect(ORG_A)).outbound).toBe('all');
+        expect(await c.reserve(ORG_A, 'call_3', 'selling')).toEqual(RESERVATION);
+
+        await c.seed(ORG_B, { state: 'managed', plan: { ...MANAGED, outbound: 'callbacks_and_reminders' } });
+        expect((await c.changeTerms(ORG_B, { outboundAllowed: true })).outboundAllowed).toBe(true);
+        expect((await c.effect(ORG_B)).outbound).toBe('callbacks_and_reminders');
+        await c.changeTerms(ORG_B, { outboundAllowed: false });
+        await c.changeTerms(ORG_B, { outboundAllowed: true });
+        expect((await c.effect(ORG_B)).outbound).toBe('all');
+      });
+
+      test('leaves what it is not given, the overage flag included', async (c) => {
+        await c.seed(ORG_A, {
+          state: 'managed',
+          plan: { ...MANAGED, outbound: 'off', callLimitSeconds: 20 * 60 },
+          overageAllowed: true,
+        });
+        const before = await c.terms(ORG_A);
+        expect(await c.changeTerms(ORG_A, {})).toEqual(before);
+        await c.changeTerms(ORG_A, { allowances: { ...MANAGED_TERMS.allowances, transfers: 7 } });
+        expect(await c.terms(ORG_A)).toEqual({
+          allowances: { ...MANAGED_TERMS.allowances, transfers: 7 },
+          callLimitSeconds: 20 * 60,
+          outboundAllowed: false,
+        });
+        expect(await c.effect(ORG_A)).toMatchObject({
+          overageAllowed: true,
+          outbound: 'off',
+          callLimitSeconds: 20 * 60,
+        });
+      });
+
+      test("refuses conflict on an account that isn't managed, changing nothing (14.6)", async (c) => {
+        await c.seed(ORG_A, { plan: PRO });
+        await c.seed(ORG_FREE, { state: 'free', plan: null });
+        const before = await c.effect(ORG_A);
+        const freeBefore = await c.effect(ORG_FREE);
+        expect(await c.termsRefusal(ORG_A, { outboundAllowed: false })).toBe('conflict');
+        expect(await c.termsRefusal(ORG_A, { allowances: MANAGED_TERMS.allowances })).toBe('conflict');
+        expect(await c.termsRefusal(ORG_FREE, { outboundAllowed: true })).toBe('conflict');
+        expect(await c.effect(ORG_A)).toEqual(before);
+        expect(await c.effect(ORG_FREE)).toEqual(freeBefore);
+        expect(await c.terms(ORG_A)).toBeNull();
+      });
+
+      test('refuses invalid_input for a negative or fractional allowance or call limit, changing nothing', async (c) => {
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED });
+        const bad: ManagedTermsChanges[] = [
+          { allowances: { ...MANAGED_TERMS.allowances, voiceMinutes: -1 } },
+          { allowances: { ...MANAGED_TERMS.allowances, transfers: 2.5 } },
+          { allowances: { ...MANAGED_TERMS.allowances, phoneNumbers: -2 }, outboundAllowed: false },
+          { callLimitSeconds: 0, outboundAllowed: false },
+          { callLimitSeconds: 90.5 },
+          // Valid allowances with a bad call limit: neither is kept.
+          { allowances: { ...MANAGED_TERMS.allowances, voiceMinutes: 5 }, callLimitSeconds: -60 },
+        ];
+        for (const changes of bad) expect(await c.termsRefusal(ORG_A, changes)).toBe('invalid_input');
+        expect(await c.terms(ORG_A)).toEqual(MANAGED_TERMS);
+        expect((await c.effect(ORG_A)).outbound).toBe('all');
+      });
+
+      test("one organization's change never changes another's terms (12)", async (c) => {
+        await c.seed(ORG_A, { state: 'managed', plan: MANAGED });
+        await c.seed(ORG_B, { state: 'managed', plan: MANAGED });
+        await c.changeTerms(ORG_A, {
+          allowances: { voiceMinutes: 10, textSegments: 1, transfers: 1, phoneNumbers: 1 },
+          callLimitSeconds: 600,
+          outboundAllowed: false,
+        });
+        expect(await c.terms(ORG_B)).toEqual(MANAGED_TERMS);
+        expect(await c.effect(ORG_B)).toMatchObject({ outbound: 'all', callLimitSeconds: PLAN_CALL_LIMIT_SECONDS });
+        expect((await c.counters(ORG_B)).includedSeconds).toBe(MANAGED.voiceMinutes * 60);
       });
     });
 

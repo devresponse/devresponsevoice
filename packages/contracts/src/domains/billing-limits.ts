@@ -302,6 +302,42 @@ export interface CountableTextSegments {
 }
 
 /**
+ * A managed account's allowances per cycle, as the operator sets them (14.7 `billing_accounts`
+ * "managed allowances"; 14.3 Enterprise "Set by the operator"), and as `/v1/ops/orgs/{id}` and
+ * `/v1/ops/billing/accounts/{org}/managed` show them (`ManagedAllowancesSchema`). Whole numbers, none
+ * negative.
+ */
+export interface ManagedAllowances {
+  voiceMinutes: number;
+  textSegments: number;
+  transfers: number;
+  /**
+   * How many numbers the organization may hold (14.3 "Phone numbers"). The limits don't count numbers:
+   * whoever provisions a number reads it.
+   */
+  phoneNumbers: number;
+}
+
+/** What the operator sets on a managed account (14.7; 10.4 `/v1/ops/orgs/{id}`; QUESTIONS.md Q253). */
+export interface ManagedTerms {
+  allowances: ManagedAllowances;
+  /**
+   * The longest one call may last, in seconds, as the operator set it; null when none is set, so
+   * PLAN_CALL_LIMIT_SECONDS applies (BillingAccountEffect.callLimitSeconds; QUESTIONS.md Q196).
+   */
+  callLimitSeconds: number | null;
+  /**
+   * The operator's outbound switch (10.4 "outbound on or off"): true while BillingAccountEffect.outbound
+   * is `all` or `callbacks_and_reminders`, false while it is `off`. Turned on, a managed account gets
+   * `all` (14.3 Enterprise "All") unless it already had outbound.
+   */
+  outboundAllowed: boolean;
+}
+
+/** What changeManagedTerms changes: whatever is left out stays as it is. */
+export type ManagedTermsChanges = Partial<ManagedTerms>;
+
+/**
  * Limits and counters (W1-LIM; 14.4, 14.5). Every method runs in the organization's transaction and
  * reads and moves only that organization's account, cycle and calls: another organization's counters
  * never change (12). Methods answer by the account as it is when they run, with the service's clock.
@@ -319,6 +355,12 @@ export interface CountableTextSegments {
  * rates an ended cycle, is only built in wave 4 (QUESTIONS.md Q159, Q236). The other methods never
  * roll a cycle themselves: they read and count into the cycle row they find, also past its end until
  * rollCycle has run (OutboundReservation.nextAttemptAt).
+ *
+ * An organization the operator has just enabled has no account yet: every method treats it as `free`
+ * (14.5), with its first cycle starting when the service first reads it, as FakeBillingLimits does.
+ * Nobody else opens accounts: the operator puts an organization on a managed plan with W1-LIM's own
+ * `PUT /v1/ops/billing/accounts/{org}/managed` (14.6), and the provider's webhooks move paid plans
+ * (QUESTIONS.md Q253).
  */
 export interface BillingLimits {
   /**
@@ -436,4 +478,29 @@ export interface BillingLimits {
    * webhook's text-status handler (10.1 `sms`; CarrierEvent).
    */
   countTextSegments(tx: OrgTransaction, input: CountableTextSegments): Promise<void>;
+
+  /**
+   * The managed account's terms (14.7), or null when the organization's account isn't `managed`.
+   * Refuses nothing. Called by W1-API for `GET /v1/ops/orgs` and `GET /v1/ops/orgs/{id}`
+   * (`allowances`, `outbound_allowed`; QUESTIONS.md Q253).
+   */
+  managedTerms(tx: OrgTransaction): Promise<ManagedTerms | null>;
+
+  /**
+   * Changes a managed account's terms and answers them as now in force (10.4 `PATCH
+   * /v1/ops/orgs/{id}`: allowances, outbound on or off). Whatever `changes` leaves out stays;
+   * `callLimitSeconds: null` takes the operator's call limit away. The cycle and its counters stay: new
+   * allowances apply from the next check on, to what the cycle has already counted, so an allowance
+   * lowered below what was used leaves none of it. Turning outbound off refuses later reservations
+   * (`outbound_not_in_plan`) and leaves calls in progress and the reservations they hold alone; it
+   * cancels nothing. The overage flag (BillingAccountEffect.overageAllowed; QUESTIONS.md Q128) isn't
+   * among the terms and stays.
+   *
+   * Throws `DomainError('conflict')`, changing nothing, when the account isn't `managed`: putting an
+   * organization on a managed plan, or taking it off, is W1-LIM's `PUT` and `DELETE
+   * /v1/ops/billing/accounts/{org}/managed` (14.6). Throws `DomainError('invalid_input')`, changing
+   * nothing, for an allowance that isn't a whole number of 0 or more, or a call limit that isn't a
+   * whole number of 1 or more. Called by W1-API, which checks the permissions first (QUESTIONS.md Q50).
+   */
+  changeManagedTerms(tx: OrgTransaction, changes: ManagedTermsChanges): Promise<ManagedTerms>;
 }
