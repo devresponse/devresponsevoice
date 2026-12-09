@@ -34,11 +34,11 @@ Questions the design didn't answer while building the API's middleware and route
 
 **Reading.** `limit` defaults to 50 and may be 1 to 200. Cursors are opaque base64url, at most 512 characters; a cursor the route can't read is a 422 `invalid_input` pointing at `/query/cursor`.
 
-### Q6. Where do act-as uses go before the audit log exists?
+### Q6. Which requests does the audit log record, and when?
 
-**Design.** 10.4 and 12: every use of `DR-Act-As` is audited, in `audit_log` (8).
+**Design.** 8: `audit_log` "records every write through `/v1`", with the status answered. 10.4 and 12 "Operator access": "Every `/v1/ops` call and act-as use is audited and visible to the organization in `/v1/audit`". Nothing said when a row is written, or what happens when it can't be.
 
-**Reading.** `ActAsAudit` is an interface; until F2's `audit_log` and W1-API's writer exist the default writes an `act-as` log line with the user, both organizations, the token source, method, path and group. W1-API passes a database-backed one to `createApiApp`.
+**Reading (integrator, 9 December 2026; it replaces the first reading, an `act-as` log line written before the handler ran).** One hook, `RequestAudit` (`src/audit.ts`), gets one entry for every request `authorize` let through that is a write (any method but GET and HEAD), a `/v1/ops` request or a `DR-Act-As` request, reads included, once it is answered: the caller, the organization the request worked on, whether it acted as it, the method, the path, the route that answered as the catalog writes it (`/v1/agents/{id}`, or null when none did, such as an idempotent replay), its parameters, the route group, the status and the time. A request refused before that (401, 403, 404) is not recorded. The answer waits for the hook. When the hook fails, the client gets a 500 in place of the answer, with none of the answer's own headers (CORS and the rate limit stay), and the error is logged: nobody reads data as an organization without a trace, and a write's client retries, which its `Idempotency-Key` answers from the first answer while the retry is recorded. W1-API implements the hook over `audit_log` and the server passes it to `createApiApp({ audit })`; until then the default writes an `audit` log line per entry with the user, both organizations, the token source, method, path, group and status.
 
 ### Q7. What is the largest request body?
 
@@ -87,3 +87,9 @@ Questions the design didn't answer while building the API's middleware and route
 **Design.** 10.4: RFC 9457 problem+json. Core owns the shape and the code list (core QUESTIONS.md Q2).
 
 **Reading.** Only core's codes, with core's statuses, titles and `urn:devresponse:voice:problem:<code>` types; api-kit defines none (integrator review of PR 18). No token or a bad one: 401 `unauthorized`, with `WWW-Authenticate: Bearer ..., error="invalid_token"` for a bad one. Missing permissions: 403 `not_allowed`. A path no route group covers, or a method the API doesn't use: 404 `not_found`. A malformed `DR-Act-As`, cursor or Idempotency-Key, or a key reused with another body: 422 `invalid_input`, with a field error whose pointer names the part (`/headers/dr-act-as`, `/query/cursor`, `/headers/idempotency-key`). A retry while the first request runs: 409 `conflict`. A body over the limit: 413 `payload_too_large`. Query strings never reach a log line: the API logs `path` only.
+
+### Q14. Where do the kit's origin and Voice's own public origin live?
+
+**Design.** 6.4: a Voice job reads every enabled organization from the kit every 5 minutes, and people's details through the same platform client; 10.1: vendors send webhooks to the edge's `/hooks/...` paths. The kit's origin was the server's setting, `KIT_URL`, for the edge only, which checks tokens; nothing declared Voice's public origin. One package owns each variable (core `checkEnv`), and a domain package can't import the server.
+
+**Reading (integrator, 9 December 2026).** Both are this package's settings, for the edge and the runner, since every domain package may import it: `KIT_URL` (required, moved here from apps/server, https or http on this computer only, apps/server QUESTIONS.md Q4), which the runner's jobs need for the organization sync and the people lookup (W1-API), and `VOICE_PUBLIC_ORIGIN` (optional, an origin with no path, https or http on this computer only), from which work that gives a vendor a URL builds it, such as the SMS webhook of a number bought through `POST /v1/numbers`. Unset, that work refuses with `unavailable` and names the variable. The parser is asked for neither. The other settings here have defaults or are optional, so the runner needs nothing new but `KIT_URL`.

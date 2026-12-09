@@ -1,14 +1,49 @@
 // The API's settings (AGENTS.md rule 4), declared with core's `defineEnv`: the server discovers this
-// file and checks it at start on the edge, the only role that serves the API. The design gives no
-// number for any of them (contracts QUESTIONS.md Q65); the defaults are in QUESTIONS.md Q1, Q2 and
-// Q7 of this package and are conservative.
+// file and checks it at start on the edge and the runner. The design gives no number for the API's
+// limits (contracts QUESTIONS.md Q65); the defaults are in QUESTIONS.md Q1, Q2 and Q7 of this package
+// and are conservative. `KIT_URL` and `VOICE_PUBLIC_ORIGIN` are the platform's two addresses, which
+// both roles need (QUESTIONS.md Q14): the edge checks kit tokens and hands vendors webhook URLs, and the
+// runner's jobs read the kit (6.4) and hand vendors webhook URLs too.
 
 import { defineEnv, intVar, urlVar } from '@devresponse/voice-core';
 import { DEFAULT_BODY_LIMIT_BYTES, DEFAULT_IDEMPOTENCY_WINDOW_MS, DEFAULT_RATE_LIMIT } from './app.ts';
 
+/** Hosts on this computer, where a service run locally may answer over plain HTTP (apps/server QUESTIONS.md Q4). */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** https, or http on this computer only: what travels to and from these addresses must not travel in the clear. */
+function secureOrLocal(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname);
+}
+
+/** An origin: a scheme, a host and a port, with no path, query or fragment. */
+function isOrigin(value: string): boolean {
+  const url = new URL(value);
+  return (url.pathname === '/' || url.pathname === '') && url.search === '' && url.hash === '' && !value.endsWith('/');
+}
+
 export const env = defineEnv({
-  roles: ['edge'],
+  roles: ['edge', 'runner'],
   vars: {
+    /**
+     * DevResponse Kit's public origin: the `iss` of every kit token and where its JWKS is (contracts
+     * QUESTIONS.md Q61), and where the runner's jobs read organizations and people (6.4). Such as
+     * https://kit.devresponse.com.
+     */
+    KIT_URL: urlVar(['https:', 'http:']).refine(
+      secureOrLocal,
+      "an https URL, or http on this computer only (localhost): the kit's keys must not travel in the clear",
+    ),
+    /**
+     * The edge's public origin, where vendors send webhooks (`/hooks/...`, 10.1) and engines reach the
+     * tools, such as https://voice.devresponse.com: no path and no trailing slash. Unset, work that
+     * must give a vendor a URL, such as buying a number, refuses with `unavailable` and names it.
+     */
+    VOICE_PUBLIC_ORIGIN: urlVar(['https:', 'http:'])
+      .refine(secureOrLocal, 'an https URL, or http on this computer only (localhost): vendors send webhooks to it')
+      .refine(isOrigin, 'an origin only, such as https://voice.example.com, with no path or trailing slash')
+      .optional(),
     /** Requests one token source may make per minute, per edge copy (QUESTIONS.md Q1). */
     API_RATE_LIMIT_PER_MINUTE: intVar({ min: 1, default: DEFAULT_RATE_LIMIT.limit }),
     /** How long a POST's first answer is kept for its Idempotency-Key (QUESTIONS.md Q2). */

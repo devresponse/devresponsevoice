@@ -8,7 +8,8 @@
 //   so a handler can't change the route's schema or scope. A router may add a route the catalog
 //   lacks only through `defineRoute`, with a scope; anything else is refused when the app is built.
 // - Middleware on /v1/*, in order: CORS (the Voice UI's origin only, 10.8), body limit,
-//   `authenticate`, `rateLimit`, `authorize` (scopes and DR-Act-As), `idempotency`, `etags`.
+//   `authenticate`, `rateLimit`, `authorize` (scopes and DR-Act-As), `auditRequests` (the audit log,
+//   once answered), `idempotency`, `etags`.
 
 import { ACT_AS_HEADER } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -16,7 +17,8 @@ import { OpenAPIHono, type RouteConfig, type z } from '@hono/zod-openapi';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { cors } from 'hono/cors';
-import { type ActAsAudit, authenticate, authorize, loggingActAsAudit } from './auth.ts';
+import { auditRequests, loggingRequestAudit, type RequestAudit } from './audit.ts';
+import { authenticate, authorize } from './auth.ts';
 import { ROUTE_CATALOG } from './catalog/index.ts';
 import { builtinRouter } from './catalog/v1/me.ts';
 import type { ApiEnv } from './context.ts';
@@ -58,7 +60,11 @@ export interface ApiAppOptions {
   routers?: readonly OpenAPIHono<ApiEnv>[];
   rateLimit?: { policy?: RateLimitPolicy; store?: RateLimitStore };
   idempotency?: { windowMs?: number; store?: IdempotencyStore };
-  audit?: ActAsAudit;
+  /**
+   * Where audited requests go: every write, every `/v1/ops` request and every `DR-Act-As` request,
+   * once answered (audit.ts). Default: a log line per request, until W1-API's audit log is wired.
+   */
+  audit?: RequestAudit;
   logger?: Logger;
   /** The Voice UI's origin, the only one CORS allows (10.8); null or absent allows none. */
   corsOrigin?: string | null;
@@ -189,7 +195,8 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
       now: () => now().getTime(),
     }),
   );
-  app.use('/v1/*', authorize({ audit: options.audit ?? loggingActAsAudit(logger), now }));
+  app.use('/v1/*', authorize());
+  app.use('/v1/*', auditRequests({ audit: options.audit ?? loggingRequestAudit(logger), logger, now }));
   app.use(
     '/v1/*',
     idempotency({

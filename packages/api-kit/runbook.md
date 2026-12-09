@@ -28,3 +28,11 @@ The route is declared but no package implements it yet. Check STATUS.md for the 
 ## The edge won't start: "Routes served but not in /v1/openapi.json"
 
 A package served a route with `get`/`post` instead of `.openapi(catalogRoute, ...)`. Fix that package; never exempt the route (10.8).
+
+## Writes, operator requests or act-as requests answer 500, and the log says "audit write failed"
+
+The audit log didn't take the request's entry, so the answer became a 500 (QUESTIONS.md Q6): the log line has the method, path, the status the request would have answered and the error. A write may have been made: its client retries, and its `Idempotency-Key` replays the first answer. Fix what the error names, usually the database. Until it is fixed, organizations can still read their own data, and nothing else goes through.
+
+## The runner won't start: "KIT_URL ... required"
+
+Since 9 December 2026 the runner reads the kit too (the organization sync and the people lookup, 6.4), so `KIT_URL` must be set on the runner as on the edge, with the same value (QUESTIONS.md Q14).

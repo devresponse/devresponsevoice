@@ -18,10 +18,9 @@
 
 | Variable | Required | What |
 | --- | --- | --- |
-| `KIT_URL` | yes, for `edge` | DevResponse Kit's origin: the tokens' issuer and where the JWKS is fetched (`/api/v1/jwks.json`). |
 | `VOICE_OPERATOR_ORG_ID` | no | The kit ID of DevResponse's own organization, the only one whose tokens may carry `voice.ops.*`. Unset: no token may (QUESTIONS.md Q2). |
 
-The API's own variables are in `packages/api-kit/README.md`.
+The kit's origin, `KIT_URL`, which the edge verifies tokens against, Voice's public origin and the API's limits are the API kit's variables (`packages/api-kit/README.md`, "Configuration"), because the runner reads them too.
 
 ## Generated files
 

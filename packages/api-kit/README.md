@@ -8,7 +8,8 @@
 | --- | --- |
 | `src/app.ts` | `createApiApp`: the Hono app with the middleware below, the built-in routes, every discovered router and a 501 for each catalog route nobody implements yet. `createRouter()` for domain packages. `undeclaredRoutes` for the startup check (10.8). |
 | `src/kit-token.ts` | `createKitTokenVerifier`: Ed25519 kit tokens checked against the kit's JWKS (`/api/v1/jwks.json`), keeping the last-known keys when the kit can't be reached. Claims go through the contracts' `kitCallerFromClaims` with the operator organization; a `KitTokenRefusedError` becomes a refused token, and the reason is logged. |
-| `src/auth.ts` | `authenticate` (401) and `authorize` (404, 403, `DR-Act-As`). The rule comes only from the contracts: `routeGroupForPath`, `requiredScope(method, group, { actAs, path })`, `scopeSatisfies`. Every act-as use is recorded (`ActAsAudit`). |
+| `src/auth.ts` | `authenticate` (401) and `authorize` (404, 403, `DR-Act-As`). The rule comes only from the contracts: `routeGroupForPath`, `requiredScope(method, group, { actAs, path })`, `scopeSatisfies`. |
+| `src/audit.ts` | `auditRequests`: once answered, every write, every `/v1/ops` request and every `DR-Act-As` request goes to the audit hook (`RequestAudit`), with its route, parameters and status; a hook that fails turns the answer into a 500 (QUESTIONS.md Q6). W1-API implements the hook over `audit_log`. |
 | `src/rate-limit.ts` | Per token source (session or API key), with `RateLimit-Policy` and `RateLimit` headers and a 429 with `Retry-After`. |
 | `src/idempotency.ts` | `Idempotency-Key` required on every POST; the first answer is replayed for the window (`Idempotent-Replayed: true`), another body with the same key is a 422, a retry while the first runs is a 409, a 5xx releases the key. |
 | `src/etag.ts` | ETag on every 200 JSON GET, 304 on `If-None-Match`; `assertIfMatch` for handlers that change a resource (412). |
@@ -17,7 +18,7 @@
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes. |
 | `src/services.ts` | `Services`, what a route or a job reaches beyond its own package: `services(c)` for a route handler, `jobServices(job)` for a job, and `domain(services, key)` for another package's service (below). |
-| `src/env.ts` | The variables this package reads, edge only (`env = defineEnv(...)` from core, discovered by the server). |
+| `src/env.ts` | The variables this package reads, on the edge and the runner (`env = defineEnv(...)` from core, discovered by the server): the API's limits, and the kit's and Voice's own origins, which domain packages read with `env.read()` (QUESTIONS.md Q14). |
 
 ## Implementing a route
 
@@ -73,6 +74,8 @@ A job's run reads the same object with `jobServices(job)`: the runner gets it as
 
 | Variable | Default | What |
 | --- | --- | --- |
+| `KIT_URL` | required, edge and runner | DevResponse Kit's origin: the tokens' issuer, where the JWKS is fetched (`/api/v1/jwks.json`), and where the runner reads organizations and people (6.4). https, or http on this computer only (apps/server QUESTIONS.md Q4). |
+| `VOICE_PUBLIC_ORIGIN` | unset | The edge's public origin, such as `https://voice.example.com`, with no path: where vendors send webhooks (10.1). Unset, work that must give a vendor a URL, such as buying a number, refuses with `unavailable` (Q14). |
 | `API_RATE_LIMIT_PER_MINUTE` | 600 | Requests per token source per minute, per edge copy (QUESTIONS.md Q1). |
 | `API_IDEMPOTENCY_WINDOW_SECONDS` | 86400 | How long a POST's answer is replayed (Q2). |
 | `API_BODY_LIMIT_BYTES` | 1000000 | The largest request body (Q7). Files go through signed uploads. |

@@ -31,6 +31,7 @@ const CONFIG: AppConfig = {
   KIT_URL: 'http://kit.invalid',
   VOICE_OPERATOR_ORG_ID: undefined,
   VOICE_UI_ORIGIN: undefined,
+  VOICE_PUBLIC_ORIGIN: undefined,
   API_RATE_LIMIT_PER_MINUTE: 600,
   API_IDEMPOTENCY_WINDOW_SECONDS: 86_400,
   API_BODY_LIMIT_BYTES: 1_000_000,
