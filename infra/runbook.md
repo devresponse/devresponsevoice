@@ -139,7 +139,9 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 | --- | --- | --- |
 | `retention.purge` | 03:17 daily | Each organization's call turns (`call_turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `usage` older than 7 years |
 | `appointments.retention` | 03:27 daily | Messages and proof words past each organization's transcript retention |
+| `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
 | `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
+| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
 | `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
