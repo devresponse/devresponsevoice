@@ -190,6 +190,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
   }
 }
 
+/**
+ * Waits until the transaction that wrote event `id` is below the server's horizon: until every
+ * transaction that began before it, in any database on the server, has ended.
+ */
+async function belowHorizon(id: EventId, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const passed = await withPlatform(database.db, async (tx) => {
+      const { rows } = await sql<{ passed: boolean }>`
+        select xid < pg_snapshot_xmin(pg_current_snapshot()) as passed from events where id = ${id}::bigint
+      `.execute(platformDb<EventsDatabase>(tx));
+      return rows[0]?.passed === true;
+    });
+    if (passed) return;
+    if (Date.now() > deadline) throw new Error('timed out');
+    await sleep(20);
+  }
+}
+
 describe('a stream resuming from an unknown Last-Event-ID (QUESTIONS.md Q2)', () => {
   it('never holds back the other streams, even when a full batch lies under its floor', async () => {
     hub.stop();
@@ -412,7 +431,11 @@ describe('events stream lag (13.4; QUESTIONS.md Q16)', () => {
   it('leaves out the events a stream replays after a reconnect', async () => {
     const first = await emitIn(ORG_A, 'call.started');
     await emitIn(ORG_A, 'call.updated');
-    await emitIn(ORG_A, 'call.ended');
+    const last = await emitIn(ORG_A, 'call.ended');
+    // A replay is a row below the horizon when the stream opens. A transaction elsewhere (another test
+    // file on the same server) can hold the horizon back, and the stream would then take these rows
+    // as live, so the test waits for the horizon to pass them first.
+    await belowHorizon(last);
     const resumed = await openStream(everything, first);
     await resumed.until(() => resumed.events.length >= 2);
     await sleep(100);
