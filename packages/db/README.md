@@ -9,9 +9,10 @@
 | `src/roles.ts` | `DB_ROLES`: `voice_app`, `voice_platform`, and `voice_none`, the role every pooled connection starts in |
 | `src/migrations.ts` | `discoverMigrations`, `migrate`, `plan` |
 | `src/notifications.ts` | `createNotifications()`: LISTEN on one connection outside the pool, reopened on its own, that the server gives every route and job as `services(c).notifications`; `FakeNotifications` for tests |
+| `src/switches.ts` | `reportDeadMansSwitch` and `readDeadMansSwitches`: the dead man's switches of 13.4 |
 | `src/tables.ts` | Kysely types of the shared tables (`VoiceDatabase`) |
 | `src/spec/` | The schema spec of every table; [SCHEMA.md](SCHEMA.md) is generated from it |
-| `migrations/` | F2's migrations: roles and helpers, then the shared tables |
+| `migrations/` | F2's migrations: roles and helpers, then the shared tables and the dead man's switches |
 | `test/harness.ts` | The test harness, imported as `@devresponse/voice-db/testing` |
 
 ## Running work as an organization
@@ -56,6 +57,19 @@ SELECT voice_org_table('kb_docs');          -- forced RLS, per-organization poli
 | `voice_current_org()` | The organization the transaction runs as, or null |
 
 A child table references its parent on `(org_id, parent_id)`, so a row can never point into another organization. `test/schema.test.ts` fails for any table in the database that has `org_id` without forced row-level security and the platform policy.
+
+## Dead man's switches
+
+13.4 pages when work that should run all the time stops, or falls behind. The contracts list each switch, its owner and its thresholds (`DEAD_MANS_SWITCHES`, contracts QUESTIONS.md Q269). The owner reports it after the work it watches:
+
+```ts
+import { reportDeadMansSwitch } from '@devresponse/voice-db';
+
+await reportDeadMansSwitch(db, 'lease_sweeper'); // a beat
+await reportDeadMansSwitch(db, 'search_outbox', oldestRowAgeMs); // the age of the oldest thing waiting
+```
+
+A report runs in a platform transaction of its own and saves the newest age and the database's time in `dead_mans_switches`, one row per switch. It never fails the work: it resolves false when the database can't be reached, and the switch then goes stale and pages, as it should. A name the contracts don't list, or an age that isn't a finite number, is a TypeError. The Postgres image's backup loop reports by SQL, as the database's superuser: `select voice_report_dead_mans_switch('backups', <age in ms>)`. W1-OPS reads every report with `readDeadMansSwitches(db)`, whose `sinceMs` is measured by the database's clock, and pages.
 
 ## The schema spec
 
