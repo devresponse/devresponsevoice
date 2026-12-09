@@ -542,7 +542,7 @@ describe('the re-embed after an embeddings switch', () => {
         question: 'Is there parking?',
         answer: 'Yes, behind the building.',
       });
-      await writeFactChunk(tx, fact, clock.now());
+      await writeFactChunk(tx, fact, clock.now(), services.jobs.send);
       return fact.id;
     });
     sent = [];

@@ -36,6 +36,7 @@ import {
   type ServicePayload,
 } from './facts.ts';
 import { queueFactEmbedding } from './jobs.ts';
+import { queueRemoval } from './outbox.ts';
 
 type Router = ReturnType<typeof createRouter>;
 // One handler serves the route objects of three kinds, whose request types differ: it reads them
@@ -339,11 +340,13 @@ function registerKind<K extends ListedFactKind, Create, Json>(routes: Router, ap
 
   r.openapi(kindRoutes.delete, async (c: HandlerContext) => {
     const { id } = c.req.valid('param') as { id: string };
-    const { db, now } = services(c);
+    const { db, now, jobs } = services(c);
     const store = new FactStore({ now });
     await withOrg(db, c.get('orgId'), async (tx) => {
       assertIfMatch(c, etagOf(api.json(await store.require(tx, api.kind, id))));
       await store.delete(tx, api.kind, id);
+      // Its chunk went with it (ON DELETE CASCADE); external indexes drop it through the outbox.
+      if (api.kind === 'faq' || api.kind === 'service') await queueRemoval(jobs.send, tx, id);
     });
     return c.body(null, 204);
   });
@@ -356,7 +359,7 @@ function registerKind<K extends ListedFactKind, Create, Json>(routes: Router, ap
  */
 async function indexFact(tx: OrgTransaction, fact: Fact<ListedFactKind>, now: Date, send: JobSender): Promise<void> {
   if (fact.kind !== 'faq' && fact.kind !== 'service') return;
-  await writeFactChunk(tx, fact as Fact<'faq'> | Fact<'service'>, now);
+  await writeFactChunk(tx, fact as Fact<'faq'> | Fact<'service'>, now, send);
   await queueFactEmbedding(send, tx, { orgId: tx.orgId, factId: fact.id });
 }
 

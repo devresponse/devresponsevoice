@@ -100,6 +100,8 @@ export interface KbIndexStateTable {
 export interface KbIndexOutboxTable {
   id: Int8Identity;
   org_id: string;
+  /** The external index the row is for; null on rows written before the column (QUESTIONS.md Q36). */
+  adapter: string | null;
   generation: number;
   operation: 'upsert' | 'remove' | 'drop_space';
   chunk_id: string | null;

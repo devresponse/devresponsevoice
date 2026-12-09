@@ -1,8 +1,9 @@
 // The daily drift job's work for one organization (design 7.6 "Drift"; 7.7 "Orphans"; 12 "Retention";
-// QUESTIONS.md Q18, Q21, Q30 to Q32). Each step is safe to run twice and changes only what it finds:
+// QUESTIONS.md Q18, Q21, Q30 to Q32, Q38). Each step is safe to run twice and changes only what it finds:
 // 1. documents left `queued` or `processing` with no change for STUCK_DOCUMENT_MS fail as
 //    `processing_timeout`, which is retryable, so an admin may reprocess them: a job attempt that the
-//    runner killed on its last try settled nothing (Q18, Q30);
+//    runner killed on its last try settled nothing (Q18, Q30). One whose chunks are saved and wait for
+//    the active external index fails as `search_index_sync_failed`, retryable too (Q16);
 // 2. FAQs and services without a chunk (saved before search was built) get theirs and their
 //    embedding job, as a change through the facts endpoints would (Q21);
 // 3. unanswered questions older than the organization's transcript retention are deleted (Q31);
@@ -10,9 +11,11 @@
 //    that neither a live upload nor a document owns, and that is older than the longest processing
 //    time plus the staging window, is deleted and logged (7.7 "Orphans"; Q32);
 // 5. chunks without the active embedder's vector queue the organization's re-embed: a re-embed that
-//    gave up, or a switch whose re-embed never reached the organization (src/reembed.ts; Q34).
-// The comparison of an external active index with Postgres comes with the outbox's pull request:
-// while Postgres is the active index there is nothing to compare (the brief, "Drift and orphans").
+//    gave up, or a switch whose re-embed never reached the organization (src/reembed.ts; Q34);
+// 6. each external index space of the active generation that has taken all its rows is compared with
+//    Postgres by count and a sample of IDs, and rebuilt from Postgres when it differs; an external index
+//    Ready or Live without a space of the organization gets one (src/outbox.ts; Q38, Q39). While
+//    Postgres is the only index there is nothing to compare (the brief, "Drift and orphans").
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import {
@@ -27,6 +30,7 @@ import { sql } from 'kysely';
 import { docs, emitDocument, findDocument, updateDocument } from './documents.ts';
 import { type FactRef, writeFactChunk } from './fact-chunks.ts';
 import { FactStore } from './facts.ts';
+import { compareExternalSpaces } from './outbox.ts';
 import { DocFailure } from './processing.ts';
 import { chunksWithoutVectors } from './reembed.ts';
 import type { KnowledgeDatabase } from './tables.ts';
@@ -66,6 +70,12 @@ export interface DriftCounts {
   orphans: number;
   /** Chunks found without the active embedder's vector; the re-embed queued fills them. */
   withoutVectors: number;
+  /** External index spaces compared with Postgres. */
+  spacesCompared: number;
+  /** External index spaces rebuilt because they differed from Postgres. */
+  spacesResynced: number;
+  /** External index spaces started for an index Ready or Live that had none of the organization. */
+  spacesStarted: number;
 }
 
 function db(tx: OrgTransaction) {
@@ -95,7 +105,9 @@ async function failStuckDocuments(s: Services, orgId: string): Promise<number> {
       if (row === null || (row.status !== 'queued' && row.status !== 'processing')) return false;
       if (new Date(row.updated_at).getTime() >= before.getTime()) return false;
       const stage = row.stage ?? 'extracting';
-      const timeout = new DocFailure('processing_timeout', stage);
+      // Saved, and waiting for the active external index to confirm its chunks (src/outbox.ts; Q16).
+      const waiting = row.status === 'processing' && stage === 'indexing' && row.progress === 100;
+      const timeout = new DocFailure(waiting ? 'search_index_sync_failed' : 'processing_timeout', stage);
       const updated = await updateDocument(tx, id, {
         status: 'failed',
         stage: null,
@@ -135,7 +147,7 @@ async function backfillFactChunks(s: Services, orgId: string, options: DriftOpti
       if (fact === null) return false;
       const chunk = await db(tx).selectFrom('kb_chunks').select('id').where('fact_id', '=', id).executeTakeFirst();
       if (chunk !== undefined) return false;
-      await writeFactChunk(tx, fact, s.now());
+      await writeFactChunk(tx, fact, s.now(), s.jobs.send);
       await options.queueEmbedding(tx, { orgId, factId: id });
       return true;
     });
@@ -255,7 +267,17 @@ export async function driftOrg(s: Services, orgId: string, options: DriftOptions
   const questions = await purgeQuestions(s, orgId);
   const orphans = await deleteOrphans(s, orgId, options.orphanAfterMs);
   const withoutVectors = await checkVectors(s, orgId, options);
-  return { stuck, factChunks, questions, orphans, withoutVectors };
+  const spaces = await compareExternalSpaces(s, orgId);
+  return {
+    stuck,
+    factChunks,
+    questions,
+    orphans,
+    withoutVectors,
+    spacesCompared: spaces.compared,
+    spacesResynced: spaces.resynced,
+    spacesStarted: spaces.started,
+  };
 }
 
 /** Every organization the drift job visits, in ID order. */

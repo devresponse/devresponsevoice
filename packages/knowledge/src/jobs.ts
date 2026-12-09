@@ -1,9 +1,10 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
 // (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), a document's
 // deletion with its recheck and hourly sweep (7.7 "Deletion"), the re-embed after an embeddings switch
-// (7.6 "Generations"), and the daily drift job (7.6 "Drift", 7.7 "Orphans"). Each is sent in the
-// transaction that makes its work exist, keyed by the document, the fact, the deletion or the
-// organization, so a resend while one waits is dropped.
+// (7.6 "Generations"), the index outbox's sync with its sweep (7.6 "Writes"; src/outbox.ts), and the
+// daily drift job (7.6 "Drift", 7.7 "Orphans"). Each is sent in the transaction that makes its work
+// exist, keyed by the document, the fact, the deletion or the organization, so a resend while one waits
+// is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { BINDING_LOOKUP, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
@@ -12,6 +13,7 @@ import { z } from 'zod';
 import { type DocumentDeletionTask, overdue, recheckDeletion, runDeletion, runningDeletions } from './deletion.ts';
 import { driftOrg, driftOrgs } from './drift.ts';
 import { embedFactChunk, type FactRef } from './fact-chunks.ts';
+import { indexSyncJob, orgsBehind } from './outbox.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
 import { reembedOrg, reembedOrgs } from './reembed.ts';
 
@@ -270,6 +272,28 @@ export function embeddingsSwitchEffect(send: JobSender): (made: EmbeddingsSwitch
   };
 }
 
+// The index outbox (7.6 "Writes", "Freshness"; src/outbox.ts) ----------------------------------------
+
+/**
+ * Every 5 minutes: queues the sync of each organization the index outbox has work for (`orgsBehind`):
+ * rows a sync that went to the dead letters left behind, documents waiting for the active index, a
+ * space waiting for its verification, and a space to start in an external index made Ready or Live
+ * (QUESTIONS.md Q39). Nothing while Postgres is the only index. A failed run is the next one's to repeat.
+ */
+export const indexSweepJob: JobDefinition<typeof SweepJobData> = defineJob({
+  name: 'knowledge.index_sweep',
+  data: SweepJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 240,
+  retry: { limit: 0 },
+  schedules: [{ cron: '*/5 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const orgs = await orgsBehind(jobServices(job));
+    for (const orgId of orgs) await job.send(indexSyncJob, { orgId }, { singletonKey: orgId });
+    if (orgs.length > 0) job.logger.info('knowledge index sync queued', { orgs: orgs.length });
+  },
+});
+
 // Drift (7.6 "Drift"; 7.7 "Orphans"; src/drift.ts) ---------------------------------------------------
 
 /**
@@ -325,6 +349,8 @@ export const jobs = [
   sweepDeletionsJob,
   reembedJob,
   reembedOrgJob,
+  indexSyncJob,
+  indexSweepJob,
   driftJob,
   driftOrgJob,
 ];

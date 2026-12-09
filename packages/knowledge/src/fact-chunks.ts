@@ -2,15 +2,19 @@
 // services"; contracts ToolPassage kinds `faq` and `service`; QUESTIONS.md Q7, Q21). Each such fact is
 // one chunk, rewritten in the transaction that writes the fact, so a search finds the new text by
 // keyword from that commit and never the old text again; deleting the fact deletes its chunk
-// (`ON DELETE CASCADE`). The `knowledge.embed_fact` job then adds the chunk's vector.
+// (`ON DELETE CASCADE`). The `knowledge.embed_fact` job then adds the chunk's vector. External indexes
+// follow through the outbox, by the fact's ID as the chunk's document (src/outbox.ts): a rewrite or a
+// deletion removes the old chunk there, and the embedding job upserts the new one with its vector.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { knowledgeTokens, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { orgDb, withOrg } from '@devresponse/voice-db';
+import type { JobSender } from '@devresponse/voice-jobs';
 import { chunkLanguage, normalizeText } from './chunking.ts';
 import type { Fact, FaqPayload, ServicePayload } from './facts.ts';
 import { liveGenerations, POSTGRES_INDEX } from './generations.ts';
+import { queueRemoval, queueUpserts } from './outbox.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
@@ -57,15 +61,18 @@ export function factChunkText(fact: Fact<'faq'> | Fact<'service'>): string {
 /**
  * Replaces the fact's chunk, in the transaction that writes the fact. The new chunk joins every live
  * generation at once by keyword (a `kb_vectors` row without a vector, QUESTIONS.md Q8); its vector
- * follows from the `knowledge.embed_fact` job, which the caller queues in the same transaction.
+ * follows from the `knowledge.embed_fact` job, which the caller queues in the same transaction. The
+ * chunk it replaces leaves the external indexes through the outbox.
  */
 export async function writeFactChunk(
   tx: OrgTransaction,
   fact: Fact<'faq'> | Fact<'service'>,
   now: Date,
+  send: JobSender,
 ): Promise<string> {
   const db = orgDb<KnowledgeDatabase>(tx);
-  await db.deleteFrom('kb_chunks').where('fact_id', '=', fact.id).execute();
+  const replaced = await db.deleteFrom('kb_chunks').where('fact_id', '=', fact.id).executeTakeFirst();
+  if (Number(replaced.numDeletedRows) > 0) await queueRemoval(send, tx, fact.id);
   const text = factChunkText(fact);
   const id = newId('chunk', now.getTime());
   await db
@@ -112,9 +119,10 @@ export async function writeFactChunk(
  * organization's own key, contracts Q17) and saves the vector in every live generation that holds
  * that embedder's vectors, and the chunk by keyword in the others (7.6 "Generations"). An
  * organization's first chunk starts its generation 1; `queueFill` queues the organization's re-embed when
- * a generation got the chunk by keyword only (src/reembed.ts; QUESTIONS.md Q34). A chunk the fact
- * replaced or deleted meanwhile is left alone: its own job, or none, follows. Throws while the embedder
- * fails, so the job retries.
+ * a generation got the chunk by keyword only (src/reembed.ts; QUESTIONS.md Q34). The chunk goes to the
+ * external spaces of the generations holding its vector through the outbox. A chunk the fact replaced
+ * or deleted meanwhile is left alone: its own job, or none, follows. Throws while the embedder fails,
+ * so the job retries.
  */
 export async function embedFactChunk(
   s: Services,
@@ -179,6 +187,14 @@ export async function embedFactChunk(
         .execute();
     }
     if (generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) await queueFill(tx);
+    await queueUpserts(
+      s.jobs.send,
+      tx,
+      still.map((chunk) => ({ chunkId: chunk.id, docKey: ref.factId })),
+      generations
+        .filter((generation) => generation.fingerprint === embedded.fingerprint)
+        .map((generation) => generation.generation),
+    );
     return 'embedded';
   });
 }

@@ -3,8 +3,8 @@
 //
 // `DELETE /v1/knowledge/documents/{id}` accepts it in one transaction (step 1): the document goes to
 // `deleting` with its `knowledge_document.updated` event, its upload is released (its row and file
-// name go at that commit), its pending index writes give way to one removal per external index
-// generation, and the `deletions` row is written as `running`, its deletion log entry before the
+// name go at that commit), its pending index writes give way to one removal per external index space
+// (src/outbox.ts), and the `deletions` row is written as `running`, its deletion log entry before the
 // commit, which also queues `knowledge.delete_document`. Search, the agent's tools and the text and
 // file routes skip the document from that commit. The job then runs steps 2 to 5, each safe to run
 // twice:
@@ -38,6 +38,7 @@ import { type DeletionsTable, orgDb, platformDb, withOrg, withPlatform } from '@
 import { type Selectable, sql } from 'kysely';
 import { type DocRow, docs, emitDocument, findDocument, requireDocument, updateDocument } from './documents.ts';
 import { POSTGRES_INDEX } from './generations.ts';
+import { queueRemoval } from './outbox.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 
 /** Rows deleted per statement, each batch in its own transaction, so none holds many locks for long. */
@@ -91,36 +92,6 @@ export async function findDeletion(tx: OrgTransaction, id: string): Promise<Dele
 // Step 1 ------------------------------------------------------------------------------------------
 
 /**
- * The document's pending index writes give way to its removal, one per external generation, so the
- * outbox never sends a stale upsert with or after the delete (7.7 "Where a document lives"; QUESTIONS.md
- * Q27). Postgres needs none: its rows go in step 3.
- */
-async function queueIndexRemoval(tx: OrgTransaction, documentId: string): Promise<void> {
-  const kb = db(tx);
-  await kb.deleteFrom('kb_index_outbox').where('doc_id', '=', documentId).where('applied_at', 'is', null).execute();
-  const generations = await kb
-    .selectFrom('kb_index_state')
-    .select('generation')
-    .distinct()
-    .where('adapter', '!=', POSTGRES_INDEX)
-    .where('status', '!=', 'retired')
-    .orderBy('generation')
-    .execute();
-  if (generations.length === 0) return;
-  await kb
-    .insertInto('kb_index_outbox')
-    .values(
-      generations.map(({ generation }) => ({
-        org_id: tx.orgId,
-        generation,
-        operation: 'remove' as const,
-        doc_id: documentId,
-      })),
-    )
-    .execute();
-}
-
-/**
  * The document to `deleting` with its event, unless it is already; its upload released, and its index
  * writes replaced by its removal. Safe to run twice: the job runs it again for a document a restore
  * brought back (infra Q2).
@@ -132,7 +103,8 @@ async function markDeleting(s: Services, tx: OrgTransaction, row: DocRow): Promi
   }
   // The upload's row and its file name go at this commit; its files go with step 4 (contracts uploads).
   await domain(s, 'uploads').release(tx, row.upload_id as UploadId, 'knowledge_document');
-  await queueIndexRemoval(tx, row.id);
+  // Its pending index writes are replaced by its removal from every external space (src/outbox.ts; Q27).
+  await queueRemoval(s.jobs.send, tx, row.id);
 }
 
 export interface DeletionStarted {
