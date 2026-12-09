@@ -1,4 +1,5 @@
-// 10.4 "Organization", "Agents" and "Facts". Fields follow design 8 (`orgs`, `agents`, `org_facts`).
+// 10.4 "Organization", "Agents", "Facts" and "Staff and availability". Fields follow design 8 (`orgs`,
+// `agents`, `org_facts`, `staff`, `availability_rules`).
 
 import { NonNegativeMoneyJsonSchema, ServiceBookingSchema, WeekdaySchema } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
@@ -314,17 +315,66 @@ export const ServiceCreateSchema = z
 export const FaqSchema = z.object({ id: Id, question: z.string(), answer: z.string(), ...Stamps }).meta({ id: 'Faq' });
 export const FaqCreateSchema = z.object({ question: text(500), answer: text(4000) }).meta({ id: 'FaqCreate' });
 
+// Staff and availability (IN-3; briefs QUESTIONS.md Q17) ------------------------------------------
+
+export const StaffSchema = z.object({ id: Id, name: z.string(), ...Stamps }).meta({
+  id: 'Staff',
+  description: 'A person appointments are booked with, whom findOpenings and appointments name (`staff_id`).',
+});
+export const StaffCreateSchema = z.object({ name: text(120) }).meta({ id: 'StaffCreate' });
+
+const SlotMinutes = z.number().int().min(1).max(1440);
+
+export const AvailabilityRuleSchema = z
+  .object({
+    id: Id,
+    staff_id: Id.nullable().meta({ description: 'Who the slots are with; null when the booking names nobody.' }),
+    service_id: Id.nullable().meta({ description: 'The service the slots are for; null for every service.' }),
+    day: WeekdaySchema,
+    starts: LocalTime,
+    ends: LocalTime.meta({
+      description: 'When the window ends, after `starts`. 00:00 means midnight at the end of `day`.',
+    }),
+    valid_from: LocalDate.nullable().meta({ description: 'The first date the rule holds; null for no bound.' }),
+    valid_to: LocalDate.nullable().meta({ description: 'The last date the rule holds, included; null for no bound.' }),
+    slot_minutes: SlotMinutes.nullable().meta({
+      description:
+        'How long each slot is. Null: the duration of the service being booked, else one slot for the whole window.',
+    }),
+    ...Stamps,
+  })
+  .meta({
+    id: 'AvailabilityRule',
+    description:
+      "A weekly window, in the organization's time zone, that the agent offers appointment slots from (IN-3). Closures close it on their days.",
+  });
+export const AvailabilityRuleCreateSchema = z
+  .object({
+    staff_id: Id.nullable().optional(),
+    service_id: Id.nullable().optional(),
+    day: WeekdaySchema,
+    starts: LocalTime,
+    ends: LocalTime,
+    valid_from: LocalDate.nullable().optional(),
+    valid_to: LocalDate.nullable().optional(),
+    slot_minutes: SlotMinutes.nullable().optional(),
+  })
+  .meta({ id: 'AvailabilityRuleCreate' });
+
 interface FactSpec {
-  path: '/v1/closures' | '/v1/services' | '/v1/faqs';
+  path: '/v1/closures' | '/v1/services' | '/v1/faqs' | '/v1/staff' | '/v1/availability-rules';
   one: string;
   many: string;
   tag: string;
   schema: z.ZodType;
   create: z.ZodObject;
+  /** The OpenAPI tag; Facts unless given. */
+  section?: string;
 }
 
 function factRoutes(spec: FactSpec) {
   const item = `${spec.path}/{id}`;
+  const tags = [spec.section ?? 'Facts'];
   return {
     list: defineRoute(
       { group: 'facts' },
@@ -332,7 +382,7 @@ function factRoutes(spec: FactSpec) {
         method: 'get',
         path: spec.path,
         operationId: `list${spec.many}`,
-        tags: ['Facts'],
+        tags,
         summary: `List ${spec.tag}`,
         request: { query: PageQuerySchema },
         responses: { 200: jsonResponse(pageSchema(spec.schema, spec.one), `A page of ${spec.tag}.`) },
@@ -344,7 +394,7 @@ function factRoutes(spec: FactSpec) {
         method: 'post',
         path: spec.path,
         operationId: `create${spec.one}`,
-        tags: ['Facts'],
+        tags,
         summary: `Add to ${spec.tag}`,
         request: { body: { content: { 'application/json': { schema: spec.create } }, required: true } },
         responses: { 201: jsonResponse(spec.schema, 'Created.') },
@@ -356,7 +406,7 @@ function factRoutes(spec: FactSpec) {
         method: 'get',
         path: item,
         operationId: `get${spec.one}`,
-        tags: ['Facts'],
+        tags,
         summary: `Get one of ${spec.tag}`,
         request: { params: IdParams },
         responses: { 200: jsonResponse(spec.schema, 'Found.') },
@@ -368,7 +418,7 @@ function factRoutes(spec: FactSpec) {
         method: 'patch',
         path: item,
         operationId: `patch${spec.one}`,
-        tags: ['Facts'],
+        tags,
         summary: `Change one of ${spec.tag}`,
         request: {
           params: IdParams,
@@ -386,7 +436,7 @@ function factRoutes(spec: FactSpec) {
         method: 'delete',
         path: item,
         operationId: `delete${spec.one}`,
-        tags: ['Facts'],
+        tags,
         summary: `Remove one of ${spec.tag}`,
         request: { params: IdParams },
         responses: { 204: emptyResponse('Removed.') },
@@ -419,6 +469,24 @@ export const faqs = factRoutes({
   schema: FaqSchema,
   create: FaqCreateSchema,
 });
+export const staff = factRoutes({
+  path: '/v1/staff',
+  one: 'Staff',
+  many: 'Staff',
+  tag: 'the staff',
+  schema: StaffSchema,
+  create: StaffCreateSchema,
+  section: 'Staff and availability',
+});
+export const availabilityRules = factRoutes({
+  path: '/v1/availability-rules',
+  one: 'AvailabilityRule',
+  many: 'AvailabilityRules',
+  tag: 'availability rules',
+  schema: AvailabilityRuleSchema,
+  create: AvailabilityRuleCreateSchema,
+  section: 'Staff and availability',
+});
 
 export const ORG_ROUTES = [
   getOrg,
@@ -433,4 +501,6 @@ export const ORG_ROUTES = [
   ...Object.values(closures),
   ...Object.values(services),
   ...Object.values(faqs),
+  ...Object.values(staff),
+  ...Object.values(availabilityRules),
 ] as const;

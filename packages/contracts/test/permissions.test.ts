@@ -83,6 +83,16 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/faqs', 'facts'],
   ['POST', '/v1/faqs', 'facts'],
   ['DELETE', '/v1/faqs/{id}', 'facts'],
+  ['GET', '/v1/staff', 'facts'],
+  ['POST', '/v1/staff', 'facts'],
+  ['GET', '/v1/staff/{id}', 'facts'],
+  ['PATCH', '/v1/staff/{id}', 'facts'],
+  ['DELETE', '/v1/staff/{id}', 'facts'],
+  ['GET', '/v1/availability-rules', 'facts'],
+  ['POST', '/v1/availability-rules', 'facts'],
+  ['GET', '/v1/availability-rules/{id}', 'facts'],
+  ['PATCH', '/v1/availability-rules/{id}', 'facts'],
+  ['DELETE', '/v1/availability-rules/{id}', 'facts'],
   ['POST', '/v1/uploads', 'uploads'],
   ['POST', '/v1/uploads/{id}/complete', 'uploads'],
   ['POST', '/v1/knowledge/documents', 'knowledge'],
@@ -111,6 +121,8 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['DELETE', '/v1/contacts/{id}', 'contacts'],
   ['POST', '/v1/contacts/{id}/block', 'contacts'],
   ['POST', '/v1/contacts/{id}/unblock', 'contacts'],
+  ['PUT', '/v1/contacts/{id}/pin', 'contacts'],
+  ['DELETE', '/v1/contacts/{id}/pin', 'contacts'],
   ['GET', '/v1/contacts/{id}/consents', 'consents'],
   ['POST', '/v1/consents', 'consents'],
   ['GET', '/v1/do-not-call', 'do_not_call'],
@@ -620,6 +632,8 @@ describe('DR-Act-As (10.4 "Act as an organization")', () => {
       'POST /v1/contacts',
       'PATCH /v1/contacts/{id}',
       'POST /v1/contacts/{id}/block',
+      'PUT /v1/contacts/{id}/pin',
+      'DELETE /v1/contacts/{id}/pin',
       'POST /v1/do-not-call',
       'POST /v1/call-tasks/{id}/cancel',
       'POST /v1/campaigns/{id}/pause',
@@ -642,7 +656,7 @@ describe('DR-Act-As (10.4 "Act as an organization")', () => {
       }
       checked += 1;
     }
-    expect(checked).toBe(23);
+    expect(checked).toBe(25);
     expect(V1_GROUPS.filter((group) => ROUTE_SCOPES[group].actAs === 'listed_writes')).toEqual(
       Object.keys(ACT_AS_WRITES),
     );

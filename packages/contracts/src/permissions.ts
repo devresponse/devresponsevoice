@@ -227,10 +227,13 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   /** 10.4 "Agents". */
   agents: { api: 'v1', paths: ['/v1/agents'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
-  /** 10.4 "Facts": what agents answer from (IN-2). */
+  /**
+   * 10.4 "Facts", what agents answer from (IN-2), and "Staff and availability", what they book from
+   * (IN-3; briefs QUESTIONS.md Q17).
+   */
   facts: {
     api: 'v1',
-    paths: ['/v1/hours', '/v1/closures', '/v1/services', '/v1/faqs'],
+    paths: ['/v1/hours', '/v1/closures', '/v1/services', '/v1/faqs', '/v1/staff', '/v1/availability-rules'],
     read: AGENTS,
     write: AGENTS,
     actAs: 'read_write',
@@ -278,8 +281,9 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   /** 10.4 "Credentials": "Only holders of `voice.credentials.manage`" (7.5 "Access"; 12), so never by act-as. */
   credentials: { api: 'v1', paths: ['/v1/credentials'], read: CREDENTIALS, write: CREDENTIALS, actAs: 'refused' },
   /**
-   * 10.4 "Contacts": the people outbound calls go to (11.2 step 2), with their blocks. Acting for the
-   * organization, an operator may add or correct a contact and block one, never unblock or delete one
+   * 10.4 "Contacts": the people outbound calls go to (11.2 step 2), with their blocks and the keypad PIN
+   * callers verify with (IN-5). Acting for the organization, an operator may add or correct a contact
+   * (setting or removing its PIN is a correction) and block one, never unblock or delete one
    * (`ACT_AS_WRITES`; review item 45).
    */
   contacts: { api: 'v1', paths: ['/v1/contacts'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
@@ -489,7 +493,8 @@ export interface RouteEndpoint {
 /**
  * The writes `DR-Act-As` may make in each `listed_writes` group, with `voice.ops.manage` (review item 45):
  * the ones that stop or restrict calling, and correcting the contact list. An operator acting for an
- * organization may add or correct a contact and block one, add a do-not-call entry, cancel a call task,
+ * organization may add or correct a contact (its keypad PIN included) and block one, add a do-not-call
+ * entry, cancel a call task,
  * and pause or cancel a campaign. Starting calls and campaigns, adding a campaign's contacts, recording
  * consent, removing a do-not-call entry, unblocking or deleting a contact (which would lift its block)
  * stay with the organization's own people. Every write not listed is refused.
@@ -499,6 +504,8 @@ export const ACT_AS_WRITES: Readonly<Partial<Record<RouteGroup, readonly RouteEn
     { method: 'POST', path: '/v1/contacts' },
     { method: 'PATCH', path: '/v1/contacts/{id}' },
     { method: 'POST', path: '/v1/contacts/{id}/block' },
+    { method: 'PUT', path: '/v1/contacts/{id}/pin' },
+    { method: 'DELETE', path: '/v1/contacts/{id}/pin' },
   ],
   do_not_call: [{ method: 'POST', path: '/v1/do-not-call' }],
   call_tasks: [{ method: 'POST', path: '/v1/call-tasks/{id}/cancel' }],
