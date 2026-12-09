@@ -14,6 +14,17 @@ export {
   readAlerts,
 } from './alerts.ts';
 export { API_CHECK_TIMEOUT_MS, type ApiCheckDeps, type ApiCheckResult, runApiChecks } from './api-checks.ts';
+export {
+  BURN_ALERTS,
+  BURN_RUNBOOK,
+  type BurnReading,
+  type BurnWindow,
+  burnRate,
+  burnSummary,
+  fastBurnCondition,
+  fastBurnRule,
+  readBurn,
+} from './burn.ts';
 export { env, type ObservabilityEnvValues } from './env.ts';
 export {
   createEvaluator,
@@ -21,6 +32,7 @@ export {
   type EvaluationRun,
   type Evaluator,
   type EvaluatorOptions,
+  seriesReader,
   startEvaluator,
 } from './evaluator.ts';
 export { createLogTap, LOG_TAP, type LogTap } from './log-tap.ts';
@@ -51,6 +63,16 @@ export {
   SWITCHES_RUNBOOK,
   switchCondition,
 } from './rules.ts';
+export {
+  BREAKER_STUCK_RUNBOOK,
+  breakerCouldNotMoveRule,
+  logLineCondition,
+  PAGED_LOG_LINES,
+  SAFETY_NET_RUNBOOK,
+  SIGNAL_WINDOW_MS,
+  safetyNetCondition,
+  safetyNetRule,
+} from './signals.ts';
 export { currentSlos, monthStart, type SloEvents, type SloReport, sloEvents, sloReport } from './slos.ts';
 export {
   METRIC_STORE,

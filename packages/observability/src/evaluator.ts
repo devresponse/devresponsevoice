@@ -11,12 +11,13 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type { DeadMansSwitchName } from '@devresponse/voice-contracts';
-import { platformDb, readDeadMansSwitches, withPlatform } from '@devresponse/voice-db';
-import { sql } from 'kysely';
+import { platformDb, readDeadMansSwitches, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 import { applyConditions, markPageSent, owedPages, pageMail } from './alerts.ts';
 import { env, type ObservabilityEnvValues } from './env.ts';
 import { readProbes } from './probes.ts';
 import { type AlertRule, type EvaluationContext, PAGE_RULES } from './rules.ts';
+import { readSeries, type StoredSeries } from './store.ts';
 import { type OwnSwitchReports, reportOwnSwitches } from './switches.ts';
 import type { ObservabilityTables } from './tables.ts';
 
@@ -97,6 +98,25 @@ export function startEvaluator(options: EvaluatorOptions): Evaluator {
   };
 }
 
+/**
+ * The store's series over the last `windowMs`, to the current minute included (data points are stored
+ * by the minute their export closed in), each window and metric list read once.
+ */
+export function seriesReader(db: Kysely<VoiceDatabase>, now: Date): EvaluationContext['series'] {
+  const read = new Map<string, Promise<StoredSeries[]>>();
+  // A window of N minutes holds the current minute and the N - 1 before it.
+  const to = Math.floor(now.getTime() / 60_000) * 60_000 + 60_000;
+  return (windowMs, metrics) => {
+    const key = `${windowMs}|${[...metrics].sort().join(',')}`;
+    let found = read.get(key);
+    if (found === undefined) {
+      found = readSeries(db, { from: new Date(to - windowMs), to: new Date(to), metrics });
+      read.set(key, found);
+    }
+    return found;
+  };
+}
+
 /** The evaluator without its timer: tests and `startEvaluator` call `runOnce`. */
 export function createEvaluator(options: EvaluatorOptions): Evaluator {
   const { services } = options;
@@ -156,6 +176,7 @@ export function createEvaluator(options: EvaluatorOptions): Evaluator {
         switches: await readDeadMansSwitches(db),
         switchesOff,
         probes: await readProbes(db, new Date(now.getTime() - 24 * 3_600_000)),
+        series: seriesReader(db, now),
       };
       for (const rule of rules) {
         try {

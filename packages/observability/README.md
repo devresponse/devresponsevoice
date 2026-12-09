@@ -1,6 +1,6 @@
 # packages/observability
 
-`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The burn-rate and log rules and the digest follow in later pull requests of the same work package.
+`@devresponse/voice-observability` (W1-OPS; design 13.4, 7.1 "Monitoring"; docs/briefs/W1-OPS.md): the OpenTelemetry SDK with Voice's own store of the SLO metrics and an optional OTLP export, `GET /v1/ops/slos`, the log tap, and the evaluator of the dead man's switches and the page rules, with pages by email and a heartbeat; the synthetic probe calls, the API checks and `GET /v1/ops/probes`. The daily digest and the runbook index follow in later pull requests of the same work package.
 
 | Path | What |
 | --- | --- |
@@ -8,7 +8,9 @@
 | `src/store.ts` | `MetricStoreExporter` (minute rows, insert-only, delta), `readSeries` (totals over a window), `rollUpMetricStore` (minutes into hours, 13 months kept) |
 | `src/slos.ts` | `sloEvents`, `sloReport` and `currentSlos`: 13.4's SLOs from the store, over the calendar month in UTC |
 | `src/evaluator.ts` | `startEvaluator`: every minute, in one runner copy at a time (a lease row), reports `job_queue` and `wal_archive`, applies the page rules, sends the pages owed, then requests the heartbeat URL |
-| `src/rules.ts` | The alert rules as code: `PAGE_RULES`, each with its source, delivery and runbook; `switchCondition` |
+| `src/rules.ts` | The alert rules as code: `PAGE_RULES`, each with its source, delivery and runbook; `switchCondition`; the dead man's switch and probe rules |
+| `src/burn.ts` | SLO burn rates and the fast-burn page rule (`BURN_ALERTS`) |
+| `src/signals.ts` | The safety net taking calls, and the operator log lines that page (`PAGED_LOG_LINES`) |
 | `src/alerts.ts` | Alert states (`observability_alerts`), the pages owed and their mail |
 | `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls` and `call_turns` rows, recorded as health samples and in `observability_probes`; `readProbes` |
 | `src/api-checks.ts` | `runApiChecks`: `check()` on every Ready and Live adapter, recorded as health samples |
@@ -79,6 +81,18 @@ Probes of the Ready fallback engines, hourly in 13.4, wait for one to exist (pha
 ## GET /v1/ops/probes
 
 The probe calls of the last 24 hours, newest first: engine, carrier, `ok`, the first check that failed (`failure`), the greeting's latency and the time placed.
+
+## What pages
+
+| Rule | Fires when | Runbook |
+| --- | --- | --- |
+| `dead_mans_switch` | a switch's report is stale, or past its age | `docs/runbooks/dead-mans-switches.md` |
+| `probe_failed` | the two newest probe calls on an engine and carrier failed | `docs/runbooks/probe-failed.md` |
+| `slo_fast_burn` | an SLO burns at 14.4x over 1 h and 5 min, or 6x over 6 h and 30 min, with 3 bad events or more | `docs/runbooks/slo-fast-burn.md` |
+| `safety_net_took_calls` | the safety net took a call in the last 10 minutes (not for limits), or W1-SAFE logged calls for numbers Voice doesn't hold | `docs/runbooks/safety-net-took-calls.md` |
+| `breaker_could_not_move` | W1-FAIL logged a breaker whose new work couldn't move, in the last 10 minutes | `docs/runbooks/breaker-could-not-move.md` |
+
+Each resolves after its condition has been false for 5 minutes in a row (QUESTIONS.md Q5, Q9).
 
 ## GET /v1/ops/slos
 

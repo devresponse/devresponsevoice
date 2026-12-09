@@ -123,6 +123,31 @@ describe('API checks', () => {
     expect(w.health.samples.map((s) => (s.ok ? null : s.failure))).toEqual(['timeout']);
   });
 
+  it('run every check at once, so hanging adapters across dependencies all time out within about one timeout', async () => {
+    const w = world();
+    const hang = (id: string) => ({ id, vendor: 'twilio', check: () => new Promise<void>(() => {}) }) as never;
+    const deps = ['email', 'embeddings', 'search.index', 'storage', 'payments', 'document.extraction'] as const;
+    const lookup = new FakeAdapterLookup({
+      bindings: deps.map((dependency) => fakeBinding(dependency, ['stuck'])),
+      adapters: Object.fromEntries(deps.map((dependency) => [dependency, { stuck: () => hang('stuck') }])),
+      now: w.clock.now,
+    });
+    const started = Date.now();
+    const results = await runApiChecks({
+      lookup,
+      health: w.health,
+      credentials: w.credentials,
+      now: w.clock.now,
+      logger: silentLogger,
+      timeoutMs: 100,
+    });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(results.map((r) => [r.dependency, r.outcome])).toEqual(
+      [...deps].sort().map((dependency) => [dependency, 'timeout']),
+    );
+    expect(w.health.samples).toHaveLength(deps.length);
+  });
+
   it('count an error that is no vendor error as unavailable', async () => {
     const w = world();
     const broken = {

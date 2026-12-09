@@ -23,10 +23,14 @@ The digest and the pages quote a log message and its count (`voice.log.lines`), 
 
 ## Pages and the evaluator
 
-Each alert's runbook is in `docs/runbooks/` ([index](../../docs/runbooks/README.md)): a dead man's switch, a probe call failed twice in a row, and the heartbeat gone quiet. To see what fires now, as the platform: `select key, firing, fired_at, summary from observability_alerts order by firing desc, fired_at desc;`. The evaluator's lease: `select * from observability_evaluator;`.
+Each alert's runbook is in `docs/runbooks/` ([index](../../docs/runbooks/README.md)): a dead man's switch, a probe call failed twice in a row, an SLO's fast burn, the safety net taking calls, a breaker whose work couldn't move, and the heartbeat gone quiet. To see what fires now, as the platform: `select key, firing, fired_at, summary from observability_alerts order by firing desc, fired_at desc;`. The evaluator's lease: `select * from observability_evaluator;`.
 
 Settings per environment: production sets `OBSERVABILITY_PAGE_EMAILS` and `OBSERVABILITY_HEARTBEAT_URL`; staging may page a different address; local runs and CI set `OBSERVABILITY_SWITCHES_OFF=wal_archive,backups`, and so does a staging without WAL archiving or backups. A switch left on where nothing reports it pages once the evaluator has run for its `staleAfterMs`.
 
 ## Probe calls and API checks
 
 Probes off: `GET /v1/ops/probes` is empty and the runner logs nothing about them until all four `OBSERVABILITY_PROBE_*` settings are set; how to set up the test organization is in [docs/runbooks/probe-failed.md](../../docs/runbooks/probe-failed.md). A probe skipped because the active carrier can't place probe calls logs `observability.probe_unsupported`. A failed probe logs `observability.probe_failed` with its failure code. An API check skipped for lack of a default credential logs `observability.api_check_no_credential` with the dependency and adapter. As the platform: `select placed_at, engine, carrier, ok, failure, latency_ms, call_id from observability_probes order by placed_at desc limit 20;`.
+
+## A rule fires when it shouldn't, or stays quiet
+
+The burn-rate, safety-net and log rules read only the metric store. Check what they read, as the platform: `select period_start, metric, attributes, value from observability_metric_points where period_start > now() - interval '15 minutes' order by period_start desc;`. No rows at all: telemetry isn't exporting (see "The SLOs look empty or too good"). A log rule that never fires although the line is in the host's logs: the message changed in its package; `test/signals.test.ts` reads both packages' sources, so CI fails the pull request that changes one; check the copy in `PAGED_LOG_LINES` (`src/signals.ts`).
