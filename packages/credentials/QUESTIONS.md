@@ -76,7 +76,7 @@ What the design and the contracts left open while building `packages/credentials
 
 ### Q14. The trunk termination password (briefs Q7)
 
-**Reading.** W1-CRED owns it. Its interface is proposed by a contract change request in a separate pull request (packages/contracts only), before any storage: a `TerminationSecrets` service that `prepare` and `ensureTrunk` store a new password through and the dialer reads back, kept envelope-encrypted in a W1-CRED table keyed by trunk, rotated at least every `TOLL_FRAUD_CONTROLS.TERMINATION_CREDENTIAL_ROTATION_DAYS` days. Nothing dials out through a termination before Wave 2.
+**Reading.** W1-CRED owns it. Its interface is proposed by a contract change request in a separate pull request (packages/contracts only), before any storage: a `TerminationSecrets` service that `prepare` and `ensureTrunk` store a new password through and the dialer reads back, kept envelope-encrypted in a W1-CRED table keyed by trunk, rotated at least every `TOLL_FRAUD_CONTROLS.TERMINATION_CREDENTIAL_ROTATION_DAYS` days. Nothing dials out through a termination before Wave 2. The interface merged as contracts Q244 (PR #33); the store is `TerminationStore` (`src/termination.ts`, Q19).
 
 ### Q15. LISTEN without a driver
 
@@ -88,7 +88,7 @@ What the design and the contracts left open while building `packages/credentials
 
 **Design.** 7.3 and 12: termination credentials, rotated monthly. Contracts Q244 gives `TerminationSecrets.issue` and `activate` around `Carrier.ensureTrunk`, and says nothing about two callers at once. If `drv ops prepare` and the rotation job interleave (A issues v2, B issues v3, B's `ensureTrunk` lands, then A's), the carrier holds v2's password while v3 is active, and every engine-dialled call through that trunk fails authentication.
 
-**Reading (the conservative one).** Rotations of one trunk are serialized in the store itself, so no caller can get it wrong. `issue` locks the trunk's row (`SELECT … FOR UPDATE`) and refuses, with `TerminationRotationBusyError`, while a waiting version issued less than 10 minutes ago exists: another rotation is in progress, and the caller retries later. A waiting version 10 minutes old or more is a rotation that crashed between `issue` and `activate`, and is replaced. `activate` accepts only the current waiting version, so the crashed rotation's late `activate` is refused. The rotation job also runs with a singleton key per trunk, so it never races itself. The 10 minutes are this package's choice: much longer than `ensureTrunk` takes, short enough that a crash delays the next rotation only briefly. Built in the storage pull request that follows this one.
+**Reading (the conservative one).** Rotations of one trunk are serialized in the store itself, so no caller can get it wrong. `issue` locks the trunk's row (`SELECT … FOR UPDATE`) and refuses, with `TerminationRotationBusyError`, while a waiting version issued less than 10 minutes ago exists: another rotation is in progress, and the caller retries later. A waiting version 10 minutes old or more is a rotation that crashed between `issue` and `activate`, and is replaced. `activate` accepts only the current waiting version, so the crashed rotation's late `activate` is refused. The rotation job also runs with a singleton key per trunk, so it never races itself. The 10 minutes (`TERMINATION_ROTATION_LEASE_MS`) are this package's choice: much longer than `ensureTrunk` takes, short enough that a crash delays the next rotation only briefly. The lock is a transaction-scoped advisory lock on the trunk, since the first `issue` of a trunk has no row to lock. Built in `TerminationStore` (Q19).
 
 ### Q17. Which version does `reportFailure` mark invalid?
 
@@ -101,3 +101,14 @@ What the design and the contracts left open while building `packages/credentials
 **Design.** Contracts Q202: an organization on its own carrier account never gets the default; `OwnCarrierUnavailableError` carries a `reason` of `invalid`, `unverified` or `account_open`. Nothing covers a key that can't be decrypted (KMS down, a damaged row).
 
 **Reading.** A plain `Error` naming the organization's carrier, with the cause attached and an operator log line `credential could not be read`; its work waits, as for the other reasons. Not a `VendorError`, so the carrier's breakers don't count it. Open, for the integrator by contract change request: an `unreadable` reason on `OwnCarrierUnavailableError`, so callers can treat it like the others (integrator's review of PR #28, item 10).
+
+### Q19. The termination password store, and what it leaves for later
+
+**Design.** Contracts Q244 (`TerminationSecrets`), briefs Q7, 7.3 and 12.
+
+**Reading.**
+
+- `TerminationStore` keeps one row per version in `termination_credentials`, a platform table (`voice_platform_table`): a trunk may be the platform's, so there is no `org_id`. The password is sealed with AES-256-GCM under a data key of its own, wrapped by the `keys` service with the context `{ trunk_id, version, purpose: 'voice.termination' }`. A retired version (replaced while waiting, or superseded once a newer one is active) keeps no password. Usernames are random (`vt_` and 20 characters), so they name nothing. Data keys are cached per process, so the dialer's `active` doesn't reach KMS on each call.
+- The contract suite's "issuing again before activate replaces the waiting version" issues twice at once, which this store refuses within its lease (Q16). The suite runs with `leaseMs: 0`, and the package's own tests cover the lease. For the integrator: the suite's test could advance the clock past a store's lease (its `clock` feature) so every store runs it unchanged.
+- There is no `Services` key for it yet. `createTerminationSecrets({ db, keys, now })` is the factory; the integrator adds a `terminationSecrets` key to `DomainServices` by contract change request, for `drv ops prepare` (W1-FAIL) and the dialer (W2-DIAL).
+- The rotation job is not built yet. It needs what `drv ops prepare` (W1-FAIL) gives `ensureTrunk` for a trunk (its `name`, the carrier's credential list `credentialRef` and `geo`), which is not on `trunks` (8). Nothing dials out through a termination before Wave 2, so the job follows once prepare's conventions are on main: daily, it reads `dueForRotation(now)` and, per trunk with a singleton key, issues, calls `ensureTrunk` with only `termination`, and activates.
