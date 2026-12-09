@@ -5,6 +5,8 @@ export { createParserApp, type ParserApp, type ParserAppOptions } from './app.ts
 export { type ChildOverride, childEnvironment } from './children.ts';
 export {
   createLocalDocumentExtractor,
+  ERROR_ANSWER_MAX_BYTES,
+  extractionAnswerBytes,
   type Fetch,
   type LocalClientOptions,
   LocalDocumentExtractor,

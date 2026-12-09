@@ -1,7 +1,7 @@
 // DOCX (7.7 "DOCX", "File checks"): the preflight (zip.ts), then the XML checks, then mammoth's HTML
 // turned into Markdown by turndown, which keeps headings, lists, tables and footnotes. Page headers
-// and footers, where organizations often put their phone number and address, are read from the
-// archive directly, since mammoth skips them. Hidden Word text is dropped before anything reads the
+// and footers, where organizations often put their phone number and address, are read from the parts
+// the main part's relationships name, since mammoth skips them. Hidden Word text is dropped before anything reads the
 // document (7.7 "Every file"; contracts Q94).
 //
 // Refused (7.7 "Type", "XML"): an archive whose [Content_Types].xml declares no Word document, a
@@ -31,13 +31,6 @@ const MAIN_TYPES = [
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml',
   'application/vnd.ms-word.document.macroEnabled.main+xml',
 ];
-const TYPE = {
-  styles: 'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml',
-  header: 'application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml',
-  footer: 'application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml',
-  footnotes: 'application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml',
-  endnotes: 'application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml',
-} as const;
 /** Parts whose names say they are XML, the only ones an XML parser reads. */
 const XML_PART = /\.(xml|rels|vml)$/i;
 
@@ -71,42 +64,41 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
   if (contentTypes === undefined) throw new DocxRefused('unsupported_file_type', 'no [Content_Types].xml');
   if (/macroEnabled/i.test(contentTypes)) throw new DocxRefused('unsupported_file_type', 'macro-enabled');
   const types = partTypes(contentTypes);
-  const main = [...types].find(([, type]) => MAIN_TYPES.includes(type))?.[0];
-  if (main === undefined) throw new DocxRefused('unsupported_file_type', 'not a Word document');
+  if (![...types.values()].some((type) => MAIN_TYPES.includes(type)))
+    throw new DocxRefused('unsupported_file_type', 'not a Word document');
 
-  const partsOf = (type: string): string[] => [...types].filter(([, t]) => t === type).map(([name]) => name);
-  const stylesXml = partsOf(TYPE.styles)[0];
-  const hidden = hiddenStyles(stylesXml === undefined ? undefined : xml.get(stylesXml));
+  // The parts mammoth reads, found the way it finds them (relationships, not content types), so the
+  // checks and the hidden-text cleaning cover exactly what reaches the text (QUESTIONS.md Q20).
+  const parts = resolveParts(xml, byName);
+  const hidden = hiddenStyles(parts.styles === null ? undefined : xml.get(parts.styles));
 
   const cleaned = new Map<string, Document>();
-  for (const name of [
-    main,
-    ...partsOf(TYPE.header),
-    ...partsOf(TYPE.footer),
-    ...partsOf(TYPE.footnotes),
-    ...partsOf(TYPE.endnotes),
-  ]) {
+  for (const name of [parts.main, ...parts.notes, ...parts.headers, ...parts.footers]) {
     const text = xml.get(name);
-    if (text === undefined) continue;
+    if (text === undefined || cleaned.has(name)) continue;
     const doc = parse(text);
     dropHiddenRuns(doc, hidden);
     cleaned.set(name, doc);
   }
 
   const serializer = new XMLSerializer();
-  const parts: ZipPart[] = entries.map((entry: ZipEntry) => {
+  const rebuiltParts: ZipPart[] = entries.map((entry: ZipEntry) => {
     const doc = cleaned.get(entry.name);
     return doc === undefined
       ? { name: entry.name, copy: entry, from: bytes }
       : { name: entry.name, data: new TextEncoder().encode(serializer.serializeToString(doc as Node)) };
   });
-  const rebuilt = writeZip(parts);
+  const rebuilt = writeZip(rebuiltParts);
 
   let html: string;
   try {
     const result = await mammoth.convertToHtml(
       { buffer: Buffer.from(rebuilt.buffer, rebuilt.byteOffset, rebuilt.byteLength) },
-      { convertImage: mammoth.images.imgElement(async () => ({ src: '' })) },
+      {
+        convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
+        // A style map inside the file could reshape what is read; the parser uses mammoth's defaults only.
+        includeEmbeddedStyleMap: false,
+      },
     );
     html = result.value;
   } catch (error) {
@@ -115,9 +107,105 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
 
   return {
     body: toMarkdown(html),
-    headers: paragraphs(partsOf(TYPE.header).map((name) => cleaned.get(name))),
-    footers: paragraphs(partsOf(TYPE.footer).map((name) => cleaned.get(name))),
+    headers: paragraphs(parts.headers.map((name) => cleaned.get(name))),
+    footers: paragraphs(parts.footers.map((name) => cleaned.get(name))),
   };
+}
+
+const RELATIONSHIPS_NS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+const RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+
+interface DocxParts {
+  main: string;
+  /** Styles mammoth reads, or null when the file has none. */
+  styles: string | null;
+  /** Footnotes, endnotes and comments that exist. */
+  notes: string[];
+  /** Headers and footers the main part's relationships name, in their order. */
+  headers: string[];
+  footers: string[];
+}
+
+/**
+ * The parts mammoth 1.13.1 reads (lib/docx/docx-reader.js, findPartPaths): the main part is the first
+ * existing officeDocument target of `_rels/.rels`, else word/document.xml; styles, numbering,
+ * footnotes, endnotes and comments are the first existing target of that type in the main part's
+ * relationships, else word/<name>.xml. Every one that exists, and the relationships mammoth reads for
+ * them, must have an XML part name, so the DOCTYPE and external checks above have read it.
+ */
+function resolveParts(xml: ReadonlyMap<string, string>, entries: ReadonlyMap<string, ZipEntry>): DocxParts {
+  const exists = (name: string): boolean => entries.has(name);
+  const mustBeXml = (name: string): string => {
+    if (!XML_PART.test(name) || !xml.has(name)) throw new DocxRefused('corrupt_file', `part ${name} is not XML`);
+    return name;
+  };
+  const relationshipsOf = (part: string): Array<{ type: string; target: string }> => {
+    const name = relationshipsName(part);
+    if (!exists(name)) return [];
+    const doc = parse(xml.get(mustBeXml(name)) ?? '');
+    const out: Array<{ type: string; target: string }> = [];
+    const found = doc.getElementsByTagNameNS(RELATIONSHIPS_NS, 'Relationship');
+    for (let i = 0; i < found.length; i += 1) {
+      const element = found.item(i) as Element;
+      out.push({ type: element.getAttribute('Type') ?? '', target: element.getAttribute('Target') ?? '' });
+    }
+    return out;
+  };
+  const targets = (relationships: ReadonlyArray<{ type: string; target: string }>, type: string, base: string) =>
+    relationships
+      .filter((relationship) => relationship.type === RELATIONSHIP_TYPE + type)
+      .map((relationship) => stripSlash(joinPath(base, relationship.target)))
+      .filter(exists);
+
+  const main = targets(relationshipsOf(''), 'officeDocument', '')[0] ?? 'word/document.xml';
+  if (!exists(main)) throw new DocxRefused('corrupt_file', 'no main document part');
+  mustBeXml(main);
+  const base = dirname(main);
+  const ofMain = relationshipsOf(main);
+  const related = (type: string): string | null => {
+    const name = targets(ofMain, type, base)[0] ?? `word/${type}.xml`;
+    return exists(name) ? mustBeXml(name) : null;
+  };
+
+  const styles = related('styles');
+  related('numbering');
+  const notes = ['footnotes', 'endnotes', 'comments'].map(related).filter((name) => name !== null);
+  for (const part of notes) relationshipsOf(part);
+  return {
+    main,
+    styles,
+    notes,
+    headers: targets(ofMain, 'header', base).map(mustBeXml),
+    footers: targets(ofMain, 'footer', base).map(mustBeXml),
+  };
+}
+
+/** The relationships part of a part; `_rels/.rels` for the package (''). */
+function relationshipsName(part: string): string {
+  return joinPath(dirname(part), '_rels', `${basename(part)}.rels`);
+}
+
+function dirname(path: string): string {
+  const at = path.lastIndexOf('/');
+  return at === -1 ? '' : path.slice(0, at);
+}
+
+function basename(path: string): string {
+  return path.slice(path.lastIndexOf('/') + 1);
+}
+
+/** mammoth's joinPath: empty pieces skipped, a piece starting with '/' restarts the path; no '..' handling. */
+function joinPath(...pieces: string[]): string {
+  let out: string[] = [];
+  for (const piece of pieces) {
+    if (piece === '') continue;
+    out = piece.startsWith('/') ? [piece] : [...out, piece];
+  }
+  return out.join('/');
+}
+
+function stripSlash(path: string): string {
+  return path.startsWith('/') ? path.slice(1) : path;
 }
 
 /** XML bytes as text: UTF-8, or UTF-16 when a byte order mark or a zero byte shows it. */

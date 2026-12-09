@@ -9,11 +9,11 @@
 | The parser role's app: private endpoints, one file per request | `src/app.ts` |
 | Each file in a child process: environment of PATH only, the file on stdin, JSON on stdout up to a cap, SIGKILL timer, memory watchdog reading `/proc` | `src/children.ts`, `src/child/main.ts` |
 | File checks: the bytes decide the type, polyglots refused | `src/child/sniff.ts` |
-| DOCX: yauzl preflight of the directory only, XML checks, hidden text dropped, mammoth and turndown, headers and footers | `src/child/zip.ts`, `src/child/docx.ts` |
+| DOCX: yauzl preflight of the directory only, parts found by relationships as mammoth finds them (QUESTIONS.md Q20), XML checks, hidden text dropped, mammoth and turndown, headers and footers | `src/child/zip.ts`, `src/child/docx.ts` |
 | PDF: unpdf (pdf.js 6.5) text in reading order, a line per text line; pdf-inspector flags pages for OCR | `src/child/pdf.ts` |
 | OCR of flagged pages: pdf.js renders on `@napi-rs/canvas`, tesseract.js reads English and French data installed with the package | `src/child/ocr.ts` |
 | Normalization: NFKC, no zero-width or bidirectional controls | `src/child/normalize.ts` |
-| The `local` DocumentExtractor | `src/client.ts` |
+| The `local` DocumentExtractor; answers read through a byte cap (QUESTIONS.md Q21) | `src/client.ts` |
 | Its setting, `PARSER_URL` (edge and runner, optional) | `src/env.ts` |
 
 Every number the design gives comes from `PARSER_LIMITS`, `DOCX_PREFLIGHT_LIMITS` and `UPLOAD_LIMITS` in the contracts; the parser's own choices are in `src/limits.ts`, each recorded in [QUESTIONS.md](QUESTIONS.md).
@@ -61,6 +61,7 @@ All run on Bun and Node 24, each file in a real child.
 
 - `test/extractor-contract.test.ts`: `documentExtractorContract` against the client talking to the app over loopback (`test/harness.ts`). The driver's kills are real: `killNext('timer')` and `('watchdog')` give the next file a test child that hangs (`test/children/hang.ts`) or eats memory (`hog.ts`) through `createParserApp`'s test-only `childOverride`, with a short timer or a low cap; `('container')` makes the server drop the connection once it has the file.
 - `test/hostile.test.ts`: the hostile-file corpus (16): ZIP bombs by ratio, total, overlap and count; billion laughs, XXE and a UTF-16 DOCTYPE; external relationships; macro-enabled, OLE, encrypted Word and encrypted PDF; polyglots; page counts; poster pages; deep nesting; a hang, a memory hog and the output cap. Each fails with its code within its limit, and the parser then reads the next file.
+- `test/client.test.ts`: the clients' answer caps, with a fake fetch.
 - `test/extraction.test.ts`: the English and French corpus (16 "Extraction quality").
 - `test/env.test.ts`, `test/role.test.ts`: no secret in the parser, 400s, draining, versions.
 

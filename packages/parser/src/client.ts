@@ -26,7 +26,7 @@ import {
   VendorError,
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
-import { CHECK_TIMEOUT_MS, CLIENT_ANSWER_MARGIN_MS } from './limits.ts';
+import { CHECK_TIMEOUT_MS, CLIENT_ANSWER_MARGIN_MS, OUTPUT_OVERHEAD_BYTES } from './limits.ts';
 import { PARSE_REQUEST_HEADER } from './protocol.ts';
 
 export type Fetch = (input: string, init: RequestInit) => Promise<Response>;
@@ -68,9 +68,16 @@ export class ParserClient {
 
   /**
    * Sends one request. Answers the response's JSON for a 200, `lost` when the connection dropped once
-   * the parser had the file, and throws a VendorError for everything else.
+   * the parser had the file, and throws a VendorError for everything else. Answers are read through a
+   * byte cap, since the parser is the container we assume can be taken over (7.7): a 200 past
+   * `answerBytes`, or an error answer past ERROR_ANSWER_MAX_BYTES, is `lost` (a GET's is `unavailable`).
    */
-  async send(path: string, init: { method: 'GET' | 'POST'; header?: unknown; body?: Uint8Array }, waitMs: number) {
+  async send(
+    path: string,
+    init: { method: 'GET' | 'POST'; header?: unknown; body?: Uint8Array },
+    waitMs: number,
+    answerBytes: number = ERROR_ANSWER_MAX_BYTES,
+  ) {
     if (this.#url === null) throw this.error('unavailable', 'the parser URL is not set (PARSER_URL)');
     const headers: Record<string, string> = {};
     if (init.header !== undefined) headers[PARSE_REQUEST_HEADER] = JSON.stringify(init.header);
@@ -91,16 +98,26 @@ export class ParserClient {
       }
       return { lost: true as const };
     }
-    if (response.status === 200) {
+    const ok = response.status === 200;
+    let text: string | null;
+    try {
+      text = await readCapped(response, ok ? answerBytes : ERROR_ANSWER_MAX_BYTES);
+    } catch (error) {
+      if (isTimeout(error)) throw this.error('timeout', `the parser didn't answer within ${waitMs} ms`);
+      text = null;
+    }
+    if (text === null) {
+      if (init.body === undefined) throw this.error('unavailable', 'the parser sent an answer past its cap');
+      return { lost: true as const };
+    }
+    if (ok) {
       try {
-        return { lost: false as const, json: (await response.json()) as unknown };
-      } catch (error) {
-        if (isTimeout(error)) throw this.error('timeout', `the parser didn't answer within ${waitMs} ms`);
+        return { lost: false as const, json: JSON.parse(text) as unknown };
+      } catch {
         return { lost: true as const };
       }
     }
-    const body = await response.text().catch(() => '');
-    throw this.error(kindOf(response.status, body), `the parser answered ${response.status}`, {
+    throw this.error(kindOf(response.status, text), `the parser answered ${response.status}`, {
       status: response.status,
     });
   }
@@ -108,6 +125,41 @@ export class ParserClient {
   async check(): Promise<void> {
     await this.send('/check', { method: 'GET' }, CHECK_TIMEOUT_MS);
   }
+}
+
+/** An error answer, or a check's, is a few words of JSON. */
+export const ERROR_ANSWER_MAX_BYTES = 4096;
+/** Room past the child's own output cap for the answer's JSON around it. */
+const ANSWER_MARGIN_BYTES = 16_384;
+
+/** The most an extraction answer may hold: the child's output cap for these limits, plus a margin. */
+export function extractionAnswerBytes(limits: ParseLimits): number {
+  return limits.maxChars * 6 + OUTPUT_OVERHEAD_BYTES + ANSWER_MARGIN_BYTES;
+}
+
+/** The body as text, or null once it passes `cap` bytes; the rest is cancelled, never read. */
+async function readCapped(response: Response, cap: number): Promise<string | null> {
+  if (response.body === null) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > cap) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
 }
 
 function kindOf(status: number, body: string): VendorFailureKind {
@@ -169,6 +221,7 @@ export class LocalDocumentExtractor implements DocumentExtractor {
       path,
       { method: 'POST', header, body: bytes },
       limits.timeoutMs + CLIENT_ANSWER_MARGIN_MS,
+      extractionAnswerBytes(limits),
     );
     if (sent.lost) return LOST;
     const parsed = ExtractionSchema.safeParse(sent.json);

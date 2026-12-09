@@ -99,3 +99,16 @@ Codes chosen for the other refusals: a part with `<!DOCTYPE` (or `<!ENTITY`) is 
 **Design.** 7.7 "Versions": pdf.js 6.2.108 or later "with `isEvalSupported: false`".
 
 **Reading.** unpdf 3.0.0 bundles pdf.js 6.5.438, which no longer has the option: its font code never calls `eval` or `new Function` (the bundle holds neither). The parser still passes it, harmlessly, and `test/role.test.ts` checks the version and that no older pdf.js copy is in `node_modules`.
+
+### Q20. Which parts of a DOCX are checked and cleaned?
+
+**Design.** 7.7 "XML", "Every file": no DOCTYPE, no external relationship, no hidden Word text.
+
+**Reading.** Exactly the parts mammoth reads, found as mammoth 1.13.1 finds them (`findPartPaths`): the main part is the first existing `officeDocument` target of `_rels/.rels`, else `word/document.xml`; styles, numbering, footnotes, endnotes and comments are the first existing target of their type in the main part's relationships, else `word/<name>.xml`. Headers and footers are the ones the main part's relationships name; a header the content types declare but nothing links is not read. Each of these parts, and the relationships mammoth reads for them, must have an XML part name (`.xml`, `.rels`, `.vml`), so the DOCTYPE and external checks have read it; otherwise the file is `corrupt_file`. Hidden styles come from the styles part mammoth uses. mammoth's embedded style map (`mammoth/style-map` in the file) is turned off. A mammoth upgrade must re-check `findPartPaths` (role.test.ts pins mammoth 1.11.0 or later).
+
+### Q21. How much of an answer does the client read?
+
+**Design.** 7.7 accepts that the parser container may be taken over.
+
+**Reading.** The local clients read answers through a byte cap and cancel the rest: a 200 up to the child's output cap for the request's limits (`maxChars` times 6 plus 1 MB) plus 16 KB, and any other answer up to 4 KB. A larger answer is a lost file (a killed `internal_error`); a `check()` past its cap is VendorError `unavailable`.
+

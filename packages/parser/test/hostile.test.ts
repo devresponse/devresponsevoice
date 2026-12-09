@@ -27,6 +27,8 @@ const LIMITS: ParseLimits = {
   maxChars: 1_000_000,
   maxImagePixels: 16_000_000,
 };
+const WML = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 const ascii = (text: string): Uint8Array => Uint8Array.from(text, (char) => char.charCodeAt(0));
 const GOOD_DOCX = (): Uint8Array => buildDocx({ paragraphs: ['Open daily from 9 to 5'] });
 
@@ -148,6 +150,88 @@ describe('hostile files (16 "Hostile files")', () => {
       const rel =
         '<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="file:///etc/passwd" TargetMode="External"/>';
       await expectRefused(buildDocx({ paragraphs: ['x'], extraRels: rel }), 'docx', 'unsupported_file_type');
+    });
+  });
+
+  describe('parts found by relationships, as mammoth finds them (QUESTIONS.md Q20)', () => {
+    const NS = `xmlns:w="${WML}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`;
+    const TYPES = `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`;
+    const rels = (...items: Array<[type: string, target: string]>): string =>
+      `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items
+        .map(([type, target], i) => `<Relationship Id="rId${i + 1}" Type="${REL}${type}" Target="${target}"/>`)
+        .join('')}</Relationships>`;
+    const body = (text: string, styled = ''): string =>
+      `<?xml version="1.0" encoding="UTF-8"?><w:document ${NS}><w:body><w:p><w:r><w:t>${text}</w:t></w:r><w:r><w:rPr><w:vanish/></w:rPr><w:t>HIDDEN-RUN</w:t></w:r>${styled}</w:p></w:body></w:document>`;
+    const bodyOf = async (files: Record<string, string>): Promise<string> => {
+      const result = await extractor.extract({ bytes: zipOf(files), type: 'docx', langs: ['en'] }, LIMITS);
+      if (!result.ok) throw new Error(`refused: ${result.code}`);
+      return result.pages.map((page) => page.text).join('\n');
+    };
+
+    it('drops hidden runs from a main part only _rels/.rels names', async () => {
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/real.xml']),
+        'word/document.xml': body('Decoy'),
+        'word/real.xml': body('Visible'),
+      });
+      expect(text).toContain('Visible');
+      expect(text).not.toContain('HIDDEN-RUN');
+      expect(text).not.toContain('Decoy');
+    });
+
+    it('takes hidden styles from the styles part the main part names', async () => {
+      const styles = (hidden: boolean): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><w:styles ${NS}><w:style w:type="character" w:styleId="Secret"><w:rPr>${hidden ? '<w:vanish/>' : ''}</w:rPr></w:style></w:styles>`;
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['styles', 'real-styles.xml']),
+        'word/document.xml': body(
+          'Visible',
+          '<w:r><w:rPr><w:rStyle w:val="Secret"/></w:rPr><w:t>STYLE-HIDDEN</w:t></w:r>',
+        ),
+        'word/styles.xml': styles(false),
+        'word/real-styles.xml': styles(true),
+      });
+      expect(text).toContain('Visible');
+      expect(text).not.toContain('STYLE-HIDDEN');
+    });
+
+    it('reads only the headers the main part names', async () => {
+      const header = (text: string): string =>
+        `<?xml version="1.0" encoding="UTF-8"?><w:hdr ${NS}><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:hdr>`;
+      const text = await bodyOf({
+        '[Content_Types].xml': TYPES.replace(
+          '</Types>',
+          '<Override PartName="/word/header9.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/></Types>',
+        ),
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['header', 'header1.xml']),
+        'word/document.xml': body('Visible'),
+        'word/header1.xml': header('Named header'),
+        'word/header9.xml': header('UNNAMED-HEADER'),
+      });
+      expect(text).toContain('Named header');
+      expect(text).not.toContain('UNNAMED-HEADER');
+    });
+
+    it('refuses a part mammoth would read under a name that is not XML', async () => {
+      const doctype = `<?xml version="1.0"?><!DOCTYPE w:document [<!ELEMENT w:document ANY>]>${body('x').replace(/^<\?xml[^>]*>/, '')}`;
+      const files = {
+        '[Content_Types].xml': TYPES,
+        '_rels/.rels': rels(['officeDocument', 'word/real.bin']),
+        'word/document.xml': body('Decoy'),
+        'word/real.bin': doctype,
+      };
+      await expectRefused(zipOf(files), 'docx', 'corrupt_file');
+      const styled = {
+        ...files,
+        '_rels/.rels': rels(['officeDocument', 'word/document.xml']),
+        'word/_rels/document.xml.rels': rels(['styles', 'styles.bin']),
+        'word/styles.bin': '<w:styles/>',
+      };
+      await expectRefused(zipOf(styled), 'docx', 'corrupt_file');
     });
   });
 
