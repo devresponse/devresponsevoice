@@ -10,14 +10,17 @@
 // Covered here: an answered call followed by the runner, a booking through the tools over /mcp as
 // GPT-Live calls them, the turns on /v1/events/stream, the hang-up the agent asks for, and the call
 // in /v1/calls with its recording and summary; a callback request held for the staff and "stop
-// calling me"; and an organization out of minutes refused with 503, which sends the call to the
-// carrier's safety net. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs elsewhere or later.
+// calling me"; an organization out of minutes refused with 503, which sends the call to the
+// carrier's safety net; a runner copy killed mid-call, whose call another copy takes over and carries
+// on; and a deploy, whose draining copy keeps its call to the end while the new copy takes the next
+// one (9.3). Each runner copy in those two is a process of its own: its own composition, pool, LISTEN
+// and jobs. The rest of Check 1 (STATUS.md, "Check 1 evidence") runs elsewhere or later.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createPostgresSearchIndex } from '@devresponse/voice-adapter-search-postgres';
 import { env as apiKitEnv } from '@devresponse/voice-api-kit';
-import { type CallRunner, createCallRunner } from '@devresponse/voice-calls-runner';
+import { type CallRunner, createCallRunner, type RunnerTimings } from '@devresponse/voice-calls-runner';
 import {
   type CallId,
   type E164,
@@ -56,6 +59,7 @@ const ORG_B = 'org_check1_b';
 const OPERATOR_ORG = 'org_check1_operator';
 const CALLER = '+15145550120' as E164;
 const SECOND_CALLER = '+15145550121' as E164;
+const THIRD_CALLER = '+15145550122' as E164;
 /** The operator's default OpenAI credential's route token (packages/credentials, defaults.ts). */
 const ROUTE_TOKEN = 'env_openai';
 const EDGE = TELEPHONY_FAKE_EDGE_ORIGIN;
@@ -162,6 +166,13 @@ let runnerSide: ComposedServices;
 let runner: CallRunner;
 let fetchEdge: (request: Request) => Response | Promise<Response>;
 const RUNNER_TIMINGS = { leaseMs: 60_000, agentQuietMs: 50, turnGapMs: 200 };
+/**
+ * The lease of the copies the takeover test kills and starts: short, so another copy takes the call
+ * soon after. The design's lapse (10 s) on real time is the runner's own test (takeover.test.ts).
+ */
+const TAKEOVER_LEASE_MS = 1_500;
+/** Each test runs whole calls on real time, the runner's jobs included: Bun's default 5 s is short on a busy CI runner. */
+const CALL_TEST = { timeout: 60_000 };
 
 async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
   const composed = composeServices({
@@ -175,6 +186,35 @@ async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
   });
   await composed.start();
   return composed;
+}
+
+/** A runner copy as a process of its own runs it: its own composition (pool, LISTEN, jobs) and call runner. */
+interface RunnerCopy {
+  composed: ComposedServices;
+  runner: CallRunner;
+  stopped: boolean;
+}
+
+/** Composes another runner process. Its call runner starts when the test starts it. */
+async function runnerCopy(timings: Partial<RunnerTimings> = RUNNER_TIMINGS): Promise<RunnerCopy> {
+  const composed = await compose('runner');
+  return {
+    composed,
+    runner: createCallRunner({ services: composed.services, timers: false, delegation: false, timings }),
+    stopped: false,
+  };
+}
+
+/**
+ * Stops a copy's call runner, then its process's services: the calls it still holds are abandoned
+ * without a write and its connections close. What a crash leaves, and what main.ts does on SIGTERM
+ * once the drain is done.
+ */
+async function shutDown(copy: RunnerCopy): Promise<void> {
+  if (copy.stopped) return;
+  copy.stopped = true;
+  await copy.runner.stop();
+  await copy.composed.stop();
 }
 
 let idempotencyKeys = 0;
@@ -336,10 +376,10 @@ function say(engineCallId: string, who: 'caller' | 'agent', text: string): void 
  * sideband). It holds the call first, then binds the call's engine and warms the organization's
  * knowledge before it follows, so a turn said before then would reach nobody.
  */
-async function followed(callId: CallId, engineCallId: string): Promise<void> {
+async function followed(callId: CallId, engineCallId: string, copy: CallRunner = runner): Promise<void> {
   await eventually(
     'the runner to take the call',
-    () => runner.held,
+    () => copy.held,
     (held) => held.includes(callId),
   );
   await eventually(
@@ -349,24 +389,37 @@ async function followed(callId: CallId, engineCallId: string): Promise<void> {
   );
 }
 
-/** The runner's intervals, run once: what it read is handled, then its timers run. */
-async function runnerStep(): Promise<void> {
-  await runner.poll();
-  await runner.tick();
+/** A runner's intervals, run once: what it read is handled, then its timers run. */
+async function runnerStep(copy: CallRunner = runner): Promise<void> {
+  await copy.poll();
+  await copy.tick();
 }
 
 /** Lets the agent finish speaking, so the runner carries out the hang-up the agent asked for (10.3 endCall). */
-async function hangUpAsAsked(callId: string): Promise<void> {
+async function hangUpAsAsked(callId: string, copy: CallRunner = runner): Promise<void> {
   await eventually(
     'the call to end',
     async () => {
-      await runner.poll();
+      await copy.poll();
       await pause(RUNNER_TIMINGS.agentQuietMs + 10);
-      await runner.tick();
+      await copy.tick();
       return (await api('a', 'GET', `/v1/calls/${callId}`)).body as { status: string };
     },
     (call) => call.status === 'ended',
   );
+}
+
+/** A call's turns as /v1/calls/{id} gives them: speaker and text, in order. */
+function turnsOf(detail: { turns: Array<{ speaker: string; text: string }> }): string[][] {
+  return detail.turns.map((turn) => [turn.speaker, turn.text]);
+}
+
+/** Who holds a call of the first organization now, and at which epoch (9.3; call_state, while the call is up). */
+async function leaseOf(callId: CallId): Promise<{ holder: string | null; epoch: number } | undefined> {
+  const row = await withOrg(database.db, ORG_A, (tx) =>
+    orgDb(tx).selectFrom('call_state').select(['holder', 'epoch']).where('call_id', '=', callId).executeTakeFirst(),
+  );
+  return row === undefined ? undefined : { holder: row.holder, epoch: Number(row.epoch) };
 }
 
 // Setting up an organization ----------------------------------------------------------------------
@@ -494,153 +547,303 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
     for (const undo of restore.splice(0).reverse()) undo();
   });
 
-  it('answers a call, follows it, books through the tools, streams the turns and hangs up when asked', async () => {
-    const stream = await openStream('a');
-    try {
-      const { status, engineCallId, plan } = await ring(CALLER, numberA);
-      expect(status).toBe(200);
-      if (plan === null) throw new Error('the engine got no plan');
-      const engineCall = fakes().engine.call(engineCallId);
-      expect(engineCall?.state).toBe('answered');
-      expect(plan.orgId).toBe(ORG_A);
-      expect(plan.greeting.text).toBe('Thanks for calling Clinique Alpha.');
-      expect(plan.tools.edgeUrl).toBe(EDGE);
-      for (const name of ['findOpenings', 'bookAppointment', 'takeMessage', 'recordPreference', 'endCall'] as const) {
-        expect(plan.tools.allowedTools).toContain(name);
-      }
-      const { callId } = plan;
+  it(
+    'answers a call, follows it, books through the tools, streams the turns and hangs up when asked',
+    async () => {
+      const stream = await openStream('a');
+      try {
+        const { status, engineCallId, plan } = await ring(CALLER, numberA);
+        expect(status).toBe(200);
+        if (plan === null) throw new Error('the engine got no plan');
+        const engineCall = fakes().engine.call(engineCallId);
+        expect(engineCall?.state).toBe('answered');
+        expect(plan.orgId).toBe(ORG_A);
+        expect(plan.greeting.text).toBe('Thanks for calling Clinique Alpha.');
+        expect(plan.tools.edgeUrl).toBe(EDGE);
+        for (const name of ['findOpenings', 'bookAppointment', 'takeMessage', 'recordPreference', 'endCall'] as const) {
+          expect(plan.tools.allowedTools).toContain(name);
+        }
+        const { callId } = plan;
 
-      // The edge handed the call over: a runner takes it and follows it at the engine (the sideband).
-      await followed(callId, engineCallId);
+        // The edge handed the call over: a runner takes it and follows it at the engine (the sideband).
+        await followed(callId, engineCallId);
 
-      say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
-      say(engineCallId, 'caller', 'I would like to book a cleaning.');
-      await runnerStep();
+        say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+        say(engineCallId, 'caller', 'I would like to book a cleaning.');
+        await runnerStep();
 
-      // The model asks the tools, over /mcp, for an opening and books the first one.
-      const openings = (await tool(plan, 'findOpenings', { service: 'Cleaning', date_from: torontoToday() })) as {
-        slots: Array<{ id: string; starts_at: string }>;
-      };
-      expect(openings.slots.length).toBeGreaterThan(0);
-      const slot = openings.slots[0];
-      if (slot === undefined) throw new Error('no slot');
-      const booking = await tool(plan, 'bookAppointment', {
-        service: 'Cleaning',
-        slot: slot.id,
-        name: 'Sam Tremblay',
-        mode: 'book',
-      });
-      expect(booking.status).toBe('booked');
+        // The model asks the tools, over /mcp, for an opening and books the first one.
+        const openings = (await tool(plan, 'findOpenings', { service: 'Cleaning', date_from: torontoToday() })) as {
+          slots: Array<{ id: string; starts_at: string }>;
+        };
+        expect(openings.slots.length).toBeGreaterThan(0);
+        const slot = openings.slots[0];
+        if (slot === undefined) throw new Error('no slot');
+        const booking = await tool(plan, 'bookAppointment', {
+          service: 'Cleaning',
+          slot: slot.id,
+          name: 'Sam Tremblay',
+          mode: 'book',
+        });
+        expect(booking.status).toBe('booked');
 
-      say(engineCallId, 'agent', 'You are booked. Anything else?');
-      say(engineCallId, 'caller', 'No, thanks. Goodbye.');
-      await runnerStep();
-      expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
-      await hangUpAsAsked(callId);
-      expect(fakes().engine.call(engineCallId)?.hungUp).toBe(true);
+        say(engineCallId, 'agent', 'You are booked. Anything else?');
+        say(engineCallId, 'caller', 'No, thanks. Goodbye.');
+        await runnerStep();
+        expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+        await hangUpAsAsked(callId);
+        expect(fakes().engine.call(engineCallId)?.hungUp).toBe(true);
 
-      // The call, its turns and the booking, as the Voice UI reads them through /v1.
-      const call = (await api('a', 'GET', `/v1/calls/${callId}`)).body;
-      expect(call).toMatchObject({ id: callId, direction: 'inbound', status: 'ended', outcome: 'completed' });
-      expect((call.turns as Array<{ speaker: string; text: string }>).map((turn) => [turn.speaker, turn.text])).toEqual(
-        [
+        // The call, its turns and the booking, as the Voice UI reads them through /v1.
+        const call = (await api('a', 'GET', `/v1/calls/${callId}`)).body;
+        expect(call).toMatchObject({ id: callId, direction: 'inbound', status: 'ended', outcome: 'completed' });
+        expect(
+          (call.turns as Array<{ speaker: string; text: string }>).map((turn) => [turn.speaker, turn.text]),
+        ).toEqual([
           ['agent', 'Thanks for calling Clinique Alpha. How can I help?'],
           ['caller', 'I would like to book a cleaning.'],
           ['agent', 'You are booked. Anything else?'],
           ['caller', 'No, thanks. Goodbye.'],
-        ],
+        ]);
+        const appointments = (await api('a', 'GET', '/v1/appointments')).body as {
+          items: Array<Record<string, unknown>>;
+        };
+        expect(appointments.items).toHaveLength(1);
+        expect(appointments.items[0]).toMatchObject({ id: booking.appointment_id, status: 'booked' });
+
+        // What the Voice UI shows live: the stream carried the call from start to end.
+        const streamed = await eventually(
+          'call.ended on the stream',
+          () => stream.ofCall(callId),
+          (events) => events.some((event) => event.type === 'call.ended'),
+        );
+        const types = streamed.map((event) => event.type);
+        expect(types[0]).toBe('call.started');
+        expect(types.at(-1)).toBe('call.ended');
+        expect(streamed.filter((event) => event.type === 'call.turn').map((event) => event.data.seq)).toEqual([
+          0, 1, 2, 3,
+        ]);
+        // The booking's own event names the appointment, not the call.
+        await eventually(
+          'appointment.created on the stream',
+          () => stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data),
+          (booked) => booked.length > 0,
+        );
+        expect(
+          stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data),
+        ).toEqual([{ appointment_id: booking.appointment_id, status: 'booked' }]);
+
+        // After the call (IN-8): the recording is kept and the summary written, by the runner's jobs.
+        const done = await eventually(
+          'the recording and the summary',
+          async () => (await api('a', 'GET', `/v1/calls/${callId}`)).body as Record<string, unknown>,
+          (detail) => detail.summary !== null && detail.recording !== null,
+          30_000,
+        );
+        expect(typeof done.summary).toBe('string');
+      } finally {
+        await stream.close();
+      }
+    },
+    CALL_TEST,
+  );
+
+  it(
+    'holds a callback the caller asks for, for the staff, and puts "stop calling me" on the do-not-call list',
+    async () => {
+      const { status, engineCallId, plan } = await ring(SECOND_CALLER, numberA);
+      expect(status).toBe(200);
+      if (plan === null) throw new Error('the engine got no plan');
+      await followed(plan.callId, engineCallId);
+      say(engineCallId, 'caller', 'Can someone call me back about my bill? And stop calling me with offers.');
+      await runnerStep();
+
+      // No call is dialled in Wave 1: the callback is held for the staff (briefs Q38), and said so.
+      const message = await tool(plan, 'takeMessage', {
+        name: 'Alex Roy',
+        body: 'Wants a call back about the bill.',
+        wants_callback: true,
+      });
+      expect(message.callback).toBe('staff_will_call');
+      const task = await api('a', 'GET', `/v1/call-tasks/${String(message.callback_task_id)}`);
+      expectStatus(task, 200);
+      expect(task.body).toMatchObject({ purpose: 'callback', phone: SECOND_CALLER, status: 'held' });
+
+      const preference = await tool(plan, 'recordPreference', {
+        channel: 'voice',
+        purpose: 'any',
+        status: 'withdrawn',
+        wording: 'Agent: Shall we stop calling you? Caller: Yes, stop calling me.',
+      });
+      expect(typeof preference.consent_id).toBe('string');
+      const listed = await api('a', 'GET', `/v1/do-not-call?phone=${encodeURIComponent(SECOND_CALLER)}`);
+      expectStatus(listed, 200);
+      expect(listed.body).toMatchObject({ listed: true });
+
+      expect(await tool(plan, 'endCall', { reason: 'message taken' })).toBeDefined();
+      await hangUpAsAsked(plan.callId);
+    },
+    CALL_TEST,
+  );
+
+  it(
+    'refuses a call with 503 when the organization is out of minutes, so the carrier sends it to the safety net',
+    async () => {
+      const before = fakes().engine.calls.length;
+      const { status, engineCallId, plan } = await ring(CALLER, numberB);
+      // The engine's webhook is answered; the call itself is refused at the engine with 503 (IN-7), and
+      // the carrier then sends it to the trunk's disaster recovery URL, the safety net (13.1).
+      expect(status).toBe(200);
+      expect(plan).toBeNull();
+      expect(fakes().engine.calls).toHaveLength(before + 1);
+      expect(fakes().engine.rejectedWith(engineCallId)).toBe(503);
+      // The refusal leaves an ended call, never answered, which no runner takes.
+      const calls = await withOrg(database.db, ORG_B, (tx) =>
+        orgDb(tx).selectFrom('calls').select(['id', 'status', 'outcome', 'answered_at']).execute(),
       );
-      const appointments = (await api('a', 'GET', '/v1/appointments')).body as {
-        items: Array<Record<string, unknown>>;
-      };
-      expect(appointments.items).toHaveLength(1);
-      expect(appointments.items[0]).toMatchObject({ id: booking.appointment_id, status: 'booked' });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ status: 'ended', outcome: 'out_of_minutes', answered_at: null });
+      expect(await runner.sweep()).toBe(0);
+      expect(runner.held).not.toContain(calls[0]?.id);
+    },
+    CALL_TEST,
+  );
 
-      // What the Voice UI shows live: the stream carried the call from start to end.
-      const streamed = await eventually(
-        'call.ended on the stream',
-        () => stream.ofCall(callId),
-        (events) => events.some((event) => event.type === 'call.ended'),
-      );
-      const types = streamed.map((event) => event.type);
-      expect(types[0]).toBe('call.started');
-      expect(types.at(-1)).toBe('call.ended');
-      expect(streamed.filter((event) => event.type === 'call.turn').map((event) => event.data.seq)).toEqual([
-        0, 1, 2, 3,
-      ]);
-      // The booking's own event names the appointment, not the call.
-      await eventually(
-        'appointment.created on the stream',
-        () => stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data),
-        (booked) => booked.length > 0,
-      );
-      expect(stream.events.filter((event) => event.type === 'appointment.created').map((event) => event.data)).toEqual([
-        { appointment_id: booking.appointment_id, status: 'booked' },
-      ]);
+  it(
+    'lets another runner copy take over a call when the copy following it is killed, and the call goes on',
+    async () => {
+      // From here on only the copies each test starts take its calls: the first copy drains.
+      void runner.drain();
+      const timings = { ...RUNNER_TIMINGS, leaseMs: TAKEOVER_LEASE_MS };
+      const killed = await runnerCopy(timings);
+      const survivor = await runnerCopy(timings);
+      try {
+        await killed.runner.start();
+        const { status, engineCallId, plan } = await ring(CALLER, numberA);
+        expect(status).toBe(200);
+        if (plan === null) throw new Error('the engine got no plan');
+        const { callId } = plan;
+        await followed(callId, engineCallId, killed.runner);
+        say(engineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+        say(engineCallId, 'caller', 'Are you open on Saturday?');
+        await runnerStep(killed.runner);
+        const before = await leaseOf(callId);
+        if (before === undefined) throw new Error('the call has no lease');
+        expect(before.holder).toBe(killed.runner.holder);
 
-      // After the call (IN-8): the recording is kept and the summary written, by the runner's jobs.
-      const done = await eventually(
-        'the recording and the summary',
-        async () => (await api('a', 'GET', `/v1/calls/${callId}`)).body as Record<string, unknown>,
-        (detail) => detail.summary !== null && detail.recording !== null,
-        30_000,
-      );
-      expect(typeof done.summary).toBe('string');
-    } finally {
-      await stream.close();
-    }
-  });
+        // Killed mid-call: the copy writes nothing more and its process's connections close. The
+        // engine loses its follower; the call stays up.
+        await shutDown(killed);
+        expect(fakes().engine.call(engineCallId)).toMatchObject({ state: 'answered', followers: 0 });
 
-  it('holds a callback the caller asks for, for the staff, and puts "stop calling me" on the do-not-call list', async () => {
-    const { status, engineCallId, plan } = await ring(SECOND_CALLER, numberA);
-    expect(status).toBe(200);
-    if (plan === null) throw new Error('the engine got no plan');
-    await followed(plan.callId, engineCallId);
-    say(engineCallId, 'caller', 'Can someone call me back about my bill? And stop calling me with offers.');
-    await runnerStep();
+        // Another copy takes the call once its lease lapses (9.3), under the next epoch, so the killed
+        // copy could write nothing more if it woke up, and follows it again at the engine.
+        await survivor.runner.start();
+        await eventually(
+          'another copy to take the call once its lease lapsed',
+          async () => {
+            await survivor.runner.sweep();
+            return survivor.runner.held;
+          },
+          (held) => held.includes(callId),
+        );
+        expect(await leaseOf(callId)).toEqual({ holder: survivor.runner.holder, epoch: before.epoch + 1 });
+        await followed(callId, engineCallId, survivor.runner);
 
-    // No call is dialled in Wave 1: the callback is held for the staff (briefs Q38), and said so.
-    const message = await tool(plan, 'takeMessage', {
-      name: 'Alex Roy',
-      body: 'Wants a call back about the bill.',
-      wants_callback: true,
-    });
-    expect(message.callback).toBe('staff_will_call');
-    const task = await api('a', 'GET', `/v1/call-tasks/${String(message.callback_task_id)}`);
-    expectStatus(task, 200);
-    expect(task.body).toMatchObject({ purpose: 'callback', phone: SECOND_CALLER, status: 'held' });
+        // The call goes on: the copy that took it records the next turns and hangs up when asked.
+        say(engineCallId, 'agent', 'Yes, from 9 to 5.');
+        say(engineCallId, 'caller', 'Thanks. Goodbye.');
+        await runnerStep(survivor.runner);
+        expect(await tool(plan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+        await hangUpAsAsked(callId, survivor.runner);
+        expect(fakes().engine.call(engineCallId)?.hungUp).toBe(true);
 
-    const preference = await tool(plan, 'recordPreference', {
-      channel: 'voice',
-      purpose: 'any',
-      status: 'withdrawn',
-      wording: 'Agent: Shall we stop calling you? Caller: Yes, stop calling me.',
-    });
-    expect(typeof preference.consent_id).toBe('string');
-    const listed = await api('a', 'GET', `/v1/do-not-call?phone=${encodeURIComponent(SECOND_CALLER)}`);
-    expectStatus(listed, 200);
-    expect(listed.body).toMatchObject({ listed: true });
+        // One call, its turns in order across both copies.
+        const call = (await api('a', 'GET', `/v1/calls/${callId}`)).body;
+        expect(call).toMatchObject({ id: callId, status: 'ended', outcome: 'completed' });
+        expect(turnsOf(call)).toEqual([
+          ['agent', 'Thanks for calling Clinique Alpha. How can I help?'],
+          ['caller', 'Are you open on Saturday?'],
+          ['agent', 'Yes, from 9 to 5.'],
+          ['caller', 'Thanks. Goodbye.'],
+        ]);
+      } finally {
+        await shutDown(killed);
+        await shutDown(survivor);
+      }
+    },
+    CALL_TEST,
+  );
 
-    expect(await tool(plan, 'endCall', { reason: 'message taken' })).toBeDefined();
-    await hangUpAsAsked(plan.callId);
-  });
+  it(
+    'keeps a call on the copy a deploy drains, to its end, while the new copy takes the next call',
+    async () => {
+      void runner.drain();
+      const old = await runnerCopy();
+      const next = await runnerCopy();
+      try {
+        await old.runner.start();
+        const { engineCallId: firstEngineCallId, plan: firstPlan } = await ring(CALLER, numberA);
+        if (firstPlan === null) throw new Error('the engine got no plan');
+        await followed(firstPlan.callId, firstEngineCallId, old.runner);
+        say(firstEngineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+        say(firstEngineCallId, 'caller', 'Do you have parking?');
+        await runnerStep(old.runner);
 
-  it('refuses a call with 503 when the organization is out of minutes, so the carrier sends it to the safety net', async () => {
-    const before = fakes().engine.calls.length;
-    const { status, engineCallId, plan } = await ring(CALLER, numberB);
-    // The engine's webhook is answered; the call itself is refused at the engine with 503 (IN-7), and
-    // the carrier then sends it to the trunk's disaster recovery URL, the safety net (13.1).
-    expect(status).toBe(200);
-    expect(plan).toBeNull();
-    expect(fakes().engine.calls).toHaveLength(before + 1);
-    expect(fakes().engine.rejectedWith(engineCallId)).toBe(503);
-    // The refusal leaves an ended call, never answered, which no runner takes.
-    const calls = await withOrg(database.db, ORG_B, (tx) =>
-      orgDb(tx).selectFrom('calls').select(['id', 'status', 'outcome', 'answered_at']).execute(),
-    );
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ status: 'ended', outcome: 'out_of_minutes', answered_at: null });
-    expect(await runner.sweep()).toBe(0);
-    expect(runner.held).not.toContain(calls[0]?.id);
-  });
+        // The deploy (9.3): the old copy gets SIGTERM and drains (main.ts). It keeps the call it holds
+        // and takes no new one: a call that rings now talks at the engine until the new deployment's
+        // copy takes it, as it starts.
+        let drained = false;
+        const draining = old.runner.drain().then(() => {
+          drained = true;
+        });
+        const { engineCallId: secondEngineCallId, plan: secondPlan } = await ring(THIRD_CALLER, numberA);
+        if (secondPlan === null) throw new Error('the engine got no plan');
+        expect(await old.runner.sweep()).toBe(0);
+        expect(old.runner.held).toEqual([firstPlan.callId]);
+        await next.runner.start();
+        await followed(secondPlan.callId, secondEngineCallId, next.runner);
+
+        // The old copy follows its call to the end, as the agent asks; only then is its drain done.
+        say(firstEngineCallId, 'agent', 'Yes, behind the building.');
+        say(firstEngineCallId, 'caller', 'Great. Goodbye.');
+        await runnerStep(old.runner);
+        expect(drained).toBe(false);
+        expect(await tool(firstPlan, 'endCall', { reason: 'caller said goodbye' })).toBeDefined();
+        await hangUpAsAsked(firstPlan.callId, old.runner);
+        await eventually(
+          'the drain to finish',
+          () => drained,
+          (done) => done,
+        );
+        await draining;
+        expect(old.runner.held).toEqual([]);
+        // Then main.ts stops the copy and closes the old process.
+        await shutDown(old);
+        const first = (await api('a', 'GET', `/v1/calls/${firstPlan.callId}`)).body;
+        expect(first).toMatchObject({ status: 'ended', outcome: 'completed' });
+        expect(turnsOf(first)).toEqual([
+          ['agent', 'Thanks for calling Clinique Alpha. How can I help?'],
+          ['caller', 'Do you have parking?'],
+          ['agent', 'Yes, behind the building.'],
+          ['caller', 'Great. Goodbye.'],
+        ]);
+
+        // The new copy carries its own call on to its end.
+        say(secondEngineCallId, 'agent', 'Thanks for calling Clinique Alpha. How can I help?');
+        say(secondEngineCallId, 'caller', 'Sorry, wrong number. Goodbye.');
+        await runnerStep(next.runner);
+        expect(await tool(secondPlan, 'endCall', { reason: 'wrong number' })).toBeDefined();
+        await hangUpAsAsked(secondPlan.callId, next.runner);
+        expect((await api('a', 'GET', `/v1/calls/${secondPlan.callId}`)).body).toMatchObject({
+          status: 'ended',
+          outcome: 'completed',
+        });
+      } finally {
+        await shutDown(old);
+        await shutDown(next);
+      }
+    },
+    CALL_TEST,
+  );
 });
