@@ -1,6 +1,6 @@
 // The knowledge document endpoints (design 10.4 "Knowledge"; 7.7): create from an upload, list with
 // counts per status, read, read the extracted text, download the original, reprocess after a
-// retryable failure, and search as the agent does. Delete comes with its own pull request (README.md).
+// retryable failure, and search as the agent does. Delete is in deletion-routes.ts.
 
 import { type createRouter, domain, encodeCursor, files, services } from '@devresponse/voice-api-kit';
 import {

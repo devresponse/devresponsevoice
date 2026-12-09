@@ -3,9 +3,19 @@
 // README.md shows the wiring.
 
 export { CHUNK_MAX_TOKENS, chunkPages } from './chunking.ts';
+export { DELETION_BATCH, deletionRecord } from './deletion.ts';
 export * from './facts.ts';
 export * from './hours.ts';
-export { embedFactJob, ocrDocumentJob, processDocumentJob } from './jobs.ts';
+export {
+  DELETION_RECHECK_AFTER_MS,
+  deleteDocumentJob,
+  embedFactJob,
+  LONGEST_PROCESSING_MS,
+  ocrDocumentJob,
+  processDocumentJob,
+  recheckDeletionJob,
+  sweepDeletionsJob,
+} from './jobs.ts';
 export { DOCUMENT_PARSE_LIMITS, MAX_CHUNKS_PER_DOCUMENT } from './processing.ts';
 export { createKnowledgePurge, PgKnowledgePurge } from './purge.ts';
 export { QUERY_EMBEDDING_CACHE_MAX, QUERY_EMBEDDING_WAIT_MS } from './search.ts';

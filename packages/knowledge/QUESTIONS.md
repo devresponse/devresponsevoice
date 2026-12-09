@@ -149,3 +149,39 @@ No `deletions` row per document: the organization's own record covers them.
 **Design.** 10.4 "Knowledge" lists the route. The catalog calls it "Search the organization's documents as the agent does", takes a `query` and a `limit` of 1 to 50, and answers results of `{ document_id, chunk_id, text, page, score }`.
 
 **Reading.** The agent's own search: the same embedding, active index, timeout and Postgres fallback, asking the index for `limit` chunks (`KNOWLEDGE_SEARCH.TOP_K` without one), answered best first with the index's score, untrimmed. Only document chunks: a result names its document, so FAQs and services, which the agent also gets, are left out here, as are documents that aren't `ready`. Neither index answering is 503 `unavailable`. The question's embedding is cached for that request only: the cache belongs to the service the tools use.
+
+### Q24. What is the legal hold that deletion step 1 checks? (for Yuri)
+
+**Design.** 7.7 "Deletion" step 1: "One transaction checks for a legal hold". The table under it keeps bucket locks and longer backups "only under a documented legal hold". No section, table, contract or route says what a hold is, who sets one, or what a held document's delete answers.
+
+**Reading.** Nothing can be held yet, so every delete goes ahead: the step-1 transaction has the place for the check (`startDeletion`) and nothing to read. When holds get a data model (a design change, then a contract change: a column or table naming what is held, and who may set and lift it), a held document's delete is refused with 409 `conflict` before anything changes. Until then a hold is an operator's step outside Voice, as the design's bucket and backup holds are.
+
+### Q25. When is a deletion `failed`?
+
+**Design.** Contracts `DeletionStatusSchema`: `failed` "when a store could not be verified". 7.7: "Every step can safely run twice, so a crash resumes the purge"; the privacy notice promises active systems purged within 24 hours.
+
+**Reading.** This package never writes `failed`, since nothing could take a failed deletion further: no route or job retries one. A store that can't be verified keeps the deletion `running`: the job retries for about a day (30 attempts, backing off to an hour), the hourly sweep queues it again after that, and from `DELETION_AND_BACKUPS.ACTIVE_SYSTEMS_PURGE_WITHIN_MS` after the request the sweep logs `knowledge.deletion_overdue` as an error each hour, for whoever is on call. A deletion verifies only once every store its record lists is verified, so a store an earlier attempt began that this build no longer lists (its settings removed) keeps it running too, as does an external index holding spaces of the organization without an adapter in this build.
+
+### Q26. What does `DELETE /v1/knowledge/documents/{id}` answer, and for which documents?
+
+**Design.** 10.4 and 7.7 step 1: 202 with a `deletion_id`.
+
+**Reading.** A document in any status may be deleted, `queued` and `processing` included: processing checks the status in each of its transactions and stops at the next one (16 "deleting a document mid-processing cancels it"). Asked again while the deletion runs, it answers 202 with the same `deletion_id` and queues that deletion's job again; a second job of it never starts while one is queued or running. Once verified, the document is gone, so the route answers 404, as every document route does. The actor is the caller's kit user, an operator acting as the organization included. A deletion log that refuses the `running` entry fails the request with 503 and nothing changes.
+
+### Q27. What does step 1 write to the index outbox?
+
+**Design.** 7.7 step 1 writes "the outbox rows"; the search index goes "through the outbox (7.6), coalesced per document", because a delete by filter is applied before the other writes of the same request, "so a stale upsert sent with the delete would bring the document back". Step 2: "A pg-boss job removes the document from the external search index, when one is live, and checks for a count of zero".
+
+**Reading.** Step 1 deletes the document's pending outbox rows and writes one `remove` row per external generation that isn't retired, with `doc_id` and no `chunk_id` (remove by document). The outbox applier, in the drift pull request, sends nothing else for the document after it. The deletion doesn't wait for the applier: its job removes the document from every external index holding a space of the organization, retired generations included, and checks a count of zero for each, so a deletion finishes even while the outbox is paused (7.7 "Restores"). An upsert already on its way when step 1 commits is caught by the recheck (Q28). Postgres needs no outbox row: its rows are step 3.
+
+### Q28. How is a write that raced the deletion caught, and what does a restore's replay leave for the job?
+
+**Design.** 7.7: "Processing writes re-check the document's status in the same transaction, and the job sweeps once more after the longest processing time, so a write racing the delete is caught." infra QUESTIONS.md Q2: the replay writes each logged deletion back as `running` with no stores, and sets the document to `deleting`; the owners' sweeps finish them.
+
+**Reading.** The database can't be raced: processing locks the document and stops once it is `deleting`. The files and an external index can: an OCR pass saves its text after each page, and an outbox write may be in flight. So the transaction that verifies the deletion queues `knowledge.recheck_deletion` to run `DELETION_RECHECK_AFTER_MS` after the request: the longest processing attempt (the OCR job's 3,600 s timeout) plus 10 minutes. It runs steps 2 to 4 again. Anything it finds is deleted and added to that store's counts in the record, with the store's new `verified_at`, and logged (`knowledge.deletion_recheck_found`, warn); finding nothing changes nothing and logs nothing. After a restore's replay, the job marks the document `deleting` again where it isn't, releases its upload again (the restore brought the row back), replaces its outbox rows again, and runs every step; the record gets each store's counts afresh. A deletion whose document has no `kb_docs` row at all (restored to before it existed) checks the index and the database, and its files, which no row owns any more, are the drift job's orphans (7.7 "Orphans").
+
+### Q29. What does a deleted document's tombstone keep?
+
+**Design.** 7.7 step 5: it "clears the content columns, leaving a tombstone with IDs only"; 8 `kb_docs`: "After a purge, a tombstone that keeps IDs only".
+
+**Reading.** The row keeps its ID, organization, upload ID, type, status (`deleting`), attempts and kill count, and when it was made, changed and purged (`purged_at`). The title, file prefix (the upload's folder, which `uploadFolder` gives again from the upload ID), stage, progress, error, warnings and page, OCR page and chunk counts are cleared. Every read of documents leaves tombstones out, so the document answers 404, and the agent's search never read anything but `ready` documents.
