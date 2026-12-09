@@ -147,20 +147,29 @@ export class TwilioClient {
     }, this.#timeoutMs);
     const path = new URL(url).pathname;
     try {
+      // The time limit holds whether or not the fetch honours the signal: a Request copies the signal
+      // and links it weakly on Node 24, so a fetch that waits on `request.signal` may never see the abort.
+      const aborted = new Promise<never>((_, reject) => {
+        controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
+      });
+      aborted.catch(() => {});
       let response: Response;
       try {
-        response = await this.#fetch(
-          new Request(url, {
-            method,
-            headers: {
-              authorization: this.#authorization,
-              accept: 'application/json',
-              ...(body === undefined ? {} : { 'content-type': 'application/x-www-form-urlencoded' }),
-            },
-            ...(body === undefined ? {} : { body }),
-            signal: controller.signal,
-          }),
-        );
+        response = await Promise.race([
+          this.#fetch(
+            new Request(url, {
+              method,
+              headers: {
+                authorization: this.#authorization,
+                accept: 'application/json',
+                ...(body === undefined ? {} : { 'content-type': 'application/x-www-form-urlencoded' }),
+              },
+              ...(body === undefined ? {} : { body }),
+              signal: controller.signal,
+            }),
+          ),
+          aborted,
+        ]);
       } catch (cause) {
         if (timedOut)
           throw vendorError('timeout', `${method} ${path}: no answer within ${this.#timeoutMs} ms`, { cause });
@@ -168,7 +177,7 @@ export class TwilioClient {
       }
       let text: string;
       try {
-        text = await response.text();
+        text = await Promise.race([response.text(), aborted]);
       } catch (cause) {
         throw vendorError(timedOut ? 'timeout' : 'unavailable', `${method} ${path}: the answer stopped arriving`, {
           cause,

@@ -12,7 +12,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { carrierContract } from '@devresponse/voice-contracts/suites';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { twilioSignature } from '../src/index.ts';
+import { createTwilioCarrier, twilioSignature } from '../src/index.ts';
 import { EDGE, ORG_ID, setup } from './driver.ts';
 import type { FakeHttpRequest } from './fake-twilio.ts';
 
@@ -174,6 +174,12 @@ describe('twilio credentials and failures', () => {
       thrown = error;
     }
     expect(thrown).toBeInstanceOf(OwnCarrierUnavailableError);
+  });
+
+  it('times out a request whose fetch never answers and ignores the abort signal', async () => {
+    const { resolver, defaultCredential } = await setup();
+    const carrier = createTwilioCarrier({ credentials: resolver, fetch: () => new Promise(() => {}), timeoutMs: 50 });
+    expect((await failure(() => carrier.check(defaultCredential))).kind).toBe('timeout');
   });
 
   it('reads a suspended account as quota and a closed one as auth in check (7.5 Validation; Q194)', async () => {
