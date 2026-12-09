@@ -219,7 +219,7 @@ export class GptLiveEngine implements VoiceEngine {
           type: 'sip',
           destination: input.to,
           trunk: {
-            // OpenAI takes only `sips:` here; the termination URI is passed on as given (Q11).
+            // OpenAI takes only `sips:` here; the carrier's termination address is already one, passed on as given (Q11).
             provider_url: input.trunk.uri,
             caller_number: input.from,
             auth: {

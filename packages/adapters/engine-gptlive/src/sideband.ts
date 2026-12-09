@@ -166,6 +166,35 @@ export function sidebandFailureKind(error: unknown): VendorFailureKind {
 }
 
 /** The WebSocket constructor both runtimes share: the second argument carries the headers. */
+/**
+ * The most recent event IDs a socket delivered, first in first out, so a long call holds a fixed number.
+ * It drops repeats within one socket only: a re-attach's replay reaches the runner with the same IDs,
+ * and the runner de-duplicates by `VoiceEvent.id` (Q19).
+ */
+export class RecentIds {
+  readonly #limit: number;
+  readonly #ids = new Set<string>();
+
+  constructor(limit = 1024) {
+    this.#limit = limit;
+  }
+
+  get size(): number {
+    return this.#ids.size;
+  }
+
+  /** Records the ID; false when it is already among the most recent. */
+  add(id: string): boolean {
+    if (this.#ids.has(id)) return false;
+    this.#ids.add(id);
+    if (this.#ids.size > this.#limit) {
+      const oldest = this.#ids.values().next().value;
+      if (oldest !== undefined) this.#ids.delete(oldest);
+    }
+    return true;
+  }
+}
+
 export type HeaderWebSocket = new (url: string, init: { headers: Record<string, string> }) => WebSocket;
 
 /** A command the session sent and the vendor has yet to answer. */
@@ -200,7 +229,7 @@ export class Sideband implements LiveSession {
   readonly #socket: WebSocket;
   readonly #options: SidebandOptions;
   readonly #state = newSidebandState();
-  readonly #seen = new Set<string>();
+  readonly #seen = new RecentIds();
   readonly #pending = new Map<string, Pending>();
   #close: (value: { reason: 'ended' | 'detached' | 'lost' }) => void = () => {};
   #done = false;
@@ -308,9 +337,8 @@ export class Sideband implements LiveSession {
     if (message === null || typeof message !== 'object' || Array.isArray(message)) return;
     const eventId = text(message, 'event_id');
     if (eventId !== undefined) {
-      // The attach replays the last 3 seconds with their original IDs (server-controls guide).
-      if (this.#seen.has(eventId)) return;
-      this.#seen.add(eventId);
+      // Repeats within this socket only; the runner de-duplicates a re-attach's replay by ID (Q19).
+      if (!this.#seen.add(eventId)) return;
     }
     if (this.#answers(message)) return;
     const mapped = toVoiceEvents(message, this.#state);

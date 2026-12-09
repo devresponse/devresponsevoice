@@ -11,6 +11,7 @@ import {
   type HeaderWebSocket,
   newSidebandState,
   pcm16Rms,
+  RecentIds,
   sidebandFailureKind,
   toVoiceEvents,
 } from '../src/sideband.ts';
@@ -283,7 +284,22 @@ describe('the sideband mapping (10.2; QUESTIONS.md Q5 to Q8)', () => {
 });
 
 describe('the live session (10.2, 9.3)', () => {
-  it('drops a message whose event_id it has delivered, as the attach replays the last 3 seconds', async () => {
+  it('keeps only the most recent event IDs, so a repeat after more than the limit is delivered again (Q19)', () => {
+    const ids = new RecentIds(3);
+    expect(ids.add('a')).toBe(true);
+    expect(ids.add('a')).toBe(false);
+    for (const id of ['b', 'c', 'd']) expect(ids.add(id)).toBe(true);
+    expect(ids.size).toBe(3);
+    expect(ids.add('a')).toBe(true);
+    expect(ids.add('d')).toBe(false);
+    const many = new RecentIds();
+    for (let i = 0; i < 10_000; i++) many.add(`event_${i}`);
+    expect(many.size).toBe(1024);
+    expect(many.add('event_0')).toBe(true);
+    expect(many.add('event_9999')).toBe(false);
+  });
+
+  it('drops a message whose event_id it has delivered on the same socket', async () => {
     const s = await setup();
     try {
       const call = await answeredCall(s);

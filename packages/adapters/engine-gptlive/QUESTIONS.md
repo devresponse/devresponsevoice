@@ -46,7 +46,7 @@ If phase 0 confirms that a session with `store: false` keeps no recording, every
 ### Q11. Out-A details
 
 **Reading.**
-- `trunk.provider_url` must be a `sips:` URI (the reference: TLS only). `TerminationRef.uri` is passed on exactly as given; W1-CRED and the dialer give a `sips:` one. A `sip:` URI fails at OpenAI as `invalid_request`.
+- `trunk.provider_url` must be a `sips:` URI (the reference: TLS only). `TerminationRef.uri` is passed on exactly as given. The carrier adapter gives it: a termination address is a `sips:` URI with its port (contracts Q251), and the Twilio adapter answers `sips:<trunk domain>:5061`, the form phase 0 dials. A `sip:` URI fails at OpenAI as `invalid_request`.
 - `audio_codec_preferences` is not sent: OpenAI may need Opus while Twilio's trunks offer G.711 only (`phase0/QUESTIONS.md` Q4). Phase 0's `out-a` check decides; if G.711 is accepted, sending `["PCMU", "PCMA"]` may help.
 - One request, never retried: the reference warns that a retried create may place a second call.
 - An answer without `session.id` is `unavailable`: a call may exist that can't be hung up, which the dialer's no-progress rule covers.
@@ -93,7 +93,7 @@ If phase 0 confirms that a session with `store: false` keeps no recording, every
 
 ### Q19. IDs and times of events
 
-**Reading.** A message's `event_id` is the event's ID; a message that maps to several events (several keys) gets `<event_id>:<n>` after the first. The session drops a message whose `event_id` it already delivered (the 3-second replay on attach). Reflected audio has no `event_id`, so its `audio-level` events get fresh IDs, and a re-attach may deliver up to 3 seconds of audio levels twice: the runner's silence and beep detection tolerate that. `at` is when the adapter received the message: no message carries a time.
+**Reading.** A message's `event_id` is the event's ID; a message that maps to several events (several keys) gets `<event_id>:<n>` after the first. The session drops a message whose `event_id` it already delivered on the same socket, keeping the most recent 1,024 IDs, first in first out, so a long call holds a fixed number. A re-attach opens a new socket, so its 3-second replay reaches the runner with the same IDs, and the runner de-duplicates by ID (contracts `VoiceEventBase`, 10.1). Reflected audio has no `event_id`, so its `audio-level` events get fresh IDs, and a re-attach may deliver up to 3 seconds of audio levels twice: the runner's silence and beep detection tolerate that. `at` is when the adapter received the message: no message carries a time.
 
 ### Q20. How a session ends
 
