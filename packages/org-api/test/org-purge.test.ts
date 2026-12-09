@@ -32,13 +32,23 @@ const DAY = 86_400_000;
 
 class FakeKnowledgePurge implements KnowledgePurge {
   calls: string[] = [];
+  deleted: Array<Record<string, number>> = [];
   failing = false;
-  async dropSpaces(orgId: string): Promise<void> {
+  async dropSpaces(orgId: string) {
     this.calls.push(`dropSpaces:${orgId}`);
     if (this.failing) throw new Error('index unavailable');
+    return [
+      {
+        store: 'search_index' as const,
+        adapter: 'turbopuffer',
+        counts: { index_spaces: 1 },
+        verified_at: clock.now().toISOString(),
+      },
+    ];
   }
-  async afterPurge(): Promise<void> {
-    this.calls.push('afterPurge');
+  async afterPurge(orgId: string, deleted: Readonly<Record<string, number>>): Promise<void> {
+    this.calls.push(`afterPurge:${orgId}`);
+    this.deleted.push({ ...deleted });
   }
 }
 
@@ -246,7 +256,8 @@ describe('purging an organization (7.7)', () => {
     const deletionId = await started();
     expect(await purgeOrg(services(), { orgId: ORG, deletionId })).toBe('verified');
 
-    expect(knowledge.calls).toEqual([`dropSpaces:${ORG}`, 'afterPurge']);
+    expect(knowledge.calls).toEqual([`dropSpaces:${ORG}`, `afterPurge:${ORG}`]);
+    expect(knowledge.deleted).toEqual([{ agents: 1, call_turns: 1, calls: 1, contacts: 1 }]);
     for (const table of ['agents', 'calls', 'call_turns', 'contacts']) expect(await count(table, ORG)).toBe(0);
     expect(await count('usage', ORG)).toBe(1);
     expect(r2.keys().filter((k) => k.startsWith(`orgs/${ORG}/`))).toEqual([]);
@@ -265,7 +276,12 @@ describe('purging an organization (7.7)', () => {
     expect(row?.status).toBe('verified');
     expect(row?.verified_at).not.toBeNull();
     expect(row?.stores).toEqual([
-      { store: 'search_index', adapter: 'turbopuffer', counts: {}, verified_at: clock.now().toISOString() },
+      {
+        store: 'search_index',
+        adapter: 'turbopuffer',
+        counts: { index_spaces: 1 },
+        verified_at: clock.now().toISOString(),
+      },
       { store: 'object_storage', adapter: 'r2', counts: { objects: 2 }, verified_at: clock.now().toISOString() },
       { store: 'object_storage', adapter: 's3', counts: { objects: 2 }, verified_at: clock.now().toISOString() },
       {
@@ -296,6 +312,11 @@ describe('purging an organization (7.7)', () => {
       (store) => store.adapter === 's3',
     );
     expect(s3Store?.counts).toEqual({ objects: 2 });
+    // The index's answer is replaced by the later call's, never summed.
+    const index = ((row?.stores ?? []) as Array<{ store: string; counts: Record<string, number> }>).filter(
+      (store) => store.store === 'search_index',
+    );
+    expect(index.map((store) => store.counts)).toEqual([{ index_spaces: 1 }]);
   });
 
   it('deletes nothing while an index can’t drop the organization’s spaces', async () => {

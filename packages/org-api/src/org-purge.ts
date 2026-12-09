@@ -7,12 +7,13 @@
 // transaction commits, and queues `orgs.purge` in the same transaction. The job then runs 7.7's steps,
 // each safe to run twice, so a failed attempt is simply tried again:
 // 1. the organization's numbers released at the carrier and account that hold them (QUESTIONS.md Q31);
-// 2. its spaces in every external search index (`knowledgePurge.dropSpaces`);
+// 2. its spaces in every external search index (`knowledgePurge.dropSpaces`), whose answer is the
+//    record's `search_index` stores;
 // 3. its objects, `orgs/{org}/` in every store, in a loop until a pass deletes nothing, then listed to
 //    check nothing is left;
 // 4. its rows, in batches, in every organization table the database's catalog lists, children before
 //    parents, so a table added later is covered too; each table counted first and checked empty after;
-// 5. the knowledge package's index rebuild (`knowledgePurge.afterPurge`);
+// 5. the knowledge package's index rebuild (`knowledgePurge.afterPurge`, given the rows deleted);
 // 6. the record `verified`, with each store's counts.
 // It keeps the `orgs` row, scrubbed (QUESTIONS.md Q32), its `usage` (kept 7 years, 12) and its
 // `deletions` record. Each store's counts are saved on the row as its step finishes, so a retry adds
@@ -146,8 +147,11 @@ export class OrgPurgeIncompleteError extends Error {
   override readonly name = 'OrgPurgeIncompleteError';
 }
 
-/** Adds a store's evidence to the row, summing with what an earlier attempt saved, and logs the change. */
-async function saveStore(s: Services, deletionId: string, store: DeletionStoreRecord): Promise<void> {
+/**
+ * Adds a store's evidence to the row, summing with what an earlier attempt saved (or, with `replace`,
+ * putting it in place of it), and logs the change.
+ */
+async function saveStore(s: Services, deletionId: string, store: DeletionStoreRecord, replace = false): Promise<void> {
   const row = await withPlatform(s.db, async (tx) => {
     const db = platformDb(tx);
     const current = await db
@@ -159,6 +163,7 @@ async function saveStore(s: Services, deletionId: string, store: DeletionStoreRe
     const stores = (current.stores as DeletionStoreRecord[]).map((known) => ({ ...known }));
     const known = stores.find((entry) => entry.store === store.store && entry.adapter === store.adapter);
     if (known === undefined) stores.push(store);
+    else if (replace) stores[stores.indexOf(known)] = store;
     else {
       for (const [item, count] of Object.entries(store.counts)) known.counts[item] = (known.counts[item] ?? 0) + count;
       known.verified_at = store.verified_at;
@@ -267,7 +272,7 @@ async function countRows(s: Services, table: string, orgId: string): Promise<num
 }
 
 /** Step 4: the rows of every table, in batches, each table counted first and checked empty after. */
-async function purgeRows(s: Services, deletionId: string, orgId: string): Promise<void> {
+async function purgeRows(s: Services, deletionId: string, orgId: string): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (const table of await purgeTables(s)) {
     const counted = await countRows(s, table, orgId);
@@ -296,6 +301,7 @@ async function purgeRows(s: Services, deletionId: string, orgId: string): Promis
     counts,
     verified_at: s.now().toISOString(),
   });
+  return counts;
 }
 
 /** The `orgs` row kept for its usage, without what it says about the organization (QUESTIONS.md Q32). */
@@ -335,16 +341,12 @@ export async function purgeOrg(s: Services, task: OrgPurgeTask): Promise<OrgPurg
   if (released > 0) s.logger.info('organization purge released its numbers', { org: orgId, numbers: released });
 
   const knowledge = knowledgePurgeOf(s);
-  await knowledge.dropSpaces(orgId);
-  const now = s.now().toISOString();
-  for (const { id } of s.adapters.adapters('search.index')) {
-    if (id === 'postgres') continue;
-    await saveStore(s, deletionId, { store: 'search_index', adapter: id, counts: {}, verified_at: now });
-  }
+  // Every call answers for every index, so the answer of the call that finishes replaces the last one.
+  for (const space of await knowledge.dropSpaces(orgId)) await saveStore(s, deletionId, space, true);
 
   await purgeObjects(s, deletionId, orgId);
-  await purgeRows(s, deletionId, orgId);
-  await knowledge.afterPurge();
+  const deleted = await purgeRows(s, deletionId, orgId);
+  await knowledge.afterPurge(orgId, deleted);
   await scrubOrg(s, orgId);
 
   const verified = await withPlatform(s.db, (tx) =>
