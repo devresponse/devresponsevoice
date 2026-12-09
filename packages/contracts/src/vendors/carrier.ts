@@ -40,6 +40,9 @@ export interface TrunkSpec {
    * For engines that dial out through the carrier (Out-A). `credentialRef` names the carrier's
    * credential list; `ensureTrunk` creates it or rotates it to this username and password (7.3
    * "termination credentials"; 12: rotated monthly), and engines present them (TerminationRef.auth).
+   * Each trunk has a list of its own (8 `trunks.termination_credential_ref`, unique per carrier
+   * account; QUESTIONS.md Q250): rotating a list replaces what it holds, so a list two trunks shared
+   * would lock one of them out.
    */
   termination?: { credentialRef: string; username: string; password: Secret; geo: Array<'CA' | 'US'> } | null;
   /** Where the carrier sends a call when every origination address fails: the safety net (9.1, IN-10). */

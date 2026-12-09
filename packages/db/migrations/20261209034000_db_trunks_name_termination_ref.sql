@@ -11,4 +11,8 @@ UPDATE trunks SET name = id WHERE name IS NULL;
 ALTER TABLE trunks ALTER COLUMN name SET NOT NULL;
 ALTER TABLE trunks ADD CONSTRAINT trunks_carrier_credential_id_name_key UNIQUE (carrier, credential_id, name);
 
+-- Each trunk has a credential list of its own: rotating a list replaces what it holds, so a list two
+-- trunks of one account shared would lock one of them out. Rows without termination (null) don't clash.
 ALTER TABLE trunks ADD COLUMN termination_credential_ref text;
+ALTER TABLE trunks ADD CONSTRAINT trunks_carrier_credential_id_termination_credential_ref_key
+  UNIQUE (carrier, credential_id, termination_credential_ref);

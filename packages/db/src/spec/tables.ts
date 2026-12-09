@@ -175,13 +175,14 @@ export const TABLES: readonly TableSpec[] = [
       col(
         'termination_credential_ref',
         'text?',
-        "The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password (contracts Q250).",
+        "The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password. Each trunk has its own (contracts Q250).",
       ),
     ],
     keys: [
       'PRIMARY KEY (id)',
       'UNIQUE (carrier, carrier_trunk_id)',
       'UNIQUE (carrier, credential_id, name)',
+      'UNIQUE (carrier, credential_id, termination_credential_ref)',
       'FOREIGN KEY (org_id) REFERENCES orgs (id)',
     ],
   },

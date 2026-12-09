@@ -145,13 +145,14 @@ A SIP trunk at a carrier. `org_id` is null for a trunk in the operator's default
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 | `name` | `text` | no |  | The trunk's name at the carrier, unique within its account (`TrunkSpec.name`): a later `ensureTrunk` patches the trunk by it (contracts Q250). |
-| `termination_credential_ref` | `text` | yes |  | The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password (contracts Q250). |
+| `termination_credential_ref` | `text` | yes |  | The carrier's credential list the termination uses (`TrunkSpec.termination.credentialRef`), set when the trunk has termination: the monthly rotation sends it again with the new password. Each trunk has its own (contracts Q250). |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (carrier, carrier_trunk_id)`
 - `UNIQUE (carrier, credential_id, name)`
+- `UNIQUE (carrier, credential_id, termination_credential_ref)`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 
 ### `phone_numbers`
