@@ -20,3 +20,31 @@ select id, kind, status, created_at, handled_at from call_commands where call_id
 ```
 
 A `queued` command that stays queued means no runner holds the call (above). transferCall refuses with `conflict` while an earlier transfer or end is `queued` or `running`.
+
+## A runner copy crashed
+
+Nothing to do: its leases lapse within 8 s and the other copies take its calls and follow them again (9.3; QUESTIONS.md Q4). Calls keep talking at the engine meanwhile, because the audio never passes through Voice. To see who holds what:
+
+```sql
+select holder, count(*), min(lease_until) from call_state group by holder;
+```
+
+A holder whose `lease_until` is in the past and stays there means no copy is sweeping: check that a runner copy is up and not draining.
+
+## Deploying runners
+
+A copy that gets SIGTERM drains: it takes no new calls, keeps its calls to their end, and exits once it holds none. That can take up to the plan's call limit (30 minutes by default), so the host must keep an old copy for that long (9.3). The new copies take every new call meanwhile.
+
+## A call can't be followed
+
+The log line "the call's engine credential is gone" means the organization removed the credential the call started with (QUESTIONS.md Q12). The call still runs at its engine. End it there through the engine's console if it must stop before the caller hangs up, then:
+
+```sql
+update calls set ended_at = now(), status = 'ended', outcome = 'completed' where id = $1;
+delete from call_state where call_id = $1;
+```
+
+## A recording or a summary is missing
+
+- `calls.recording` sends itself again while the engine still prepares the recording, and gives up a day after the call (log "still not ready a day after the call"). "does not start as its declared type" means the engine served something that wasn't audio of the type it declared: nothing was stored. Retry the job by ID once the engine is fixed.
+- `calls.summary` writes nothing for a call with no turns, and never replaces a summary. A failing `llm.jobs` model fails the job, which pg-boss retries; the failover moves new work to the fallback model.
