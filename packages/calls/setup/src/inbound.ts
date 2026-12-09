@@ -30,7 +30,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
-import { boundEngine, type EngineHook, rejectCall } from './engine.ts';
+import { boundEngine, type EngineHook, recordSetupDuration, rejectCall, skipSetupDuration } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
 import { greetingClipUrl } from './greeting.ts';
 import { callTokenClaims, inboundInstructions, inboundTools, sessionPlan } from './plan.ts';
@@ -65,7 +65,7 @@ type Decision =
 export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promise<WebhookResponse> {
   const { services: s, hook } = ctx;
   const credential = hook.credential;
-  const notServed = () => rejectCall(ctx, call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED, DEPENDENCY);
+  const notServed = () => rejectCall(ctx, call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED, DEPENDENCY, 'rejected');
   if (call.to === null) return notServed();
 
   const to = call.to;
@@ -92,12 +92,13 @@ export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promis
     // Two copies of the same webhook at once: the other wrote the row and answers the call.
     if (isUniqueViolation(error)) {
       s.logger.info('call_setup.retry', { adapter: call.engine, event_id: hook.eventId });
+      skipSetupDuration(ctx);
       return EMPTY_OK;
     }
     throw error;
   }
   if (decision.kind === 'not_served') return notServed();
-  if (decision.kind === 'refused') return rejectCall(ctx, call, decision.status, DEPENDENCY);
+  if (decision.kind === 'refused') return rejectCall(ctx, call, decision.status, DEPENDENCY, 'rejected');
 
   let plan: ReturnType<typeof sessionPlan>;
   try {
@@ -164,6 +165,7 @@ export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promis
     s.logger.warn('call_setup.answer_failed', { call_id: decision.callId, code: result.failure });
     return failCall(ctx, call, decision.orgId, decision.callId, decision.agentId);
   }
+  recordSetupDuration(ctx, 'accepted');
 
   const { callId, orgId } = decision;
   try {
@@ -326,5 +328,5 @@ async function failCall(
   } catch (error) {
     s.logger.error('call_setup.end_failed', { call_id: callId, ...errorFields(error) });
   }
-  return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, DEPENDENCY);
+  return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, DEPENDENCY, 'failed');
 }

@@ -3,9 +3,16 @@
 // end of the stream when the token expires.
 
 import type { Services } from '@devresponse/voice-api-kit';
-import type { EventId, EventInput, KitCaller, OrgEventType } from '@devresponse/voice-contracts';
+import {
+  type EventId,
+  type EventInput,
+  type KitCaller,
+  METRICS,
+  type OrgEventType,
+} from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
+import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
 import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -178,6 +185,25 @@ describe('the safe-horizon reader (10.9 "Ordering")', () => {
 async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
+    if (Date.now() > deadline) throw new Error('timed out');
+    await sleep(20);
+  }
+}
+
+/**
+ * Waits until the transaction that wrote event `id` is below the server's horizon: until every
+ * transaction that began before it, in any database on the server, has ended.
+ */
+async function belowHorizon(id: EventId, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const passed = await withPlatform(database.db, async (tx) => {
+      const { rows } = await sql<{ passed: boolean }>`
+        select xid < pg_snapshot_xmin(pg_current_snapshot()) as passed from events where id = ${id}::bigint
+      `.execute(platformDb<EventsDatabase>(tx));
+      return rows[0]?.passed === true;
+    });
+    if (passed) return;
     if (Date.now() > deadline) throw new Error('timed out');
     await sleep(20);
   }
@@ -360,6 +386,65 @@ describe('the streams over HTTP (10.9)', () => {
     expect(own.size).toBe(0);
     expect(eventHubFor(services)).not.toBe(own);
     stopEventHub(services);
+  });
+});
+
+describe('events stream lag (13.4; QUESTIONS.md Q16)', () => {
+  let recorder: MetricsRecorder;
+  beforeEach(() => {
+    recorder = recordMetrics();
+  });
+  afterEach(() => {
+    recorder.stop();
+  });
+
+  async function openStream(scope: Parameters<EventHub['open']>[0], lastEventId?: EventId) {
+    const response = await eventStreamResponse({
+      hub,
+      scope,
+      ...(lastEventId === undefined ? {} : { lastEventId }),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    const reader = new SseReader(response);
+    readers.push(reader);
+    return reader;
+  }
+
+  it('records one point per live event and stream, as org or ops, counting the wait for the horizon', async () => {
+    const org = await openStream(everything);
+    const ops = await openStream({ kind: 'operator' });
+    // T1 stays open, so event 2 waits for the horizon although it committed at once.
+    const t1 = await openTransaction(ORG_A, (tx) => sink.emit(tx as never, sample('call.started')));
+    await emitIn(ORG_A, 'call.ended');
+    await sleep(300);
+    await t1.commit();
+    await org.until(() => org.events.length >= 2);
+    await ops.until(() => ops.events.length >= 2);
+    await sleep(100);
+    const points = recorder.points(METRICS.EVENTS_STREAM_LAG);
+    expect(points.map((p) => p.attributes.stream).sort()).toEqual(['ops', 'ops', 'org', 'org']);
+    for (const point of points) expect(point.value).toBeGreaterThanOrEqual(0);
+    // Both waited for T1: event 1's own transaction, event 2 the horizon.
+    expect(Math.min(...points.map((p) => p.value))).toBeGreaterThanOrEqual(250);
+  });
+
+  it('leaves out the events a stream replays after a reconnect', async () => {
+    const first = await emitIn(ORG_A, 'call.started');
+    await emitIn(ORG_A, 'call.updated');
+    const last = await emitIn(ORG_A, 'call.ended');
+    // A replay is a row below the horizon when the stream opens. A transaction elsewhere (another test
+    // file on the same server) can hold the horizon back, and the stream would then take these rows
+    // as live, so the test waits for the horizon to pass them first.
+    await belowHorizon(last);
+    const resumed = await openStream(everything, first);
+    await resumed.until(() => resumed.events.length >= 2);
+    await sleep(100);
+    expect(recorder.points(METRICS.EVENTS_STREAM_LAG)).toEqual([]);
+    await emitIn(ORG_A, 'message.created');
+    await resumed.until(() => resumed.events.length >= 3);
+    const points = recorder.points(METRICS.EVENTS_STREAM_LAG);
+    expect(points).toHaveLength(1);
+    expect(points[0]?.attributes).toEqual({ stream: 'org' });
   });
 });
 

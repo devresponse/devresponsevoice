@@ -85,3 +85,14 @@ Reading: `queued` says nothing yet and `canceled` is the dialer's own hang-up, s
 11.3: a STOP reply withdraws consent to texts. ConsentService is W2-CONS's, in Wave 2.
 
 Reading: until it is wired, the opt-out is dropped, with the error line `call_setup.consent_not_wired` (no number in it); Wave 1 sends no marketing texts. Once wired, each STOP is recorded (channel `sms`, purpose `any`, `withdrawn`, source the carrier's message ID, the word as wording). A repeated STOP is recorded again: the consent log is append-only and the latest record wins (11.3). The opt-out words are STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, ARRET and ARRÊT, alone in the text, in any case; any other text is dropped, since phase 1 has no inbox.
+
+## Q14. What `voice.call_setup.duration` counts
+
+Contracts Q269 and METRICS.CALL_SETUP_DURATION time call setup "from the call-setup webhook's arrival to Voice's answer to the engine", once per incoming call, by outcome.
+
+Reading:
+- **Start** is the moment the route handler starts (`performance.now()`), before the route token lookup and the signature check, which are part of what the engine waits for. **End** is the engine's `answer` or `reject` returning, before the hand-over transaction after an accept (contracts Q258): the caller already has the agent at that point.
+- **Outcomes.** `accepted` when the engine took the plan. `rejected` when call setup refuses on purpose: a number or bridge it doesn't serve (404), a blocked caller (603), an organization out of minutes, at its cap or suspended (503). `failed` when it couldn't answer: the engine refused the answer, the plan couldn't be built, a service wasn't wired or anything else threw (503), and also when the reject itself failed at the vendor, since the call then got no answer from Voice.
+- **Out-B bridges** count too: a bridge is the same webhook, and its answer is what the callee waits on. The metric has no direction attribute.
+- **Not counted:** a retried webhook for a call that has a row (the platform read), and a copy that lost the race to write the row (unique violation). A refusal that leaves no row (404) has nothing to find a retry by, so a retried 404 records `rejected` again. That inflates `rejected`, which no SLO counts.
+- Signature failures and unknown route tokens (401, 404 before the call is read) aren't incoming calls Voice answered, so they record nothing.

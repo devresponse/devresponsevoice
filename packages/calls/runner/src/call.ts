@@ -15,15 +15,18 @@ import {
   type CallId,
   type CredentialBinding,
   type E164,
+  INBOUND_CALLER_LEFT_WITHIN_MS,
+  type InboundAnsweredBy,
   isVendorError,
   type LiveSession,
+  METRICS,
   type OrgId,
   type OrgTransaction,
   type VoiceEngine,
   type VoiceEvent,
   VoiceEventSchema,
 } from '@devresponse/voice-contracts';
-import type { Logger } from '@devresponse/voice-core';
+import { countMetric, type Logger, recordDuration } from '@devresponse/voice-core';
 import { orgDb, withOrg } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { answerQuestion } from './delegation.ts';
@@ -339,10 +342,14 @@ export class HeldCall {
         return;
       case 'said':
         this.#heard(event.who, now);
+        if (event.who === 'agent') await this.#firstAgentAudio(now);
         await this.#said(event);
         return;
       case 'audio-level':
-        if (event.rms >= this.#o.timings.speechRms) this.#heard(event.who, now);
+        if (event.rms >= this.#o.timings.speechRms) {
+          this.#heard(event.who, now);
+          if (event.who === 'agent') await this.#firstAgentAudio(now);
+        }
         return;
       case 'key':
         await this.#key(event.key);
@@ -365,6 +372,20 @@ export class HeldCall {
       this.#lastAgentSpeechAt = now;
       this.#state.agentSpoke = true;
     }
+  }
+
+  /**
+   * The first of the agent's audio on the call (13.4 `voice.call.first_agent_audio`; QUESTIONS.md
+   * Q16): saved in call_state by a fenced write before it is recorded, so it is recorded once per
+   * call, by the copy that saved it. Inbound calls only, from the moment Voice accepted the call.
+   */
+  async #firstAgentAudio(now: number): Promise<void> {
+    if (this.#state.firstAgentAudioAt !== null) return;
+    this.#state.firstAgentAudioAt = now;
+    const info = this.#info;
+    if (info === null || info.direction !== 'inbound' || info.answeredAtMs === null) return;
+    await this.#write(async () => undefined);
+    recordDuration(METRICS.FIRST_AGENT_AUDIO, now - info.answeredAtMs, { engine: info.engine });
   }
 
   // Turns (8 `call_turns`; 10.9 `call.turn`) -------------------------------------------------------
@@ -826,10 +847,28 @@ export class HeldCall {
   }
 
   /** Finishes the call's record (finish.ts) and lets the lease go with its row. */
+  /**
+   * Who answered an inbound call, for `voice.inbound.calls` (13.4; QUESTIONS.md Q16); null for an
+   * outbound call, which isn't counted. `caller_left` needs the engine to have ended the call (no
+   * outcome of the runner's own) within INBOUND_CALLER_LEFT_WITHIN_MS of Voice accepting it.
+   */
+  #answeredBy(outcome: RunnerOutcome | null): InboundAnsweredBy | null {
+    const info = this.#info;
+    if (info === null || info.direction !== 'inbound') return null;
+    if (this.#state.firstAgentAudioAt !== null || this.#state.agentSpoke) return 'agent';
+    const endedByEngine = outcome === null && this.#state.outcome === null;
+    const accepted = info.answeredAtMs;
+    if (endedByEngine && accepted !== null && this.#now() - accepted <= INBOUND_CALLER_LEFT_WITHIN_MS) {
+      return 'caller_left';
+    }
+    return 'nobody';
+  }
+
   async #finish(outcome: RunnerOutcome | null, endCommandId: string | null = null): Promise<void> {
     const info = this.#info;
     if (info === null || this.#finishing) return;
     this.#finishing = true;
+    const answeredBy = this.#answeredBy(outcome);
     if (outcome !== null) this.#state.outcome ??= outcome;
     const partial = this.#partial;
     this.#partial = null;
@@ -850,6 +889,8 @@ export class HeldCall {
       },
       endCommandId,
     });
+    // After the fenced finish committed: a copy that finishes the call is the only one that can.
+    if (answeredBy !== null) countMetric(METRICS.INBOUND_CALLS, { answered_by: answeredBy });
     this.#log.info('call finished', { outcome: this.#state.outcome ?? 'completed' });
     this.#stop();
     await this.#session?.detach().catch(() => undefined);

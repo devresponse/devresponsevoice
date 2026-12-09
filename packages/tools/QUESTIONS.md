@@ -37,3 +37,9 @@ Reading: `@modelcontextprotocol/server` 2.4.0 (2.5.0 is younger than the install
 The brief: refused "the same way" as on `/tools/{name}`, a 403 problem, never a tool error. A JSON-RPC body can be a batch.
 
 Reading: the route reads the body before any MCP server is made; when any `tools/call` in it (one message or a batch) names a tool the token's `tools` claim doesn't, or names none, the whole request is a 403 problem and nothing in it runs. A name that is no tool is refused the same way, since no token names it. The server's own `tools/call` handler checks again and answers `not_allowed` as a tool error if a request ever reaches it another way.
+
+## Q7. What does `voice.tool.duration` measure?
+
+13.4 sets "tool answer: p95 under 800 ms"; contracts METRICS (Q269) defines `voice.tool.duration` by `tool` and `outcome`, recorded by the dispatcher.
+
+Reading: one data point per `ToolDispatcher.call`, from its arrival in `call` to its answer, timed with `performance.now()`. `ok` when the answer is the output; `error` for every other answer: a tool not offered, invalid input, a gate's refusal, a service's refusal and `unavailable`, those answered before any transaction included. The name goes to the helper as received, so a name that is no tool is recorded as `other`. The time before the dispatcher (the token check and reading the call on the routes, the MCP handshake) is not in it: that is the routes', and the runner calls the dispatcher directly. A metrics call that throws changes no answer.

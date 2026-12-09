@@ -44,6 +44,11 @@ One protected Functions service with its own Sync service in each Twilio account
 
 Each minute the import reads every account's list. A recording becomes a voicemail of the organization that holds the dialled number: a `safety_net_voicemails` row (unique per carrier call), the recording at `orgs/{org}/voicemails/{vm}/recording.mp3` in the active store, and one message through `MessageService.recordVoicemail` (with `message.created` and the staff email, W1-APPT), called in the transaction that locks the row and sets `message_id`. Only then are the recording and the item deleted at Twilio. Every step can run again after a crash without a second message. The operator's lines (fixed messages in `ALERTS`): an error per organization with the count of calls the safety net took, and a warning when the organization's limits passed them on. No line holds a caller's number.
 
+## Measures (13.4)
+
+- `voice.inbound.calls` (contracts `METRICS.INBOUND_CALLS`): the import counts each call the safety net took once, as `answered_by` `safety_net`, or `safety_net_limits` when call setup had passed it on for the organization's limits. Calls for numbers the account doesn't hold aren't counted.
+- The `safety_net_map` dead man's switch: each map sync pass reports the age of the oldest account's `map_checked_at` (from `created_at` for an account never confirmed), by the database's clock. W1-OPS pages past 10 minutes, or with no report for 5.
+
 ## Wiring
 
 Nothing to construct: the jobs read `db`, `adapters`, `now`, `logger` and `domain(services, 'credentials')` (and, for the import, `'messages'`) from `jobServices(job)`. No environment variables.

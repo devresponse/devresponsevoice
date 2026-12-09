@@ -3,7 +3,8 @@
 // of the stream when the token expires, so the client reconnects with a fresh one. Web-standard
 // streams only (design 5), so it runs the same on Bun and Node 24.
 
-import { EVENT_DELIVERY, type EventEnvelope, type EventId } from '@devresponse/voice-contracts';
+import { EVENT_DELIVERY, type EventEnvelope, type EventId, METRICS } from '@devresponse/voice-contracts';
+import { recordDuration } from '@devresponse/voice-core';
 import type { EventHub, HubSubscription, StreamScope } from './hub.ts';
 
 /** Events a slow client may have waiting before its stream is closed; it resumes with Last-Event-ID. */
@@ -86,9 +87,18 @@ export async function eventStreamResponse(options: EventStreamOptions): Promise<
   } else {
     // A comment first, so proxies and the client see the stream open before any event.
     write(': connected\n\n');
-    subscription = await options.hub.open(options.scope, options.lastEventId, (envelope) =>
-      write(formatEvent(envelope)),
-    );
+    const streamKind = options.scope.kind === 'operator' ? 'ops' : 'org';
+    subscription = await options.hub.open(options.scope, options.lastEventId, (envelope, delivery) => {
+      const written = write(formatEvent(envelope));
+      // Events stream lag (13.4): from the event's time to its write here, after any wait for the
+      // safe horizon. A replay after a reconnect is old by design and isn't counted (QUESTIONS.md Q16).
+      if (written && !delivery.replay) {
+        recordDuration(METRICS.EVENTS_STREAM_LAG, now().getTime() - Date.parse(envelope.timestamp), {
+          stream: streamKind,
+        });
+      }
+      return written;
+    });
     if (closed) subscription.close();
     heartbeat = setInterval(() => write(': heartbeat\n\n'), heartbeatMs);
     expiry = setTimeout(end, remaining);
