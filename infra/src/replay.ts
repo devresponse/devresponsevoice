@@ -12,10 +12,9 @@
 // The workflow itself is W1-KNOW's (documents) and W1-API's (organizations): the replay only puts the
 // restored database back into the state "deletion requested" (infra/QUESTIONS.md Q2).
 
-import type { DeletionRecord } from '@devresponse/voice-contracts';
+import type { DeletionLogEntry, DeletionRecord } from '@devresponse/voice-contracts';
 import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
-import type { DeletionLogEntry } from './deletion-log.ts';
 
 export interface ReplayReport {
   /** Deletions the log holds after the restore point, each counted once. */

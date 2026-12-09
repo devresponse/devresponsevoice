@@ -3,6 +3,7 @@
 // here is a secret: a secret is named, and its value stays in Railway's secret store (`'kept'`).
 
 import { DELETION_AND_BACKUPS, PARSER_LIMITS, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
+import type { DiscoveredEnv } from '@devresponse/voice-core';
 
 export const REPOSITORY = 'devresponse/devresponsevoice';
 
@@ -31,6 +32,7 @@ export interface AppService {
   public: boolean;
   /** Applies the migrations before the new copies start (packages/db runbook). */
   migrates: boolean;
+  /** The service's own values; serviceVariables adds every variable its role's packages declare. */
   variables: Record<string, VariableSpec>;
 }
 
@@ -42,11 +44,33 @@ const DATABASE_URL: VariableSpec = {
   literal: 'postgresql://voice:${{postgres.VOICE_DB_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/voice',
 };
 
+/** Variables the image and Railway read that no package declares. */
+export const PLATFORM_VARIABLES = ['ROLE', 'PORT', 'NODE_ENV'] as const;
+
 const common = (role: Role): Record<string, VariableSpec> => ({
   ROLE: { literal: role },
   PORT: { literal: String(PORT) },
   NODE_ENV: { literal: 'production' },
 });
+
+/**
+ * A service's variables: every variable a package declares for its role in `env.ts` (core's
+ * `discoverEnv`, read when Railway's CLI runs infra/railway/project.ts) as `'kept'`, then the
+ * service's own literals over them. `railway config apply` deletes a service variable the file
+ * doesn't name, so each declared variable is listed and a value someone sets in Railway survives the
+ * next apply. Derived, never hand-kept, so a package that declares a variable needs no change here
+ * (infra/QUESTIONS.md Q11).
+ */
+export function serviceVariables(
+  service: { role: Role; variables: Record<string, VariableSpec> },
+  declared: readonly DiscoveredEnv[],
+): Record<string, VariableSpec> {
+  const names = declared
+    .filter((d) => (d.declaration.roles as readonly string[]).includes(service.role))
+    .flatMap((d) => Object.keys(d.declaration.vars))
+    .sort();
+  return { ...Object.fromEntries(names.map((name) => [name, 'kept' as const])), ...service.variables };
+}
 
 /** A margin past the longest call, for the runner to hang up, write its last rows and exit. */
 export const RUNNER_DRAIN_MARGIN_SECONDS = 60;
@@ -64,8 +88,6 @@ export const APP_SERVICES: readonly AppService[] = [
     variables: {
       ...common('edge'),
       DATABASE_URL,
-      KIT_URL: 'kept',
-      VOICE_UI_ORIGIN: 'kept',
     },
   },
   {
