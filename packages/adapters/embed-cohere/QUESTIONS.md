@@ -4,11 +4,7 @@ Questions the design didn't answer while building the Cohere adapter, with the r
 
 ### Q1. Where does the code the embedders share live?
 
-**Design.** workspace-layout.json lets an adapter import only the contracts, `packages/core` and the test API.
-
-**Reading.** Each embedder holds the same `src/http.ts` (JSON requests with a time limit, failure reading, batches, unit vectors). Moving it into a shared package needs a layout change by the integrator, offered as a change request.
-
-**Change request (accepted in principle by the integrator, review of PR 30).** Add to `workspace-layout.json` `packages/adapters/embed-http`, `@devresponse/voice-adapter-embed-http`, owner W1-SUPB, kind `adapter`, holding `src/http.ts`; and add it (with `@devresponse/voice-adapter-s3-api`, see `storage-s3` QUESTIONS.md Q1) to the `adapter` kind's `internal` list. Once the layout has it, W1-SUPB moves the code there.
+**Decided** (design 20.2 and 20.5, Yuri, 9 December 2026; design PR #67). In `packages/adapters/embed-http` (`@devresponse/voice-adapter-embed-http`, owned by W1-SUPB): JSON requests with a time limit, failure reading, batches and unit vectors, tested once there. It is not an adapter of its own. Until the decision, each embedder held a copy (review of PR 30).
 
 ### Q2. What does an embedder do without its key?
 

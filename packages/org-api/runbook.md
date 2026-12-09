@@ -34,3 +34,11 @@ Queued when an agent is saved with a new recorded greeting. It writes one clip p
 - Attempts failing with `GreetingRetryError` or a parser `unavailable` error: the parser role is down or the original isn't in any store yet. The job retries with backoff; check the parser role's health.
 
 The job does nothing when the agent no longer holds that upload, so a replaced greeting is never converted late.
+
+## Buying and releasing numbers
+
+- `no platform trunk at the carrier: run \`drv ops prepare carrier\``: buying answers 503 until the operator's trunk exists in the operator's carrier account.
+- `VOICE_PUBLIC_ORIGIN is not set, so no number can be bought`: set it on the edge (the address carriers send webhooks to).
+- `a number bought and not kept could not be released at the carrier: release it by hand`: a purchase raced the allowance or another organization's number and the automatic release failed. Release the number (`carrier_number_id` in the log line) in the carrier's console, in the account the line names, or it stays billed.
+- `released a number whose carrier account was removed`: the organization removed its own carrier credential first. The number is still in their own carrier account; they release it there.
+- An organization with its own carrier account or OpenAI project gets a trunk named `voice-<org id>` in the account that buys its numbers, with the platform trunk's safety net. Moving numbers when the organization adds or removes its own OpenAI project later is not automatic yet (briefs Q13).

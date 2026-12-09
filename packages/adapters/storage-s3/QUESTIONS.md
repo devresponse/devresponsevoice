@@ -4,16 +4,7 @@ Questions the design didn't answer while building the S3 adapter, with the readi
 
 ### Q1. Where does the S3 API code live, when R2 and S3 both speak it?
 
-**Design.** 7.1 makes R2 and S3 two adapters. workspace-layout.json lets an adapter import only the contracts, `packages/core` and the test API, so one adapter can't import the other.
-
-**Reading.** Each package holds the same `src/s3-api.ts` and `test/fake-s3.ts`; only `src/index.ts`, `src/env.ts` and the tests' settings differ. A shared package (for example `packages/adapters/s3-api`, kind `adapter`) would remove the copy; that needs a layout change by the integrator, so it is offered as a change request, not done here.
-
-**Change request (accepted in principle by the integrator, review of PR 30).** Add to `workspace-layout.json`:
-
-- `packages/adapters/s3-api`, `@devresponse/voice-adapter-s3-api`, owner W1-SUPB, kind `adapter`: `S3ApiStore` (`src/`) and the HTTP-level fake `FakeS3` as a test-only export (`./fake`, like the contracts' `/fakes`).
-- `@devresponse/voice-adapter-s3-api` and `@devresponse/voice-adapter-embed-http` in the `adapter` kind's `internal` list, so `storage-r2`, `storage-s3` and the embedders may import them. Nothing else changes for other adapters.
-
-Once the layout has them, W1-SUPB moves the code there and `storage-r2`/`storage-s3` keep only their settings and factories.
+**Decided** (design 20.2 and 20.5, Yuri, 9 December 2026; design PR #67). In `packages/adapters/s3-api` (`@devresponse/voice-adapter-s3-api`, owned by W1-SUPB): `S3ApiStore`, and the HTTP-level fake `FakeS3` as the test-only export `./fake`. It is not an adapter of its own. `storage-r2` and `storage-s3` keep only their settings (`src/env.ts`), their factories and their own tests, and the behaviour they share is tested once there. Until the decision, each store held a copy (review of PR 30).
 
 ### Q2. What does a store do when its settings are missing?
 
@@ -53,7 +44,7 @@ Whether a signed upload should limit the size stays open (10.9 *(verify)*). `sig
 
 **Design.** The brief offers a container in CI if the fake can't verify AWS signatures.
 
-**Reading.** No. `test/fake-s3.ts` verifies Signature V4 (header and query) with its own implementation on `node:crypto`, independent of aws4fetch, and checks expiry against the test's clock, so every suite feature, `signed-urls` and `clock` included, runs in CI with Postgres only. No change request to `.github/workflows/` is needed.
+**Reading.** No. The shared fake (`@devresponse/voice-adapter-s3-api/fake`) verifies Signature V4 (header and query) with its own implementation on `node:crypto`, independent of aws4fetch, and checks expiry against the test's clock, so every suite feature, `signed-urls` and `clock` included, runs in CI with Postgres only. No change request to `.github/workflows/` is needed.
 
 ### Q9. Which URL style?
 

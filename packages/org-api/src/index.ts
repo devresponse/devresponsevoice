@@ -9,6 +9,7 @@ export { env as orgApiEnv, type OrgApiEnvValues } from './env.ts';
 export * from './greetings.ts';
 export * from './kit.ts';
 export * from './kit-client.ts';
+export * from './numbers.ts';
 export * from './org-settings.ts';
 export * from './org-sync.ts';
 export * from './people.ts';
