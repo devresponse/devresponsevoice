@@ -154,21 +154,49 @@ export const POSTGRES: PostgresService = {
   }),
 };
 
+/** Where CI publishes the image every role runs (the `.github/` publish job, after main's checks pass). */
+export const IMAGE = 'ghcr.io/devresponse/devresponsevoice';
+/** The tag CI moves to main's newest checked image on Bun; staging follows it. */
+export const STAGING_TAG = 'main-bun';
+
+const DIGEST = /^ghcr\.io\/devresponse\/devresponsevoice@sha256:[0-9a-f]{64}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
+
 /**
- * Where each environment's app services take their code from (9.3). Staging: `main`, deployed by
- * Railway's own GitHub connection once the commit's checks pass, with no token in GitHub. Production:
- * no branch, so no merge ever reaches it; it runs exactly the commit a person promotes
- * (`PROMOTE_COMMIT`, infra/runbook.md "Promote to production").
+ * The image each environment's app services run (9.3; QUESTIONS.md Q3, Yuri chose the same image,
+ * 2026-12-09). Staging: `main-bun`, followed by Railway's image auto-updates, so a merge reaches it
+ * once CI has checked and published the image, with no token in GitHub. Production: exactly the image
+ * a person promotes, pinned by digest (`PROMOTE_IMAGE`, infra/runbook.md "Promote to production"),
+ * with auto-updates off; a tag or another registry is refused.
  */
-export function sourceFor(
+export function appImageFor(
   environment: Environment,
-  promoteCommit: string | undefined,
-): { branch: string | null; commitSha: string | null; checkSuites: boolean } {
-  if (environment === 'staging') return { branch: 'main', commitSha: null, checkSuites: true };
-  if (promoteCommit === undefined || !/^[0-9a-f]{40}$/.test(promoteCommit)) {
+  promoteImage: string | undefined,
+): { image: string; followsTag: boolean } {
+  if (environment === 'staging') return { image: `${IMAGE}:${STAGING_TAG}`, followsTag: true };
+  if (promoteImage === undefined || !DIGEST.test(promoteImage)) {
     throw new Error(
-      'production runs only a promoted commit: set PROMOTE_COMMIT to the full 40-character commit staging runs (infra/runbook.md)',
+      `production runs only a promoted image: set PROMOTE_IMAGE to ${IMAGE}@sha256:<64 hex>, the digest staging runs (infra/runbook.md)`,
     );
   }
-  return { branch: null, commitSha: promoteCommit, checkSuites: false };
+  return { image: promoteImage, followsTag: false };
+}
+
+/**
+ * Where Postgres's image is built from (QUESTIONS.md Q12). Staging: `main`, rebuilt only when
+ * `infra/postgres/` changes (its watch patterns), once the commit's checks pass. Production: no branch,
+ * pinned to `POSTGRES_COMMIT`, which a person moves only to promote a change in `infra/postgres/`, so
+ * promoting the app never restarts the database.
+ */
+export function postgresSourceFor(
+  environment: Environment,
+  postgresCommit: string | undefined,
+): { branch: string | null; commitSha: string | null; checkSuites: boolean } {
+  if (environment === 'staging') return { branch: 'main', commitSha: null, checkSuites: true };
+  if (postgresCommit === undefined || !COMMIT.test(postgresCommit)) {
+    throw new Error(
+      "production's database is pinned: set POSTGRES_COMMIT to the full 40-character commit production's postgres runs, or the one to promote (infra/runbook.md)",
+    );
+  }
+  return { branch: null, commitSha: postgresCommit, checkSuites: false };
 }

@@ -4,7 +4,8 @@
 //   railway config plan --file infra/railway/project.ts
 //   railway config apply --file infra/railway/project.ts
 //
-// in production with PROMOTE_COMMIT=<the commit staging runs> (infra/runbook.md). Railway never reads
+// in production with PROMOTE_IMAGE=<the digest staging runs> and POSTGRES_COMMIT=<the commit production's
+// database runs> (infra/runbook.md). Railway never reads
 // this file on its own, and no workflow applies it: a person does, from their own computer. Every
 // value here is public; each secret is `preserve()`d, so its value stays in Railway's secret store.
 // The CLI evaluates this file with Node (`node --experimental-strip-types`), from a checkout with
@@ -12,16 +13,17 @@
 // The services, numbers and rules come from src/topology.ts, which the tests hold to the design.
 
 import { discoverEnv } from '@devresponse/voice-core';
-import { defineRailway, github, preserve, project, service, volume } from 'railway/iac';
+import { defineRailway, github, image, preserve, project, service, volume } from 'railway/iac';
 import {
   APP_SERVICES,
+  appImageFor,
   ENVIRONMENTS,
   type Environment,
   PORT,
   POSTGRES,
+  postgresSourceFor,
   REPOSITORY,
   serviceVariables,
-  sourceFor,
   type VariableSpec,
 } from '../src/topology.ts';
 
@@ -47,12 +49,14 @@ export default defineRailway(async (ctx) => {
   const environment = environmentOf(ctx);
   // Every package's env.ts, read now, so each variable a role declares is kept (src/topology.ts).
   const declared = await discoverEnv();
-  const code = sourceFor(environment, process.env.PROMOTE_COMMIT);
-  const source = github(REPOSITORY, code);
+  const appImage = appImageFor(environment, process.env.PROMOTE_IMAGE);
+  // A non-semver tag is followed when it moves to a new digest; production's digest never moves.
+  const appSource = image(appImage.image, { autoUpdates: { type: appImage.followsTag ? 'patch' : 'disabled' } });
+  const postgresSource = github(REPOSITORY, postgresSourceFor(environment, process.env.POSTGRES_COMMIT));
 
   const data = volume('postgres-data');
   const postgres = service(POSTGRES.name, {
-    source,
+    source: postgresSource,
     build: { builder: 'DOCKERFILE', dockerfilePath: POSTGRES.dockerfile, watchPatterns: POSTGRES.watchPatterns },
     deploy: {
       numReplicas: 1,
@@ -66,9 +70,8 @@ export default defineRailway(async (ctx) => {
 
   const apps = APP_SERVICES.map((app) =>
     service(app.name, {
-      source,
-      // The root Dockerfile is F1's one image for every role (AGENTS.md, "Toolchain").
-      build: { builder: 'DOCKERFILE', dockerfilePath: 'Dockerfile' },
+      // CI's image of the root Dockerfile, F1's one image for every role (AGENTS.md, "Toolchain").
+      source: appSource,
       deploy: {
         numReplicas: app.replicas,
         overlapSeconds: app.overlapSeconds,
