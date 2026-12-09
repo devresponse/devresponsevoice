@@ -66,11 +66,20 @@ export interface HubSubscription {
   close(): void;
 }
 
+/** How an event reached a stream. */
+export interface HubDelivery {
+  /**
+   * True for an event replayed after a reconnect: below the horizon when the stream opened with
+   * Last-Event-ID, so old by design. False for a live one.
+   */
+  replay: boolean;
+}
+
 /**
  * Receives one event. Returns false when the stream can't keep up; the hub then drops the
  * subscription and the stream closes, and the client resumes with Last-Event-ID.
  */
-export type HubListener = (envelope: EventEnvelope) => boolean;
+export type HubListener = (envelope: EventEnvelope, delivery: HubDelivery) => boolean;
 
 export interface EventHubOptions {
   db: Kysely<VoiceDatabase>;
@@ -87,6 +96,8 @@ interface Subscriber {
   position: StreamPosition;
   listener: HubListener;
   open: boolean;
+  /** Set when opened with Last-Event-ID: the horizon then, below which every row is a replay. */
+  replayUntil?: StreamPosition;
 }
 
 export class EventHub {
@@ -121,11 +132,20 @@ export class EventHub {
    */
   async open(scope: StreamScope, lastEventId: EventId | undefined, listener: HubListener): Promise<HubSubscription> {
     if (this.#stopped) throw new Error('the event hub has stopped');
-    const start = (tx: Parameters<typeof trxOf>[0]) =>
-      lastEventId === undefined ? horizonPosition(trxOf(tx)) : resumePosition(trxOf(tx), lastEventId);
-    const position =
+    const start = async (tx: Parameters<typeof trxOf>[0]) => {
+      const horizon = await horizonPosition(trxOf(tx));
+      if (lastEventId === undefined) return { position: horizon };
+      return { position: await resumePosition(trxOf(tx), lastEventId), replayUntil: horizon };
+    };
+    const { position, replayUntil } =
       scope.kind === 'org' ? await withOrg(this.#db, scope.orgId, start) : await withPlatform(this.#db, start);
-    const subscriber: Subscriber = { scope, position, listener, open: true };
+    const subscriber: Subscriber = {
+      scope,
+      position,
+      listener,
+      open: true,
+      ...(replayUntil === undefined ? {} : { replayUntil }),
+    };
     this.#subscribers.add(subscriber);
     this.#ensureRunning();
     this.poke();
@@ -228,7 +248,8 @@ export class EventHub {
         if (!sendable || row.envelope === null || !scopeCarries(subscriber.scope, row.envelope)) continue;
         let kept = false;
         try {
-          kept = subscriber.listener(row.envelope);
+          const replay = subscriber.replayUntil !== undefined && !isAfter(row.position, subscriber.replayUntil);
+          kept = subscriber.listener(row.envelope, { replay });
         } catch (error) {
           this.#logger.warn('events stream listener failed', { error: String(error) });
         }
