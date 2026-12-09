@@ -52,6 +52,7 @@ import {
   type CallTaskAttemptResult,
   type CallTaskCreateInput,
   type CallTaskCreateResult,
+  type CallTaskErasure,
   type CallTaskFinishInput,
   type CallTaskReason,
   CallTaskReasonSchema,
@@ -272,6 +273,7 @@ const WAITING_REASONS: ReadonlySet<CallTaskReason> = new Set<CallTaskReason>([
  *   (recordFromCall: voice, any, withdrawn, with the call as its source and the note, or else a fixed
  *   sentence, as its wording), unless that call already recorded one (tools.ts
  *   SetTaskOutcomeInputSchema; 11.3; L-2). A refused setOutcome records nothing.
+ * - eraseContact raises no event: the fake keeps none (the `call_task.*` events are W1-EVT's).
  * - `callbackDelaySeconds` may be 0 here, for a test that wants a callback due at once, though a real
  *   service's is more than 0 and taskServiceContract fails a subject run with 0 (TaskServiceOptions;
  *   QUESTIONS.md Q111).
@@ -487,6 +489,24 @@ export class FakeTaskService implements TaskService {
     row.claimedAt = null;
     row.agentCallId = null;
     return structuredClone(task);
+  }
+
+  async eraseContact(tx: OrgTransaction, contactId: ContactId): Promise<CallTaskErasure> {
+    const org = this.#byOrg.get(tx.orgId);
+    const rows = [...(org?.tasks.values() ?? [])].filter((row) => row.task.contactId === contactId);
+    if (rows.some((row) => row.task.status === 'in_progress')) {
+      throw new DomainError('conflict', "The contact's call is under way: erase them once it has ended.");
+    }
+    // Nothing is awaited between the check and the deletes, so a claim either came first or finds no task.
+    const cancelled: CallTaskId[] = [];
+    for (const row of rows) {
+      if (row.task.status === 'held' || row.task.status === 'scheduled') {
+        end(row.task, 'cancelled', null);
+        cancelled.push(row.task.id);
+      }
+      org?.tasks.delete(row.task.id);
+    }
+    return { deleted: rows.map((row) => row.task.id), cancelled };
   }
 
   /**

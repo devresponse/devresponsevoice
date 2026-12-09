@@ -16,6 +16,7 @@ import {
   type CallTaskAttemptResult,
   type CallTaskCreateInput,
   type CallTaskCreateResult,
+  type CallTaskErasure,
   type CallTaskFinishInput,
   type CallTaskId,
   type CallTaskReason,
@@ -26,6 +27,7 @@ import {
   type CallTaskSubject,
   CallTaskSubjectSchema,
   type ConsentRecord,
+  type ContactId,
   DomainError,
   type E164,
   E164Schema,
@@ -372,6 +374,35 @@ export class PostgresTaskService implements TaskService {
       });
     }
     return task;
+  }
+
+  async eraseContact(tx: OrgTransaction, contactId: ContactId): Promise<CallTaskErasure> {
+    // Every task of the contact is locked first, so a concurrent claim either came first (the erase is
+    // refused) or waits, then finds no task (startAttempt answers not_found).
+    const rows = await db(tx)
+      .selectFrom('call_tasks')
+      .selectAll()
+      .where('contact_id', '=', contactId)
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    if (rows.some((row) => row.status === 'in_progress')) {
+      throw new DomainError('conflict', "The contact's call is under way: erase them once it has ended.");
+    }
+    const events = this.#deps.events();
+    const cancelled: CallTaskId[] = [];
+    for (const row of rows) {
+      const task = toTask(row);
+      if (task.status !== 'held' && task.status !== 'scheduled') continue;
+      // Cancelled as POST /v1/call-tasks/{id}/cancel does, for whoever shows it; the row goes below.
+      end(task, 'cancelled', null);
+      await emitUpdated(tx, events, task);
+      cancelled.push(task.id);
+    }
+    const ids = rows.map((row) => row.id);
+    // Only the rows locked above: a task made since keeps the contact, whose deletion then fails.
+    if (ids.length > 0) await db(tx).deleteFrom('call_tasks').where('id', 'in', ids).execute();
+    return { deleted: ids, cancelled };
   }
 
   /**
