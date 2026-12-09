@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { DeletionRecord } from '@devresponse/voice-contracts';
+import { type DeletionRecord, deletionLogEntry, deletionLogKey } from '@devresponse/voice-contracts';
 import { FakeBlobStore } from '@devresponse/voice-contracts/fakes';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
-import { dayPrefixes, deletionLogEntry, deletionLogKey, loggedAtOfKey, readDeletionLog } from '../src/deletion-log.ts';
+import { dayPrefixes, REPLAY_MARGIN_MS, readDeletionLog, replayFrom } from '../src/deletion-log.ts';
 import { directoryLogSource } from '../src/dir-store.ts';
 
 const record = (id: string, status: DeletionRecord['status'] = 'running'): DeletionRecord => ({
@@ -24,24 +24,8 @@ const record = (id: string, status: DeletionRecord['status'] = 'running'): Delet
 
 const body = (text: string) => new Blob([text]).stream();
 
-describe('deletion log keys', () => {
-  it('sorts by the time each entry was logged, to the millisecond', () => {
-    const key = deletionLogKey(record('del_01'), new Date('2026-12-09T14:05:07.123Z'));
-    expect(key).toBe('deletions/2026/12/09/20261209T140507123Z.del_01.running.json');
-    expect(loggedAtOfKey(key)?.toISOString()).toBe('2026-12-09T14:05:07.123Z');
-    expect(loggedAtOfKey('deletions/2026/12/09/other.json')).toBeNull();
-  });
-
-  it('refuses an ID that could break the layout', () => {
-    expect(() => deletionLogKey({ id: 'del/../x', status: 'running' }, new Date())).toThrow();
-  });
-
-  it('refuses a record the contracts refuse, such as one with a title', () => {
-    const bad = { ...record('del_02'), title: 'Price list.pdf' } as DeletionRecord;
-    expect(() => deletionLogEntry(bad, new Date())).toThrow();
-  });
-
-  it('lists the days from the restore point to now', () => {
+describe('the days a replay lists', () => {
+  it('runs from the restore point to now', () => {
     expect(dayPrefixes(new Date('2026-12-30T23:59:00Z'), new Date('2027-01-01T00:00:00Z'))).toEqual([
       'deletions/2026/12/30/',
       'deletions/2026/12/31/',
@@ -75,6 +59,16 @@ describe('reading the log after a restore point', () => {
       ['del_b', 'verified'],
       ['del_c', 'running'],
     ]);
+  });
+
+  it('starts a replay 10 minutes before the restore point, so an entry logged just before its commit is kept', async () => {
+    expect(REPLAY_MARGIN_MS).toBe(600_000);
+    const blobs = await store([
+      [record('del_early'), '2026-12-09T13:54:59.999Z'],
+      [record('del_straddle'), '2026-12-09T14:04:30.000Z'],
+    ]);
+    const entries = await readDeletionLog(blobs, replayFrom(restorePoint), now);
+    expect(entries.map((e) => e.record.id)).toEqual(['del_straddle']);
   });
 
   it('stops on an object it does not know, rather than replay part of the log', async () => {
