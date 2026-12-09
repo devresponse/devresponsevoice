@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-adapter-llm-openai",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "OpenAI, the live model of LLM jobs such as call summaries, over the Responses API, on the organization's own key or the operator's default (W1-SUPA, design 7.1, 7.5).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
