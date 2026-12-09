@@ -49,6 +49,8 @@ export interface KbDocsTable {
   ocr_page_count: number | null;
   chunk_count: number | null;
   purged_at: Timestamp | null;
+  parse_kills: Generated<number>;
+  progress_event_at: Timestamp | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }
