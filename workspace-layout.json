@@ -147,6 +147,7 @@
         "@devresponse/voice-core",
         "@devresponse/voice-db",
         "@devresponse/voice-contracts",
+        "@devresponse/voice-jobs",
         "@devresponse/voice-testing"
       ],
       "database": "kysely"
