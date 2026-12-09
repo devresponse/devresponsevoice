@@ -1,0 +1,17 @@
+{
+  "name": "@devresponse/voice-adapter-embed-openai",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "OpenAI text-embedding-3-small at 1024 dimensions, the live embedder, on the organization's own key or the operator's default (W1-SUPB, design 7.1, 7.5, 7.6).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
