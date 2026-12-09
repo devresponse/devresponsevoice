@@ -1,0 +1,83 @@
+// Kysely types of W1-APPT's own tables (migrations/; packages/db SCHEMA.md `appointments`,
+// `availability_rules`, `appointment_change_requests`; QUESTIONS.md Q1 to Q4). pg answers `time`
+// columns as strings (HH:MM:SS) and `date` columns as local-midnight Dates, so dates are read with
+// `::text` (rules.ts), never as Dates.
+
+import type { ColumnType, Generated } from 'kysely';
+
+type Timestamp = ColumnType<Date, Date | string, Date | string>;
+type TimestampDefault = ColumnType<Date, Date | string | undefined, Date | string>;
+type NullableDateColumn = ColumnType<string | Date | null, string | null | undefined, string | null>;
+
+export interface StaffTable {
+  id: string;
+  org_id: string;
+  name: string;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+export interface AvailabilityRulesTable {
+  id: string;
+  org_id: string;
+  service_id: string | null;
+  staff_id: string | null;
+  weekday: number;
+  /** HH:MM:SS. */
+  start_time: string;
+  /** HH:MM:SS; 24:00:00 is midnight at the end of the day. */
+  end_time: string;
+  valid_from: NullableDateColumn;
+  valid_to: NullableDateColumn;
+  slot_minutes: number | null;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+export interface AppointmentsTable {
+  id: string;
+  org_id: string;
+  contact_id: string;
+  service_id: string;
+  staff_id: string | null;
+  name: string;
+  starts_at: Timestamp;
+  ends_at: Timestamp;
+  status: string;
+  reminder_call: ColumnType<boolean, boolean | undefined, boolean>;
+  call_id: string | null;
+  slot_key: string | null;
+  version: ColumnType<number, number | undefined, number>;
+  created_at: TimestampDefault;
+  updated_at: TimestampDefault;
+}
+
+export interface AppointmentChangeRequestsTable {
+  id: string;
+  org_id: string;
+  appointment_id: string;
+  action: string;
+  slot_id: string | null;
+  call_id: string;
+  requested_at: TimestampDefault;
+  seq: Generated<string>;
+}
+
+export interface AppointmentToolChangesTable {
+  id: Generated<string>;
+  org_id: string;
+  call_id: string;
+  appointment_id: string;
+  input_key: string;
+  version: number;
+  result: string;
+  created_at: TimestampDefault;
+}
+
+export interface AppointmentTables {
+  staff: StaffTable;
+  availability_rules: AvailabilityRulesTable;
+  appointments: AppointmentsTable;
+  appointment_change_requests: AppointmentChangeRequestsTable;
+  appointment_tool_changes: AppointmentToolChangesTable;
+}

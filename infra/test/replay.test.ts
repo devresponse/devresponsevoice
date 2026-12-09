@@ -80,16 +80,21 @@ describe('replaying the deletion log into a restored database', () => {
 
   it("sets a knowledge document the restore brought back to deleting, once W1-KNOW's table exists", async () => {
     await database.ready();
-    // A stand-in for W1-KNOW's kb_docs (packages/db SCHEMA.md), with only the columns the replay uses,
-    // made as the database's owner: SET ROLE NONE leaves the pool's voice_none for this one connection.
+    // W1-KNOW's kb_docs, made by its migration; until that migration is on main, a stand-in with the
+    // columns the row below fills (packages/db SCHEMA.md). Written as the database's owner: SET ROLE
+    // NONE leaves the pool's voice_none for this one connection.
     await database.db.connection().execute(async (owner) => {
       await sql`SET ROLE NONE`.execute(owner);
       try {
-        await sql`CREATE TABLE kb_docs (id text PRIMARY KEY, org_id text NOT NULL, status text NOT NULL)`.execute(
-          owner,
-        );
-        await sql`SELECT voice_org_table('kb_docs')`.execute(owner);
-        await sql`INSERT INTO kb_docs VALUES ('doc_back', 'org_a', 'ready')`.execute(owner);
+        const found = await sql<{ made: boolean }>`SELECT to_regclass('kb_docs') IS NOT NULL AS made`.execute(owner);
+        if (found.rows[0]?.made !== true) {
+          await sql`CREATE TABLE kb_docs (id text PRIMARY KEY, org_id text NOT NULL, upload_id text, type text, status text NOT NULL)`.execute(
+            owner,
+          );
+          await sql`SELECT voice_org_table('kb_docs')`.execute(owner);
+        }
+        await sql`INSERT INTO kb_docs (id, org_id, upload_id, type, status)
+          VALUES ('doc_back', 'org_a', 'upl_back', 'txt', 'ready')`.execute(owner);
       } finally {
         await sql`SET ROLE voice_none`.execute(owner);
       }
