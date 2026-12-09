@@ -1,6 +1,6 @@
 # packages/api-kit
 
-`@devresponse/voice-api-kit`: what every package that serves `/v1` or `/v1/ops` builds with. Owned by F4 (design 20.2, 20.5). It holds the API's middleware, the route catalog and the app factory; `apps/server` composes it with the routers the domain packages export.
+`@devresponse/voice-api-kit`: what every package that serves `/v1`, `/v1/ops`, a vendor's webhook under `/hooks` or the tools at `/mcp` and `/tools/{name}` builds with. Owned by F4 (design 20.2, 20.5). It holds the API's middleware, the route catalog and the app factory; `apps/server` composes it with the routers the domain packages export.
 
 ## What is in it
 
@@ -16,9 +16,11 @@
 | `src/paging.ts` | Cursor paging: `PageQuerySchema`, `pageSchema`, `pageJson`, `encodeCursor` and `decodeCursor`. |
 | `src/problem.ts` | RFC 9457 problem+json: `ApiProblem`, and the contracts' `DomainError` mapped to its HTTP status. |
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
-| `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes. |
+| `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes, and the webhook and tool routes of 10.1 and 10.3 (`catalog/calls.ts`). |
+| `src/call-routes.ts` | `defineCallRoute(options, config)` for the routes a call reaches outside /v1 (below), `callTokenAuth`, which checks the call token on `/mcp` and `/tools/*`, and `callToken(c)`, its claims in a tool handler. |
+| `src/call-token.ts` | `createCallTokens({ keys })`: signs and checks the call token (6.3), HS256 with WebCrypto, with one or two keys from `CALL_TOKEN_KEYS` (`parseCallTokenKeys`). The server wires the instance as `domain(services, 'callTokens')` (contracts QUESTIONS.md Q259). |
 | `src/services.ts` | `Services`, what a route or a job reaches beyond its own package: `services(c)` for a route handler, `jobServices(job)` for a job, and `domain(services, key)` for another package's service (below). |
-| `src/env.ts` | The variables this package reads, on the edge and the runner (`env = defineEnv(...)` from core, discovered by the server): the API's limits, and the kit's and Voice's own origins, which domain packages read with `env.read()` (QUESTIONS.md Q14). |
+| `src/env.ts` | The variables this package reads, on the edge and the runner (`env = defineEnv(...)` from core, discovered by the server): the API's limits, the kit's and Voice's own origins, which domain packages read with `env.read()` (QUESTIONS.md Q14), and the call token's keys (Q16). |
 
 ## Implementing a route
 
@@ -38,6 +40,35 @@ routes.openapi(org.getAgent, async (c) => {
 
 `c.get('caller')` is the verified `KitCaller`, `c.get('actAs')` says whether `DR-Act-As` was sent, and `c.get('routeGroup')` is the contracts' route group. A handler checks the extra permissions its route lists in `x-voice-extra-permissions` with the contracts' `extraPermissionAllowed`. A new endpoint that design 10.4 doesn't name needs a contract change request and a design change first.
 
+## Webhooks and tools
+
+The routes a call reaches outside /v1 are declared in `src/catalog/calls.ts` with `defineCallRoute` and exported by name (`openAiHook`, `twilioHook`, `ultravoxHook`, `elevenLabsHook`, `telnyxHook`, `mcpTools`, `runTool`). A package implements one as it does a /v1 route, with the catalog's own route object (QUESTIONS.md Q15):
+
+| Route | Auth | Body limit | Implemented by |
+| --- | --- | --- | --- |
+| `POST /hooks/openai/{routeToken}` | The vendor's signature, checked by the handler | 1 MB | W1-SETUP |
+| `POST /hooks/twilio/{routeToken}/{kind}` | The same | 1 MB | W1-TW |
+| `POST /hooks/ultravox/{routeToken}`, `POST /hooks/telnyx/{routeToken}/{kind}` | The same | 1 MB | Their adapters' packages (phase 3) |
+| `POST /hooks/elevenlabs/{routeToken}/{kind}` | The same | 32 MB: the post-call webhook carries the audio | Its adapter's package (phase 3) |
+| `POST /mcp`, `POST /tools/{name}` | The call token, checked by `callTokenAuth` before the handler | 1 MB | W1-TOOLS |
+
+A webhook's signature covers the body's exact bytes, so a call route declares no request body: the handler reads `await c.req.arrayBuffer()` (or `c.req.raw`) and checks the signature over those bytes before it parses anything. `services(c)` works as on /v1. None of /v1's CORS, kit tokens, rate limit, audit log, idempotency keys or ETags applies, so a webhook handler is idempotent on the vendor's event ID itself (10.1).
+
+```ts
+// packages/<yours>/src/routes.ts
+import { createRouter, openAiHook, services } from '@devresponse/voice-api-kit';
+
+export const routes = createRouter();
+routes.openapi(openAiHook, async (c) => {
+  const bytes = new Uint8Array(await c.req.arrayBuffer());
+  const { routeToken } = c.req.valid('param');
+  // Find the credential the route token names, check the signature over `bytes`, then parse them.
+  return c.body(null, 200);
+});
+```
+
+On a tool route, `callToken(c)` is the verified token's claims (`CallTokenClaims`: organization, agent, call, direction, tools and task) and `c.get('orgId')` is its organization. The token is checked for its signature, key and expiry only: whether its call has ended, and whether the tool is among its `tools`, is the tool server's to check, in the transaction that runs the tool (6.3). Call setup and the dialer mint tokens with `domain(services, 'callTokens').sign(claims)`, setting `exp` with the contracts' `callTokenExpiresAt`.
+
 ## Reaching the database and other services
 
 A handler never opens a database pool, an adapter lookup or a jobs handle, and never constructs another package's service (AGENTS.md, "Services"). The server, `apps/server`, builds one `Services` per process and passes it to `createApiApp({ services })`; every request carries it, and `services(c)` returns it:
@@ -52,7 +83,7 @@ A handler never opens a database pool, an adapter lookup or a jobs handle, and n
 | `logger` | The server's logger. |
 | `domains` | Other packages' services by contracts interface, as the server has wired them so far. Read one with `domain(services(c), key)`, which throws `ServiceNotWiredError` (a logged 500) while its package hasn't merged. |
 
-The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
+The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), `callTokens` (this package's `createCallTokens`, wired by the server; contracts Q259), `handoff` (W1-RUN; contracts Q258), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
 
 ```ts
 // packages/<yours>/src/routes.ts
@@ -80,5 +111,6 @@ A job's run reads the same object with `jobServices(job)`: the runner gets it as
 | `API_IDEMPOTENCY_WINDOW_SECONDS` | 86400 | How long a POST's answer is replayed (Q2). |
 | `API_BODY_LIMIT_BYTES` | 1000000 | The largest request body (Q7). Files go through signed uploads. |
 | `VOICE_UI_ORIGIN` | unset | The Voice UI's origin, allowed by CORS. Unset: no CORS headers. |
+| `CALL_TOKEN_KEYS` | required, edge and runner | The call token's keys (6.3): `kid:secret`, newest first, one or two separated by a comma, each secret at least 43 base64 characters (`openssl rand -base64 32`). The first signs; both verify (QUESTIONS.md Q16; runbook.md, "Rotating the call token keys"). A secret: it lives only in the hosting platform's secret store. |
 
 Tests: `bun test packages/api-kit` and `node toolchain/testing/src/run-node.ts packages/api-kit`.

@@ -2,7 +2,7 @@
 // whether an operator acts as that organization. Routes read it with `c.get('caller')` and friends,
 // or all at once with `requestContext(c)`.
 
-import type { KitCaller, OrgId, RouteGroup } from '@devresponse/voice-contracts';
+import type { CallTokenClaims, KitCaller, OrgId, RouteGroup } from '@devresponse/voice-contracts';
 import type { Context } from 'hono';
 import type { Services } from './services.ts';
 
@@ -18,6 +18,11 @@ export interface ApiVariables {
   actAs: boolean;
   /** The route group whose rule the request met (contracts `ROUTE_SCOPES`). */
   routeGroup: RouteGroup;
+  /**
+   * On /mcp and /tools/{name}: the verified call token's claims (`callTokenAuth`; 6.3). Read them with
+   * `callToken(c)`. `orgId` is then the token's organization.
+   */
+  callToken?: CallTokenClaims;
   /**
    * The process's database, adapters, jobs, clock, logger and other packages' services
    * (`createApiApp({ services })`). Read them with `services(c)`, which says when they are missing.

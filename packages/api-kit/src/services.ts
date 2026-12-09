@@ -13,6 +13,7 @@
 import type {
   AdapterLookup,
   BillingLimits,
+  CallHandoff,
   ContactService,
   CredentialResolver,
   DeletionLog,
@@ -34,6 +35,7 @@ import type { Notifications, PlatformTransaction, VoiceDatabase } from '@devresp
 import type { Jobs } from '@devresponse/voice-jobs';
 import type { Context } from 'hono';
 import type { Kysely } from 'kysely';
+import type { CallTokens } from './call-token.ts';
 import type { ApiEnv } from './context.ts';
 
 /**
@@ -76,6 +78,17 @@ export interface DomainServices extends ToolServices {
   knowledgePurge: KnowledgePurge;
   /** W2-DIAL: how a placed call's legs went (11.2). */
   dialer: DialerProgress;
+  /**
+   * The integrator (api-kit's `createCallTokens`, from CALL_TOKEN_KEYS): call setup and the dialer
+   * sign each call's token with it (6.3; contracts Q259). The tool routes check tokens with the same
+   * instance (`createApiApp({ callTokens })`).
+   */
+  callTokens: CallTokens;
+  /**
+   * W1-RUN: hands a call that call setup or the dialer wrote to the runners, in the same transaction
+   * (9.1 step 5; contracts Q258).
+   */
+  handoff: CallHandoff;
   /**
    * The integrator (apps/server): the deletion log outside the database, which infra's replay reads
    * after a restore (7.7 "Restores"; contracts Q245, Q254). W1-KNOW and W1-API log every change of a

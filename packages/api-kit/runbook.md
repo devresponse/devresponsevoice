@@ -36,3 +36,39 @@ The audit log didn't take the request's entry, so the answer became a 500 (QUEST
 ## The runner won't start: "KIT_URL ... required"
 
 Since 9 December 2026 the runner reads the kit too (the organization sync and the people lookup, 6.4), so `KIT_URL` must be set on the runner as on the edge, with the same value (QUESTIONS.md Q14).
+
+## Rotating the call token keys
+
+Every call's token is signed with the first key in `CALL_TOKEN_KEYS` and checked with any key listed there (6.3; QUESTIONS.md Q16). A token lives until its call's limit plus 5 minutes: 35 minutes for the default 30-minute limit, longer where a managed plan sets a longer limit. The edge and the runner must always hold the same value. Rotate in three deploys, so no copy ever meets a token signed with a key it doesn't know:
+
+1. Make a new secret with `openssl rand -base64 32` and pick a new kid, such as the date (`k20270115`). Add it second, after the current key: `CALL_TOKEN_KEYS=<old kid>:<old secret>,<new kid>:<new secret>`. Deploy the edge and the runner. Every copy now checks both keys and still signs with the old one.
+2. Swap the order, so the new key signs: `<new kid>:<new secret>,<old kid>:<old secret>`. Deploy both roles.
+3. Wait longer than the longest call limit plus 5 minutes after step 2 finished on every copy, then remove the old key: `<new kid>:<new secret>`. Deploy both roles.
+
+The values live only in the hosting platform's secret store (AGENTS.md, "Where keys live"); never paste one into a ticket, a log or a chat.
+
+**A key leaked.** Skip the waiting: set only a new key (`<new kid>:<new secret>`) on both roles at once. Calls in progress whose tokens the leaked key signed lose their tools (401) until they end; new calls are unaffected. Then look for `call token rejected` lines with `reason` `bad_signature` or `unknown_key` from addresses that aren't the engines'.
+
+## Tool requests answer 401, and the log says "call token rejected"
+
+The engine sent a call token the edge refuses (`/mcp` or `/tools/{name}`). The line's `reason` says why:
+
+- `unknown_key`: the token names a key this copy doesn't hold. Either a rotation removed the old key too early (step 3 above), or copies run with different `CALL_TOKEN_KEYS`. Make every edge and runner copy hold the same value.
+- `bad_signature`: the token's key is known but the secret differs. The runner signs outbound calls' tokens and the edge checks them, so the two roles hold different secrets under the same kid. Set the same value on both.
+- `expired`: the call outlived its token (its limit plus 5 minutes), or a copy's clock is off by more than 30 seconds. Check the host's time.
+- `malformed` or `invalid_claims`: not one of our tokens. Nothing to fix unless it repeats from an engine's addresses, which would mean call setup wrote something else into the tool's auth.
+
+The tool server answers 401 too for a token whose call has ended; that is not a fault.
+
+## Tool requests answer 503 unavailable, "no call token keys"
+
+The edge was built without call token keys, so it refuses every tool request rather than let one through. `CALL_TOKEN_KEYS` is required at start, so this means the server was composed without them: a wiring fault in apps/server, not a setting to change.
+
+## The edge or the runner won't start: "CALL_TOKEN_KEYS ..."
+
+Since 9 December 2026 both roles need the call token's keys (QUESTIONS.md Q16). Set `CALL_TOKEN_KEYS` to the same value on the edge and the runner. The message names the key by its position (`key 1`, `key 2`) and says what is wrong with it: a kid of 1 to 64 letters, digits, `_` or `-` before the colon, a secret of at least 43 base64 characters after it, one or two keys, each kid once. It never repeats a secret.
+
+## A webhook answers 413 payload_too_large
+
+The vendor sent a body larger than the route takes (QUESTIONS.md Q15): 1 MB for every webhook but ElevenLabs', which takes 32 MB because its post-call webhook carries the call's audio. A vendor that starts sending larger bodies, such as longer recordings, needs the limit raised in `src/catalog/calls.ts`.
+

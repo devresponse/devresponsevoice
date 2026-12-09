@@ -1,5 +1,6 @@
 {
   "KIT_URL": "https://kit.invalid",
+  "CALL_TOKEN_KEYS": "check:0000000000000000000000000000000000000000000",
   "DATABASE_URL": "postgres://localhost:5432/voice_check",
   "KMS_KEY_ID": "arn:aws:kms:ca-central-1:000000000000:alias/voice-credentials-check",
   "OPENAI_API_KEY": "placeholder-openai-api-key-not-real",
