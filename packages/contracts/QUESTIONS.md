@@ -66,10 +66,12 @@ Questions the design didn't answer while writing the contracts, with the reading
 **Reading.** Adapters throw `VendorError` with a `kind`: `unavailable`, `timeout`, `quota`, `rate_limited`, `auth`, `invalid_request` or `not_found`. `unavailable`, `timeout` and `quota` count toward the breaker (`countsTowardBreaker`). Outcomes that are part of the flow stay results: `AnswerResult`, `PlaceResult`, `Extraction`, `RecordingState`.
 
 - `quota` (HTTP 402, or a 429 whose body names an exhausted quota, such as OpenAI's `insufficient_quota`) is an addition: an account with no credit fails every request like an outage.
-- On an organization's own account, a `quota` failure opens that account's breaker at once, without the rule's minimum volume. This departs from W1-FAIL's "at least 10 attempts" (noted in `BREAKER_RULE`; for Yuri to approve, Open items), because an organization never reaches 10 attempts in 60 s (11.2 caps outbound at 50 calls a day): with the normal rule its breaker would never open, its exhausted key would keep being used, and every call would fail. With the breaker open, its calls use the default account, and W1-CRED alerts without making the credential invalid (Q5).
+- On an organization's own account, a `quota` failure opens that account's breaker at once, without the rule's minimum volume. This departs from W1-FAIL's "at least 10 attempts" (noted in `BREAKER_RULE`; approved by Yuri, below), because an organization never reaches 10 attempts in 60 s (11.2 caps outbound at 50 calls a day): with the normal rule its breaker would never open, its exhausted key would keep being used, and every call would fail. With the breaker open, its calls use the default account, and W1-CRED alerts without making the credential invalid (Q5).
 - On the default account, `quota` follows the normal rule, so one failure can't switch every customer.
 - A plain 429 stays `rate_limited` and never opens a breaker. `auth` is what makes an organization credential invalid (7.5).
 - `timeout` includes a dialled leg with no ringing or SIP progress within 10 s, which the dialer records for the route (Q12).
+
+**Decided** (Yuri, 9 December 2026, item 18 of the open decisions after Wave 1): as read.
 
 ### Q7. What do answering and rejecting a call return?
 
@@ -171,6 +173,8 @@ Routes (`OutboundRoute`):
 - A length the file states before decoding (a header, or any estimate) over `maxDurationMs` is `parse_limit_exceeded`, even when the file holds less audio, as a cut-off file or a bomb may; `content_too_large` comes only when decoding finds the excess. So an honest long WAV is `parse_limit_exceeded` and an MP3 that states no length is `content_too_large`; the suite accepts either code for an honest long greeting. A readable container with no audio, such as a WAV whose data chunk is empty, is `empty_file`; the fake also answers it for an MP3 that is only an ID3v2 tag.
 - A success is the target format in its bytes too: the suite reads the clip's WAV fmt chunk or first MP3 frame and requires the target's sample rate and one channel, but no bit depth or codec. `durationMs` is the clip's own length; the suite allows 200 ms between it and the greeting's length, and between it and the length the clip's header or frames carry.
 - The design gives no numbers for audio beyond the 5 MB upload cap. Reading, for Yuri to confirm: `timeoutMs` 60,000, as for a document; `memoryMb` 512, the lower bound of 7.7's per-child range; `maxDurationMs` 60,000. Only the greeting suite's defaults hold them; no constant does.
+
+**Decided** (Yuri, 9 December 2026, item 20 of the open decisions after Wave 1): as read: a recorded greeting of up to 60 s of audio, converted within 60 s and 512 MB, which org-api's `GREETING_LIMITS` passes on every conversion.
 
 ### Q17. Do an organization's own OpenAI keys pay for LLM jobs and embeddings?
 
@@ -395,7 +399,7 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 - agents and facts (`/v1/hours`, `/v1/closures`, `/v1/services`, `/v1/faqs`): `voice.agents.manage`, because facts are what agents answer from (IN-2);
 - `/v1/knowledge`, search included, and `GET /v1/deletions/{id}`: `voice.knowledge.manage`;
-- contacts, consents (`/v1/contacts/{id}/consents` included), do-not-call, call tasks and campaigns: `voice.outbound.manage`;
+- contacts, consents (`/v1/contacts/{id}/consents` included), do-not-call, call tasks and campaigns: `voice.outbound.manage`; call tasks are read with `voice.calls.read` or `voice.calls.manage` too, so the staff who read messages see the callbacks held for them, and the events stream sends `call_task.*` to them (Yuri, 9 December 2026; packages/outbound/tasks QUESTIONS.md Q5);
 - usage and billing reads: `voice.billing.read` or `voice.billing.manage`; checkout, change-plan, cancel, cap and the portal: `voice.billing.manage`, because the portal changes cards and cancels plans;
 - webhooks and the audit log: `voice.credentials.manage`, because endpoints hold signing secrets and receive every event, and the log records credential changes and operator access;
 - `/v1/openapi.json`: a valid token and no key, like `/v1/me`.
@@ -611,7 +615,9 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 **Design.** 8 has `credentials.version`; 7.5 "Per call" keeps a call on its version, and 7.5 "Webhooks" sets the vendor's webhook up once; 10.1 names the credential by its route token. Nothing says whether saving again changes the ID or the token, or whether status is per version.
 
-**Reading.** Saving again for the same organization and vendor adds a version with the same ID and route token, so the vendor's webhook keeps working. Status is one per credential, not per version. `byRouteToken` returns the latest version whatever its status, the defaults' included; the defaults are version 1, and `byId` finds them only at that version. `byId` reads the versions until the credential is removed, and then answers null for every version, while `byRouteToken` finds nothing; the suite tests both (Q5). Whether `DELETE /v1/credentials/{vendor}` should wait for calls still on the credential is open, for Yuri.
+**Reading.** Saving again for the same organization and vendor adds a version with the same ID and route token, so the vendor's webhook keeps working. Status is one per credential, not per version. `byRouteToken` returns the latest version whatever its status, the defaults' included; the defaults are version 1, and `byId` finds them only at that version. `byId` reads the versions until the credential is removed, and then answers null for every version, while `byRouteToken` finds nothing; the suite tests both (Q5).
+
+**Decided** (Yuri, 9 December 2026, item 19 of the open decisions after Wave 1): `DELETE /v1/credentials/{vendor}` doesn't wait for calls still on the credential. The credential is unreadable at once; a call already running on it goes on at the engine, but its remaining turns can't be followed.
 
 ### Q74. When does `reportFailure` raise an alert?
 
@@ -1509,7 +1515,7 @@ Both points the design left open are decided (Yuri, 8 December 2026). A text alw
 
 `GreetingPlan.text` is never empty, with or without a clip, and `checkSessionPlan` refuses an empty one. An engine that plays no clips speaks the text, so an organization that uploads a recorded greeting gives its text as well. That reads 10.4's "text, or a recording" as "text, and optionally a recording", the conservative reading: W1-API refuses a recorded greeting without a text.
 
-The English wording above is Yuri's decision. The French one is the integrator's draft: it comes to Yuri for approval with the other fixed texts (review item 104), and the code carries the draft until then.
+The English wording above is Yuri's decision of 8 December 2026. **Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): the French one as written (review item 104).
 
 ### Q202. Does an organization's own carrier credential fall back to the operator's default?
 
@@ -1791,7 +1797,9 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Design.** 8: `agents.greeting` is optional, and 10.4 lets an organization set its greeting as a text or a recording. IN-1: the platform's notice comes "before the organization's own greeting". `GreetingPlan.text` is never empty, and `checkSessionPlan` refuses an empty one (Q201), so an agent without a greeting would fail every inbound call.
 
-**Reading.** A fixed default greeting: `DEFAULT_GREETING_TEMPLATES` in `src/vendors/voice-engine.ts`, "How can I help you today?" in English and "Comment puis-je vous aider aujourd'hui?" in French, chosen by the agent's first language as the notice is. `inboundGreetingText(agents.greeting, language)` gives the agent's own greeting, trimmed, or the default; call setup (W1-SETUP) builds every inbound plan's text with it, and the runner's greeting nudge (W1-RUN) repeats the same words. An agent with a recorded greeting always has its own text, since W1-API refuses a recording without one (Q201), so the default never stands beside a clip. That settles Q201's open item for W1-API and W1-SETUP: no inbound plan is built with an empty greeting. The English wording is the integrator's and the French one a draft; both come to Yuri with the other fixed texts (review item 104).
+**Reading.** A fixed default greeting: `DEFAULT_GREETING_TEMPLATES` in `src/vendors/voice-engine.ts`, "How can I help you today?" in English and "Comment puis-je vous aider aujourd'hui?" in French, chosen by the agent's first language as the notice is. `inboundGreetingText(agents.greeting, language)` gives the agent's own greeting, trimmed, or the default; call setup (W1-SETUP) builds every inbound plan's text with it, and the runner's greeting nudge (W1-RUN) repeats the same words. An agent with a recorded greeting always has its own text, since W1-API refuses a recording without one (Q201), so the default never stands beside a clip. That settles Q201's open item for W1-API and W1-SETUP: no inbound plan is built with an empty greeting.
+
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): both wordings as written (review item 104).
 
 ### Q263. Where does the opening-hours reading live, so that every package applies the same one?
 
@@ -1803,7 +1811,9 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Design.** 9.2 "Opening": "Hello, this is the automated assistant for {organization}. This call is recorded. Am I speaking with {first name}?". 8 `contacts.name` is optional, and the design gives no French wording. Call setup's Out-B bridge (W1-SETUP) and the dialer's Out-A plan (W2-DIAL) both open with it, and no contract built it (calls/setup QUESTIONS.md Q8).
 
-**Reading.** `outboundOpening(organizationName, contactName, language)` in `src/vendors/voice-engine.ts`, beside `inboundNotice`: the inbound notice's words for the organization (INBOUND_NOTICE_TEMPLATES), then the question that asks for the callee by the first word of the contact's name (OUTBOUND_NAME_QUESTION_TEMPLATES), left out when the contact has no name. French for `fr` and its regions and English otherwise, as for the notice; the caller passes the language the callee prefers, else the agent's first. The plan's GreetingPlan.text is the opening, with no `notice`, since it already says both statements (L-4). The French question, "Est-ce que je parle à {first name}?", is a draft that comes to Yuri with the other fixed texts (review item 104).
+**Reading.** `outboundOpening(organizationName, contactName, language)` in `src/vendors/voice-engine.ts`, beside `inboundNotice`: the inbound notice's words for the organization (INBOUND_NOTICE_TEMPLATES), then the question that asks for the callee by the first word of the contact's name (OUTBOUND_NAME_QUESTION_TEMPLATES), left out when the contact has no name. French for `fr` and its regions and English otherwise, as for the notice; the caller passes the language the callee prefers, else the agent's first. The plan's GreetingPlan.text is the opening, with no `notice`, since it already says both statements (L-4).
+
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): the French question, "Est-ce que je parle à {first name}?", as written (review item 104).
 
 ### Q265. How does call setup tell which organization a text's status belongs to?
 
@@ -1816,6 +1826,8 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 **Design.** IN-10 and 9.1: the safety net records a voicemail when Voice can't answer, and a job imports it "as `messages` once Voice is back". 10.4 "Staff emails" emails the call readers "for each voicemail the safety net records", and a message opens on the messages screen. 8 `messages` keeps a call's message when the call is deleted, with `call_id` set to null.
 
 **Reading.** `MessageService.recordVoicemail(tx, { from, receivedAt, durationSeconds })` stores the voicemail as a message with `source` `voicemail` and no call: `from` is also the number to call back; there is no name; it isn't urgent; its callback is `not_requested` with no task; `createdAt` is the time the carrier recorded it; and the body is `voicemailMessageBody(durationSeconds)`, such as "The caller left a voicemail of 42 seconds while the agent could not take the call.", in English like the staff emails, since what the caller said is in the recording. It emits `message.created` with `call_id` null and sends the voicemail's own staff email, both in the caller's transaction. W1-SAFE's import job calls it once per voicemail, in the transaction that writes its `safety_net_voicemails` row, whose unique key stops a second import; the method itself stores a new message each time. A number that isn't E.164 or a time that isn't one throws a TypeError, and a bad length a RangeError, before anything is written: the import job turns a withheld or odd caller ID into null. `source` (`MessageSourceSchema`; the column `messages.source`, default `call`; `source` on the API's `Message`) tells a voicemail from a call's message whose call was deleted, which `call_id` alone can't, so the Voice UI can show it as a voicemail. A transcript or a link to play the recording would come beside this, if Yuri asks for them. The integrator's reading.
+
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): the body's wording as written, in English only like every staff email. Yuri also decided that staff can play the recording (the card on the voicemail playback link, 9 December 2026): `GET /v1/messages/{id}/recording` answers a redirect to a signed URL valid 5 minutes, as a call's recording does. The design and the catalog gain the route, and W1-SAFE implements it from `safety_net_voicemails.recording_key`. Built by the integrator as the catalog's `getMessageRecording` (group `messages`, so reading messages is the scope) and W1-SAFE's `src/routes.ts`, which finds the voicemail by `message_id`: a message the agent took on a call, a purged recording and one in no store answer 404.
 
 ## Knowledge: removing a document from a dropped index space
 
@@ -1873,9 +1885,6 @@ Decisions still to take, with the entries they touch and who takes them.
 
 - Q9, Q244: the trunk termination password is W1-CRED's, through `TerminationSecrets` in a table of its own (briefs Q7). W1-CRED implements it and its rotation job; W1-FAIL's `drv ops prepare` and W2-DIAL call it: the integrator, in their briefs.
 - Q5: `calls.credential_version`, and each dialled leg's carrier credential ID and version: change requests to F2.
-- Q6: an organization account's breaker opening at its first `quota` failure, without 7.3's minimum of 10 attempts within 60 s, which `BREAKER_RULE`, FakeAdapterLookup and the adapter lookup suite already apply: Yuri.
-- Q5, Q73: whether `DELETE /v1/credentials/{vendor}` waits for calls still on the credential: Yuri.
-- Q16: the greeting limits (`timeoutMs` 60,000, `memoryMb` 512, `maxDurationMs` 60,000), held only by the greeting suite's defaults: Yuri.
 - Q12: the recording job's 24-hour give-up, which the design doesn't give: Yuri to confirm it, then a constant (the integrator).
 - Q12: whether the engine renders clips (`renderClip`) or a speech dependency with two adapters does: Yuri.
 - Q3, Q8, Q12, Q172: Telnyx after phase 0: a credential change request for its public-key webhooks, per-number forwarding on failure, and an equivalent of `registerOutboundNumber`: W3-TX, with W1-SAFE for the forwarding.
@@ -1886,7 +1895,6 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q172: whether a caller name over a carrier's CNAM limit is cut or refused: W2-CID and the carrier adapters, after phase 0.
 - Q74: whether quota alerts are throttled, and through which channel they go: W1-CRED.
 - Q270: `placeProbeCall` and `probeCallStatus` in the Twilio adapter: W1-TW. In the Telnyx adapter: W3-TX.
-- Q266: the wording of a voicemail's message body and staff email, in English only like the other staff emails, and whether staff can play the recording: Yuri.
 - Q48, Q242: `voice.calls.manage` in the kit's permission catalog and on its organization lookup's `call_readers`: W1-KIT. Refusing outbound-setting changes on `PATCH /v1/org` under `DR-Act-As`: W1-API.
 - Q56: whether the kit's user IDs match Voice's: W1-KIT.
 - Q67: whether `ORG_CREDENTIALS.TWILIO_TRUNKS_PER_ACCOUNT` moves into the Twilio adapter: the integrator.
@@ -1919,10 +1927,8 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q196: a managed account's call limit, which the operator sets with its allowances (`BillingAccountEffect.callLimitSeconds`): W1-LIM stores it, and the operator sets it through W1-LIM's `PUT /v1/ops/billing/accounts/{org}/managed`; no Wave 1 screen does (W1-UI's card has none). Whether the host's deploy drain allows a 30-minute call (9.3): W1-INFRA, back to Yuri if it doesn't.
 - Q199, Q202: sending each text through the carrier and account that hold its number, and keeping it for later while that carrier or the organization's own account can't be used: W1-TW and W1-APPT. Holding an organization's outbound tasks while `credentialFor` throws `OwnCarrierUnavailableError`: W2-DIAL. Telling the owners when the breaker on an organization's own carrier account opens: W1-FAIL, with W1-CRED. Matching an engine-dialled call's trunk to its caller ID: W2-DIAL and W2-CID. A shared sender number for codes (review item 25): Yuri.
 - Q200: what Ultravox and ElevenLabs sign and offer (a signed time, mid-call instructions, hang-up, transfer, recordings, a no-storage setting), in the fallback smoke tests (review item 2): the integrator, with P0-1.
-- Q201: the French wording of the inbound notice, with the other fixed texts (review item 104): Yuri. How GPT-Live delivers the notice: W1-OA and W1-SETUP.
+- Q201: how GPT-Live delivers the notice: W1-OA and W1-SETUP.
 - Q198: the deployment setting behind `vendorStoresConversation`: W1-SETUP, after phase 0.
-- Q262: the default greeting an agent without one says after the notice, in English and French, with the other fixed texts (review item 104): Yuri.
-- Q264: the French question of the outbound opening, "Est-ce que je parle à {first name}?", with the other fixed texts (review item 104): Yuri.
 - Q265: a status URL on the verification codes W1-APPT texts, so a segment count the carrier gives only later is settled: W1-APPT.
 - Q204: keeping the operator keys out of every role but the one a super admin assigns, in DevResponse's organization only: W1-KIT. Voice's setting for that organization's kit ID: F4.
 - Q205: refusing a Voice token for an impersonated session: W1-KIT.

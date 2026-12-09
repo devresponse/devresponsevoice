@@ -17,6 +17,7 @@ Twilio-specific by design (root QUESTIONS.md Q6; `workspace-layout.json`): the o
 | `src/map-sync.ts`, `src/pass.ts` | The map sync: each account's map from the database, only changed items written, everything rewritten daily; one pass over every account |
 | `src/import.ts` | The import: each recording item becomes a `safety_net_voicemails` row, a stored recording and one message (`recordVoicemail`), once; the count of calls taken (the operator's lines); the check for a recording whose item never came |
 | `src/purge.ts` | The nightly purge of voicemail recordings past the organization's recording retention, in every store that may hold them |
+| `src/routes.ts` | `GET /v1/messages/{id}/recording`: a voicemail's recording, as a redirect to a signed URL valid 5 minutes from the store that holds it (contracts Q266) |
 | `src/jobs.ts` | `safety_net.map_sync` and `safety_net.import` (every minute), `safety_net.deploy` (per account), `safety_net.purge` (03:37 UTC) |
 | `migrations/` | `safety_net_accounts` (QUESTIONS.md Q6), `safety_net_voicemails` (SCHEMA.md; Q10) |
 | `test/fake-twilio-api.ts` | The fake Twilio REST APIs: deploys run there, and the deployed Function runs from its uploaded source |
@@ -51,12 +52,14 @@ Each minute the import reads every account's list. A recording becomes a voicema
 
 ## Wiring
 
-Nothing to construct: the jobs read `db`, `adapters`, `now`, `logger` and `domain(services, 'credentials')` (and, for the import, `'messages'`) from `jobServices(job)`. No environment variables.
+Nothing to construct: the jobs read `db`, `adapters`, `now`, `logger` and `domain(services, 'credentials')` (and, for the import, `'messages'`) from `jobServices(job)`, and the route reads `db`, `adapters` and `logger` from `services(c)`. The server discovers `src/routes.ts` itself. No environment variables.
 
 ## Testing
 
 `bun test packages/safety-net` and `node toolchain/testing/src/run-node.ts packages/safety-net`, with `DATABASE_URL` (packages/db README, "Testing"). `test/function.test.ts` loads `function/safety-net.js` in a sandbox with only `exports` and `Twilio`, and drives every mode, a missing number and an unreadable map through the fake runtime and Sync.
 
 `test/import.test.ts` imports two organizations' voicemails from one account's list (each only in its own rows, messages and keys), runs the import again and after failures (one message each), counts calls, finds a recording whose item never came, purges, and follows one voicemail from the deployed Function to the message.
+
+`test/routes.test.ts` plays a voicemail from either store, answers 404 for a message with no voicemail, a purged or missing recording and another organization's voicemail, and checks who may play one.
 
 `test/deploy.test.ts` deploys into two accounts of the fake cloud, points their trunks, pushes and changes the maps, then calls each deployed Function from its uploaded source with nothing of Voice running.

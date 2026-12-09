@@ -32,6 +32,8 @@ What the design and the brief leave open, and the reading taken (AGENTS.md rule 
 
 **Reading.** An alert key per condition (`switch:<name>`; later `burn:<slo>:…`, `probe:…`, `log:…`). It fires on the first run its condition is true; a true condition while it fires keeps it firing and updates its summary, with no new page; it resolves after 5 minutes of false runs in a row (`RESOLVE_AFTER_MS`), and a condition the rule no longer names (a switch turned off) counts as false. The subject is `[DevResponse Voice] <key>`, the body starts `FIRING since …` or `RESOLVED at …`, then the summary (codes, names, counts and times only), the runbook path and the rule. The mail's idempotency key is the alert, its firing time and the kind, so a retried page isn't sent twice where the mailer supports it. A page that fails stays owed and is retried each minute; while any page is owed, or a rule failed, the heartbeat URL isn't requested, so the paging tool pages on its own. With `OBSERVABILITY_PAGE_EMAILS` unset, pages are off and owed, and the heartbeat stops while an alert fires.
 
+**Decided** (Yuri, 9 December 2026, item 6 of the open decisions after Wave 1): for the pilot, `OBSERVABILITY_PAGE_EMAILS` and `OBSERVABILITY_DIGEST_EMAILS` hold Yuri's own address, on staging and on production. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (`OBSERVABILITY_HEARTBEAT_URL`).
+
 ### Q6. When does the evaluator report wal_archive and job_queue?
 
 **Design.** docs/briefs QUESTIONS.md Q36.

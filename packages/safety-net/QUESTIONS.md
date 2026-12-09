@@ -14,11 +14,15 @@ Reading, as drafts in `function/safety-net.js` (`TEXTS`):
 | `message` | Sorry, we can't take your call right now. Please call again later. Goodbye. | Désolé, nous ne pouvons pas prendre votre appel pour le moment. Veuillez rappeler plus tard. Au revoir. |
 | goodbye after a voicemail | Thank you. Goodbye. | Merci. Au revoir. |
 
-A number the map doesn't give hears the English text, then the French one. **Yuri approves or rewords them.**
+A number the map doesn't give hears the English text, then the French one.
+
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): approved as written, with the voices of Q2.
 
 ## Q2. Which voices
 
 9.1 gives languages, not voices. Reading: Amazon Polly's standard voices through Twilio's `<Say>`: `Polly.Joanna` (`en-US`) and `Polly.Chantal` (`fr-CA`), which every Twilio account has without setup. Phase 0 or the drill confirms they sound right.
+
+**Decided** (Yuri, 9 December 2026, item 5 of the open decisions after Wave 1): these voices.
 
 ## Q3. What a call item holds
 

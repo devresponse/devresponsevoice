@@ -545,6 +545,21 @@ export const patchMessage = defineRoute(
   },
 );
 
+export const getMessageRecording = defineRoute(
+  { group: 'messages' },
+  {
+    method: 'get',
+    path: '/v1/messages/{id}/recording',
+    operationId: 'getMessageRecording',
+    tags: ['Messages'],
+    summary: "A voicemail's recording: a redirect to a signed URL valid 5 minutes, as an attachment",
+    description:
+      'Only a message whose `source` is `voicemail` has one (9.1 "Safety net"), until the organization\'s recording retention deletes it (12). Any other message answers 404.',
+    request: { params: IdParams },
+    responses: { 302: redirectResponse('Redirect to the recording.') },
+  },
+);
+
 // Usage ------------------------------------------------------------------------------------------
 
 export const UsageSchema = z
@@ -781,6 +796,7 @@ export const CALL_ROUTES = [
   deleteAppointment,
   listMessages,
   patchMessage,
+  getMessageRecording,
   getUsage,
   listWebhooks,
   createWebhook,

@@ -227,11 +227,15 @@ Questions the design didn't answer while the integrator filled in and corrected 
 
 **Reading.** The multiwindow burn rates of Google's SRE workbook, for a month's budget. A page when 2% of the budget burns in an hour (a burn rate of 14.4 over the last hour and over the last 5 minutes) or 5% in 6 hours (6 over 6 hours and over 30 minutes); the digest when 10% burns in 3 days (1 over 3 days and over 6 hours). A page also needs at least 3 bad events in its long window, so at the pilot's volume one failed call doesn't wake anybody; a real outage still pages through the probes, two failed in a row. An alert resolves after its condition has been false for 5 minutes in a row. The numbers are constants in `packages/observability`, for Yuri to change.
 
+**Decided** (Yuri, 9 December 2026, item 13 of the open decisions after Wave 1): as read.
+
 ### Q35. Do probe calls count in the SLOs?
 
 **Design.** 13.4's availability SLOs count "inbound calls". Probe calls are real inbound calls on the live path, and the runner can't tell one from a caller's.
 
 **Reading.** They count, as the runner records them like any call. At 288 a day they will be most of the pilot's calls: that keeps the availability SLOs meaningful at low volume, but dilutes a fault that only real callers meet, such as one organization's settings. Leaving them out would need an attribute on `voice.inbound.calls` for probes, a contracts change, and the runner knowing the test organization. Yuri decides; until then they count.
+
+**Decided** (Yuri, 9 December 2026, item 7 of the open decisions after Wave 1): probe calls stay every 5 minutes and count in the SLOs during the pilot, at about 8,640 calls and roughly US$475 a month for both legs, against the design's US$150 to 200 for probes, paging and the status page together. Yuri decides again before production, when real calls outnumber the probes.
 
 ### Q36. How are the queue and WAL switches measured, and what of an environment without them?
 
@@ -257,6 +261,8 @@ Questions the design didn't answer while the integrator filled in and corrected 
 
 **Reading (integrator, 9 December 2026).** `DO_NOT_CALL_HMAC_KEYS`, W2-CONS's own variable, read by the edge and the runner and required by both: one or more `kid:secret` pairs separated by commas, newest first, written as `CALL_TOKEN_KEYS` is (a kid of 1 to 64 letters, digits, `_` or `-`; a secret of at least 43 base64 characters, such as `openssl rand -base64 32` prints; no kid twice), but with no limit on how many. The first key makes every new HMAC, a lookup tries every key, and each `do_not_call` and `dncl_scrubs` row keeps its kid in `key_id`. A number added again under an older key moves to the newest in the same transaction, so it has one row. To rotate, put a new pair first and keep the old ones. A pair may leave the variable only once no row names its kid: an entry lasts a year, so at least a year after the rotation, and W2-CONS's runbook gives the query. A row whose kid is missing can't be found by any lookup, so the nightly purge counts such rows and logs an error line that pages. The secrets live only in the hosting platform's secret store; `apps/server/check-env.json` holds a made-up one for the checks. Staging and production need the variable set before W2-CONS's first merge deploys, or the edge and the runner won't start.
 
+**Decided** (Yuri, 9 December 2026, item 1 of the open decisions after Wave 1): Yuri sets `DO_NOT_CALL_HMAC_KEYS` and `CALL_TOKEN_KEYS` on staging and on production before their first deploy of this build, with a secret of its own for each variable and each environment and a kid such as `2026-12` (infra runbook, "The app services' variables").
+
 ### Q40. Why could the consent, do-not-call and call-task schemas change inside `/v1`?
 
 **Design.** 10.4: "Additive changes only within `/v1`". The catalog declared these operations in Wave 0, and they have answered 501 since.
@@ -269,14 +275,28 @@ Questions the design didn't answer while the integrator filled in and corrected 
 
 **Reading (integrator, 9 December 2026).** The task keeps its contact: `call_tasks.contact_id` references `contacts` with no action on delete, as `appointments` does, so `DELETE /v1/contacts/{id}` answers 409 for a contact with any task, open or closed (W1-API turns the foreign key's refusal into a conflict). The contact's consent records and its do-not-call entry are kept by number and by HMAC, never by contact, so they survive its deletion either way. That leaves no way through the API to erase a person who has a task or an appointment: an open item for Yuri. The alternative is to delete the tasks with their contact (`ON DELETE CASCADE`), which a later migration can switch to.
 
+**Decided** (Yuri, 9 December 2026, item 10 of the open decisions after Wave 1): before production, an "erase this person" step deletes the person's closed tasks, cancels and deletes their open ones, and removes their name and number from their appointments. The integrator drafts it into the design, and it is built before production; the pilot keeps the 409.
+
 ### Q42. Are consent records purged in Wave 1?
 
 **Design.** 12 "Retention": "consents as long as they're in use plus 3 years"; "A nightly job purges what has expired". Contracts `RETENTION_DEFAULTS.CONSENTS_AFTER_LAST_USE_YEARS`.
 
 **Reading (integrator, 9 December 2026).** No. No record made in the pilot can be due before it has been out of use for 3 years, and the design doesn't say when a record stops being in use. W2-CONS builds the consent purge in Wave 2, once Yuri says what "in use" means; until then, only the organization purge deletes consent records. The do-not-call list's own purge of expired entries is built now.
 
+**Decided** (Yuri, 9 December 2026, item 11 of the open decisions after Wave 1): a consent record is in use until it is withdrawn, replaced by a newer record for the same number and purpose, or expires, and it is purged 3 years after that. Records have no expiry yet (8 `consents`), so today a record stays in use while `ConsentService.status` still reads it for some purpose of its number and channel. W2-CONS builds the purge in Wave 2, as read: no record made in the pilot can be due before December 2029.
+
 ### Q43. How long are closed call tasks kept?
 
 **Design.** 12 "Retention" lists recordings, transcripts, usage, consents, do-not-call entries and knowledge documents, but not call tasks.
 
 **Reading (integrator, 9 December 2026).** Until the organization purge, for now: W2-TASK purges nothing in Wave 1, and a held callback stays until staff cancel it. A task holds the goal of a call and the agent's note, which are words about the call, so the reading proposed to Yuri is the organization's transcript retention for tasks that are `done`, `expired`, `not_callable` or `cancelled`, purged nightly from Wave 2.
+
+**Decided** (Yuri, 9 December 2026, item 12 of the open decisions after Wave 1): as proposed. A task that is `done`, `expired`, `not_callable` or `cancelled` is kept for the organization's transcript retention, counted from when it closed, and W2-TASK purges it nightly from Wave 2.
+
+### Q44. How does a page come before the database volume fills?
+
+**Design.** 13.4: pages go to a person only when callers are affected. A full volume stops Postgres, and calls then go to the safety net until someone grows the volume (infra runbook, "The database is full"). Nothing in Voice watches the volume's size.
+
+**Decided** (Yuri, 9 December 2026, item 8 of the open decisions after Wave 1): a page at 80% of the volume, with the volume's size as a setting, so the warning doesn't depend on someone opening Railway's dashboard.
+
+**Reading (integrator, 9 December 2026).** The Postgres container measures what the volume holds every 10 minutes in its backup loop, as the bytes its files take (`du -sB1 /var/lib/postgresql`: the data, the WAL and the loop's marker), and reports it with the volume's size, `VOICE_VOLUME_BYTES` on the `postgres` service, through the socket as the superuser, as it reports the `backups` switch (infra QUESTIONS.md Q14), to a function of the `db` package that keeps the newest report. W1-OPS's evaluator pages while the newest report is at 80% of the size or more, and the page resolves as any other does. With no size set, or no report for an hour, nothing pages and the digest says why. The integrator builds the report and the function, W1-OPS the rule, before staging takes the pilot's calls; the infra runbook's "The database is full" then names the page.

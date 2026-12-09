@@ -1,6 +1,7 @@
 // W2-TASK's routes (design 10.4 "Call tasks"), each implemented with the catalog's own route object,
-// so its schema and scope stay as declared (packages/api-kit README, "Implementing a route"). Every
-// route needs `voice.outbound.manage`; acting for an organization (`DR-Act-As`), staff read every
+// so its schema and scope stay as declared (packages/api-kit README, "Implementing a route"). Making
+// and cancelling a task needs `voice.outbound.manage`; reading them, that or `voice.calls.read` or
+// `voice.calls.manage` (QUESTIONS.md Q5). Acting for an organization (`DR-Act-As`), staff read every
 // task and may only cancel one (contracts Q242; ACT_AS_WRITES), which the scope check enforces from
 // the path.
 

@@ -483,10 +483,25 @@ describe('the other named and derived rules', () => {
   it('needs voice.outbound.manage for contacts, consents, do-not-call, call tasks and campaigns', () => {
     for (const group of ['contacts', 'consents', 'do_not_call', 'call_tasks', 'campaigns'] as const) {
       for (const method of METHODS) {
+        // Call tasks are read with either calls key too (below).
+        if (group === 'call_tasks' && isReadMethod(method)) continue;
         expect(isRequestAllowed(allBut('voice.outbound.manage'), method, group)).toBe(false);
         expect(isRequestAllowed(['voice.outbound.manage'], method, group)).toBe(true);
       }
     }
+  });
+
+  it('reads call tasks with voice.outbound.manage or either calls key, and changes them only with the first (tasks Q5)', () => {
+    const readers = ['voice.outbound.manage', 'voice.calls.read', 'voice.calls.manage'] as const;
+    for (const method of ['GET', 'HEAD'] as const) {
+      for (const key of readers) expect(isRequestAllowed([key], method, 'call_tasks')).toBe(true);
+      expect(isRequestAllowed(allBut(...readers), method, 'call_tasks')).toBe(false);
+    }
+    for (const method of WRITE_METHODS) {
+      expect(isRequestAllowed(['voice.calls.read', 'voice.calls.manage'], method, 'call_tasks')).toBe(false);
+    }
+    // The events stream follows the read rule (12 "Events stream").
+    expect(streamEventRouteGroup('call_task.updated')).toBe('call_tasks');
   });
 
   it('reads call outputs with either calls key and handles them with voice.calls.manage (review item 54)', () => {

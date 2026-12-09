@@ -16,7 +16,7 @@ Do it for staging first, then production.
    wrangler r2 bucket lock set voice-backups-<env> --file infra/r2/backups-lock.json
    ```
    No lifecycle rule on the backups bucket: WAL-G alone deletes there, and only what is older than 30 days. Its lock refuses any delete before then, so a compromised database server can't wipe the backups with its own token. Make two R2 API tokens per environment: one with object read and write on `voice-backups-<env>` only (for Postgres), one with read on `voice-deletion-log-<env>` only (for restores). W1-SUPB's adapters get their own tokens for the files and the log; the log's go into `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID` and `R2_DELETION_LOG_SECRET_ACCESS_KEY` on the edge and the runner, which the file keeps (step 5).
-2. **Backup key.** On your computer: `gpg --quick-gen-key 'Voice backups <env>' rsa3072 sign never`, add an encryption subkey (`gpg --quick-add-key <fingerprint> rsa3072 encr never`), export the public key (`gpg --armor --export`) for Railway, and keep the private key offline with the KMS key material (QUESTIONS.md Q4). Without it no backup can be read.
+2. **Backup key.** On your computer, one key pair for each environment: `gpg --quick-gen-key 'Voice backups <env>' rsa3072 sign never`, giving it a passphrase when gpg asks, then an encryption subkey (`gpg --quick-add-key <fingerprint> rsa3072 encr never`). Export the public key for Railway (`gpg --armor --export <fingerprint>`; naming the key matters once both environments' keys are on the computer) and the private key (`gpg --armor --export-secret-keys <fingerprint>`), and keep the private key and its passphrase offline with the KMS key material (QUESTIONS.md Q4). Without both no backup can be read.
 3. **Image access (once, Yuri).** CI publishes the app image to `ghcr.io/devresponse/devresponsevoice`. The package came out public with the first publish on 9 December 2026 (a pull of `main-bun` without signing in works), so there is nothing to change: check it once in GitHub, on the `devresponse` account's profile (a user account, not an organization), the **Packages** tab, `devresponsevoice`, which shows **Public**. Keep it public: the code is public already, so the image shows nothing new, and Railway follows only public images: it doesn't auto-update an image from a private registry ([docs](https://docs.railway.com/deployments/image-auto-updates)). If it must ever be private, make a GitHub token with `read:packages` only, put it in Railway alone (each app service, **Settings**, **Source**, registry credentials), and know that staging then no longer follows `main-bun` on its own: redeploy it by hand after a merge (QUESTIONS.md Q13).
 4. **Railway project.** Create the project with environments `staging` and `production`, and connect Railway's GitHub app to `devresponse/devresponsevoice` for Postgres's build (its own connection: no Railway token in GitHub). The CLI runs the file with Node 24 and reads every package's `env.ts`, so run it from a checkout of `main` with `bun install` done. Then:
    ```sh
@@ -39,9 +39,9 @@ The edge and the runner don't start without these.
 
 | Variable | What to set |
 | --- | --- |
-| `CALL_TOKEN_KEYS` | `k1:` followed by a new secret from `openssl rand -base64 32`. Rotation: packages/api-kit runbook, "Rotating the call token keys". |
+| `CALL_TOKEN_KEYS` | A kid such as `2026-12`, a colon, then a new secret from `openssl rand -base64 32`, a different one in each environment (docs/briefs/QUESTIONS.md Q39, decided 9 December 2026). Rotation: packages/api-kit runbook, "Rotating the call token keys". |
 | `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (packages/outbound/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
-| `KIT_URL` | DevResponse Kit's public origin, which is also the `iss` of its tokens (kit `docs/configuration.md`, "Connecting Voice, step by step", step 2): the same in both environments (below, "One kit, two environments"). |
+| `KIT_URL` | DevResponse Kit's public origin, which is also the `iss` of its tokens (kit `docs/configuration.md`, "Connecting Voice, step by step", step 2): the one kit's in both environments until staging has a kit of its own (below, "One kit, then a kit for staging"). |
 | `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; packages/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
 | `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (packages/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | From the environment's own Twilio account or subaccount: its `AC…` SID, an API key made in it (`SK…` and its secret), and its auth token, which checks Twilio's webhook signatures. Each environment needs its own account, since the safety net keeps one Function and one map per account under fixed names (apps/server QUESTIONS.md Q12). |
@@ -55,13 +55,13 @@ The roles start without these, but the part named fails until they are set.
 | `VOICE_PUBLIC_ORIGIN` | `https://staging.voice.devresponse.com`, or `https://voice.devresponse.com` in production: the edge's domain (step 6), with no path or trailing slash. Vendors send webhooks there and engines reach the tools there; buying a number refuses without it. The kit's own `VOICE_PUBLIC_ORIGIN` names the same origin. |
 | `VOICE_PLATFORM_TRUNK_NAME` | `voice-staging`, or `voice-production` in production. The runner makes the operator's trunk at the carrier under that name within a minute, which buying a number needs (apps/server runbook, "Buying a number answers 503, or the runner logs "platform trunk: ...""). |
 | `VOICE_OPERATOR_ORG_ID` | The kit ID of DevResponse's own organization, the same UUID as the kit's `VOICE_OPERATOR_ORG_ID`. The operator keys count only on its tokens, so `/v1/ops` refuses everyone without it. |
-| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (packages/org-api runbook). The kit allows one active platform client, so while both environments use the one kit (below), it is the same pair in both. |
+| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (packages/org-api runbook). The kit allows one active platform client, so until staging has a kit of its own (below), staging holds it and production waits. |
 | `VOICE_UI_ORIGIN` | The Voice UI's origin, once `app-voice` is deployed: the only browser origin the API allows (10.8). |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The Cloudflare account ID, `voice-files-<env>`, and an R2 token with Object Read & Write on that bucket only (step 1): uploads, documents, greetings and recordings. |
 | `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | `voice-deletion-log-<env>` and a second token with Object Read & Write on that bucket only (step 1): the deletion log a restore replays. |
 | `SES_FROM`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, `SES_REGION`, `SES_CONFIGURATION_SET` | Email's live adapter: a sender on a verified SES identity, such as `DevResponse <alerts@voice.devresponse.com>`, and the access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity`. The region defaults to `ca-central-1`; the configuration set is optional. An account still in SES's sandbox sends only to verified addresses, which is enough for staging; production needs SES's production access. |
 | `KMS_AWS_ACCESS_KEY_ID`, `KMS_AWS_SECRET_ACCESS_KEY`, `KMS_REGION` | The access key of an IAM user allowed only `kms:Encrypt` and `kms:Decrypt` on that key, since Railway has no AWS role to take. The region defaults to `ca-central-1`. |
-| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated. Unset, pages and the digest are off (packages/observability runbook). |
+| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated: for the pilot, Yuri's own address in both, on staging and production (packages/observability QUESTIONS.md Q5, decided 9 December 2026). Unset, pages and the digest are off (packages/observability runbook). |
 
 ### Before production takes calls
 
@@ -71,8 +71,8 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | --- | --- |
 | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL` | The LLM jobs' fallback: the platform's Anthropic key. The model defaults to `claude-haiku-5-5`. |
-| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization; with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
-| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address, once a paging tool is chosen. |
+| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
+| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (packages/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
 
 ### Later
 
@@ -100,15 +100,19 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 
-### One kit, two environments
+### One kit, then a kit for staging
 
-DevResponse Kit has one deployment, on its production database, so for now staging and production both use it, staging first, as the kit's own guide has it:
+DevResponse Kit has one deployment, on its production database, so for now staging uses it, as the kit's own guide has it:
 
-- `KIT_URL`, `VOICE_OPERATOR_ORG_ID` and the platform client are the same in both. The kit allows one active platform client, and it reads every organization's people.
-- The kit mints Voice tokens for one Voice origin, its own `VOICE_PUBLIC_ORIGIN`: set it to staging's. Every Voice token carries the same audience, `devresponse-voice` (10.4), so each environment would also accept a token minted for the other.
-- Both read the same people and organizations, so give staging only test organizations.
+- `KIT_URL` and `VOICE_OPERATOR_ORG_ID` are the kit's, and staging holds the platform client: the kit allows one active platform client, and it reads every organization's people.
+- The kit mints Voice tokens for one Voice origin, its own `VOICE_PUBLIC_ORIGIN`: set it to staging's. Every Voice token carries the same audience, `devresponse-voice` (10.4), so another environment on the same kit would accept a token minted for staging.
+- Staging reads the real people and organizations, so give it only test organizations.
 
-Before production takes calls beside staging, staging needs a kit of its own, or the kit has to name both origins: an open question for Yuri (apps/server QUESTIONS.md Q13).
+Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2026; apps/server QUESTIONS.md Q13). It needs no code change in either repository:
+
+1. **The staging kit.** Deploy the kit a second time, with its own database, on a domain outside the production kit's `COOKIE_DOMAIN`, since the kit's session cookie goes to every host under that domain (kit `docs/configuration.md`). The staging Voice UI is a satellite of this kit, on the same domain. Follow the kit's "Connecting Voice, step by step" there: its own operator organization, `VOICE_PUBLIC_ORIGIN` naming staging, and a platform client of its own.
+2. **Staging.** Set staging's `KIT_URL`, `VOICE_OPERATOR_ORG_ID`, `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET` to the staging kit's, and make the test organizations again in it.
+3. **The production kit.** Set its `VOICE_PUBLIC_ORIGIN` to production's, revoke the platform client staging held, register production's, and set production's variables from it.
 
 ## Reading a plan
 
@@ -161,7 +165,7 @@ psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FR
 
 ## The database is full (13.4)
 
-**Page:** none of its own, because nothing in Voice watches the volume's size. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
+**Page:** none of its own yet, because nothing in Voice watches the volume's size: a page at 80% of the volume is decided and comes with docs/briefs/QUESTIONS.md Q44. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
 
 Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/lib/postgresql` on `postgres`: the data with its WAL (`18/docker`, with `pg_wal` inside) and the backup loop's marker (`voice/`). The backups are in R2, not on the volume. `infra/railway/project.ts` gives the volume no size, so it has Railway's default (5 GB on Hobby, 50 GB on Pro) until someone grows it.
 
@@ -249,9 +253,9 @@ Deleted rows don't give room back to the volume: once a vacuum has passed, Postg
 
 1. **Stop the traffic.** In Railway set `edge` and `runner` to 0 replicas (this pauses the outbox, the jobs and webhook delivery). Leave the old `postgres` running if it still runs: it is the evidence.
 2. **Choose the minute**, in UTC, such as `2026-12-09T14:05:00Z`.
-3. **Make the restored server.** Add a service `postgres-restored`, from the same repository and `infra/postgres/Dockerfile`, with a new volume at `/var/lib/postgresql` and no domain. Variables: the same as `postgres`, except `RESTORE_TARGET_TIME=<the minute>`, `RESTORE_FROM_PREFIX=s3://voice-backups-<env>/walg`, `WALG_S3_PREFIX=s3://voice-backups-<env>/walg-<date>` (the restored server archives to a new prefix), and `WALG_PGP_KEY` the **private** key for now. Deploy it.
+3. **Make the restored server.** Add a service `postgres-restored`, from the same repository and `infra/postgres/Dockerfile`, with a new volume at `/var/lib/postgresql` and no domain. Variables: the same as `postgres`, except `RESTORE_TARGET_TIME=<the minute>`, `RESTORE_FROM_PREFIX=s3://voice-backups-<env>/walg`, `WALG_S3_PREFIX=s3://voice-backups-<env>/walg-<date>` (the restored server archives to a new prefix), `WALG_PGP_KEY` the **private** key for now, and `WALG_PGP_KEY_PASSPHRASE` its passphrase. Deploy it.
 4. **Wait for the promotion.** Its log shows `voice-restore: fetching base_…`, then Postgres's `recovery stopping before commit …` or `consistent recovery state reached`, and `database system is ready to accept connections`. In its shell, `psql -U postgres -d voice -Atc 'SELECT pg_is_in_recovery()'` prints `f`. A minute before the oldest backup fails with `no base backup … finished before`.
-5. **Replace the key.** Set `WALG_PGP_KEY` on `postgres-restored` back to the public key and redeploy it; it then takes its first base backup.
+5. **Replace the key.** Set `WALG_PGP_KEY` on `postgres-restored` back to the public key, delete `WALG_PGP_KEY_PASSPHRASE`, and redeploy it; it then takes its first base backup.
 6. **Replay the deletions.** Copy the log and replay it from your computer, through a temporary TCP proxy on `postgres-restored` (Railway, Settings, Networking):
    ```sh
    rclone copy r2:voice-deletion-log-<env> ./deletion-log        # the log's read-only token

@@ -68,6 +68,8 @@ What the design and the contracts left open while building `packages/billing-lim
 
 **Reading.** English only, as W1-CRED's owner emails. `orgs.locale` (fr-CA) could choose French once the fixed texts are translated (review item 104): for Yuri.
 
+**Decided** (Yuri, 9 December 2026, item 17 of the open decisions after Wave 1): English only, until the fixed texts are translated.
+
 ### Q15. Which cycle does a corrected text count move?
 
 **Reading.** The current one, by the difference, whichever cycle the first count went to, as the fake does: 14.4 rates "a later correction as the difference", and an ended cycle's row is left as it was for closeCycle.

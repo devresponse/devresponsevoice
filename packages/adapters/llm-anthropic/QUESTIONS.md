@@ -16,7 +16,9 @@ Questions the design didn't answer while building the Anthropic adapter of LLM j
 
 **Design.** 7.1 "LLM jobs: Anthropic" names no model; the jobs are short summaries and translations.
 
-**Reading.** `claude-haiku-5-5`, Anthropic's fastest and cheapest current model in December 2026 (from $0.10 / $0.50 per million input / output tokens), built for high-volume tasks. `ANTHROPIC_TEXT_MODEL` changes it. *(Yuri: confirm, or name another.)*
+**Reading.** `claude-haiku-5-5`, Anthropic's fastest and cheapest current model in December 2026 (from $0.10 / $0.50 per million input / output tokens), built for high-volume tasks. `ANTHROPIC_TEXT_MODEL` changes it.
+
+**Decided** (Yuri, 9 December 2026, item 14 of the open decisions after Wave 1): `claude-haiku-5-5`, as the fallback.
 
 ### Q4. How is `format: 'json'` sent?
 
