@@ -8,12 +8,22 @@
 // OTEL_EXPORTER_OTLP_HEADERS usually carries the provider's token, so the parser declares none of them
 // and gets no OTLP export unless that is decided otherwise (QUESTIONS.md Q2). OTEL_EXPORTER_OTLP_HEADERS can hold the provider's token: it is never printed.
 
-import { defineEnv } from '@devresponse/voice-core';
+import { defineEnv, urlVar } from '@devresponse/voice-core';
 import { z } from 'zod';
 
-const otlpUrl = z
-  .url({ protocol: /^https?$/ })
+/** The hosts on this computer, where plain http is allowed (the rule api-kit's env.ts keeps for KIT_URL). */
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * An OTLP endpoint: https, or http on this computer only (a local collector). OTEL_EXPORTER_OTLP_HEADERS
+ * usually carries the provider's token, which must not travel in the clear.
+ */
+const otlpUrl = urlVar(['https:', 'http:'])
   .max(2_048)
+  .refine((value) => {
+    const url = new URL(value);
+    return url.protocol === 'https:' || LOOPBACK_HOSTS.has(url.hostname);
+  }, 'an https URL, or http on this computer only (localhost): the token in the headers must not travel in the clear')
   .optional();
 
 export const env = defineEnv({
