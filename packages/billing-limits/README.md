@@ -23,7 +23,7 @@ const limits = createBillingLimits({ events, now }); // events: W1-EVT's createO
 services.domains.limits = limits;                    // edge and runner
 ```
 
-One per process: it holds no state. Call setup (W1-SETUP), the runner (W1-RUN), the tools (`CallCommands.transferCall`, `CallerVerification`), the carrier's text-status handler, the dialer (W2-DIAL) and W1-API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (W1-API's PeopleDirectory) and the `email` dependency.
+One per process: it holds no state. Call setup (W1-SETUP), the runner (W1-RUN), the tools (`CallCommands.transferCall`, `CallerVerification`), the carrier's text-status handler, the dialer (W2-DIAL) and W1-API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (W1-API's PeopleDirectory) and `failover` (W1-FAIL), through which they send on the `email` dependency (7.3).
 
 ## How it works
 

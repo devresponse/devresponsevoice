@@ -2,7 +2,8 @@
 // transaction of the count that caused it; the billing managers' email from a job, retried while the
 // people lookup can't answer, and the operator alerted when nobody manages billing.
 
-import type { CountableCallUsage, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
+import type { CountableCallUsage, Mail, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
+import { FakeAdapterLookup, FakeFailover, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -161,7 +162,13 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
   }
 
   function deps(logger = silentLogger) {
-    return { db: database.db, people: h.people, mailer: () => h.mailer, logger, now: h.clock.now };
+    return {
+      db: database.db,
+      people: h.people,
+      sendMail: (mail: Mail) => h.mailer.send(mail),
+      logger,
+      now: h.clock.now,
+    };
   }
 
   it('goes to every billing manager, once, and marks the alert done', async () => {
@@ -220,9 +227,15 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
     await raiseExhausted();
     h.people.setPeople(ORG, 'billing_managers', [{ userId: 'usr_bm_1', email: 'billing-one@example.com', name: null }]);
     const sent: Array<{ name: string; data: { orgId: string; alertId: string }; key: string | undefined }> = [];
-    const services = servicesFor(database, h, {
-      adapters: { adapterFor: () => h.mailer } as never,
+    // The email adapter is reached only through W1-FAIL's failover, which records each send (7.3).
+    const lookup = new FakeAdapterLookup({
+      bindings: [fakeBinding('email', ['fake'])],
+      adapters: { email: { fake: () => h.mailer } },
+      now: h.clock.now,
     });
+    const failover = new FakeFailover({ lookup, now: h.clock.now });
+    const services = servicesFor(database, h, { adapters: lookup });
+    services.domains = { ...services.domains, failover };
     const context = <D>(name: string, data: D) => ({
       id: 'job_1',
       name,
@@ -248,6 +261,7 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
     expect(sent.every((s) => s.name === 'limits.email_alert' && s.key === s.data.alertId)).toBe(true);
     for (const { data } of sent) await emailAlertJob.run(context(emailAlertJob.name, data));
     expect(h.mailer.sent.map((m) => m.tag).sort()).toEqual(['billing.allowance_80', 'billing.allowance_exhausted']);
+    expect(failover.recorder.samples.filter((sample) => sample.dependency === 'email').length).toBe(2);
     expect(await pendingAlerts(database.db)).toEqual([]);
     expect(jobs.map((job) => job.name)).toEqual(['limits.email_alert', 'limits.email_alerts']);
   });
