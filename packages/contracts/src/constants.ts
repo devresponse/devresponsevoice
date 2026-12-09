@@ -49,7 +49,7 @@ export const KIT_SYNC = {
   ORG_SYNC_INTERVAL_MS: 300_000,
   /** 6.4: "alerts the operator after 30 minutes of failed reads"; it never suspends on a failed read. */
   ORG_SYNC_ALERT_AFTER_MS: 1_800_000,
-  /** 6.4 "People details": owner emails and names from the kit's `/api/v1/users`, "cached for 10 minutes". */
+  /** 6.4 "People details": emails and names from the kit's `/api/v1/users`, "cached for 10 minutes" (PeopleDirectory). */
   PEOPLE_CACHE_TTL_MS: 600_000,
 } as const;
 

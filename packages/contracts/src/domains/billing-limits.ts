@@ -4,7 +4,8 @@
 // (`billing.allowance_80`, `billing.allowance_exhausted`, `billing.cap_reached`) through W1-EVT and
 // emails billing managers (14.5); this contract doesn't model either. The billing managers are the
 // kit's `billing_managers` (KitOrganizationSchema.billing_managers in tokens.ts; QUESTIONS.md Q209),
-// with addresses from the people lookup; when the list is empty, the operator is alerted instead.
+// with addresses from the people lookup (PeopleDirectory, domains/people.ts; QUESTIONS.md Q243); when
+// the list is empty, the operator is alerted instead.
 
 import { z } from 'zod';
 import type { CallId, CallTaskId, Direction, OrgTransaction, PaidBy } from '../common.ts';

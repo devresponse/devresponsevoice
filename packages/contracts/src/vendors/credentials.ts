@@ -201,7 +201,8 @@ export interface CredentialResolver {
    *   `GET /v1/models` still passes while the credit is exhausted. The account's breaker, which the
    *   same failure opened at once (VendorFailureKind `quota`), moves work to the default meanwhile.
    * The owners are the kit's `owners` of the organization (KitOrganizationSchema.owners in tokens.ts;
-   * QUESTIONS.md Q209). The list may be empty, and the operator is alerted in every case.
+   * QUESTIONS.md Q209), with addresses from `PeopleDirectory.list(orgId, 'owners')` (Q243). The list
+   * may be empty, and the operator is alerted in every case.
    */
   reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void>;
 }

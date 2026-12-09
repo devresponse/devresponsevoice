@@ -14,6 +14,7 @@ export * from './domains/dialer.ts';
 export * from './domains/errors.ts';
 export * from './domains/knowledge.ts';
 export * from './domains/messages.ts';
+export * from './domains/people.ts';
 export * from './domains/rules.ts';
 export * from './domains/tasks.ts';
 export * from './domains/tool-dispatcher.ts';
