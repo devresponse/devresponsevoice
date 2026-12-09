@@ -12,6 +12,12 @@
         "scheme": "bearer",
         "bearerFormat": "JWT",
         "description": "A DevResponse Kit token for the devresponse-voice audience (Ed25519, at most 15 minutes)."
+      },
+      "callToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "The call's own token (6.3): HS256, for one organization's allowed tools on one call."
       }
     },
     "schemas": {
@@ -24404,6 +24410,623 @@
           },
           "429": {
             "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/openai/{routeToken}": {
+      "post": {
+        "operationId": "openAiHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "OpenAI webhook",
+        "description": "`live.transport.incoming` for inbound calls and Out-B bridges (10.1), signed with the webhook secret of the credential the route token names. Call setup accepts or rejects the call through the vendor API.",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/twilio/{routeToken}/{kind}": {
+      "post": {
+        "operationId": "twilioHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Twilio webhook",
+        "description": "Texts, call status and answering machine detection (10.1), signed with the account's auth token.",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sms",
+                "call-status",
+                "amd"
+              ],
+              "description": "What the webhook reports."
+            },
+            "required": true,
+            "description": "What the webhook reports.",
+            "name": "kind",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled. The body is TwiML where Twilio expects some, and empty otherwise."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/ultravox/{routeToken}": {
+      "post": {
+        "operationId": "ultravoxHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Ultravox webhook",
+        "description": "The incoming call's plan, and call events (10.1).",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled. For an incoming call, the body is its plan."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not on this engine now: the call passes on to the next (6.2)."
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/elevenlabs/{routeToken}/{kind}": {
+      "post": {
+        "operationId": "elevenLabsHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "ElevenLabs webhook",
+        "description": "Conversation initiation, and the post-call transcript and audio (10.1).",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "initiation",
+                "post-call"
+              ],
+              "description": "What the webhook reports."
+            },
+            "required": true,
+            "description": "What the webhook reports.",
+            "name": "kind",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled. For a conversation initiation, the body is its client data."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Not on this engine now: the call passes on to the next (6.2)."
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/hooks/telnyx/{routeToken}/{kind}": {
+      "post": {
+        "operationId": "telnyxHook",
+        "tags": [
+          "Webhooks"
+        ],
+        "summary": "Telnyx webhook",
+        "description": "Texts, Call Control events and answering machine detection (10.1).",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "vendor_signature"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "Names the credential whose secret checks the webhook's signature (10.1)."
+            },
+            "required": true,
+            "description": "Names the credential whose secret checks the webhook's signature (10.1).",
+            "name": "routeToken",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "sms",
+                "call-control",
+                "amd"
+              ],
+              "description": "What the webhook reports."
+            },
+            "required": true,
+            "description": "What the webhook reports.",
+            "name": "kind",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Handled."
+          },
+          "401": {
+            "description": "The signature is missing or doesn't match the credential's secret.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No credential has this route token, or the kind is unknown.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this webhook takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "operationId": "mcpTools",
+        "tags": [
+          "Tools"
+        ],
+        "summary": "Tools over MCP",
+        "description": "The call's tools as an MCP server (Streamable HTTP, a new server per request), with the call token as the bearer (6.3, 10.3).",
+        "security": [
+          {
+            "callToken": []
+          }
+        ],
+        "x-voice-auth": {
+          "kind": "call_token"
+        },
+        "responses": {
+          "200": {
+            "description": "The JSON-RPC answer, as JSON or as an event stream."
+          },
+          "202": {
+            "description": "A notification, accepted: nothing to answer."
+          },
+          "401": {
+            "description": "No call token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than a tool call takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tools/{name}": {
+      "post": {
+        "operationId": "runTool",
+        "tags": [
+          "Tools"
+        ],
+        "summary": "Run a tool",
+        "description": "One tool over HTTPS, for engines that call tools that way (10.3), with the call token as the bearer. The body is the tool's input.",
+        "security": [
+          {
+            "callToken": []
+          }
+        ],
+        "x-voice-auth": {
+          "kind": "call_token"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "getOrgHours",
+                "getServices",
+                "searchKnowledge",
+                "takeMessage",
+                "findOpenings",
+                "bookAppointment",
+                "findMyAppointment",
+                "verifyCaller",
+                "changeAppointment",
+                "recordPreference",
+                "noteUnansweredQuestion",
+                "transferCall",
+                "endCall",
+                "setTaskOutcome"
+              ],
+              "description": "The tool to run (10.3)."
+            },
+            "required": true,
+            "description": "The tool to run (10.3).",
+            "name": "name",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The tool's answer: its output, or the error the agent reads."
+          },
+          "401": {
+            "description": "No call token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than a tool call takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A path parameter is malformed; see errors.",
             "content": {
               "application/problem+json": {
                 "schema": {
