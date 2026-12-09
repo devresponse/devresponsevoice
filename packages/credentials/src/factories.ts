@@ -11,7 +11,7 @@ import type { Kysely } from 'kysely';
 import type { CredentialAlert } from './alerts.ts';
 import { defaultCredentialsFromEnv } from './defaults.ts';
 import type { CredentialsEnvValues } from './env.ts';
-import { queueOwnerNoticeWith } from './jobs.ts';
+import { queueOwnerNoticeWith, queueRecheckWith } from './jobs.ts';
 import { localKeyWrapperFromEnv } from './local-wrapper.ts';
 import { OrgCredentials } from './service.ts';
 
@@ -60,8 +60,30 @@ export function createOrgCredentials(options: CreateOrgCredentialsOptions): OrgC
     lookup: options.adapters,
     events: options.events,
     queueOwnerNotice: queueOwnerNoticeWith(options.send),
+    queueRecheck: queueRecheckWith(options.send),
     logger: options.logger,
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.onAlert === undefined ? {} : { onAlert: options.onAlert }),
   });
+}
+
+/** The wrapping context of the key service check, apart from every credential row's (7.5). */
+const CHECK_CONTEXT = { purpose: 'voice.credentials.check' } as const;
+
+/**
+ * The key service check for W1-OPS's API checks (13.4; contracts Q13): wraps a fresh random test key
+ * and unwraps it again. Resolves when both answered and the key came back unchanged; throws the
+ * wrapper's VendorError otherwise, or an Error when the key came back changed. Stores nothing.
+ */
+export async function checkKeyWrapper(wrapper: KeyWrapper): Promise<void> {
+  const key = crypto.getRandomValues(new Uint8Array(32));
+  try {
+    const wrapped = await wrapper.wrap(key, CHECK_CONTEXT);
+    const back = await wrapper.unwrap(wrapped, CHECK_CONTEXT);
+    const same = back.length === key.length && back.every((byte, index) => byte === key[index]);
+    back.fill(0);
+    if (!same) throw new Error(`key wrapper ${wrapper.id} returned a different key than it wrapped`);
+  } finally {
+    key.fill(0);
+  }
 }

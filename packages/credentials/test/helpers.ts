@@ -152,6 +152,8 @@ export interface Harness {
   events: FakeEventSink;
   vendors: ReturnType<typeof vendorFakes>;
   notices: Array<{ orgId: OrgId; credentialId: CredentialId; notice: OwnerNotice }>;
+  /** The credentials whose re-check the service queued. */
+  rechecks: string[];
   alerts: CredentialAlert[];
   people: FakePeopleDirectory;
   mailer: FakeMailer;
@@ -170,6 +172,7 @@ export function harness(
   const events = new FakeEventSink({ now: clock.now });
   const vendors = vendorFakes(clock.now);
   const notices: Harness['notices'] = [];
+  const rechecks: string[] = [];
   const alerts: CredentialAlert[] = [];
   const logger = options.logger ?? silentLogger;
   const service = new OrgCredentials({
@@ -182,6 +185,9 @@ export function harness(
     queueOwnerNotice: async (notice) => {
       notices.push(notice);
     },
+    queueRecheck: async (_orgId, credentialId) => {
+      rechecks.push(credentialId);
+    },
     logger,
     now: clock.now,
     onAlert: (alert) => alerts.push(alert),
@@ -193,6 +199,7 @@ export function harness(
     events,
     vendors,
     notices,
+    rechecks,
     alerts,
     people: new FakePeopleDirectory({ now: clock.now }),
     mailer: new FakeMailer(),

@@ -7,8 +7,9 @@
 // - The organization's owners, `PeopleDirectory.list(orgId, 'owners')`, by email through the `email`
 //   dependency. The email goes out from a job (`credentials.notify_owners`), so a kit that can't
 //   answer (PeopleLookupError) is retried, never read as "nobody to tell". An empty list alerts the
-//   operator instead. Quota emails go at most once per ORG_CREDENTIALS.RECHECK_INTERVAL_MS per
-//   credential; every quota failure is still logged for the operator (QUESTIONS.md Q6).
+//   operator instead. The emails about trouble (`invalid`, `quota`, `carrier_waiting`) go at most
+//   once per ORG_CREDENTIALS.RECHECK_INTERVAL_MS per credential, and at most one of each is queued at
+//   a time; every failure is still logged for the operator (QUESTIONS.md Q2, Q6, Q12).
 
 import {
   CARRIER_VENDORS,
@@ -38,8 +39,19 @@ export interface CredentialAlert {
 }
 
 /** What the owners are emailed about. */
-export const OWNER_NOTICES = ['invalid', 'quota', 'saved', 'removed'] as const;
+export const OWNER_NOTICES = ['invalid', 'quota', 'carrier_waiting', 'saved', 'removed'] as const;
 export type OwnerNotice = (typeof OWNER_NOTICES)[number];
+
+/** The notices about trouble, each throttled by its own column (QUESTIONS.md Q2, Q12). */
+export const THROTTLED_NOTICES = {
+  invalid: 'invalid_told_at',
+  quota: 'quota_told_at',
+  carrier_waiting: 'carrier_told_at',
+} as const satisfies Partial<Record<OwnerNotice, string>>;
+
+export function isThrottled(notice: OwnerNotice): notice is keyof typeof THROTTLED_NOTICES {
+  return notice in THROTTLED_NOTICES;
+}
 
 /** Queues the owners' email for one notice; resolves once queued (the job sends it). */
 export type QueueOwnerNotice = (notice: {
@@ -117,6 +129,16 @@ export function ownerMail(vendor: Vendor, notice: OwnerNotice): Pick<Mail, 'subj
         ].join('\n\n'),
         tag: 'credential.quota',
       };
+    case 'carrier_waiting':
+      return {
+        subject: `Your organization's ${name} account isn't answering`,
+        text: [
+          `DevResponse Voice can't reach ${name} through your organization's own account right now: its requests keep failing or timing out.`,
+          waiting,
+          `Check your account's status with ${name}. Your organization goes back to its own account as soon as ${name} answers again; nothing else needs doing in DevResponse Voice.`,
+        ].join('\n\n'),
+        tag: 'credential.carrier_waiting',
+      };
     case 'saved':
       return {
         subject: `A ${name} key was saved for your organization`,
@@ -161,7 +183,7 @@ export async function notifyOwners(
   const row = await withOrg(deps.db, input.orgId, (tx) =>
     orgDb<CredentialTables>(tx)
       .selectFrom('credentials')
-      .select(['vendor', 'quota_told_at', 'removed_at'])
+      .select(['vendor', 'quota_told_at', 'invalid_told_at', 'carrier_told_at', 'removed_at'])
       .where('id', '=', input.credentialId)
       .orderBy('version', 'desc')
       .limit(1)
@@ -169,8 +191,9 @@ export async function notifyOwners(
   );
   if (row === undefined) return 'gone';
   const vendor = row.vendor as Vendor;
-  if (input.notice === 'quota') {
-    const told = row.quota_told_at?.getTime();
+  const notice = input.notice;
+  if (isThrottled(notice)) {
+    const told = row[THROTTLED_NOTICES[notice]]?.getTime();
     if (told !== undefined && deps.now().getTime() - told < ORG_CREDENTIALS.RECHECK_INTERVAL_MS) return 'throttled';
   }
   // A PeopleLookupError propagates: the job retries later (contracts Q243).
@@ -190,11 +213,11 @@ export async function notifyOwners(
     ...ownerMail(vendor, input.notice),
     idempotencyKey: input.idempotencyKey,
   });
-  if (input.notice === 'quota') {
+  if (isThrottled(notice)) {
     await withOrg(deps.db, input.orgId, (tx) =>
       orgDb<CredentialTables>(tx)
         .updateTable('credentials')
-        .set({ quota_told_at: deps.now() })
+        .set({ [THROTTLED_NOTICES[notice]]: deps.now() })
         .where('id', '=', input.credentialId)
         .where('superseded_at', 'is', null)
         .where('removed_at', 'is', null)
