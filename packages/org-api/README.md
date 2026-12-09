@@ -1,6 +1,6 @@
 # packages/org-api
 
-`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, `/v1/numbers`, `/v1/calls`, `/v1/usage`, `/v1/audit`, the operator's usage, jobs, calls, audit and health, the copies' heartbeat and the nightly retention purge.
+`@devresponse/voice-org-api` (W1-API; design 6.4, 10.4, 12): the organization and operator API. It is built in several pull requests (docs/briefs/W1-API.md). So far it holds the people lookup with the kit's platform client, contacts, the audit log's writer, the kit organization sync, `/v1/org`, `/v1/ops/orgs`, `/v1/agents` with the greeting conversion, `/v1/numbers`, `/v1/calls`, `/v1/usage`, `/v1/audit`, the operator's usage, jobs, calls, audit and health, the copies' heartbeat, the nightly retention purge and the organization purge.
 
 | Path | What |
 | --- | --- |
@@ -20,6 +20,7 @@
 | `src/ops-routes.ts` | `/v1/ops/usage` (each organization's month, QUESTIONS.md Q27), `/v1/ops/jobs` with retry and cancel (`services.jobs`), `/v1/ops/calls` and the hang-up through W1-RUN's `calls` (briefs Q12), `/v1/ops/audit` and `/v1/ops/health` (copies, `call_state` leases, `jobs.metrics()` ready counts; briefs Q11). |
 | `src/heartbeat.ts`, `src/tables.ts`, `migrations/` | `createHeartbeat`: each edge and runner copy's row in `org_api_copies` (QUESTIONS.md Q28). |
 | `src/retention.ts`, `src/jobs.ts` | Job `retention.purge`, nightly at 03:17 UTC (12; briefs Q14; QUESTIONS.md Q30). |
+| `src/org-purge.ts`, `src/knowledge-purge.ts`, `src/jobs.ts` | The organization purge (7.7; briefs Q14): nightly sweep `orgs.purge_sweep` at 03:47 UTC and `orgs.purge` per organization: numbers released, index spaces dropped through `knowledgePurge`, objects under `orgs/{org}/` in every store, rows in every catalog table but `orgs`, `usage` and `deletions`, a verified `deletions` record logged through `deletionLog` (QUESTIONS.md Q31 to Q33). |
 | `src/routes.ts` | This package's router. |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
@@ -39,7 +40,7 @@ await heartbeat.start();       // edge and runner; await heartbeat.stop() on shu
 createApiApp({ ..., audit: createAuditLog({ db: services.db }) });
 ```
 
-`/v1/agents` needs W1-UPL's `uploads` service, and its job W1-PARSE's `greetings` converter (until then the job fails with `ServiceNotWiredError` and retries) and W1-FAIL's `failover` to write clips. The hang-up on `/v1/ops/calls/{id}/hangup` needs W1-RUN's `calls`. `/v1/numbers` needs W1-CRED's `credentials`, W1-FAIL's `failover` and W1-LIM's `limits`, the platform trunk at the carrier (`drv ops prepare carrier`) and the API kit's `VOICE_PUBLIC_ORIGIN`; without the last two, buying answers 503. `/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
+`/v1/agents` needs W1-UPL's `uploads` service, and its job W1-PARSE's `greetings` converter (until then the job fails with `ServiceNotWiredError` and retries) and W1-FAIL's `failover` to write clips. The hang-up on `/v1/ops/calls/{id}/hangup` needs W1-RUN's `calls`. `/v1/numbers` needs W1-CRED's `credentials`, W1-FAIL's `failover` and W1-LIM's `limits`, the platform trunk at the carrier (`drv ops prepare carrier`) and the API kit's `VOICE_PUBLIC_ORIGIN`; without the last two, buying answers 503. The organization purge needs `deletionLog`, W1-KNOW's `knowledgePurge`, `credentials` and `failover` (to release numbers). `/v1/org` and `/v1/ops/orgs` need W1-LIM's `limits` service: until it is wired they answer 500 (`ServiceNotWiredError`).
 
 Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email through it). Without the two settings the server still starts; every lookup then throws `PeopleLookupError` with reason `not_configured`, which those jobs retry.
 
