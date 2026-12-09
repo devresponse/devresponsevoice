@@ -3,11 +3,10 @@
 // operator alerts other packages raise as error lines with fixed messages, counted by the log tap:
 // W1-SAFE's calls for numbers Voice doesn't hold, and W1-FAIL's breaker whose new work couldn't move.
 //
-// The messages are copied here, not imported: a package reaches another domain only through
-// contracts (AGENTS.md rule 1). A test checks each against its package's source, so a renamed message
-// fails here rather than going quiet (QUESTIONS.md Q9).
+// The messages are in log-lines.ts.
 
 import { METRICS } from '@devresponse/voice-contracts';
+import { BREAKER_STUCK_RUNBOOK, PAGED_LOG_LINES, SAFETY_NET_RUNBOOK } from './log-lines.ts';
 import { OBSERVABILITY_METRICS } from './metrics.ts';
 import type { AlertCondition, AlertRule, EvaluationContext } from './rules.ts';
 
@@ -19,32 +18,6 @@ const MINUTE_MS = 60_000;
  * window.
  */
 export const SIGNAL_WINDOW_MS = 10 * MINUTE_MS;
-
-/** The runbook of the safety net taking calls (both of its alerts). */
-export const SAFETY_NET_RUNBOOK = 'docs/runbooks/safety-net-took-calls.md';
-
-/** The runbook of a breaker whose new work couldn't move. */
-export const BREAKER_STUCK_RUNBOOK = 'docs/runbooks/breaker-could-not-move.md';
-
-/** The operator alerts a log rule pages for, by their exact message and level. */
-export const PAGED_LOG_LINES = {
-  /** packages/safety-net src/import.ts, ALERTS.tookUnknownCalls (briefs Q27). */
-  safetyNetUnknownNumbers: {
-    key: 'log:safety_net_unknown_numbers',
-    level: 'error',
-    message: 'safety net took calls for numbers Voice does not hold',
-    owner: 'packages/safety-net',
-    runbook: `${SAFETY_NET_RUNBOOK}#numbers-voice-does-not-hold`,
-  },
-  /** packages/failover src/alerts.ts, a breaker decision other than `switched`. */
-  breakerCouldNotMove: {
-    key: 'log:breaker_could_not_move',
-    level: 'error',
-    message: 'vendor breaker opened and new work could not move; paging the operator',
-    owner: 'packages/failover',
-    runbook: BREAKER_STUCK_RUNBOOK,
-  },
-} as const;
 
 type PagedLogLine = (typeof PAGED_LOG_LINES)[keyof typeof PAGED_LOG_LINES];
 

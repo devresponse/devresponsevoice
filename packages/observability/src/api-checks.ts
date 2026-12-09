@@ -86,6 +86,7 @@ export async function runApiChecks(deps: ApiCheckDeps): Promise<ApiCheckResult[]
         const adapter = entry.adapter as { check: (credential?: unknown) => Promise<void>; vendor?: unknown };
         const started = deps.now().getTime();
         let outcome: ApiCheckResult['outcome'] = 'ok';
+        let credentialFailed = false;
         try {
           if (CREDENTIALED.has(dependency)) {
             const vendor = String(adapter.vendor);
@@ -96,6 +97,7 @@ export async function runApiChecks(deps: ApiCheckDeps): Promise<ApiCheckResult[]
               timeoutMs,
             ).catch((error: unknown) => {
               deps.logger.warn('observability.api_check_credential_failed', { dependency, adapter: entry.id, error });
+              credentialFailed = true;
               return null;
             });
             if (credential === null) {
@@ -112,7 +114,9 @@ export async function runApiChecks(deps: ApiCheckDeps): Promise<ApiCheckResult[]
         const latencyMs = Math.max(0, deps.now().getTime() - started);
         results.push({ dependency, adapter: entry.id, outcome, latencyMs });
         if (outcome === 'skipped') {
-          deps.logger.warn('observability.api_check_no_credential', { dependency, adapter: entry.id });
+          if (!credentialFailed) {
+            deps.logger.warn('observability.api_check_no_credential', { dependency, adapter: entry.id });
+          }
           return;
         }
         const base = {

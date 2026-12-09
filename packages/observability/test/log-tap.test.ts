@@ -4,7 +4,7 @@
 import { createLogger } from '@devresponse/voice-core';
 import { recordMetrics } from '@devresponse/voice-core/testing';
 import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { createLogTap, LOG_TAP, OBSERVABILITY_METRICS } from '../src/index.ts';
+import { createLogTap, LOG_TAP, OBSERVABILITY_METRICS, PAGED_LOG_LINES, WATCHED_LOG_MESSAGES } from '../src/index.ts';
 
 let recorder: ReturnType<typeof recordMetrics>;
 beforeEach(() => {
@@ -49,6 +49,26 @@ describe('the log tap', () => {
       LOG_TAP.OTHER,
       'first',
     ]);
+  });
+
+  it('always counts a watched message as itself, once the cap is full, without taking a place under it', () => {
+    const tap = createLogTap(() => {});
+    const logger = createLogger({ write: tap.write });
+    for (let i = 0; i < LOG_TAP.MAX_MESSAGES; i += 1) logger.warn(`filler ${i}`);
+    logger.warn('one too many');
+    logger.error(PAGED_LOG_LINES.breakerCouldNotMove.message);
+    const messages = recorder.points(OBSERVABILITY_METRICS.LOG_LINES).map((point) => point.attributes.message);
+    expect(messages.slice(-2)).toEqual([LOG_TAP.OTHER, PAGED_LOG_LINES.breakerCouldNotMove.message]);
+
+    const fresh = createLogTap(() => {}, { maxMessages: 1 });
+    const second = createLogger({ write: fresh.write });
+    second.error(PAGED_LOG_LINES.safetyNetUnknownNumbers.message);
+    second.warn('still has its place');
+    expect(recorder.points(OBSERVABILITY_METRICS.LOG_LINES).at(-1)?.attributes.message).toBe('still has its place');
+  });
+
+  it('every watched message fits in a counted message', () => {
+    for (const message of WATCHED_LOG_MESSAGES) expect(message.length).toBeLessThanOrEqual(LOG_TAP.MAX_MESSAGE_CHARS);
   });
 
   it('cuts a long message', () => {

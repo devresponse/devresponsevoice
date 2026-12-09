@@ -6,6 +6,8 @@
 //   health samples (api-checks.ts; docs/briefs QUESTIONS.md Q33).
 // - `observability.probe_call`: every 5 minutes, one synthetic probe call at a time (probes.ts;
 //   docs/briefs QUESTIONS.md Q32). Off while its settings are unset or the carrier can't place one.
+// - `observability.digest`: daily at 12:00 UTC, the digest by email (digest.ts). Off while
+//   OBSERVABILITY_DIGEST_EMAILS is unset.
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { SYNTHETIC_PROBES } from '@devresponse/voice-contracts';
@@ -13,6 +15,7 @@ import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { runApiChecks } from './api-checks.ts';
+import { DIGEST, sendDigest } from './digest.ts';
 import { env } from './env.ts';
 import { probeTarget } from './probe-settings.ts';
 import { runProbe } from './probes.ts';
@@ -103,4 +106,17 @@ export const probeCallJob = defineJob({
   },
 });
 
-export const jobs = [rollUpJob, apiChecksJob, probeCallJob];
+export const digestJob = defineJob({
+  name: 'observability.digest',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  // A retry resends only where the mail wasn't accepted: the mail's idempotency key is the day.
+  retry: { limit: 3, delaySeconds: 600, backoff: true, maxDelaySeconds: 3_600 },
+  timeoutSeconds: 300,
+  schedules: [{ cron: DIGEST.CRON, tz: 'UTC', data: {} }],
+  async run(job) {
+    await sendDigest({ services: jobServices(job), settings: env.read() });
+  },
+});
+
+export const jobs = [rollUpJob, apiChecksJob, probeCallJob, digestJob];

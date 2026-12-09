@@ -7,10 +7,11 @@
 
 import { METER_NAME } from '@devresponse/voice-core';
 import { type Counter, type MeterProvider, metrics } from '@opentelemetry/api';
+import { WATCHED_LOG_MESSAGES } from './log-lines.ts';
 import { COUNTED_LOG_LEVELS, OBSERVABILITY_METRICS } from './metrics.ts';
 
 export const LOG_TAP = {
-  /** Distinct messages counted per process; the rest count as `other`. */
+  /** Distinct messages counted per process; the rest count as `other`, but a watched message never does. */
   MAX_MESSAGES: 200,
   /** A message longer than this is cut, so a stray long message can't bloat the store. */
   MAX_MESSAGE_CHARS: 120,
@@ -50,7 +51,8 @@ export function createLogTap(
       };
     }
     let key = message.slice(0, LOG_TAP.MAX_MESSAGE_CHARS);
-    if (!seen.has(key)) {
+    // A message a rule or the digest watches is always counted as itself, and takes no place under the cap.
+    if (!seen.has(key) && !WATCHED_LOG_MESSAGES.has(key)) {
       if (seen.size >= maxMessages) key = LOG_TAP.OTHER;
       else seen.add(key);
     }

@@ -185,6 +185,22 @@ describe('API checks', () => {
     expect(lines.find((line) => line.msg === 'observability.api_check_no_credential')).toBeDefined();
   });
 
+  it('skip a check whose credential read fails, with one line', async () => {
+    const resolver = new FakeCredentialResolver();
+    const broken: CredentialResolver = Object.assign(Object.create(resolver) as CredentialResolver, {
+      byId: async () => {
+        throw new Error('database gone');
+      },
+    });
+    const w = world({ credentials: broken });
+    const { logger, lines } = memoryLogger();
+    const results = await run(w, { logger });
+    expect(results.find((r) => r.dependency === 'carrier')?.outcome).toBe('skipped');
+    expect(
+      lines.filter((line) => String(line.msg).startsWith('observability.api_check_')).map((line) => line.msg),
+    ).toEqual(['observability.api_check_credential_failed']);
+  });
+
   it('skip dependencies with no binding', async () => {
     const w = world();
     const results = await run(w);
