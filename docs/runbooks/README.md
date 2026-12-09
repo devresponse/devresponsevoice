@@ -41,7 +41,7 @@ When callers are affected, whatever the cause:
 
 | Situation | Runbooks |
 | --- | --- |
-| The database is full | Not yet written (W1-INFRA): the volume's size and growth on Railway, the largest tables, and what can be purged. Until then, [infra](../../infra/runbook.md) and the dead man's switches that stop first ([dead-mans-switches.md](dead-mans-switches.md)) |
+| The database is full | [infra: the database is full](../../infra/runbook.md#the-database-is-full-134): the volume's size and growth on Railway, the largest tables, and what each nightly purge removes; the dead man's switches that stop first ([dead-mans-switches.md](dead-mans-switches.md)) |
 | A deploy is stuck | [infra: deploys and promotion](../../infra/runbook.md#deploys-and-promotion-93); [apps/server: a deploy hangs on stop](../../apps/server/runbook.md#a-deploy-hangs-on-stop); [db: a migration failed](../../packages/db/runbook.md#a-migration-failed); [calls/runner: deploying runners](../../packages/calls/runner/runbook.md#deploying-runners) |
 | A bad prompt has gone live | [org-api: a bad prompt has gone live](../../packages/org-api/runbook.md#a-bad-prompt-has-gone-live-134): the platform's rules roll back with the image; one organization's agent is put back through `/v1/agents/{id}` acting as the organization |
 | The parser keeps getting killed | [parser](../../packages/parser/runbook.md#the-parser-keeps-getting-killed-134) |
@@ -52,7 +52,7 @@ When callers are affected, whatever the cause:
 | Runbook | Owner | Covers |
 | --- | --- | --- |
 | [apps/server](../../apps/server/runbook.md) | F4 | A role that won't start, health checks, deploys that hang |
-| [infra](../../infra/runbook.md) | W1-INFRA | Railway setup, deploys and promotion, backups, restores, the drill |
+| [infra](../../infra/runbook.md) | W1-INFRA | Railway setup, deploys and promotion, backups, a full database, restores, the drill |
 | [packages/api-kit](../../packages/api-kit/runbook.md) | F4 | The API's shared plumbing |
 | [packages/appointments](../../packages/appointments/runbook.md) | W1-APPT | Availability, bookings, callbacks |
 | [packages/billing-limits](../../packages/billing-limits/runbook.md) | W1-LIM | Limits and caps |
