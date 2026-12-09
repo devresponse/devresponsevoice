@@ -3,7 +3,8 @@
 // contracts' fakes and the test database. One account's list holds two organizations' voicemails, and
 // each lands only in its own organization's rows, messages and storage keys.
 
-import { RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
+import { METRICS, RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
+import { recordMetrics } from '@devresponse/voice-core/testing';
 import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -286,6 +287,20 @@ describe('the calls the safety net took', () => {
     expect(w.log.lines.slice(before).filter((l) => message(l) === ALERTS.tookCalls)).toEqual([]);
   });
 
+  it('counts the calls in voice.inbound.calls once, by who answered them', async () => {
+    const recorder = recordMetrics();
+    try {
+      voicemail(NUM_A);
+      voicemail(NUM_B);
+      voicemail(UNKNOWN);
+      await importPass(w.deps);
+      await importPass(w.deps);
+      expect(recorder.points(METRICS.INBOUND_CALLS)).toEqual([{ value: 2, attributes: { answered_by: 'safety_net' } }]);
+    } finally {
+      recorder.stop();
+    }
+  });
+
   it('counts a call the limits passed on in a warning line instead', async () => {
     await withPlatform(database.db, (tx) =>
       platformDb(tx)
@@ -307,7 +322,16 @@ describe('the calls the safety net took', () => {
     );
     voicemail(NUM_A);
     voicemail(NUM_A, { from: '+15145550192' });
-    await importPass(w.deps);
+    const recorder = recordMetrics();
+    try {
+      await importPass(w.deps);
+      expect(recorder.points(METRICS.INBOUND_CALLS)).toEqual([
+        { value: 1, attributes: { answered_by: 'safety_net' } },
+        { value: 1, attributes: { answered_by: 'safety_net_limits' } },
+      ]);
+    } finally {
+      recorder.stop();
+    }
     const lines = w.log.lines.filter((l) => message(l) === ALERTS.tookCalls || message(l) === ALERTS.tookLimitedCalls);
     expect(lines.map((l) => [l.level, message(l), l.calls])).toEqual([
       ['error', ALERTS.tookCalls, 1],
