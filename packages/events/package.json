@@ -1,0 +1,24 @@
+{
+  "name": "@devresponse/voice-events",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Events and webhooks (W1-EVT, design 8, 10.5, 10.9): emit, the safe-horizon reader, the live events streams, the /v1/webhooks routes and signed outgoing webhooks with 72-hour retries.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "@hono/zod-openapi": "1.6.4",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
