@@ -898,6 +898,7 @@ export const TABLES: readonly TableSpec[] = [
       "CHECK (jsonb_typeof(warnings) = 'array')",
       'CHECK (parse_kills >= 0)',
       'INDEX (org_id, status, created_at, id)',
+      "INDEX (updated_at) WHERE status = 'queued'",
     ],
   },
   {
@@ -995,7 +996,7 @@ export const TABLES: readonly TableSpec[] = [
     package: 'packages/knowledge',
     design: '8, 7.6 "Writes"',
     access: 'org',
-    note: 'Writes for the external index, in the transaction of the chunk change; applied and coalesced per document by a job.',
+    note: "Writes for the external indexes, in the transaction of the chunk change: one row per external space that holds the generation, so one index's backfill or resync targets its own rows, and an index that fails keeps them without holding back another's (knowledge QUESTIONS.md Q36). Applied and coalesced per document by a job. A row with no adapter, as deletion step 1 wrote before the column, needs no applying: the deletion's own job removes the document from every index.",
     columns: [
       col('id', 'bigint', 'Primary key, generated: the backfill mark (7.6).'),
       orgId(),
@@ -1005,12 +1006,36 @@ export const TABLES: readonly TableSpec[] = [
       col('doc_id', 'text?', ''),
       createdAt(),
       col('applied_at', 'timestamptz?', ''),
+      col(
+        'adapter',
+        'text?',
+        'The external index the row is for (`search.index` adapter ID); null on rows written before the column.',
+      ),
     ],
     keys: [
       'PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY',
       "CHECK (operation IN ('upsert', 'remove', 'drop_space'))",
       'INDEX (created_at) WHERE applied_at IS NULL',
+      'INDEX (org_id, adapter, id) WHERE applied_at IS NULL',
     ],
+  },
+  {
+    name: 'kb_drift_state',
+    owner: 'W1-KNOW',
+    package: 'packages/knowledge',
+    design: '13.4 "Detection"; contracts `DEAD_MANS_SWITCHES`; knowledge QUESTIONS.md Q41',
+    access: 'org',
+    note: 'The last daily drift run (`knowledge.drift`) each organization finished, every step included: its drift job writes the row once all its steps are done, then counts the organizations that finished the same run, so the last to finish beats the `storage_reconciler` switch.',
+    columns: [
+      col(
+        'org_id',
+        'text',
+        "Primary key: the kit's organization ID (6.4). References `orgs`; row-level security filters on it.",
+      ),
+      col('run_id', 'text', "The drift run: the `knowledge.drift` job's ID."),
+      col('finished_at', 'timestamptz', 'When the organization finished that run.', { default: 'now()' }),
+    ],
+    keys: ['PRIMARY KEY (org_id)', 'FOREIGN KEY (org_id) REFERENCES orgs (id)', 'INDEX (run_id)'],
   },
   {
     name: 'kb_unanswered_questions',

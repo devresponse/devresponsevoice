@@ -168,15 +168,20 @@ export const VendorBindingSchema = z
     dependency: DependencySchema,
     active_adapter: z.string(),
     mode: BindingModeSchema,
-    adapters: z.array(
-      z.object({
-        id: z.string(),
-        level: AdapterLevelSchema,
-        healthy: z.boolean(),
-        breaker: z.enum(['closed', 'open', 'half_open']),
-        checked_at: Timestamp.nullable(),
+    adapters: z
+      .array(
+        z.object({
+          id: z.string(),
+          level: AdapterLevelSchema,
+          healthy: z.boolean(),
+          breaker: z.enum(['closed', 'open', 'half_open']),
+          checked_at: Timestamp.nullable(),
+        }),
+      )
+      .meta({
+        description:
+          "Every adapter of the binding, in the binding's order: the first is the primary, the one switch-back moves to.",
       }),
-    ),
   })
   .meta({ id: 'VendorBinding' });
 
