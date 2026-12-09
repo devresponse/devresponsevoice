@@ -213,7 +213,10 @@ failoverContract('FakeFailover, with the recorder it makes itself', {
     const clock = new ManualClock();
     const lookup = new FakeAdapterLookup({ bindings: [], adapters: FAILOVER_ADAPTERS, now: clock.now });
     // The resolver reads the failover's breakers, which exist only once the failover does.
-    const breakers: BreakerState = { orgAccountOpen: (credentialId) => failover.orgAccountOpen(credentialId) };
+    const breakers: BreakerState = {
+      orgAccountOpen: (credentialId) => failover.orgAccountOpen(credentialId),
+      orgAccountClosed: (credentialId) => failover.orgAccountClosed(credentialId),
+    };
     const credentials = new FakeCredentialResolver({ breakers, now: clock.now });
     const failover = new FakeFailover({ lookup, credentials, now: clock.now });
     const subject: FailoverContractSubject = { failover, recorder: failover.recorder, breakers: failover };

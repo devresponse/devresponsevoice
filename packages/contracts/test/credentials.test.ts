@@ -89,6 +89,17 @@ credentialResolverContract("FakeCredentialResolver, reading a FakeHealthRecorder
           at: clock.now(),
         });
       },
+      setBreakerHalfOpen: async (credentialId) => {
+        const saved = await resolver.byId(credentialId);
+        if (saved === null || saved.orgId === null) throw new Error(`no organization credential ${credentialId}`);
+        const account: HealthAccount = { kind: 'org', orgId: saved.orgId, credentialId };
+        if (!tripped.has(credentialId)) {
+          recorder.trip({ dependency: 'voice.outbound', adapter: 'gpt-live', account });
+          tripped.add(credentialId);
+        }
+        // Once OPEN_MS has passed, the recorder lets PROBES_AFTER_OPEN callers through (7.3).
+        clock.advance(BREAKER_RULE.OPEN_MS);
+      },
       remove: (id) => resolver.remove(id),
       alerts: () => resolver.alerts(),
     };
@@ -154,21 +165,29 @@ describe('FakeCredentialResolver test controls', () => {
   });
 
   it('asks the breakers only about a valid credential (7.3, 7.5)', async () => {
-    const asked: CredentialId[] = [];
+    const asked: string[] = [];
     const breakers: BreakerState = {
       orgAccountOpen: async (credentialId) => {
-        asked.push(credentialId);
+        asked.push(`open ${credentialId}`);
         return false;
+      },
+      orgAccountClosed: async (credentialId) => {
+        asked.push(`closed ${credentialId}`);
+        return true;
       },
     };
     const resolver = new FakeCredentialResolver({ breakers });
     await resolver.credentialFor('org_a', 'openai');
     const saved = resolver.save(openAi('org_a', 1), { status: 'invalid' });
     await resolver.credentialFor('org_a', 'openai');
+    await resolver.credentialFor('org_a', 'openai', { probe: false });
     expect(asked).toEqual([]);
     resolver.setStatus(saved.id, 'valid');
     expect((await resolver.credentialFor('org_a', 'openai')).id).toBe(saved.id);
-    expect(asked).toEqual([saved.id]);
+    expect(asked).toEqual([`open ${saved.id}`]);
+    // A caller that records no outcome reads the breaker without taking a probe place (Q272).
+    expect((await resolver.credentialFor('org_a', 'openai', { probe: false })).id).toBe(saved.id);
+    expect(asked).toEqual([`open ${saved.id}`, `closed ${saved.id}`]);
   });
 
   it('forces a breaker open on top of the breakers option, and stops forcing it (7.3)', async () => {

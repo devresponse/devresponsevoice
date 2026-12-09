@@ -293,5 +293,18 @@ export interface HealthRecorder {
  * the organization's credential decides when it closes (7.3, 7.5).
  */
 export interface BreakerState {
+  /**
+   * Whether the breaker on this organization credential's account is open. Once OPEN_MS has passed it
+   * answers false to PROBES_AFTER_OPEN callers, whose work is the probe, and true to the others until
+   * a sample on the account decides (7.3; Q69).
+   */
   orgAccountOpen(credentialId: CredentialId): Promise<boolean>;
+  /**
+   * Whether the breaker on this organization credential's account is closed, read without taking a
+   * probe place: false while it is open, and while it is half-open (OPEN_MS has passed and no sample
+   * has decided yet). For a reader that records no outcome on the account, such as the keeper that
+   * points an organization's trunks (7.5 "Trunks"), so the probe is left to work that reports one
+   * (QUESTIONS.md Q272). An account that never failed, or an unknown credential, answers true.
+   */
+  orgAccountClosed(credentialId: CredentialId): Promise<boolean>;
 }

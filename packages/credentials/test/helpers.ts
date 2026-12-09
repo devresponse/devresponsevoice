@@ -87,11 +87,24 @@ export class CountingWrapper implements KeyWrapper {
 /** Breakers a test opens and closes by hand (W1-FAIL's BreakerState, 7.3). */
 export class ManualBreakers implements BreakerState {
   readonly open = new Set<CredentialId>();
+  /** Half-open accounts, with the probe places left (contracts Q272). */
+  readonly halfOpen = new Map<CredentialId, number>();
   readonly asked: CredentialId[] = [];
 
   async orgAccountOpen(credentialId: CredentialId): Promise<boolean> {
     this.asked.push(credentialId);
+    const places = this.halfOpen.get(credentialId);
+    if (places !== undefined) {
+      if (places === 0) return true;
+      this.halfOpen.set(credentialId, places - 1);
+      return false;
+    }
     return this.open.has(credentialId);
+  }
+
+  async orgAccountClosed(credentialId: CredentialId): Promise<boolean> {
+    this.asked.push(credentialId);
+    return !this.open.has(credentialId) && !this.halfOpen.has(credentialId);
   }
 }
 

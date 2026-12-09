@@ -1006,6 +1006,30 @@ export function failoverContract(subject: string, options: FailoverContractOptio
       const credential = await instance.driver.saveOrgCredential(ORG_OWN, 'openai');
       expect(await instance.subject.breakers.orgAccountOpen(credential.id)).toBe(false);
       expect(await instance.subject.breakers.orgAccountOpen('cred_failover_contract_unknown')).toBe(false);
+      expect(await instance.subject.breakers.orgAccountClosed(credential.id)).toBe(true);
+      expect(await instance.subject.breakers.orgAccountClosed('cred_failover_contract_unknown')).toBe(true);
+    });
+
+    // A reader that records no outcome on the account, such as the keeper that points an organization's
+    // trunks (7.5 "Trunks"), reads the breaker with orgAccountClosed, so it never takes the probe place
+    // that work reporting an outcome needs (QUESTIONS.md Q272).
+    test("reads an organization account's breaker without taking its probe place: closed only once a sample closed it, so a half-open breaker counts as open (7.3; Q272)", async (instance) => {
+      const { subject, driver } = instance;
+      await start(instance);
+      const credential = await openOwnAccount(instance);
+      expect(await subject.breakers.orgAccountClosed(credential.id)).toBe(false);
+      await driver.advance(OPEN_MS + SECOND_MS);
+      expect(await subject.breakers.orgAccountClosed(credential.id)).toBe(false);
+      expect(await subject.breakers.orgAccountClosed(credential.id)).toBe(false);
+      // The probe places are all still free: the callers that may probe take them, and the next is refused.
+      for (let i = 0; i < BREAKER_RULE.PROBES_AFTER_OPEN; i += 1) {
+        expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(false);
+      }
+      expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(true);
+      expect(await subject.breakers.orgAccountClosed(credential.id)).toBe(false);
+      await subject.recorder.record(probe(driver, 'voice.outbound', 'gpt-live', accountOf(credential), 'ok'));
+      expect(await subject.breakers.orgAccountClosed(credential.id)).toBe(true);
+      expect(await subject.breakers.orgAccountOpen(credential.id)).toBe(false);
     });
   });
 }

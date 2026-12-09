@@ -439,6 +439,12 @@ export class FakeHealthRecorder implements HealthRecorder, BreakerState {
     return this.#admit(orgKey(credentialId)).gate === 'refuse';
   }
 
+  /** Closed only while the account's breaker never opened or a sample closed it; takes no probe place. */
+  async orgAccountClosed(credentialId: CredentialId): Promise<boolean> {
+    const breaker = this.#breakers.get(orgKey(credentialId));
+    return breaker === undefined || breaker.openedAt === null;
+  }
+
   /** Test control: every sample recorded, oldest first. */
   get samples(): HealthSample[] {
     return this.#samples.map(copySample);
@@ -724,6 +730,10 @@ export class FakeFailover implements Failover, BreakerState {
   /** The recorder's answer (BreakerState, 7.3). */
   orgAccountOpen(credentialId: CredentialId): Promise<boolean> {
     return this.recorder.orgAccountOpen(credentialId);
+  }
+
+  orgAccountClosed(credentialId: CredentialId): Promise<boolean> {
+    return this.recorder.orgAccountClosed(credentialId);
   }
 
   /** Test control: every sample the recorder holds, oldest first. */
