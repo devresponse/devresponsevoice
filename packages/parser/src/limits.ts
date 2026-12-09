@@ -40,3 +40,9 @@ export const CLIENT_ANSWER_MARGIN_MS = 30_000;
 
 /** How long `check` waits for the parser's answer. */
 export const CHECK_TIMEOUT_MS = 5_000;
+
+/**
+ * The deepest a DOCX part's elements may nest. Deeper is refused as `parse_limit_exceeded` before any
+ * XML parser reads the part (QUESTIONS.md Q23).
+ */
+export const XML_MAX_DEPTH = 512;

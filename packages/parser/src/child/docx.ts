@@ -16,6 +16,7 @@ import type { DocErrorCode } from '@devresponse/voice-contracts';
 import { DOMParser, type Document, type Element, type Node, XMLSerializer } from '@xmldom/xmldom';
 import mammoth from 'mammoth';
 import TurndownService from 'turndown';
+import { XML_MAX_DEPTH } from '../limits.ts';
 import { preflight, readEntry, writeZip, type ZipEntry, type ZipPart } from './zip.ts';
 
 export class DocxRefused extends Error {
@@ -72,6 +73,7 @@ export async function readDocx(bytes: Uint8Array): Promise<DocxText> {
     if (!XML_PART.test(entry.name)) continue;
     const text = decodeXml(readEntry(bytes, entry));
     if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) throw new DocxRefused('corrupt_file', 'DOCTYPE');
+    if (nestsDeeperThan(text, XML_MAX_DEPTH)) throw new DocxRefused('parse_limit_exceeded', 'XML nested too deep');
     xml.set(entry.name, text);
   }
   // Every relationships part, whether mammoth reads it or not (QUESTIONS.md Q8, Q20).
@@ -327,6 +329,46 @@ function stripSlash(path: string): string {
   return path.startsWith('/') ? path.slice(1) : path;
 }
 
+/**
+ * Whether the XML nests elements deeper than `max`, read without building a tree, so a deeply nested
+ * part is refused before any parser spends memory or stack on it (QUESTIONS.md Q23). Comments, CDATA,
+ * processing instructions and quoted attribute values are skipped; a DOCTYPE was refused already.
+ */
+export function nestsDeeperThan(text: string, max: number): boolean {
+  const past = (token: string, from: number): number => {
+    const found = text.indexOf(token, from);
+    return found === -1 ? text.length : found + token.length;
+  };
+  let depth = 0;
+  for (let at = text.indexOf('<'); at !== -1; ) {
+    let next: number;
+    if (text.startsWith('<!--', at)) next = past('-->', at + 4);
+    else if (text.startsWith('<![CDATA[', at)) next = past(']]>', at + 9);
+    else if (text.startsWith('<?', at) || text.startsWith('<!', at)) next = past('>', at + 2);
+    else if (text.startsWith('</', at)) {
+      depth -= 1;
+      next = past('>', at + 2);
+    } else {
+      // A start tag ends at the first '>' outside a quoted attribute value; '/>' ends an empty one.
+      let end = at + 1;
+      for (let quote = 0; end < text.length; end += 1) {
+        const char = text.charCodeAt(end);
+        if (quote !== 0) {
+          if (char === quote) quote = 0;
+        } else if (char === 0x22 || char === 0x27) quote = char;
+        else if (char === 0x3e) break;
+      }
+      if (text.charCodeAt(end - 1) !== 0x2f) {
+        depth += 1;
+        if (depth > max) return true;
+      }
+      next = end + 1;
+    }
+    at = next >= text.length ? -1 : text.indexOf('<', next);
+  }
+  return false;
+}
+
 /** XML bytes as text: UTF-8, or UTF-16 when a byte order mark or a zero byte shows it. */
 function decodeXml(bytes: Uint8Array): string {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes);
@@ -547,9 +589,15 @@ function documentOrder(a: Element, b: Element): number {
 }
 
 /** The part of turndown's DOM node the table rule reads. */
-interface QueryNode {
-  querySelectorAll(selector: string): ArrayLike<QueryNode>;
+interface TableNode {
+  nodeName: string;
+  childNodes: ArrayLike<TableNode>;
   textContent: string | null;
+}
+
+/** A node's children with one of the names. */
+function childrenNamed(node: TableNode, names: readonly string[]): TableNode[] {
+  return Array.from(node.childNodes).filter((child) => names.includes(child.nodeName.toUpperCase()));
 }
 
 /** mammoth's HTML as Markdown; tables become one row per line, so a price stays beside its service. */
@@ -559,14 +607,24 @@ function toMarkdown(html: string): string {
   turndown.addRule('table', {
     filter: 'table',
     replacement: (_content, node) => {
-      const table = node as unknown as QueryNode;
-      const rows = Array.from(table.querySelectorAll('tr')).map((row) =>
-        Array.from(row.querySelectorAll('td, th')).map((cell) =>
+      // The table's own rows and cells only. A table nested in a cell is read once, as that cell's
+      // text: searching every descendant row and cell of every table took cubic time (QUESTIONS.md Q23).
+      const table = node as unknown as TableNode;
+      const own: TableNode[] = [];
+      for (const child of Array.from(table.childNodes)) {
+        const name = child.nodeName.toUpperCase();
+        if (name === 'TR') own.push(child);
+        else if (name === 'THEAD' || name === 'TBODY' || name === 'TFOOT') {
+          for (const row of childrenNamed(child, ['TR'])) own.push(row);
+        }
+      }
+      const rows = own.map((row) =>
+        childrenNamed(row, ['TD', 'TH']).map((cell) =>
           (cell.textContent ?? '').replace(/\s+/g, ' ').replace(/[\\|]/g, '\\$&').trim(),
         ),
       );
       if (rows.length === 0) return '';
-      const width = Math.max(...rows.map((row) => row.length));
+      const width = rows.reduce((widest, row) => Math.max(widest, row.length), 0);
       const line = (cells: string[]): string =>
         `| ${[...cells, ...new Array<string>(width - cells.length).fill('')].join(' | ')} |`;
       const [head, ...rest] = rows;

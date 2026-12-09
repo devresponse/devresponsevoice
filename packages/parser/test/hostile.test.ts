@@ -487,19 +487,30 @@ describe('hostile files (16 "Hostile files")', () => {
       await expectRecovered();
     });
 
-    it('reads past deeply nested DOCX XML without crashing the parser', async () => {
-      const depth = 50_000;
-      const nested = `${'<w:sdt><w:sdtContent>'.repeat(depth)}${'</w:sdtContent></w:sdt>'.repeat(depth)}`;
-      const docx = buildDocx({ paragraphs: ['Still here'], extra: {} });
-      const parts = zipEntries(docx).map((part) => {
-        if (part.name !== 'word/document.xml') return part;
-        const text = new TextDecoder()
-          .decode((part as { data: Uint8Array }).data)
-          .replace('<w:body>', `<w:body>${nested}`);
-        return { name: part.name, data: new TextEncoder().encode(text) };
-      });
-      expectClean(await extractor.extract({ bytes: writeZip(parts), type: 'docx', langs: ['en'] }, LIMITS));
-      await expectRecovered();
+    it('refuses DOCX XML nested past XML_MAX_DEPTH before any parser reads it, with little memory', async () => {
+      // 100,000 levels: parsed, this took about 500 MB on Node 24, close to the cap (QUESTIONS.md Q23).
+      await expectRefused(deepDocx(50_000), 'docx', 'parse_limit_exceeded');
+    });
+
+    it('reads DOCX XML nested just under XML_MAX_DEPTH', async () => {
+      const result = await extractor.extract({ bytes: deepDocx(250), type: 'docx', langs: ['en'] }, LIMITS);
+      if (!result.ok) throw new Error(`refused: ${result.code}`);
+      expect(result.pages[0]?.text).toContain('Still here');
+    });
+
+    it('reads tables nested in tables once each, as their cell text', async () => {
+      // Each table's own rows and cells only: reading every descendant took cubic time (19 s at 200 levels).
+      const depth = 160;
+      const tables = `${'<w:tbl><w:tr><w:tc>'.repeat(depth)}<w:p><w:r><w:t>Deepest cell</w:t></w:r></w:p>${'<w:p/></w:tc></w:tr></w:tbl>'.repeat(depth)}`;
+      const result = await extractor.extract(
+        { bytes: buildDocx({ paragraphs: ['Still here'], bodyXml: tables }), type: 'docx', langs: ['en'] },
+        LIMITS,
+      );
+      if (!result.ok) throw new Error(`refused: ${result.code}`);
+      const text = result.pages.map((page) => page.text).join('\n');
+      expect(text).toContain('Still here');
+      expect(text).toContain('| Deepest cell |\n| --- |');
+      expect(text.split('Deepest cell').length - 1).toBe(1);
     });
   });
 
@@ -584,6 +595,17 @@ describe('hostile greetings (7.7 "Greetings")', () => {
     expect((await convert(wav, 'wav')).ok).toBe(true);
   });
 });
+
+/** A DOCX whose body nests `depth` content controls (two elements each) before a paragraph. */
+function deepDocx(depth: number): Uint8Array {
+  const nested = `${'<w:sdt><w:sdtContent>'.repeat(depth)}${'</w:sdtContent></w:sdt>'.repeat(depth)}`;
+  const parts = zipEntries(buildDocx({ paragraphs: ['Still here'] })).map((part) => {
+    if (part.name !== 'word/document.xml') return part;
+    const text = new TextDecoder().decode((part as { data: Uint8Array }).data).replace('<w:body>', `<w:body>${nested}`);
+    return { name: part.name, data: new TextEncoder().encode(text) };
+  });
+  return writeZip(parts);
+}
 
 /** A clean outcome: text, or a failure the parser reported, never a throw or a kill. */
 function expectClean(result: Extraction): void {
