@@ -35,3 +35,9 @@ Questions the design and the contracts didn't answer, with the reading this pack
 ### Q6. What does `POST /v1/call-tasks` answer before `tasks` is wired?
 
 **Reading.** The route asks `domain(services, 'tasks')`, so it uses the mayCall the server wired, and answers a logged 500 (`ServiceNotWiredError`) until the integrator wires `createTaskService`. The other three routes read and write the table directly and work as soon as the router is discovered; cancel emits through `domain(services, 'events')`.
+
+### Q7. When did a task close, for the purge?
+
+**Decided** (Yuri, 9 December 2026; briefs Q43): closed tasks are kept for the organization's transcript retention, "counted from when it closed". `call_tasks` has no close time of its own.
+
+**Reading.** `updated_at`. Every change that closes a task (finishAttempt, cancel) is an UPDATE, and the `voice_touch_updated_at` trigger stamps it with the database's time. A closed task never changes again: setOutcome and startAttempt refuse it, a retried finish and a second cancel answer it unchanged without writing, and nothing else updates a closed row. So its `updated_at` is when it closed. The purge compares it with the service's clock (`services.now`), which in production is the same wall clock; with no transcript retention set, the cutoff is 1 calendar year before now, counted by the database as W1-API's purge counts transcripts. If a later change ever writes to a closed task (an operator's fix by hand, a migration that updates rows), that restarts its retention: a conservative error, keeping the task longer, never shorter. A `closed_at` column would remove that, at the cost of a migration and a spec change.
