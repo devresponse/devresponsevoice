@@ -203,11 +203,16 @@ export interface OrgOrigination {
  * `credentialFor` answers for the organization, which is its own project while its key is `valid` and
  * the breaker on its account is closed, and the operator's otherwise. chooseTrunk makes a trunk with
  * it when a number is bought, and the keeper (org-trunks.ts) points every trunk at it each minute.
+ * Neither records an outcome on the key, so they read it with `{ probe: false }`: a half-open breaker
+ * counts as open, and its probe place is left to work that reports one, such as a call's summary
+ * (contracts Q272).
  */
 export async function orgOrigination(s: Services, orgId: string): Promise<OrgOrigination> {
   const credentials = domain(s, 'credentials');
   const engines = s.adapters.adapters('voice.inbound');
-  const answers = await Promise.all(engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor)));
+  const answers = await Promise.all(
+    engines.map(({ adapter }) => credentials.credentialFor(orgId, adapter.vendor, { probe: false })),
+  );
   const result: OrgOrigination = { origination: [], own: [], operator: [] };
   for (const [index, { id, adapter }] of engines.entries()) {
     const credential = answers[index] as Credential;
