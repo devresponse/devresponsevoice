@@ -1,0 +1,28 @@
+# Runbook: call setup
+
+Call setup runs on the edge and answers the engines' webhooks (design 9.1, 10.1). Its log lines start with `call_setup.` and carry IDs and codes only.
+
+## Every call goes to the safety net
+
+Look for the line that explains each call:
+
+- `call_setup.plan_failed` with `TypeError`: the plan couldn't be built. The usual cause is an agent with no voice for the engine (`agents.voices` has no key for `gpt-live`): set one through `/v1/agents/{id}`. The call row ends `failed` (`engine_failed`).
+- `call_setup.failed` with `ServiceNotWiredError`: a service call setup needs isn't wired on this server (apps/server). Wire it, or roll back.
+- `call_setup.answer_failed` with a code: the engine refused the accept. Its health samples feed the breaker (W1-FAIL), which moves new calls once the rule trips.
+- `call_setup.refused` with `out_of_minutes`, `cap_reached` or `suspended`: by design (IN-7, IN-10). Check `GET /v1/ops/orgs/{id}`.
+
+## A number answers "not served" (404)
+
+The number isn't in `phone_numbers`, has no agent, or its agent or organization was deleted (QUESTIONS.md Q2). `call_setup.foreign_credential` means the webhook came through another organization's own credential: the number's trunk points at the wrong OpenAI project. Check the trunk's origination (`trunks.origination`).
+
+## Webhooks answer 401
+
+The signature didn't match the route token's credential. Check that the organization pasted its project's current webhook secret, and, behind a proxy, that `VOICE_PUBLIC_ORIGIN` is the public origin the vendor calls (QUESTIONS.md Q3).
+
+## A call no runner followed
+
+`call_setup.handoff_failed` names the call: the engine accepted it, but the hand-over didn't commit, so no runner saved its transcript (QUESTIONS.md Q10). The caller still talked to the agent. End the call with `POST /v1/ops/calls/{id}/hangup` if it is still up, and look at the error's code.
+
+## Out-B bridges answered 404
+
+`call_setup.bridge_not_waiting`: no outbound call of the task waits for a bridge on this engine, the webhook's credential isn't the one the dialer resolved, or the route isn't one where the carrier dials. `call_setup.bridge_without_tasks`: the task service (W2-TASK) isn't wired yet.
