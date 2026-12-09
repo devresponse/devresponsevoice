@@ -57,16 +57,14 @@ function adaptersWithEngines(): AdapterFactories {
     ultravox: new FakeVoiceEngine({ engine: 'ultravox' }),
   };
   const carrier = (id: 'twilio' | 'telnyx') => () => ({ id, vendor: id }) as unknown as Carrier;
-  const model =
-    (id: 'openai' | 'anthropic', failing: boolean) =>
-    (): TextModel => ({
-      id,
-      vendor: id === 'openai' ? 'openai' : null,
-      complete: async () => 'fake reply',
-      check: async () => {
-        if (failing) throw new VendorError({ kind: 'auth', adapter: id, message: 'no key configured' });
-      },
-    });
+  const model = (id: 'openai' | 'anthropic', failing: boolean) => (): TextModel => ({
+    id,
+    vendor: id === 'openai' ? 'openai' : null,
+    complete: async () => 'fake reply',
+    check: async () => {
+      if (failing) throw new VendorError({ kind: 'auth', adapter: id, message: 'no key configured' });
+    },
+  });
   return {
     ...contractAdapters().adapters,
     'voice.outbound': { 'gpt-live': () => engines['gpt-live'], ultravox: () => engines.ultravox },
