@@ -18,7 +18,7 @@ import { ZipRefused } from './zip.ts';
 
 const fail = (code: DocErrorCode): ChildAnswer => ({ ok: false, code });
 
-export async function runJob(job: ChildJob, file: Uint8Array): Promise<ChildAnswer> {
+export async function runJob(job: Exclude<ChildJob, { kind: 'greeting' }>, file: Uint8Array): Promise<ChildAnswer> {
   if (file.length === 0) return fail('empty_file');
   try {
     if (job.kind === 'ocr') {

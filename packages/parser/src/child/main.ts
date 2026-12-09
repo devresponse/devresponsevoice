@@ -5,6 +5,7 @@
 // watchdog and output cap bound it; whatever it answers is checked again by the client.
 
 import { ChildJobSchema, unframe } from '../protocol.ts';
+import { convertGreeting } from './audio.ts';
 import { runJob } from './extract.ts';
 
 async function readStdin(): Promise<Uint8Array> {
@@ -24,7 +25,10 @@ try {
   const { job, file } = unframe(await readStdin());
   const parsed = ChildJobSchema.safeParse(job);
   if (!parsed.success) answer({ ok: false, badRequest: 'job' }, 0);
-  else answer(await runJob(parsed.data, file), 0);
+  else if (parsed.data.kind === 'greeting') {
+    const { type, target, limits } = parsed.data;
+    answer(await convertGreeting(file, type, target, limits), 0);
+  } else answer(await runJob(parsed.data, file), 0);
 } catch {
   answer({ ok: false, code: 'internal_error' }, 1);
 }

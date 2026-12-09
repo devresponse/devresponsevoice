@@ -14,6 +14,9 @@ import {
   DocumentLangSchema,
   ExtractableTypeSchema,
   ExtractedPageSchema,
+  FixtureFormatSchema,
+  GreetingLimitsSchema,
+  GreetingTypeSchema,
   ParseLimitsSchema,
 } from '@devresponse/voice-contracts';
 import { z } from 'zod';
@@ -39,10 +42,19 @@ export const OcrRequestSchema = z.strictObject({
 });
 export type OcrRequest = z.infer<typeof OcrRequestSchema>;
 
+export const GreetingRequestSchema = z.strictObject({
+  /** The upload's checked type; the bytes must agree (GreetingConverter.convert). */
+  type: GreetingTypeSchema,
+  target: FixtureFormatSchema,
+  limits: GreetingLimitsSchema,
+});
+export type GreetingRequest = z.infer<typeof GreetingRequestSchema>;
+
 /** A job as the child reads it. */
 export const ChildJobSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('extract'), ...ExtractRequestSchema.shape }),
   z.strictObject({ kind: z.literal('ocr'), ...OcrRequestSchema.shape }),
+  z.strictObject({ kind: z.literal('greeting'), ...GreetingRequestSchema.shape }),
 ]);
 export type ChildJob = z.infer<typeof ChildJobSchema>;
 
@@ -61,6 +73,21 @@ export const ChildAnswerSchema = z.union([
   z.strictObject({ ok: z.literal(false), badRequest: z.string() }),
 ]);
 export type ChildAnswer = z.infer<typeof ChildAnswerSchema>;
+
+/**
+ * A converted greeting, on the wire from the child to the parent and from the parser to the client:
+ * the clip in base64, since JSON has no bytes. The client turns it back into GreetingConversionSchema.
+ */
+export const WireGreetingSchema = z.union([
+  z.strictObject({
+    ok: z.literal(true),
+    audio: z.base64(),
+    format: FixtureFormatSchema,
+    durationMs: z.number().int().positive(),
+  }),
+  z.strictObject({ ok: z.literal(false), code: z.string() }),
+]);
+export type WireGreeting = z.infer<typeof WireGreetingSchema>;
 
 /** Writes the frame a child reads on stdin. */
 export function frame(job: ChildJob, file: Uint8Array): Uint8Array {

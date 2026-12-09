@@ -14,7 +14,8 @@ import {
 } from '@devresponse/voice-contracts';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { crc32, writeZip, type ZipPart } from '../src/child/zip.ts';
-import { LocalDocumentExtractor } from '../src/client.ts';
+import { LocalDocumentExtractor, LocalGreetingConverter } from '../src/client.ts';
+import { mp3Of, tone, wavOf } from './fixtures/audio.ts';
 import { buildDocx, zipOf } from './fixtures/docx.ts';
 import { buildPdf, concat } from './fixtures/pdf.ts';
 import { type Harness, startHarness, TEST_TIMEOUT_MS } from './harness.ts';
@@ -34,9 +35,11 @@ const GOOD_DOCX = (): Uint8Array => buildDocx({ paragraphs: ['Open daily from 9 
 
 let harness: Harness;
 let extractor: LocalDocumentExtractor;
+let converter: LocalGreetingConverter;
 beforeAll(async () => {
   harness = await startHarness();
   extractor = new LocalDocumentExtractor({ url: harness.url, fetch: harness.fetch });
+  converter = new LocalGreetingConverter({ url: harness.url, fetch: harness.fetch });
 });
 afterAll(() => harness.close());
 
@@ -379,6 +382,59 @@ describe('hostile files (16 "Hostile files")', () => {
       expect(result).toEqual({ ok: false, code: 'content_too_large', retryable: false, killed: false });
       await expectRecovered();
     });
+  });
+});
+
+describe('hostile greetings (7.7 "Greetings")', () => {
+  const TARGET = { contentType: 'audio/wav', sampleRateHz: 16_000, channels: 1 } as const;
+  const GREETING_LIMITS = { timeoutMs: 20_000, memoryMb: 512, maxDurationMs: 60_000 };
+  const convert = (bytes: Uint8Array, type: 'wav' | 'mp3') =>
+    converter.convert({ bytes, type }, TARGET, GREETING_LIMITS);
+  const refused = (code: string) => ({ ok: false, code, retryable: false, killed: false });
+
+  it('refuses a WAV whose header states an hour, before decoding it', async () => {
+    const lying = wavOf(tone(500, 8_000), 8_000, 3_600 * 8_000 * 2);
+    expect(await convert(lying, 'wav')).toEqual(refused('parse_limit_exceeded'));
+  });
+
+  it('refuses an MP3 whose Xing frame states an hour, before decoding it', async () => {
+    const mp3 = mp3Of(tone(500, 44_100), 44_100);
+    // A first frame of the same header, holding a Xing tag that states 150,000 frames.
+    const frameLength = Math.floor((144 * 64_000) / 44_100);
+    const xing = new Uint8Array(frameLength);
+    xing.set(mp3.subarray(0, 4));
+    xing[2] = (xing[2] as number) & ~0x02;
+    xing.set(ascii('Xing'), 4 + 32);
+    new DataView(xing.buffer).setUint32(4 + 32 + 4, 1);
+    new DataView(xing.buffer).setUint32(4 + 32 + 8, 150_000);
+    expect(await convert(concat(xing, mp3), 'mp3')).toEqual(refused('parse_limit_exceeded'));
+  });
+
+  it('refuses a WAV whose chunks run past the end, an ID3 tag past the end, and junk between frames', async () => {
+    const wav = wavOf(tone(200, 8_000), 8_000);
+    const runaway = concat(
+      wav.subarray(0, 12),
+      Uint8Array.from([...ascii('LIST'), 0xf0, 0xff, 0xff, 0xff]),
+      wav.subarray(12),
+    );
+    expect(await convert(runaway, 'wav')).toEqual(refused('corrupt_file'));
+    const tag = Uint8Array.from([...ascii('ID3'), 3, 0, 0, 0x7f, 0x7f, 0x7f, 0x7f]);
+    expect(await convert(tag, 'mp3')).toEqual(refused('corrupt_file'));
+    const mp3 = mp3Of(tone(300, 44_100), 44_100);
+    expect(await convert(concat(mp3, new Uint8Array(64).fill(7), mp3), 'mp3')).toEqual(refused('corrupt_file'));
+  });
+
+  it('refuses a greeting over the 5 MB upload cap without converting it', async () => {
+    const big = wavOf(tone(200_000, 16_000), 16_000);
+    expect(big.length).toBeGreaterThan(5_000_000);
+    expect(await convert(big, 'wav')).toEqual(refused('parse_limit_exceeded'));
+  });
+
+  it('kills a conversion that hangs, and converts the next greeting', async () => {
+    harness.killNext('timer');
+    const wav = wavOf(tone(500, 8_000), 8_000);
+    expect(await convert(wav, 'wav')).toEqual({ ok: false, code: 'processing_timeout', retryable: true, killed: true });
+    expect((await convert(wav, 'wav')).ok).toBe(true);
   });
 });
 

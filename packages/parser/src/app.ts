@@ -6,6 +6,8 @@
 //   GET  /check     200 while the parser takes files; 503 once it is draining
 //   POST /extract   the file as the body; PARSE_REQUEST_HEADER: ExtractRequest. 200: an Extraction
 //   POST /ocr       the file as the body; PARSE_REQUEST_HEADER: OcrRequest. 200: an Extraction
+//   POST /greetings the greeting as the body; PARSE_REQUEST_HEADER: GreetingRequest. 200: a
+//                   GreetingConversion, its clip in base64 (WireGreetingSchema)
 //
 // A request whose parameters fail their schema is answered 400 before the file is read (contracts
 // Q16, Q96), and so is an OCR page past the document's end, once the child has read it (Q97). One
@@ -16,6 +18,7 @@
 import {
   DocErrorCodeSchema,
   type Extraction,
+  GreetingErrorCodeSchema,
   isRetryableDocError,
   PARSER_LIMITS,
   UPLOAD_LIMITS,
@@ -30,8 +33,11 @@ import {
   type ChildJob,
   ExtractRequestSchema,
   frame,
+  GreetingRequestSchema,
   OcrRequestSchema,
   PARSE_REQUEST_HEADER,
+  type WireGreeting,
+  WireGreetingSchema,
 } from './protocol.ts';
 
 export interface ParserAppOptions {
@@ -62,7 +68,7 @@ const ExtractionAnswerSchema = z.record(z.string(), z.unknown()).openapi('Extrac
   description: "The contracts' ExtractionSchema, camelCase (contracts Q16)",
 });
 
-const fileRoute = (path: '/extract' | '/ocr', summary: string) =>
+const fileRoute = (path: '/extract' | '/ocr' | '/greetings', summary: string) =>
   createRoute({
     method: 'post',
     path,
@@ -128,29 +134,36 @@ export function createParserApp(options: ParserAppOptions = {}): ParserApp {
   app.openapi(checkRoute, (c) => (draining ? c.json({ error: 'draining' }, 503) : c.json({ ok: true as const }, 200)));
 
   const handle = async (c: Context, kind: ChildJob['kind']): Promise<Response> => {
+    // An answer sent before the whole file was read leaves the connection unusable: close it, so the
+    // client never sends its next file on it and mistakes the reset for a lost file.
+    c.header('connection', 'close');
     if (draining) return c.json({ error: 'draining' }, 503);
     let job: ChildJob;
     try {
       const raw: unknown = JSON.parse(c.req.header(PARSE_REQUEST_HEADER) ?? '');
-      const parsed = (kind === 'extract' ? ExtractRequestSchema : OcrRequestSchema).safeParse(raw);
+      const schema =
+        kind === 'extract' ? ExtractRequestSchema : kind === 'ocr' ? OcrRequestSchema : GreetingRequestSchema;
+      const parsed = schema.safeParse(raw);
       if (!parsed.success) return c.json({ error: 'invalid request' }, 400);
       job = { kind, ...parsed.data } as ChildJob;
     } catch {
       return c.json({ error: 'invalid request' }, 400);
     }
     if (waiting.length >= QUEUE_MAX) return c.json({ error: 'busy' }, 429);
-    const file = await readBody(c.req.raw, UPLOAD_LIMITS.KNOWLEDGE_DOCUMENT_MAX_BYTES);
-    if (file === null) return c.json(failure('file_too_large', false), 200);
+    const greeting = job.kind === 'greeting';
+    const file = await readBody(
+      c.req.raw,
+      greeting ? UPLOAD_LIMITS.GREETING_MAX_BYTES : UPLOAD_LIMITS.KNOWLEDGE_DOCUMENT_MAX_BYTES,
+    );
+    if (file === null) {
+      return c.json(greeting ? greetingFailure('parse_limit_exceeded', false) : failure('file_too_large', false), 200);
+    }
 
+    c.header('connection', undefined);
     await acquire();
     try {
-      const limits: ChildLimits = {
-        timeoutMs: job.limits.timeoutMs,
-        memoryBytes: memoryCap(job.limits.memoryMb),
-        outputBytes: job.limits.maxChars * 6 + OUTPUT_OVERHEAD_BYTES,
-      };
-      const end = await runChild(frame(job, file), limits, options.childOverride?.());
-      const answer = toExtraction(end);
+      const end = await runChild(frame(job, file), childLimits(job), options.childOverride?.());
+      const answer = job.kind === 'greeting' ? toGreeting(end) : toExtraction(end);
       if (answer === 'bad_request') return c.json({ error: 'a page is past the end of the document' }, 400);
       if (!answer.ok && answer.killed) {
         options.logger?.warn('parser child killed', { kind, end: end.end, code: answer.code });
@@ -163,6 +176,10 @@ export function createParserApp(options: ParserAppOptions = {}): ParserApp {
 
   app.openapi(fileRoute('/extract', 'Extracts the text of one file (7.7)'), (c) => handle(c, 'extract') as never);
   app.openapi(fileRoute('/ocr', 'Reads the pages extract flagged (7.7)'), (c) => handle(c, 'ocr') as never);
+  app.openapi(
+    fileRoute('/greetings', 'Converts a greeting to a clip format (7.7 "Greetings")'),
+    (c) => handle(c, 'greeting') as never,
+  );
 
   return {
     app,
@@ -175,6 +192,51 @@ export function createParserApp(options: ParserAppOptions = {}): ParserApp {
     },
     load: () => ({ running, waiting: waiting.length }),
   };
+}
+
+/** A child's limits: the request's time and memory, and an output cap that fits its answer (QUESTIONS.md Q7). */
+function childLimits(job: ChildJob): ChildLimits {
+  const output =
+    job.kind === 'greeting'
+      ? // A 16-bit clip at the target rate in base64, at most the longest greeting kept.
+        Math.ceil((job.limits.maxDurationMs / 1000) * job.target.sampleRateHz * 2 * (4 / 3))
+      : job.limits.maxChars * 6;
+  return {
+    timeoutMs: job.limits.timeoutMs,
+    memoryBytes: memoryCap(job.limits.memoryMb),
+    outputBytes: output + OUTPUT_OVERHEAD_BYTES,
+  };
+}
+
+type WireGreetingFailure = Extract<WireGreeting, { ok: false }> & { retryable: boolean; killed: boolean };
+
+function greetingFailure(code: z.infer<typeof GreetingErrorCodeSchema>, killed: boolean): WireGreetingFailure {
+  return { ok: false, code, retryable: isRetryableDocError(code), killed };
+}
+
+/** A child's end as a greeting conversion on the wire (contracts Q16, GreetingConversionSchema). */
+function toGreeting(end: ChildEnd): Extract<WireGreeting, { ok: true }> | WireGreetingFailure {
+  switch (end.end) {
+    case 'timer':
+      return greetingFailure('processing_timeout', true);
+    case 'watchdog':
+    case 'crashed':
+      return greetingFailure('internal_error', true);
+    case 'output':
+      return greetingFailure('content_too_large', false);
+    case 'answered': {
+      let parsed: ReturnType<typeof WireGreetingSchema.safeParse>;
+      try {
+        parsed = WireGreetingSchema.safeParse(JSON.parse(end.stdout));
+      } catch {
+        return greetingFailure('internal_error', true);
+      }
+      if (!parsed.success) return greetingFailure('internal_error', true);
+      if (parsed.data.ok) return parsed.data;
+      const code = GreetingErrorCodeSchema.safeParse(parsed.data.code);
+      return code.success ? greetingFailure(code.data, false) : greetingFailure('internal_error', true);
+    }
+  }
 }
 
 function failure(code: z.infer<typeof DocErrorCodeSchema>, killed: boolean): Extraction {

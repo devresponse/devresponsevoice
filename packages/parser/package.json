@@ -9,6 +9,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
     "@devresponse/voice-contracts": "workspace:*",
     "@devresponse/voice-core": "workspace:*",
     "@firecrawl/pdf-inspector": "1.27.2",
@@ -19,6 +20,7 @@
     "@xmldom/xmldom": "0.9.12",
     "hono": "4.13.23",
     "mammoth": "1.13.1",
+    "mpg123-decoder": "1.0.3",
     "tesseract.js": "7.0.0",
     "turndown": "7.2.5",
     "unpdf": "3.0.0",
