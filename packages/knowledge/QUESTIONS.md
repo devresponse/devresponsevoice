@@ -118,7 +118,7 @@ No `deletions` row per document: the organization's own record covers them.
 
 **Design.** 7.7: once automatic retries are used up the document is `failed` and reprocess tries again.
 
-**Reading.** A failure the run sees settles the document: a final code fails it at once; a retryable one is kept as its last error while the job retries, and fails it on the job's last attempt (`attempt > retry.limit`). An attempt that the runner kills outright (its timeout, a crash) can't settle anything, and after the last one the document would stay `processing`. The drift job (a later pull request) fails documents left `processing` past the longest processing time with `processing_timeout`, retryable.
+**Reading.** A failure the run sees settles the document: a final code fails it at once; a retryable one is kept as its last error while the job retries, and fails it on the job's last attempt (`attempt > retry.limit`). An attempt that the runner kills outright (its timeout, a crash) can't settle anything, and after the last one the document would stay `processing`. The drift job fails documents left `processing`, and `queued`, with `processing_timeout`, retryable (Q30).
 
 ### Q19. Who rebuilds the HNSW index after a large purge?
 
@@ -136,7 +136,7 @@ No `deletions` row per document: the organization's own record covers them.
 
 **Design.** 7.6 searches "documents, FAQs and services", and the tool's passages have kinds `faq` and `service` (contracts ToolPassage); Q7 put their chunks in `kb_chunks`. Nothing says what their text is, or when it is written.
 
-**Reading.** One chunk per FAQ or service, rewritten in the transaction of every create and change through `/v1/faqs` and `/v1/services`: a FAQ is its question with its answer on the next line; a service is its name, description, duration and price, a sentence each ("Haircut. A wash, cut and style. 45 minutes. Price: 40.00 CAD."). The new chunk joins every live generation at once by keyword, so a change is searchable from its commit and the old text never again. The `knowledge.embed_fact` job (stately per fact, retried 5 times) adds its vector where the generation holds the embedder's model, and an organization's first chunk starts its generation 1. Deleting the fact deletes its chunk. Hours and closures have no chunk: getOrgHours gives them. FAQs and services saved before this pull request get their chunk at their next change, or from the drift job (a later pull request). With an external index (Wave 3), a fact's chunk goes through the outbox like a document's, removed by `docId` = the fact's ID (Q7).
+**Reading.** One chunk per FAQ or service, rewritten in the transaction of every create and change through `/v1/faqs` and `/v1/services`: a FAQ is its question with its answer on the next line; a service is its name, description, duration and price, a sentence each ("Haircut. A wash, cut and style. 45 minutes. Price: 40.00 CAD."). The new chunk joins every live generation at once by keyword, so a change is searchable from its commit and the old text never again. The `knowledge.embed_fact` job (stately per fact, retried 5 times) adds its vector where the generation holds the embedder's model, and an organization's first chunk starts its generation 1. Deleting the fact deletes its chunk. Hours and closures have no chunk: getOrgHours gives them. FAQs and services saved before search was built get their chunk from the daily drift job, with the same embedding job. With an external index (Wave 3), a fact's chunk goes through the outbox like a document's, removed by `docId` = the fact's ID (Q7).
 
 ### Q22. Who answers when Postgres is the active index and fails, or when the active index has no space of the organization?
 
@@ -185,3 +185,21 @@ No `deletions` row per document: the organization's own record covers them.
 **Design.** 7.7 step 5: it "clears the content columns, leaving a tombstone with IDs only"; 8 `kb_docs`: "After a purge, a tombstone that keeps IDs only".
 
 **Reading.** The row keeps its ID, organization, upload ID, type, status (`deleting`), attempts and kill count, and when it was made, changed and purged (`purged_at`). The title, file prefix (the upload's folder, which `uploadFolder` gives again from the upload ID), stage, progress, error, warnings and page, OCR page and chunk counts are cleared. Every read of documents leaves tombstones out, so the document answers 404, and the agent's search never read anything but `ready` documents.
+
+### Q30. When does the drift job take a document for stuck?
+
+**Design.** Q18: a job attempt the runner kills outright can't settle its document, so after the last one it stays `processing`. 7.7 measures orphaned files by "the longest processing time"; nothing measures a stuck document.
+
+**Reading.** A document `queued` or `processing` whose row hasn't changed for `STUCK_DOCUMENT_MS` (24 hours) fails as `processing_timeout`, retryable, with its `knowledge_document.failed` event and the stage it was in, so an admin may reprocess it. The longest processing time (the OCR job's 3,600 s, about 4 hours over its retries) is too short a test: a document waiting its turn on the OCR queue, which takes one document at a time per runner, changes nothing while it waits. Every stage and every OCR page changes the row, so a day without a change means no job holds it. `queued` is included because a first pass killed before it claimed the document leaves it there, and nothing else could move it. The row is locked and read again before it fails, so a job that moved it meanwhile keeps it.
+
+### Q31. How long are unanswered questions kept?
+
+**Design.** 12 keeps "transcripts, turns and summaries" 1 year, or the organization's setting; an unanswered question is what a caller said on a call (Q1). W1-API's nightly retention purge leaves other owners' tables to them.
+
+**Reading.** As the organization's transcripts: deleted by the daily drift job once older than its `transcript_retention_days`, or 1 calendar year as the database counts it (as W1-API's purge counts it), measured from when the question was noted. Deleting a call for good takes its questions with it at once (Q1).
+
+### Q32. Which objects does the drift job take for orphans?
+
+**Design.** 7.7 "Orphans": the daily drift job "lists each organization's file prefix in both stores, compares it with `kb_docs` and `uploads`, and deletes and logs any object older than the longest processing time plus the staging window". Contracts `UploadService.liveKeys` gives the folders uploads own.
+
+**Reading.** The organization's file prefix is `orgs/{org}/files/`, where every upload has its folder (`uploadFolder`); recordings and staging keys lie outside it and are never listed. An object is owned when its key is in the folder of a live upload (`liveKeys`) or of a document that isn't a tombstone (a document being deleted has released its upload, and its files wait for deletion step 4). The owners are read before the listing. An object no one owns is deleted once older than `ORPHAN_AFTER_MS`: the longest processing time (`LONGEST_PROCESSING_MS`) plus the staging window, read as the 24 hours an upload finished but never attached keeps its folder (`UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS`), the longer of the windows 10.9 names. Each deletion is logged with its key (IDs only). A store that fails to delete one keeps it for the next run, and that organization's run fails, so the job tries again.

@@ -1,14 +1,15 @@
 // W1-KNOW's jobs (AGENTS.md rule 4; packages/jobs README): a document's first pass and its OCR pass
-// (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), and a
-// document's deletion with its recheck and hourly sweep (7.7 "Deletion"). Each is sent in the
-// transaction that makes its work exist, keyed by the document, the fact or the deletion, so a resend
-// while one waits is dropped.
+// (7.7 "Lifecycle", "Scanned PDF pages"), the vector of a FAQ's or service's chunk (7.6), a document's
+// deletion with its recheck and hourly sweep (7.7 "Deletion"), and the daily drift job (7.6 "Drift",
+// 7.7 "Orphans"). Each is sent in the transaction that makes its work exist, keyed by the document, the
+// fact, the deletion or the organization, so a resend while one waits is dropped.
 
 import { jobServices } from '@devresponse/voice-api-kit';
-import type { OrgTransaction } from '@devresponse/voice-contracts';
+import { type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { defineJob, type JobContext, type JobDefinition, type JobRetry, type JobSender } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { type DocumentDeletionTask, overdue, recheckDeletion, runDeletion, runningDeletions } from './deletion.ts';
+import { driftOrg, driftOrgs } from './drift.ts';
 import { embedFactChunk, type FactRef } from './fact-chunks.ts';
 import { type Attempt, type DocumentRef, ocrDocument, processDocument } from './processing.ts';
 
@@ -193,6 +194,51 @@ export const sweepDeletionsJob: JobDefinition<typeof SweepJobData> = defineJob({
   },
 });
 
+// Drift (7.6 "Drift"; 7.7 "Orphans"; src/drift.ts) ---------------------------------------------------
+
+/**
+ * Objects younger than this are never taken for orphans (7.7 "Orphans": "older than the longest
+ * processing time plus the staging window"; QUESTIONS.md Q32): the staging window is the time an upload
+ * finished but never attached keeps its folder, UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS.
+ */
+export const ORPHAN_AFTER_MS = LONGEST_PROCESSING_MS + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS;
+
+const OrgJobData = z.strictObject({ orgId: z.string().min(1) });
+
+/**
+ * The drift job's work for one organization (src/drift.ts), keyed by the organization so one run of it
+ * waits or works at a time. Every step is safe to run twice; a failed run is tried again.
+ */
+export const driftOrgJob: JobDefinition<typeof OrgJobData> = defineJob({
+  name: 'knowledge.drift_org',
+  data: OrgJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 1_800,
+  retry: { limit: 3, delaySeconds: 300, backoff: true, maxDelaySeconds: 3_600 },
+  async run(job) {
+    const counts = await driftOrg(jobServices(job), job.data.orgId, {
+      orphanAfterMs: ORPHAN_AFTER_MS,
+      queueEmbedding: (tx, ref) => queueFactEmbedding(job.send, tx, ref),
+    });
+    job.logger.info('knowledge drift done', { org: job.data.orgId, ...counts });
+  },
+});
+
+/** Every day at 04:13 UTC: queues the drift job of every organization. A failed run is tried twice more. */
+export const driftJob: JobDefinition<typeof SweepJobData> = defineJob({
+  name: 'knowledge.drift',
+  data: SweepJobData,
+  policy: 'exclusive',
+  timeoutSeconds: 900,
+  retry: { limit: 2, delaySeconds: 900, backoff: false },
+  schedules: [{ cron: '13 4 * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const orgs = await driftOrgs(jobServices(job));
+    for (const orgId of orgs) await job.send(driftOrgJob, { orgId }, { singletonKey: orgId });
+    job.logger.info('knowledge drift queued', { orgs: orgs.length });
+  },
+});
+
 export const jobs = [
   processDocumentJob,
   ocrDocumentJob,
@@ -200,4 +246,6 @@ export const jobs = [
   deleteDocumentJob,
   recheckDeletionJob,
   sweepDeletionsJob,
+  driftJob,
+  driftOrgJob,
 ];
