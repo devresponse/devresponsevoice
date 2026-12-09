@@ -28,7 +28,7 @@
 
 ## Wiring (apps/server)
 
-This package implements two `Services` keys (AGENTS.md "Services"): `keys` and `credentials`. Its routes and jobs read them with `services(c)` and `jobServices(job)`, and the owners' email job reads `people` (W1-API). Wire `keys` first, since `credentials` and other packages' stored secrets (W1-EVT's webhook signing secrets) use it.
+This package implements two `Services` keys (AGENTS.md "Services"): `keys` and `credentials`. Its routes and jobs read them with `services(c)` and `jobServices(job)`, and the owners' email job reads `people` (W1-API) and sends through `failover` (W1-FAIL: `withFailover('email', ...)`, so each send records a health sample, 7.3). Wire `keys` first, since `credentials` and other packages' stored secrets (W1-EVT's webhook signing secrets) use it.
 
 ```ts
 import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
