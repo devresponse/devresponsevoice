@@ -1,0 +1,9 @@
+// @devresponse/voice-org-api (W1-API; design 6.4, 10.4, 12): the organization and operator API. The
+// integrator wires `createPeopleDirectory` as `people`, `createContactService` as `contacts` and
+// `createAuditLog` as `createApiApp({ audit })` (AGENTS.md "Services"); README.md shows the wiring.
+
+export * from './audit-log.ts';
+export * from './contacts.ts';
+export { env as orgApiEnv, type OrgApiEnvValues } from './env.ts';
+export * from './kit-client.ts';
+export * from './people.ts';
