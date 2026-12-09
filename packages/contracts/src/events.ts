@@ -900,8 +900,10 @@ export type EmittableEventType<Tx> = Tx extends OrgTransaction ? OrgEventType : 
 
 /**
  * `emit(tx, event)` (20.6), built by W1-EVT. Writes the event as an `events` row in the caller's
- * transaction, so it commits or rolls back with the change it reports (10.9 "Source"); the stream
- * sends it only once everything below its ID has committed. Domain services take an
+ * transaction, so it commits or rolls back with the change it reports (10.9 "Source"). The stream
+ * sends events in order of transaction and then ID, each once no older transaction is still running,
+ * so a higher ID can arrive before a lower one, and clients drop an ID they already have (10.9
+ * "Ordering" and "Reconnect"; packages/events QUESTIONS.md Q1). Domain services take an
  * `EventSink<OrgTransaction>`; operator events use the transaction type W1-EVT chooses.
  *
  * `emit` checks the data against the catalog and rejects a wrong one, an organization's event outside
