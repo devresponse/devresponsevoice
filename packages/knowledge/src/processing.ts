@@ -20,7 +20,6 @@ import {
   type DocStage,
   type DocumentExtractor,
   type DocumentLang,
-  EMBEDDING_DIMENSIONS,
   type Extraction,
   ExtractionSchema,
   isRetryableDocError,
@@ -38,6 +37,7 @@ import { type DocRow, emitDocument, requireDocument, updateDocument } from './do
 import { type ExtractionFile, loadExtraction, readFromStores, saveExtraction } from './extraction-file.ts';
 import { liveGenerations } from './generations.ts';
 import type { KnowledgeDatabase } from './tables.ts';
+import { isVector, vectorText } from './vectors.ts';
 
 /**
  * The parser's limits (7.7 "Limits, to tune on real files"). The design and the contracts give the
@@ -104,6 +104,12 @@ export interface Attempt {
   logger: Logger;
   /** Queues the document's OCR pass in the caller's transaction (jobs.ts). */
   queueOcr(tx: OrgTransaction): Promise<void>;
+  /**
+   * Queues the organization's re-embed in the caller's transaction (jobs.ts), when the chunks went into
+   * a generation by keyword only: one of another embedder's, which a re-embed is replacing or will
+   * replace (src/reembed.ts; QUESTIONS.md Q34).
+   */
+  queueFill(tx: OrgTransaction): Promise<void>;
 }
 
 export type ProcessOutcome = 'ready' | 'failed' | 'ocr_queued' | 'stale';
@@ -312,19 +318,6 @@ async function embed(
   return { fingerprint, vectors };
 }
 
-function isVector(vector: unknown): vector is number[] {
-  return (
-    Array.isArray(vector) &&
-    vector.length === EMBEDDING_DIMENSIONS &&
-    vector.every((x) => typeof x === 'number' && Number.isFinite(x))
-  );
-}
-
-/** pgvector's text form. */
-function vectorText(vector: readonly number[]): string {
-  return `[${vector.join(',')}]`;
-}
-
 /** Rows per insert statement when saving chunks and vectors. */
 const INSERT_BATCH = 500;
 
@@ -332,7 +325,8 @@ const INSERT_BATCH = 500;
  * Saves the chunks and their vectors and makes the document ready, in one transaction that re-checks
  * it is still processing (7.7 "Processing writes re-check the document's status"). The chunks replace
  * any an earlier run saved. Each live generation gets every chunk: with its vector when the
- * generation holds this embedder's vectors, by keyword only otherwise (7.6 "Generations").
+ * generation holds this embedder's vectors, by keyword only otherwise (7.6 "Generations"), and then
+ * the organization's re-embed is queued, which fills the generation of the active embedder.
  */
 async function save(
   s: Services,
@@ -340,6 +334,7 @@ async function save(
   file: ExtractionFile,
   chunks: readonly Chunk[],
   embedded: { fingerprint: string; vectors: number[][] },
+  queueFill: Attempt['queueFill'],
 ): Promise<DocRow | null> {
   return withOrg(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
@@ -384,6 +379,7 @@ async function save(
           .execute();
       }
     }
+    if (generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) await queueFill(tx);
     const ready = await updateDocument(tx, ref.documentId, {
       status: 'ready',
       stage: null,
@@ -411,7 +407,7 @@ async function finish(s: Services, ref: DocumentRef, file: ExtractionFile, attem
   // indexing is that commit. External indexes confirm through the outbox (7.6 "Writes"; QUESTIONS.md Q16).
   await enterStage(s, ref, 'indexing', null);
   checkSignal(attempt.signal, 'indexing');
-  const saved = await save(s, ref, file, chunks, embedded);
+  const saved = await save(s, ref, file, chunks, embedded, attempt.queueFill);
   return saved === null ? 'stale' : 'ready';
 }
 

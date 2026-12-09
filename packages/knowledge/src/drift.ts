@@ -8,7 +8,9 @@
 // 3. unanswered questions older than the organization's transcript retention are deleted (Q31);
 // 4. the organization's file prefix, `orgs/{org}/files/`, is listed in every store, and each object
 //    that neither a live upload nor a document owns, and that is older than the longest processing
-//    time plus the staging window, is deleted and logged (7.7 "Orphans"; Q32).
+//    time plus the staging window, is deleted and logged (7.7 "Orphans"; Q32);
+// 5. chunks without the active embedder's vector queue the organization's re-embed: a re-embed that
+//    gave up, or a switch whose re-embed never reached the organization (src/reembed.ts; Q34).
 // The comparison of an external active index with Postgres comes with the outbox's pull request:
 // while Postgres is the active index there is nothing to compare (the brief, "Drift and orphans").
 
@@ -26,6 +28,7 @@ import { docs, emitDocument, findDocument, updateDocument } from './documents.ts
 import { type FactRef, writeFactChunk } from './fact-chunks.ts';
 import { FactStore } from './facts.ts';
 import { DocFailure } from './processing.ts';
+import { chunksWithoutVectors } from './reembed.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 
 /**
@@ -52,6 +55,8 @@ export interface DriftOptions {
   orphanAfterMs: number;
   /** Queues a fact's embedding in the transaction given (`knowledge.embed_fact`). */
   queueEmbedding: (tx: OrgTransaction, ref: FactRef) => Promise<void>;
+  /** Queues the organization's re-embed (`knowledge.reembed_org`). */
+  queueReembed: (orgId: string) => Promise<void>;
 }
 
 export interface DriftCounts {
@@ -59,6 +64,8 @@ export interface DriftCounts {
   factChunks: number;
   questions: number;
   orphans: number;
+  /** Chunks found without the active embedder's vector; the re-embed queued fills them. */
+  withoutVectors: number;
 }
 
 function db(tx: OrgTransaction) {
@@ -221,13 +228,34 @@ async function deleteOrphans(s: Services, orgId: string, orphanAfterMs: number):
   return deleted;
 }
 
+/**
+ * Queues the organization's re-embed when any chunk lacks the active embedder's vector (QUESTIONS.md
+ * Q34). An embeddings dependency with no binding checks nothing: a log line says so.
+ */
+async function checkVectors(s: Services, orgId: string, options: DriftOptions): Promise<number> {
+  let fingerprint: string;
+  try {
+    fingerprint = s.adapters.adapterFor('embeddings').fingerprint;
+  } catch (error) {
+    s.logger.warn('knowledge.drift_vectors_unchecked', {
+      org_id: orgId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return 0;
+  }
+  const missing = await chunksWithoutVectors(s, orgId, fingerprint);
+  if (missing > 0) await options.queueReembed(orgId);
+  return missing;
+}
+
 /** Runs the drift job's steps for one organization. */
 export async function driftOrg(s: Services, orgId: string, options: DriftOptions): Promise<DriftCounts> {
   const stuck = await failStuckDocuments(s, orgId);
   const factChunks = await backfillFactChunks(s, orgId, options);
   const questions = await purgeQuestions(s, orgId);
   const orphans = await deleteOrphans(s, orgId, options.orphanAfterMs);
-  return { stuck, factChunks, questions, orphans };
+  const withoutVectors = await checkVectors(s, orgId, options);
+  return { stuck, factChunks, questions, orphans, withoutVectors };
 }
 
 /** Every organization the drift job visits, in ID order. */

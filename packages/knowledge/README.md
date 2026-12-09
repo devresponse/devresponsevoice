@@ -1,6 +1,6 @@
 # packages/knowledge
 
-`@devresponse/voice-knowledge` (W1-KNOW; design 7.6, 7.7, 10.3, 10.4): an organization's facts and knowledge base. It is built in several pull requests (docs/briefs/W1-KNOW.md). So far it holds the facts (the weekly hours, closures, services and FAQs, their endpoints, and the KnowledgeService's facts tools), the knowledge base tables, knowledge documents (created from an upload, processed through the parser with an OCR queue, chunked, embedded and made ready, with their events, 7.7 "Lifecycle"), search: searchKnowledge over the active index with its timeout and Postgres fallback, the call's warm-up, and the chunks of FAQs and services (7.6), the verified deletion of a document with its evidence (7.7 "Deletion"), and the daily drift job's upkeep: stuck documents, missing FAQ and service chunks, unanswered questions past their retention and orphaned files (7.6 "Drift", 7.7 "Orphans"). The outbox's applier, generations and the operator's search index routes follow.
+`@devresponse/voice-knowledge` (W1-KNOW; design 7.6, 7.7, 10.3, 10.4): an organization's facts and knowledge base. It is built in several pull requests (docs/briefs/W1-KNOW.md). So far it holds the facts (the weekly hours, closures, services and FAQs, their endpoints, and the KnowledgeService's facts tools), the knowledge base tables, knowledge documents (created from an upload, processed through the parser with an OCR queue, chunked, embedded and made ready, with their events, 7.7 "Lifecycle"), search: searchKnowledge over the active index with its timeout and Postgres fallback, the call's warm-up, and the chunks of FAQs and services (7.6), the verified deletion of a document with its evidence (7.7 "Deletion"), the daily drift job's upkeep: stuck documents, missing FAQ and service chunks, unanswered questions past their retention, orphaned files and chunks without the active embedder's vector (7.6 "Drift", 7.7 "Orphans"), and the re-embed into a new index generation after an embeddings switch (7.6 "Generations"). The outbox for external indexes and the operator's search index routes follow.
 
 | Path | What |
 | --- | --- |
@@ -19,13 +19,18 @@
 | `src/chunking.ts` | Chunks of at most `CHUNK_MAX_TOKENS`, per page, lines kept whole (QUESTIONS.md Q13, Q14). |
 | `src/extraction-file.ts` | The extracted text kept with the document's files, `{prefix}extracted.json` (Q15). |
 | `src/generations.ts` | The organization's live index generations; generation 1 starts with its first document (Q8, Q16). |
+| `src/reembed.ts` | The re-embed (QUESTIONS.md Q33 to Q35): after an embeddings switch, generation n+1 is filled with the new embedder's vectors while n answers by keyword only; the organization flips once every chunk has its vector, and n is retired and its vectors deleted. The same run mends chunks that lack the active embedder's vector. `knowledge.reembed` queues `knowledge.reembed_org` for every organization with knowledge. |
+| `src/vectors.ts` | A vector's check and pgvector's text form. |
 | `src/tables.ts`, `migrations/` | `org_facts`, `kb_unanswered_questions` and the `kb_*` tables (QUESTIONS.md Q1, Q7 to Q10). |
 | `QUESTIONS.md` | What the design left open, and the reading taken; Q6 is what the organization purge must call. |
 
 ## Wiring (apps/server)
 
 ```ts
-import { createKnowledgePurge, createKnowledgeService } from '@devresponse/voice-knowledge';
+import { createKnowledgePurge, createKnowledgeService, embeddingsSwitchEffect } from '@devresponse/voice-knowledge';
+
+// W1-FAIL's switch effects (packages/failover QUESTIONS.md Q14): an embeddings switch queues the re-embed.
+const failover = createFailoverServices({ /* … */ effects: { embeddings: embeddingsSwitchEffect(send) } });
 
 // The clock, the logger, the adapter lookup and `domains` (searchKnowledge reads `failover` there).
 services.domains.knowledge = createKnowledgeService(services);
@@ -37,8 +42,8 @@ services.domains.knowledgePurge = createKnowledgePurge({
 });
 ```
 
-The router (`src/routes.ts`) and the jobs (`src/jobs.ts`) are discovered like every package's. The routes and jobs reach the `uploads`, `events`, `failover` and `deletionLog` domain services, and the `storage`, `document.extraction` and `embeddings` adapters; a deletion also reaches each external `search.index` adapter that holds a space of the organization, by name. searchKnowledge and warm reach `failover`, and the `embeddings` and `search.index` adapters, Postgres's (`postgres`) by name as the fallback. Given only `{ now, logger }`, the service answers every search `unavailable` and warms nothing.
+`send` is the server's `JobSender`, which may reach the jobs before they start: the effect only sends `knowledge.reembed`, to start `REEMBED_AFTER_SWITCH_MS` after the switch. The router (`src/routes.ts`) and the jobs (`src/jobs.ts`) are discovered like every package's. The routes and jobs reach the `uploads`, `events`, `failover` and `deletionLog` domain services, and the `storage`, `document.extraction` and `embeddings` adapters; a deletion also reaches each external `search.index` adapter that holds a space of the organization, by name. searchKnowledge and warm reach `failover`, and the `embeddings` and `search.index` adapters, Postgres's (`postgres`) by name as the fallback. Given only `{ now, logger }`, the service answers every search `unavailable` and warms nothing.
 
 ## Tests
 
-`bun test packages/knowledge` and `node toolchain/testing/src/run-node.ts packages/knowledge`, with `DATABASE_URL` pointing at Postgres 18 with pgvector (packages/db README, "Testing"). `test/search.test.ts` runs `knowledgeServiceContract` whole, every optional feature included, on the test database with the contracts' `FakeSearchIndex` as the active index and as Postgres's stand-in; the Postgres adapter itself passes `searchIndexContract` in `packages/adapters/search-postgres`. `test/deletion.test.ts` runs section 16's deletion tests: nothing left in the index, the database or either store, with each store in the record; a crash part way resumed; a stale index write caught; the sweep, a restore's replay included. `test/drift.test.ts` covers the drift job's four steps and keeps each organization's run to its own rows and objects.
+`bun test packages/knowledge` and `node toolchain/testing/src/run-node.ts packages/knowledge`, with `DATABASE_URL` pointing at Postgres 18 with pgvector (packages/db README, "Testing"). `test/search.test.ts` runs `knowledgeServiceContract` whole, every optional feature included, on the test database with the contracts' `FakeSearchIndex` as the active index and as Postgres's stand-in; the Postgres adapter itself passes `searchIndexContract` in `packages/adapters/search-postgres`. `test/deletion.test.ts` runs section 16's deletion tests: nothing left in the index, the database or either store, with each store in the record; a crash part way resumed; a stale index write caught; the sweep, a restore's replay included. `test/drift.test.ts` covers the drift job's steps and keeps each organization's run to its own rows and objects. `test/reembed.test.ts` switches the embeddings and follows the re-embed: keyword answers from the old generation while the new one fills, a failed run resumed, the flip and the old vectors deleted, a switch back and a second switch mid-run, a FAQ written meanwhile, the drift job's mend, and the progress events at most every 3 seconds.

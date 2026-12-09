@@ -492,6 +492,43 @@ describe('processing a document', () => {
     expect(chunks.every((chunk) => chunk.token_count <= CHUNK_MAX_TOKENS)).toBe(true);
     expect(embedder.calls.length).toBe(Math.ceil(chunks.length / 64));
   });
+
+  it('saves its chunks in both generations during a re-embed, by keyword in the old one, and queues the fill', async () => {
+    // A re-embed is under way: generation 1 holds an older model's vectors, generation 2 this embedder's.
+    await withOrg(database.db, ORG_A, (tx) =>
+      orgDb<KnowledgeDatabase>(tx)
+        .insertInto('kb_index_state')
+        .values([
+          { org_id: ORG_A, adapter: 'postgres', generation: 1, fingerprint: 'older:model:1024', status: 'active' },
+          { org_id: ORG_A, adapter: 'postgres', generation: 2, fingerprint: embedder.fingerprint, status: 'building' },
+        ])
+        .execute(),
+    );
+    const id = await create(await upload(ORG_A, PRICE_LIST));
+    sent = [];
+    await process(id);
+    expect(trail(id).at(-1)).toBe('ready:ready');
+    const chunks = await chunksOf(ORG_A, id);
+    const vectors = await withOrg(database.db, ORG_A, (tx) =>
+      orgDb<KnowledgeDatabase>(tx)
+        .selectFrom('kb_vectors')
+        .select(['generation', 'fingerprint', 'embedding'])
+        .where(
+          'chunk_id',
+          'in',
+          chunks.map((chunk) => chunk.id),
+        )
+        .orderBy('generation')
+        .execute(),
+    );
+    expect(vectors.map((v) => [v.generation, v.fingerprint, v.embedding !== null])).toEqual([
+      [1, 'older:model:1024', false],
+      [1, 'older:model:1024', false],
+      [2, embedder.fingerprint, true],
+      [2, embedder.fingerprint, true],
+    ]);
+    expect(sent).toEqual([{ name: 'knowledge.reembed_org', data: { orgId: ORG_A }, key: ORG_A, inTx: true }]);
+  });
 });
 
 describe('listing documents', () => {

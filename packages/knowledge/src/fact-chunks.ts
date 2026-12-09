@@ -5,13 +5,14 @@
 // (`ON DELETE CASCADE`). The `knowledge.embed_fact` job then adds the chunk's vector.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
-import { EMBEDDING_DIMENSIONS, knowledgeTokens, type OrgTransaction } from '@devresponse/voice-contracts';
+import { knowledgeTokens, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { orgDb, withOrg } from '@devresponse/voice-db';
 import { chunkLanguage, normalizeText } from './chunking.ts';
 import type { Fact, FaqPayload, ServicePayload } from './facts.ts';
 import { liveGenerations, POSTGRES_INDEX } from './generations.ts';
 import type { KnowledgeDatabase } from './tables.ts';
+import { isVector, vectorText } from './vectors.ts';
 
 /** The facts that are searched as chunks. Hours and closures are getOrgHours' alone. */
 export type IndexedFactKind = 'faq' | 'service';
@@ -110,10 +111,16 @@ export async function writeFactChunk(
  * The `knowledge.embed_fact` job's work: embeds the fact's chunk with the active embedder (the
  * organization's own key, contracts Q17) and saves the vector in every live generation that holds
  * that embedder's vectors, and the chunk by keyword in the others (7.6 "Generations"). An
- * organization's first chunk starts its generation 1. A chunk the fact replaced or deleted meanwhile
- * is left alone: its own job, or none, follows. Throws while the embedder fails, so the job retries.
+ * organization's first chunk starts its generation 1; `queueFill` queues the organization's re-embed when
+ * a generation got the chunk by keyword only (src/reembed.ts; QUESTIONS.md Q34). A chunk the fact
+ * replaced or deleted meanwhile is left alone: its own job, or none, follows. Throws while the embedder
+ * fails, so the job retries.
  */
-export async function embedFactChunk(s: Services, ref: FactRef): Promise<'embedded' | 'gone'> {
+export async function embedFactChunk(
+  s: Services,
+  ref: FactRef,
+  queueFill: (tx: OrgTransaction) => Promise<void>,
+): Promise<'embedded' | 'gone'> {
   const chunks = await withOrg(s.db, ref.orgId, (tx) =>
     orgDb<KnowledgeDatabase>(tx)
       .selectFrom('kb_chunks')
@@ -171,6 +178,7 @@ export async function embedFactChunk(s: Services, ref: FactRef): Promise<'embedd
         )
         .execute();
     }
+    if (generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) await queueFill(tx);
     return 'embedded';
   });
 }
@@ -189,17 +197,4 @@ function amountText(amountMinor: number, currency: string): string {
     // A code Intl doesn't know keeps two decimals.
   }
   return `${(amountMinor / 10 ** digits).toFixed(digits)} ${currency}`;
-}
-
-function isVector(vector: unknown): vector is number[] {
-  return (
-    Array.isArray(vector) &&
-    vector.length === EMBEDDING_DIMENSIONS &&
-    vector.every((x) => typeof x === 'number' && Number.isFinite(x))
-  );
-}
-
-/** pgvector's text form. */
-function vectorText(vector: readonly number[]): string {
-  return `[${vector.join(',')}]`;
 }

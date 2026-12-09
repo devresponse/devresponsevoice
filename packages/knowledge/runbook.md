@@ -16,9 +16,13 @@ The agent offers to take a message. It means neither the active index nor Postgr
 
 Searches go by keyword alone while the question's embedding fails or is late (`knowledge.query_embedding_failed`, `knowledge.query_embedding_slow`, warn), and while the organization's spaces hold another model's vectors during a re-embed (QUESTIONS.md Q20). Check the `embeddings` breaker; a late embedding still fills the cache for the next time the question is asked.
 
+## A re-embed after an embeddings switch
+
+Every switch of the embeddings, automatic or an operator's, queues `knowledge.reembed` 10 seconds later, which queues `knowledge.reembed_org` for every organization with knowledge (QUESTIONS.md Q33). Each organization's Postgres generation n keeps answering, by keyword only, while n+1 fills with the new model's vectors; `search_index.progress` on the operator's stream (`GET /v1/ops/events/stream`) shows `building` with `chunks_indexed` of `chunks_total`, then `active` for n+1 and `retired` for n. Documents stay `ready` and send nothing. An organization's run that fails (the new embedder failing) is retried for about a day and resumes from its last saved batch; one that still fails is a dead letter, and the next daily drift run queues it again, or retry it by ID in `GET /v1/ops/jobs`. A switch back before the flip retires n+1 and leaves n as it was. Each run logs `knowledge re-embed done` with its outcome: `flipped`, `complete`, `superseded` (the embeddings switched again; that switch's run carries on) or `no_knowledge`.
+
 ## A FAQ or service isn't found by meaning
 
-Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built get their chunk from the next daily drift run (04:13 UTC).
+Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built get their chunk from the next daily drift run (04:13 UTC), and that run queues the organization's re-embed for any chunk still without its vector (QUESTIONS.md Q34).
 
 ## A document stays `processing`
 
@@ -49,3 +53,4 @@ The restore runbook's replay writes every deletion logged after the restore poin
 - `knowledge.document_stuck` (warn): the drift job failed a document no job had changed for a day (QUESTIONS.md Q30). One now and then is a runner killed mid-attempt; many point at the processing jobs' timeouts or the OCR queue's age.
 - `knowledge.orphan_deleted` (info), with the store and the key: the drift job deleted an object no upload or document owned (QUESTIONS.md Q32).
 - `knowledge.orphan_delete_failed` (warn): a store refused to delete an orphan; the organization's drift run fails and is tried again, and the next day's run tries the object again.
+- `knowledge.drift_vectors_unchecked` (warn): the drift job couldn't read the active embedder (no `embeddings` binding), so it didn't check the organization's vectors. The other steps ran.
