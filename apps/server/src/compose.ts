@@ -48,7 +48,7 @@ import {
   type Jobs,
   startJobs,
 } from '@devresponse/voice-jobs';
-import { createKnowledgePurge, createKnowledgeService } from '@devresponse/voice-knowledge';
+import { createKnowledgePurge, createKnowledgeService, embeddingsSwitchEffect } from '@devresponse/voice-knowledge';
 import {
   createAuditLog,
   createContactService,
@@ -148,6 +148,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     credentialFailures: resolver,
     events: platformEvents,
     capacity: callCapacity(),
+    // What a switch does beyond the binding (7.3; failover QUESTIONS.md Q14): an embeddings switch
+    // queues the re-embed into a new index generation (knowledge QUESTIONS.md Q33).
+    effects: { embeddings: embeddingsSwitchEffect(send) },
     alerts: {
       breakerOpened: (opening) => {
         if (opening.account.kind !== 'org') return;
