@@ -261,3 +261,57 @@ export const DeletionRecordSchema = z
     });
   });
 export type DeletionRecord = z.infer<typeof DeletionRecordSchema>;
+
+// The deletion log (7.7 "Restores"; QUESTIONS.md Q245) --------------------------------------------
+//
+// Every change of a `deletions` row is also written, IDs only, as one object in a bucket of its own,
+// outside the database, which a point-in-time restore can't rewind. After a restore, infra's replay
+// reads the entries logged after the restore point and puts each deletion back to `running`.
+//
+// Key: `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{deletion id}.{status}.json`, with `logged_at` in UTC to
+// the millisecond, so a listing sorts by when each entry was logged and a replay can start at the
+// restore point's day. Body: `{ logged_at, record }`. An entry is never overwritten or deleted: the
+// bucket's lock refuses both for `DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS`.
+
+/** The prefix of every object in the deletion log. */
+export const DELETION_LOG_PREFIX = 'deletions/';
+
+/** One object of the deletion log: the record as it stood when it was logged. */
+export const DeletionLogEntrySchema = z.strictObject({
+  /** When the writer logged this entry, in UTC; the replay compares it with the restore point. */
+  logged_at: z.iso.datetime({ offset: false }),
+  record: DeletionRecordSchema,
+});
+export type DeletionLogEntry = z.infer<typeof DeletionLogEntrySchema>;
+
+const DELETION_LOG_ID = /^[A-Za-z0-9_-]+$/;
+const DELETION_LOG_KEY =
+  /^deletions\/(\d{4})\/(\d{2})\/(\d{2})\/(\d{8}T\d{9}Z)\.([A-Za-z0-9_-]+)\.(running|verified|failed)\.json$/;
+
+/** Where the entry for `record`, logged at `loggedAt`, is written. Throws for an ID that could break the layout. */
+export function deletionLogKey(record: Pick<DeletionRecord, 'id' | 'status'>, loggedAt: Date): string {
+  if (!DELETION_LOG_ID.test(record.id)) {
+    throw new Error(`a deletion ID in the log holds letters, digits, _ and - only: ${JSON.stringify(record.id)}`);
+  }
+  const iso = loggedAt.toISOString();
+  const compact = iso.replace(/[-:.]/g, '');
+  return `${DELETION_LOG_PREFIX}${iso.slice(0, 4)}/${iso.slice(5, 7)}/${iso.slice(8, 10)}/${compact}.${record.id}.${record.status}.json`;
+}
+
+/**
+ * The body written at that key. The record is checked against DeletionRecordSchema, so a record
+ * carrying a title or a file name (7.7 step 1) can't be logged.
+ */
+export function deletionLogEntry(record: DeletionRecord, loggedAt: Date): string {
+  return JSON.stringify(DeletionLogEntrySchema.parse({ logged_at: loggedAt.toISOString(), record }));
+}
+
+/** When the entry at `key` was logged, or null for a key that isn't the log's. */
+export function loggedAtOfKey(key: string): Date | null {
+  const stamp = DELETION_LOG_KEY.exec(key)?.[4];
+  if (stamp === undefined) return null;
+  const at = new Date(
+    `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}.${stamp.slice(15, 18)}Z`,
+  );
+  return Number.isNaN(at.getTime()) ? null : at;
+}

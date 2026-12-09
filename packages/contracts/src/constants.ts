@@ -348,6 +348,12 @@ export const CALLER_VERIFICATION = {
 export const TOLL_FRAUD_CONTROLS = {
   /** 12: "termination credentials rotated monthly", read as at least every 30 days. */
   TERMINATION_CREDENTIAL_ROTATION_DAYS: 30,
+  /**
+   * The length of a trunk's termination password (TerminationSecrets; QUESTIONS.md Q244). 7.3 and 12
+   * give none. Carriers ask for at least 12 characters with upper and lower case letters and a digit;
+   * 32 random ones from that alphabet carry about 190 bits.
+   */
+  TERMINATION_PASSWORD_CHARS: 32,
 } as const;
 
 // Data (L-2, 8, 10.5, 10.9, 12) --------------------------------------------------------------------

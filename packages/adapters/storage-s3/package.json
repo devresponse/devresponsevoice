@@ -1,0 +1,20 @@
+{
+  "name": "@devresponse/voice-adapter-storage-s3",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Amazon S3, the object storage fallback, as a BlobStore over the S3 API with signed uploads and downloads, capped reads and verified prefix deletes (W1-SUPB, design 7.1, 7.7, 10.9).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "aws4fetch": "1.0.20",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

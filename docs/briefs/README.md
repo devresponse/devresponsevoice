@@ -4,7 +4,7 @@ A brief is what an agent gets to build one work package. Each brief here is fill
 
 Each brief has two parts: the text block to paste, and notes on the repository as it is today. The state of every package is in [STATUS.md](../../STATUS.md); the table below only says which briefs can still be handed out.
 
-| Brief | Package | State on 8 December 2026 |
+| Brief | Package | State on 9 December 2026 |
 | --- | --- | --- |
 | [F1.md](F1.md) | Repository and toolchain | Merged. Kept as the record of what was asked |
 | [F2.md](F2.md) | Core and database | Merged. Kept as the record of what was asked |
@@ -12,12 +12,16 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [F4.md](F4.md) | API skeleton | Merged. Kept as the record of what was asked |
 | [F5.md](F5.md) | Jobs and adapter lookup | Merged. Kept as the record of what was asked |
 | [P0-1.md](P0-1.md) | Phase 0 scripts | Building: the recorder and the OpenAI and Twilio checks are merged, and the brief lists the rows that remain |
-| [W1-EVT.md](W1-EVT.md) | Events and webhooks | Ready to hand out (Wave 1, first batch) |
-| [W1-FAIL.md](W1-FAIL.md) | Failover mechanism | Ready to hand out (Wave 1, first batch) |
-| [W1-CRED.md](W1-CRED.md) | Organization credentials | Ready to hand out (Wave 1, first batch) |
-| [W1-INFRA.md](W1-INFRA.md) | Infrastructure | Ready to hand out (Wave 1, first batch) |
-| [W1-KIT.md](W1-KIT.md) | Kit changes, in `devresponse/devresponsekit` | Ready to hand out (Wave 1, first batch) |
-| [W1-SUPB.md](W1-SUPB.md) | Embeddings and storage adapters | Ready to hand out (Wave 1, first batch) |
+| [W1-EVT.md](W1-EVT.md) | Events and webhooks | Handed out (Wave 1, first batch) |
+| [W1-FAIL.md](W1-FAIL.md) | Failover mechanism | Handed out (Wave 1, first batch) |
+| [W1-CRED.md](W1-CRED.md) | Organization credentials | Handed out (Wave 1, first batch) |
+| [W1-INFRA.md](W1-INFRA.md) | Infrastructure | Handed out (Wave 1, first batch) |
+| [W1-KIT.md](W1-KIT.md) | Kit changes, in `devresponse/devresponsekit` | Handed out (Wave 1, first batch) |
+| [W1-SUPB.md](W1-SUPB.md) | Embeddings and storage adapters | Handed out (Wave 1, first batch) |
+| [W1-SUPA.md](W1-SUPA.md) | Email and LLM adapters | Ready to hand out (Wave 1, second batch) |
+| [W1-OA.md](W1-OA.md) | GPT-Live engine adapter | Ready to hand out (Wave 1, second batch) |
+| [W1-TW.md](W1-TW.md) | Twilio carrier adapter | Ready to hand out (Wave 1, second batch) |
+| [W1-UPL.md](W1-UPL.md) | Uploads | Ready to hand out (Wave 1, second batch) |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 

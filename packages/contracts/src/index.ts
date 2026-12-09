@@ -17,6 +17,7 @@ export * from './domains/messages.ts';
 export * from './domains/people.ts';
 export * from './domains/rules.ts';
 export * from './domains/tasks.ts';
+export * from './domains/termination-secrets.ts';
 export * from './domains/tool-dispatcher.ts';
 export * from './domains/uploads.ts';
 export * from './events.ts';
