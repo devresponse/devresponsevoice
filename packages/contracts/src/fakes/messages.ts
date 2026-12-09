@@ -1,5 +1,5 @@
-// An in-memory MessageService (W1-APPT; 10.3 takeMessage; IN-3) for the tests of the tool server, the
-// dialer and every package that reads messages. A callback request goes to the TaskService it is
+// An in-memory MessageService (W1-APPT; 10.3 takeMessage; IN-3; IN-10) for the tests of the tool
+// server, the dialer, the safety net and every package that reads messages. A callback request goes to the TaskService it is
 // given, as W1-APPT's does (20.5 W1-APPT; OUT-8; QUESTIONS.md Q18). Deterministic: IDs come from a
 // counter (`msg_1`, `msg_2`…) and times from the clock it is given, which stands still at
 // 2026-01-01T00:00:00Z when none is. Messages are kept per organization (`tx.orgId`), so another
@@ -15,7 +15,13 @@ import {
   type OrgId,
   type OrgTransaction,
 } from '../common.ts';
-import type { MessageRecord, MessageService } from '../domains/messages.ts';
+import {
+  type MessageRecord,
+  type MessageService,
+  type MessageSource,
+  type VoicemailMessageInput,
+  voicemailMessageBody,
+} from '../domains/messages.ts';
 import type { TaskService } from '../domains/tasks.ts';
 import type { MessageCallback, TakeMessageInput, TakeMessageOutput } from '../tools.ts';
 
@@ -39,12 +45,14 @@ export interface FakeMessageServiceOptions {
 const FAKE_MESSAGES_EPOCH_MS = Date.UTC(2026, 0, 1);
 
 /**
- * A message the interface can't create, for `FakeMessageService.seedMessage`: a voicemail the safety
- * net recorded and the import job turned into a message (IN-10; 9.1 "Safety net"), or a message
- * another package's test needs as a task's subject (11.1). Absent fields take the defaults named.
+ * A message in any state, for `FakeMessageService.seedMessage`: one the interface can't make as it
+ * stands, such as a callback task already given, or a message another package's test needs as a
+ * task's subject (11.1). Absent fields take the defaults named.
  */
 export interface FakeMessageSeed {
-  /** Default null: a safety-net voicemail has no Voice call (IN-10). */
+  /** Default `voicemail` without a call, `call` with one (QUESTIONS.md Q266). A voicemail has no call. */
+  source?: MessageSource;
+  /** Default null: a safety-net voicemail has no Voice call (IN-10), and a deleted call leaves none. */
   callId?: CallId | null;
   /** Default null (withheld). */
   from?: E164 | null;
@@ -90,6 +98,10 @@ export interface FakeCallbackFailure {
  *
  * The error is reported, as the interface requires: the fake keeps it for `callbackFailures`.
  *
+ * recordVoicemail stores a `voicemail` message as the interface says (QUESTIONS.md Q266), with
+ * `createdAt` the voicemail's `receivedAt`, not the clock's time. The fake has no events or staff
+ * emails.
+ *
  * Test controls: `messagesOf`, `callbackFailures`, `seedMessage`.
  */
 export class FakeMessageService implements MessageService {
@@ -109,6 +121,7 @@ export class FakeMessageService implements MessageService {
     const callbackNumber = input.callback_number ?? ctx.phone;
     const message: MessageRecord = {
       id: this.#newId(),
+      source: 'call',
       callId: ctx.callId,
       from: ctx.phone,
       name: input.name ?? null,
@@ -145,6 +158,31 @@ export class FakeMessageService implements MessageService {
     return { message_id: message.id, callback: message.callback, callback_task_id: message.callbackTaskId };
   }
 
+  async recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord> {
+    if (input.from !== null && !E164Schema.safeParse(input.from).success) {
+      throw new TypeError(`not an E.164 number: ${input.from}`);
+    }
+    if (!(input.receivedAt instanceof Date) || Number.isNaN(input.receivedAt.getTime())) {
+      throw new TypeError('a voicemail has the time it was received (receivedAt)');
+    }
+    const body = voicemailMessageBody(input.durationSeconds);
+    const message: MessageRecord = {
+      id: this.#newId(),
+      source: 'voicemail',
+      callId: null,
+      from: input.from,
+      name: null,
+      callbackNumber: input.from,
+      body,
+      urgent: false,
+      callback: 'not_requested',
+      callbackTaskId: null,
+      createdAt: new Date(input.receivedAt.getTime()),
+    };
+    this.#messages(tx.orgId).set(message.id, message);
+    return structuredClone(message);
+  }
+
   async get(tx: OrgTransaction, id: MessageId): Promise<MessageRecord | null> {
     const message = this.#byOrg.get(tx.orgId)?.get(id);
     return message === undefined ? null : structuredClone(message);
@@ -168,11 +206,14 @@ export class FakeMessageService implements MessageService {
   }
 
   /**
-   * Test control: stores a message the interface can't create (FakeMessageSeed), with the next ID, and
-   * answers it. Throws a TypeError for a number that isn't E.164, an empty body, or a callback task
-   * that doesn't match `callback` (QUESTIONS.md Q18).
+   * Test control: stores a message in any state (FakeMessageSeed), with the next ID, and answers it.
+   * Throws a TypeError for a number that isn't E.164, an empty body, a callback task that doesn't match
+   * `callback` (QUESTIONS.md Q18), or a voicemail with a call (QUESTIONS.md Q266).
    */
   seedMessage(orgId: OrgId, seed: FakeMessageSeed): MessageRecord {
+    const callId = seed.callId ?? null;
+    const source = seed.source ?? (callId === null ? 'voicemail' : 'call');
+    if (source === 'voicemail' && callId !== null) throw new TypeError('a voicemail has no call (Q266)');
     const from = seed.from ?? null;
     const callbackNumber = seed.callbackNumber === undefined ? from : seed.callbackNumber;
     for (const number of [from, callbackNumber]) {
@@ -188,7 +229,8 @@ export class FakeMessageService implements MessageService {
     }
     const message: MessageRecord = {
       id: this.#newId(),
-      callId: seed.callId ?? null,
+      source,
+      callId,
       from,
       name: seed.name ?? null,
       callbackNumber,

@@ -1023,7 +1023,7 @@ Keys and constraints:
 
 Owner: **W1-APPT** (`packages/appointments`). Design: 8, IN-2; contracts messages.ts. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-A message taken on a call, or imported from a safety-net voicemail (IN-10; `call_id` null). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).
+A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -1041,6 +1041,7 @@ A message taken on a call, or imported from a safety-net voicemail (IN-10; `call
 | `handled_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `source` | `text` | no | `'call'` | `call` or `voicemail` (contracts `MessageSource`, Q266). A voicemail has no call. |
 
 Keys and constraints:
 
@@ -1049,6 +1050,8 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
 - `CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))`
 - `CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))`
+- `CHECK (source IN ('call', 'voicemail'))`
+- `CHECK (source = 'call' OR call_id IS NULL)`
 - `INDEX (org_id, created_at DESC, id DESC)`
 - `INDEX (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL`
 - `INDEX (org_id, call_id) WHERE call_id IS NOT NULL`

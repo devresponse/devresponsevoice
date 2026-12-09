@@ -133,11 +133,11 @@ Readings:
 - **One mail per reader.** Each reader gets a mail of their own (the mail contract has no Bcc), so no reader sees the others' addresses. Each mail carries its own idempotency key (`...:{counts}:{userId}`), so a retry after a partial send doesn't send a reader twice where the adapter honors the key.
 - **Env.** No new variable: `VOICE_UI_ORIGIN` is the API kit's, read by the edge and runner roles.
 
-## Q19. The voicemail email waits for W1-SAFE
+## Q19. The voicemail email
 
-10.4 also emails the call readers for each voicemail the safety net records (IN-10). W1-SAFE imports the voicemail as a message with no call, and there is no contract for that yet.
+10.4 also emails the call readers for each voicemail the safety net records (IN-10). W1-SAFE imports the voicemail as a message with no call.
 
-Reading: nothing is built for it here yet. **What W1-SAFE will call:** a W1-APPT function that stores the imported voicemail as a `messages` row (`call_id` null, `from`, `callback_number`, the transcribed body, `callback` `not_requested`), emits `message.created`, and queues a job `appointments.voicemail_email` with `{ orgId, messageId }` in the same transaction. That job emails the call readers a link to `VOICE_UI_ORIGIN/messages` with none of the caller's details, one mail per reader through failover with the key `appointments.voicemail_email:{messageId}:{userId}`, as Q18 does. The integrator adds the function to the contracts when W1-SAFE's brief is written; W1-APPT builds it then.
+Reading, **built by the integrator** with the contract (contracts Q147, Q266): `MessageService.recordVoicemail` stores the voicemail as a `messages` row with `source` `voicemail` (`call_id` null; `from_number` and `callback_number` the caller's number; the contracts' `voicemailMessageBody`, which says how long it is, since what the caller said is in the recording; `callback` `not_requested`; `created_at` the time the carrier recorded it), links the caller's contact, emits `message.created` with `call_id` null, and queues `appointments.voicemail_email` with `{ orgId, messageId }` in the same transaction (policy `stately`, keyed by the message). A voicemail has no call to wait for, so the job emails the call readers at once: "A caller left a voicemail", a link to `VOICE_UI_ORIGIN/messages`, none of the caller's details, one mail per reader through failover with the key `appointments.voicemail_email:{messageId}:{userId}`. An empty `call_readers` list logs Q18's error line (the operator's alert) and sends nothing; a message gone since, or not a voicemail, has nothing to tell (`no_message`). One email per voicemail, as 10.4 says, so an outage that leaves many voicemails sends as many emails.
 
 ## Q20. A rule that names someone else's staff member or service
 

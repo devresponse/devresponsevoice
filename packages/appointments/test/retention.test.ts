@@ -98,7 +98,11 @@ describe('appointments retention purge', () => {
     });
   });
 
-  it('is registered nightly, with the staff email job', () => {
-    expect(jobs.map((job) => job.name)).toEqual(['appointments.staff_email', 'appointments.retention']);
+  it('is registered nightly, with the staff email jobs', () => {
+    expect(jobs.map((job) => job.name)).toEqual([
+      'appointments.staff_email',
+      'appointments.voicemail_email',
+      'appointments.retention',
+    ]);
   });
 });

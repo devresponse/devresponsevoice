@@ -9,6 +9,7 @@ import {
   DirectionSchema,
   EventTypeSchema,
   MessageCallbackSchema,
+  MessageSourceSchema,
   PaidBySchema,
   VendorSchema,
   WEBHOOK_EVENT_TYPES,
@@ -478,7 +479,13 @@ const MessageStatusSchema = z.enum(['new', 'handled']).meta({ id: 'MessageStatus
 export const MessageSchema = z
   .object({
     id: Id,
-    call_id: Id.nullable().meta({ description: 'Null for a voicemail the safety net recorded.' }),
+    source: MessageSourceSchema.meta({
+      description:
+        '`call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10).',
+    }),
+    call_id: Id.nullable().meta({
+      description: 'Null for a voicemail the safety net recorded, and once the call is deleted (the message stays).',
+    }),
     from: E164.nullable(),
     name: z.string().nullable(),
     callback_number: E164.nullable(),

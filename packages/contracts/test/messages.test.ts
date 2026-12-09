@@ -1,6 +1,7 @@
 // FakeMessageService against its own contract suite (W1-APPT; 10.3 takeMessage; QUESTIONS.md Q18),
 // and the fake's own behaviour: it stores the message before asking for the callback task, removes it
-// again when the TaskService fails, and seeds messages the interface can't create. The TaskService
+// again when the TaskService fails, records safety-net voicemails (Q266), and seeds messages in any
+// state. Then the wording of a voicemail's message body (voicemailMessageBody). The TaskService
 // here is a stub that only makes callback tasks, deciding as TaskService.createCallback does whether
 // one runs on its own: MessageService needs nothing else from it, and it keeps these tests apart from
 // W2-TASK's FakeTaskService.
@@ -8,7 +9,7 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallContext, E164, OrgId, OrgTransaction } from '../src/common.ts';
 import { DomainError } from '../src/domains/errors.ts';
-import type { MessageService } from '../src/domains/messages.ts';
+import { type MessageService, voicemailMessageBody } from '../src/domains/messages.ts';
 import type { MayCallStandingReason } from '../src/domains/rules.ts';
 import type {
   CallbackTaskInput,
@@ -280,10 +281,46 @@ describe('FakeMessageService', () => {
     ]);
   });
 
+  it('records a voicemail with the next ID, stamped with the time the carrier recorded it, not its own clock (IN-10; QUESTIONS.md Q266)', async () => {
+    const clock = new ManualClock();
+    const { service, tasks } = messageService(clock);
+    const tx = fakeOrgTransaction(ORG);
+    await service.takeMessage(tx, inboundCall(ORG), { body: 'Taken on a call.' });
+    const receivedAt = new Date('2026-12-04T09:12:00Z');
+    const record = await service.recordVoicemail(tx, { from: CALLER, receivedAt, durationSeconds: 75 });
+    expect(record).toMatchObject({
+      id: 'msg_2',
+      source: 'voicemail',
+      callId: null,
+      callbackNumber: CALLER,
+      body: 'The caller left a voicemail of 1 minute 15 seconds while the agent could not take the call.',
+      createdAt: receivedAt,
+    });
+    expect(service.messagesOf(ORG).map((message) => message.source)).toEqual(['call', 'voicemail']);
+    expect(tasks.requests(ORG)).toEqual([]);
+    // The record answered is a copy.
+    record.body = 'Changed.';
+    expect((await service.get(tx, 'msg_2'))?.body).not.toBe('Changed.');
+  });
+
+  it('stores nothing when recordVoicemail refuses its input (QUESTIONS.md Q266)', async () => {
+    const { service } = messageService();
+    const tx = fakeOrgTransaction(ORG);
+    const receivedAt = new Date('2026-12-04T09:12:00Z');
+    await expect(service.recordVoicemail(tx, { from: '5145550101', receivedAt, durationSeconds: 3 })).rejects.toThrow(
+      TypeError,
+    );
+    await expect(service.recordVoicemail(tx, { from: CALLER, receivedAt, durationSeconds: -3 })).rejects.toThrow(
+      RangeError,
+    );
+    expect(service.messagesOf(ORG)).toEqual([]);
+  });
+
   it('seeds a safety-net voicemail, which has no call (IN-10)', async () => {
     const { service } = messageService();
     const seeded = service.seedMessage(ORG, { from: CALLER, body: 'Voicemail: please call me about Saturday.' });
     expect(seeded).toMatchObject({
+      source: 'voicemail',
       callId: null,
       from: CALLER,
       callbackNumber: CALLER,
@@ -293,6 +330,12 @@ describe('FakeMessageService', () => {
     });
     expect(await service.get(fakeOrgTransaction(ORG), seeded.id)).toEqual(seeded);
     expect(await service.get(fakeOrgTransaction('org_b'), seeded.id)).toBeNull();
+    expect(service.seedMessage(ORG, { callId: 'call_1', body: 'Taken on a call.' }).source).toBe('call');
+    // A call's message whose call was deleted since: no call, but taken on one (Q266).
+    expect(service.seedMessage(ORG, { source: 'call', body: 'Its call is gone.' })).toMatchObject({
+      source: 'call',
+      callId: null,
+    });
   });
 
   it("refuses to seed a message whose callback task doesn't match its callback, or with a bad number or no body (QUESTIONS.md Q18)", () => {
@@ -305,6 +348,9 @@ describe('FakeMessageService', () => {
     ).toThrow(TypeError);
     expect(() => service.seedMessage(ORG, { body: 'Hello.', from: '5145550101' })).toThrow(TypeError);
     expect(() => service.seedMessage(ORG, { body: '  ' })).toThrow(TypeError);
+    expect(() => service.seedMessage(ORG, { body: 'Hello.', source: 'voicemail', callId: 'call_1' })).toThrow(
+      TypeError,
+    );
     expect(service.messagesOf(ORG)).toEqual([]);
     expect(
       service.seedMessage(ORG, { body: 'Hello.', callback: 'staff_will_call', callbackTaskId: 'task_9' }),
@@ -328,5 +374,28 @@ describe('FakeMessageService', () => {
       service.takeMessage(fakeOrgTransaction('org_b'), inboundCall(ORG), { body: 'Hello.' }),
     ).rejects.toThrow(TypeError);
     expect(service.messagesOf('org_b')).toEqual([]);
+  });
+});
+
+describe('voicemailMessageBody (IN-10; QUESTIONS.md Q266)', () => {
+  it('says a voicemail was left and how long it is, in seconds, minutes, or both', () => {
+    const tail = 'while the agent could not take the call.';
+    expect(voicemailMessageBody(42)).toBe(`The caller left a voicemail of 42 seconds ${tail}`);
+    expect(voicemailMessageBody(1)).toBe(`The caller left a voicemail of 1 second ${tail}`);
+    expect(voicemailMessageBody(0)).toBe(`The caller left a voicemail of 0 seconds ${tail}`);
+    expect(voicemailMessageBody(60)).toBe(`The caller left a voicemail of 1 minute ${tail}`);
+    expect(voicemailMessageBody(61)).toBe(`The caller left a voicemail of 1 minute 1 second ${tail}`);
+    expect(voicemailMessageBody(125)).toBe(`The caller left a voicemail of 2 minutes 5 seconds ${tail}`);
+    expect(voicemailMessageBody(600)).toBe(`The caller left a voicemail of 10 minutes ${tail}`);
+  });
+
+  it('leaves the length out when the carrier gave none', () => {
+    expect(voicemailMessageBody(null)).toBe('The caller left a voicemail while the agent could not take the call.');
+  });
+
+  it("throws a RangeError for a length that isn't a whole number of seconds, 0 or more", () => {
+    for (const seconds of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => voicemailMessageBody(seconds)).toThrow(RangeError);
+    }
   });
 });

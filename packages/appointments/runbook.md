@@ -48,6 +48,10 @@ After 5 wrong entries in a row, over all calls, the PIN is locked (`contact_pins
 
 Look at the job `appointments.staff_email` for the call (`/v1/ops/jobs`). Its log line `staff email` gives the outcome: `waiting_for_call` (the call hasn't ended; it looks again each minute, and gives up waiting 6 hours after the call started), `nothing_new`, `sent`, or `no_recipients`. `no_recipients` also logs the error "no call readers to tell that a call left something waiting": the organization has nobody with the call-reader role in the kit. A failed send retries with backoff. `call_staff_emails` shows what each call's email has told so far.
 
+## Staff say they got no email about a voicemail
+
+Each voicemail the safety net recorded and imported is a message with `source` `voicemail`, and has its own job `appointments.voicemail_email` (`/v1/ops/jobs`). Its log line `voicemail email` gives the outcome: `sent`, `no_recipients` (with the same error line as a call's email: nobody has the call-reader role in the kit), or `no_message` (the message was deleted since, or isn't a voicemail). A failed send retries with backoff. No voicemail message at all means the import hasn't run: see the safety net's runbook.
+
 ## The nightly purge
 
 `appointments.retention` runs at 03:27 UTC. It deletes messages, and clears the proof words of `confirm_subject`, older than each organization's transcript retention (1 calendar year by default). It is safe to run again.

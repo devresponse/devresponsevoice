@@ -1,15 +1,21 @@
-// The MessageService contract (W1-APPT; 10.3 takeMessage; IN-3; OUT-8; QUESTIONS.md Q18). W1-APPT's
+// The MessageService contract (W1-APPT; 10.3 takeMessage; IN-3; IN-10; OUT-8; QUESTIONS.md Q18, Q266). W1-APPT's
 // messages pass it against their test database, and so does FakeMessageService. The service reaches
 // call tasks only through the TaskService it was given (20.5 W1-APPT), and that TaskService decides
 // whether a callback runs on its own (TaskService.createCallback). So the driver sets what the
 // TaskService reads, the organization's auto-callback and mayCall's standing checks for a number, and
 // reads back what the service asked it and what it answered. Every call runs in a transaction the
 // driver opens as the organization (TransactionDriver), and every output is checked with takeMessage's
-// output schema (10.3).
+// output schema (10.3). recordVoicemail, which turns a safety-net voicemail into a message (IN-10), is
+// checked through what it answers and what `get` reads back.
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallContext, CallId, CallTaskId, E164, MessageId, OrgId } from '../common.ts';
-import type { MessageRecord, MessageService } from '../domains/messages.ts';
+import {
+  type MessageRecord,
+  type MessageService,
+  type VoicemailMessageInput,
+  voicemailMessageBody,
+} from '../domains/messages.ts';
 import type { MayCallStandingReason } from '../domains/rules.ts';
 import type { CallbackTaskInput, CallbackTaskResult } from '../domains/tasks.ts';
 import { type TakeMessageInput, type TakeMessageOutput, TakeMessageOutputSchema } from '../tools.ts';
@@ -106,6 +112,7 @@ export function messageServiceContract(subject: string, options: MessageServiceC
       const message = await read(instance, ORG_A, output.message_id);
       expect(message).toMatchObject({
         id: output.message_id,
+        source: 'call',
         callId: 'call_a1',
         from: CALLER,
         name: 'Jane Doe',
@@ -341,6 +348,88 @@ export function messageServiceContract(subject: string, options: MessageServiceC
       expect(await read(instance, ORG_A, ofA.message_id)).toMatchObject({ body: 'Message for organization A.' });
       expect(await instance.driver.callbackRequests(ORG_A)).toHaveLength(1);
     });
+
+    test("recordVoicemail stores a safety-net voicemail as a message with no call: the caller's number, also the number to call back, no name, not urgent, no callback and no task, the time the carrier recorded it, and a body saying how long it is (IN-10; QUESTIONS.md Q147, Q266)", async (instance) => {
+      await instance.driver.setAutoCallback(ORG_A, true);
+      const receivedAt = new Date('2026-12-05T14:32:10.250Z');
+      const record = await voicemail(instance, ORG_A, { from: CALLER, receivedAt, durationSeconds: 42 });
+      const expected: MessageRecord = {
+        id: record.id,
+        source: 'voicemail',
+        callId: null,
+        from: CALLER,
+        name: null,
+        callbackNumber: CALLER,
+        body: voicemailMessageBody(42),
+        urgent: false,
+        callback: 'not_requested',
+        callbackTaskId: null,
+        createdAt: receivedAt,
+      };
+      expect(record).toEqual(expected);
+      expect(await read(instance, ORG_A, record.id)).toEqual(expected);
+      // Nobody asked the caller for a callback, whatever auto-callback says.
+      expect(await instance.driver.callbackRequests(ORG_A)).toEqual([]);
+    });
+
+    test('a voicemail from a withheld number has no number to call back, and one of unknown length still says a voicemail was left (IN-10; QUESTIONS.md Q266)', async (instance) => {
+      const record = await voicemail(instance, ORG_A, {
+        from: null,
+        receivedAt: new Date('2026-12-05T14:40:00Z'),
+        durationSeconds: null,
+      });
+      expect(record).toMatchObject({
+        source: 'voicemail',
+        callId: null,
+        from: null,
+        callbackNumber: null,
+        body: voicemailMessageBody(null),
+        callback: 'not_requested',
+        callbackTaskId: null,
+      });
+      expect(await read(instance, ORG_A, record.id)).toEqual(record);
+    });
+
+    test("each voicemail is a message of its own, even one like the last: the import job's own row, not the service, keeps a voicemail from being imported twice (QUESTIONS.md Q266)", async (instance) => {
+      const input: VoicemailMessageInput = {
+        from: CALLER,
+        receivedAt: new Date('2026-12-05T14:32:10Z'),
+        durationSeconds: 5,
+      };
+      const first = await voicemail(instance, ORG_A, input);
+      const second = await voicemail(instance, ORG_A, input);
+      expect(first.id).not.toBe(second.id);
+      expect(await read(instance, ORG_A, first.id)).toMatchObject({ source: 'voicemail', from: CALLER });
+      expect(await read(instance, ORG_A, second.id)).toMatchObject({ source: 'voicemail', from: CALLER });
+    });
+
+    test("recordVoicemail refuses a number that isn't E.164 or a time that isn't one with a TypeError, and a length that isn't a whole number of seconds, 0 or more, with a RangeError (QUESTIONS.md Q266)", async (instance) => {
+      const receivedAt = new Date('2026-12-05T14:32:10Z');
+      await expect(voicemail(instance, ORG_A, { from: '5145550101', receivedAt, durationSeconds: 5 })).rejects.toThrow(
+        TypeError,
+      );
+      await expect(
+        voicemail(instance, ORG_A, { from: CALLER, receivedAt: new Date(Number.NaN), durationSeconds: 5 }),
+      ).rejects.toThrow(TypeError);
+      for (const durationSeconds of [-1, 1.5, Number.NaN]) {
+        await expect(voicemail(instance, ORG_A, { from: CALLER, receivedAt, durationSeconds })).rejects.toThrow(
+          RangeError,
+        );
+      }
+      // Nothing half-made was left behind: the next voicemail is stored as usual.
+      const record = await voicemail(instance, ORG_A, { from: CALLER, receivedAt, durationSeconds: 0 });
+      expect(await read(instance, ORG_A, record.id)).toMatchObject({ body: voicemailMessageBody(0) });
+    });
+
+    test('one organization can\'t read another\'s voicemails (12; AGENTS.md "Tenant isolation")', async (instance) => {
+      const receivedAt = new Date('2026-12-05T14:32:10Z');
+      const ofA = await voicemail(instance, ORG_A, { from: CALLER, receivedAt, durationSeconds: 12 });
+      const ofB = await voicemail(instance, ORG_B, { from: OTHER_NUMBER, receivedAt, durationSeconds: 30 });
+      expect(await read(instance, ORG_B, ofA.id)).toBeNull();
+      expect(await read(instance, ORG_A, ofB.id)).toBeNull();
+      expect(await read(instance, ORG_A, ofA.id)).toMatchObject({ from: CALLER });
+      expect(await read(instance, ORG_B, ofB.id)).toMatchObject({ from: OTHER_NUMBER });
+    });
   });
 }
 
@@ -361,6 +450,11 @@ async function take(instance: Instance, ctx: CallContext, input: TakeMessageInpu
 
 async function read(instance: Instance, orgId: OrgId, id: MessageId): Promise<MessageRecord | null> {
   return instance.driver.inTransaction(orgId, (tx) => instance.subject.get(tx, id));
+}
+
+/** recordVoicemail in the organization's transaction, as the safety net's import job calls it (IN-10). */
+async function voicemail(instance: Instance, orgId: OrgId, input: VoicemailMessageInput): Promise<MessageRecord> {
+  return instance.driver.inTransaction(orgId, (tx) => instance.subject.recordVoicemail(tx, input));
 }
 
 /** The one item of a list, failing the test when there isn't exactly one. */

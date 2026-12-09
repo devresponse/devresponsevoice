@@ -1,17 +1,30 @@
 // Messages the agent takes for the organization (W1-APPT; 10.3 takeMessage; IN-3), with callback
 // requests (OUT-8; QUESTIONS.md Q18). A callback request becomes a call task through the TaskService
 // interface (20.5 W1-APPT), in the same transaction as the message. A callback that can't be made
-// never costs the caller their message (QUESTIONS.md Q234).
+// never costs the caller their message (QUESTIONS.md Q234). A voicemail the safety net recorded while
+// Voice couldn't answer becomes a message too, with no call (IN-10; QUESTIONS.md Q147, Q266).
 
+import { z } from 'zod';
 import type { CallContext, CallId, CallTaskId, E164, MessageId, OrgTransaction } from '../common.ts';
 import type { MessageCallback, TakeMessageInput, TakeMessageOutput } from '../tools.ts';
+
+/**
+ * Where a message came from (8 `messages.source`; QUESTIONS.md Q266): `call`, taken by the agent on a
+ * call (takeMessage), or `voicemail`, a voicemail the safety net recorded while Voice couldn't answer
+ * and its import job turned into a message (recordVoicemail; IN-10). A voicemail never has a call; a
+ * call's message loses its call when the call is deleted (8), so `callId` alone can't tell them apart.
+ */
+export const MessageSourceSchema = z.enum(['call', 'voicemail']);
+export type MessageSource = z.infer<typeof MessageSourceSchema>;
 
 /** A message, in process (8 `messages`). */
 export interface MessageRecord {
   id: MessageId;
+  /** `call` for a message taken on a call, `voicemail` for a safety-net voicemail (QUESTIONS.md Q266). */
+  source: MessageSource;
   /**
    * The call it was taken on; null for a voicemail the safety net recorded while Voice couldn't
-   * answer (IN-10; 9.1).
+   * answer (IN-10; 9.1), and for a call's message once the call is deleted (8: the message stays).
    */
   callId: CallId | null;
   /** The number the caller called from; null when withheld. */
@@ -27,13 +40,49 @@ export interface MessageRecord {
   callback: MessageCallback;
   /** The callback task: set exactly when `callback` is `automatic` or `staff_will_call`. */
   callbackTaskId: CallTaskId | null;
+  /** When the message was taken; for a voicemail, when the carrier recorded it. */
   createdAt: Date;
 }
 
+/** A voicemail the safety net recorded, as its import job gives it to recordVoicemail (W1-SAFE; IN-10). */
+export interface VoicemailMessageInput {
+  /** The caller's number; null when it was withheld or isn't a phone number (the import job decides). */
+  from: E164 | null;
+  /** When the carrier recorded the voicemail: the message's `createdAt`. */
+  receivedAt: Date;
+  /** The recording's length in whole seconds, 0 or more; null when the carrier didn't give it. */
+  durationSeconds: number | null;
+}
+
 /**
- * Messages (W1-APPT; 10.3, IN-3). Every method runs in the organization's transaction and sees only
- * its messages: another organization's message doesn't exist for it (12). The `message.created`
- * event is the implementation's (W1-EVT).
+ * A safety-net voicemail's message body (IN-10; QUESTIONS.md Q266): what staff read in the list of
+ * messages. It says that a voicemail was left and how long it is; what the caller said is in the
+ * recording. In English, like the staff emails (10.4 "Staff emails"). Throws a RangeError for a length
+ * that isn't a whole number of seconds, 0 or more.
+ */
+export function voicemailMessageBody(durationSeconds: number | null): string {
+  const lead = 'The caller left a voicemail';
+  const tail = 'while the agent could not take the call.';
+  if (durationSeconds === null) return `${lead} ${tail}`;
+  if (!Number.isSafeInteger(durationSeconds) || durationSeconds < 0) {
+    throw new RangeError(`a voicemail's length is a whole number of seconds, 0 or more: ${durationSeconds}`);
+  }
+  return `${lead} of ${spokenLength(durationSeconds)} ${tail}`;
+}
+
+/** 42 seconds, 1 minute, 2 minutes 5 seconds. */
+function spokenLength(seconds: number): string {
+  const unit = (n: number, one: string): string => `${n} ${one}${n === 1 ? '' : 's'}`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes === 0) return unit(rest, 'second');
+  return rest === 0 ? unit(minutes, 'minute') : `${unit(minutes, 'minute')} ${unit(rest, 'second')}`;
+}
+
+/**
+ * Messages (W1-APPT; 10.3, IN-3, IN-10). Every method runs in the organization's transaction and sees
+ * only its messages: another organization's message doesn't exist for it (12). The `message.created`
+ * event and the staff emails are the implementation's (W1-EVT; 10.4 "Staff emails").
  */
 export interface MessageService {
   /**
@@ -56,6 +105,24 @@ export interface MessageService {
    * Refuses nothing. Called by W1-TOOLS, on inbound and outbound calls.
    */
   takeMessage(tx: OrgTransaction, ctx: CallContext, input: TakeMessageInput): Promise<TakeMessageOutput>;
+
+  /**
+   * recordVoicemail (IN-10; 9.1 "Safety net"; QUESTIONS.md Q147, Q266): stores a voicemail the safety
+   * net recorded as a message with `source` `voicemail` and no call. `from` is the caller's number and
+   * also the number to call back; there is no name, it isn't urgent, its callback is `not_requested`
+   * with no task (nobody asked the caller), its body is `voicemailMessageBody(durationSeconds)`, and its
+   * `createdAt` is `receivedAt`, so it sits in the list of messages at the time the caller called. It
+   * emits `message.created` (with `call_id` null) and sends the staff email for the voicemail (10.4
+   * "Staff emails": "for each voicemail the safety net records"), both in this transaction.
+   *
+   * Each call stores a new message. The import job (W1-SAFE) calls it once per voicemail, in the
+   * transaction that writes its own `safety_net_voicemails` row, whose unique key keeps a voicemail
+   * from being imported twice. Throws a TypeError for a `from` that isn't E.164 or a `receivedAt`
+   * that isn't a valid time, and a RangeError for a `durationSeconds` that isn't a whole number of 0
+   * or more: the import job's bugs, before anything is written. Refuses nothing else. Called by
+   * W1-SAFE's import job.
+   */
+  recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord>;
 
   /**
    * The message, or null when it doesn't exist (or is another organization's). Refuses nothing.

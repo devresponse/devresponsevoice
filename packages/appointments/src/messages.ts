@@ -5,24 +5,32 @@
 // fails, whatever it throws, only its own writes are undone, the message stays with `not_arranged`, and
 // the error is reported (QUESTIONS.md Q11). `message.created` is emitted, and the call's staff email
 // queued, in the same transaction.
+//
+// recordVoicemail stores a voicemail the safety net recorded (IN-10; contracts Q147, Q266) as a
+// `voicemail` message with no call, emits `message.created`, and queues the voicemail's own staff
+// email, all in W1-SAFE's import transaction (QUESTIONS.md Q19).
 
-import type {
-  CallContext,
-  E164,
-  MessageCallback,
-  MessageId,
-  MessageRecord,
-  MessageService,
-  OrgTransaction,
-  TakeMessageInput,
-  TakeMessageOutput,
+import {
+  type CallContext,
+  type E164,
+  E164Schema,
+  type MessageCallback,
+  type MessageId,
+  type MessageRecord,
+  type MessageService,
+  type MessageSource,
+  type OrgTransaction,
+  type TakeMessageInput,
+  type TakeMessageOutput,
+  type VoicemailMessageInput,
+  voicemailMessageBody,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
 import { requireSameOrg } from './appointments.ts';
 import type { AppointmentDeps } from './deps.ts';
-import { queueStaffEmail } from './staff-emails.ts';
+import { queueStaffEmail, queueVoicemailEmail } from './staff-emails.ts';
 import type { AppointmentTables, MessagesTable } from './tables.ts';
 
 type Db = AppointmentTables & VoiceDatabase;
@@ -107,6 +115,48 @@ export class PostgresMessageService implements MessageService {
     return { message_id: id, callback, callback_task_id: taskId };
   }
 
+  async recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord> {
+    if (input.from !== null && !E164Schema.safeParse(input.from).success) {
+      throw new TypeError(`not an E.164 number: ${input.from}`);
+    }
+    if (!(input.receivedAt instanceof Date) || Number.isNaN(input.receivedAt.getTime())) {
+      throw new TypeError('a voicemail has the time it was received (receivedAt)');
+    }
+    // Throws a RangeError for a bad length, before anything is written.
+    const body = voicemailMessageBody(input.durationSeconds);
+    const db = orgDb<Db>(tx);
+    const now = this.#deps.now();
+    // The ID carries the time the caller called, as `created_at` does, so the list stays in order.
+    const id: MessageId = newId('message', Math.max(0, input.receivedAt.getTime()));
+    const contact = input.from === null ? null : await this.#deps.contacts().findByNumber(tx, input.from);
+    const row = await db
+      .insertInto('messages')
+      .values({
+        id,
+        org_id: tx.orgId,
+        call_id: null,
+        contact_id: contact?.id ?? null,
+        from_number: input.from,
+        name: null,
+        callback_number: input.from,
+        body,
+        urgent: false,
+        callback: 'not_requested',
+        callback_task_id: null,
+        source: 'voicemail',
+        created_at: input.receivedAt,
+        updated_at: now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.#deps.events().emit(tx, {
+      type: 'message.created',
+      data: { message_id: id, call_id: null, urgent: false, callback_task_id: null },
+    });
+    await queueVoicemailEmail(this.#deps.jobs(), tx, id);
+    return messageRecord(row);
+  }
+
   async get(tx: OrgTransaction, id: MessageId): Promise<MessageRecord | null> {
     const row = await orgDb<Db>(tx).selectFrom('messages').selectAll().where('id', '=', id).executeTakeFirst();
     return row === undefined ? null : messageRecord(row);
@@ -155,6 +205,7 @@ export function callbackGoal(body: string): string {
 export function messageRecord(row: Selectable<MessagesTable>): MessageRecord {
   return {
     id: row.id,
+    source: row.source as MessageSource,
     callId: row.call_id,
     from: row.from_number,
     name: row.name,
