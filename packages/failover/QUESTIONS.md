@@ -24,7 +24,7 @@ Questions the design didn't answer while building W1-FAIL, with the reading chos
 
 **Design.** 7.5 "On failure" and Q6: `auth` marks the credential invalid and `quota` alerts owners; the contract says W1-CRED does it through `reportFailure`, not who calls it.
 
-**Reading.** `withFailover` can, because it alone knows which credential the work ran on: with the `credentialFailures` option, an `auth` or `quota` failure on an organization account is reported to `reportFailure(credentialId, kind, message)`. The option is off by default, so an adapter that already reports doesn't report twice; the integrator turns it on for one of the two. Failures on the default account are never reported there.
+**Reading.** `withFailover` can, because it alone knows which credential the work ran on: with the `credentialFailures` option, an `auth` or `quota` failure on an organization account is reported to `reportFailure(credentialId, kind, message, version)`, with the version the work ran on, so a refusal of a key the owner has replaced since doesn't mark the new one invalid (contracts Q248). The option is off by default, so an adapter that already reports doesn't report twice; the integrator turns it on for one of the two. Failures on the default account are never reported there.
 
 ### Q5. What happens when the database can't be reached?
 
