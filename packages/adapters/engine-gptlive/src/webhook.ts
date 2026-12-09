@@ -130,11 +130,15 @@ const E164_PATTERN = /^\+[1-9][0-9]{1,14}$/;
  */
 export function sipUser(header: string | undefined): string | null {
   if (header === undefined) return null;
-  const bracketed = /<([^>]*)>/.exec(header);
-  const uri = (bracketed?.[1] ?? header.split(';')[0] ?? '').trim();
-  const match = /^(?:sips?|tel):([^@;?>]*)/i.exec(uri);
-  if (match === null) return null;
-  const user = match[1] ?? '';
+  // Found with indexOf, not a regex: the header is the caller's text (CodeQL's polynomial-regex rule).
+  const open = header.indexOf('<');
+  const close = open < 0 ? -1 : header.indexOf('>', open + 1);
+  const uri = (open >= 0 && close > open ? header.slice(open + 1, close) : (header.split(';')[0] ?? '')).trim();
+  const colon = uri.indexOf(':');
+  if (colon < 0 || !['sip', 'sips', 'tel'].includes(uri.slice(0, colon).toLowerCase())) return null;
+  let end = colon + 1;
+  while (end < uri.length && !'@;?>'.includes(uri.charAt(end))) end += 1;
+  const user = uri.slice(colon + 1, end);
   let decoded: string;
   try {
     decoded = decodeURIComponent(user);
