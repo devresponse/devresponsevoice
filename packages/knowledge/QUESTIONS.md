@@ -32,6 +32,8 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Reading.** A service made or changed through the API has a null price and price note; a PATCH keeps whatever price a service had. Hours past midnight can't be entered through the API until the catalog accepts `24:00`. Both need a catalog change (an additive one: optional `price`, `price_note`, and `24:00` for `closes`), which is the integrator's. Every fact is still checked with the tools' schemas before it is stored, so the API refuses with 422 what getOrgHours or getServices couldn't show (an interval that closes before it opens, a closure that ends before it starts).
 
+**Since (contracts change, 2026-12-09).** The catalog now has `price` and `price_note` on a service's read, create and patch, which the routes fill. `closes` writes midnight at the end of the day as `00:00`; the stored hours keep `24:00`, as the tools do, and the routes map one to the other.
+
 ### Q6. What must the organization purge call to remove an organization's knowledge?
 
 **Design.** Briefs QUESTIONS.md Q14: W1-API's purge deletes this package's rows with every organization table, and its objects by prefix; dropping the organization's spaces in an external index waits for Wave 3's adapters. 7.7 "Organization purge": "the same machinery drops its index spaces, deletes its prefixes in a loop, deletes its rows in batches, rebuilds the HNSW index".
@@ -43,6 +45,8 @@ What the design and the brief don't answer, with the reading this package takes 
 3. **Objects.** Every key under `orgs/{org_id}/` in every store `adapters('storage')` lists (the documents' folders are `uploadFolder`'s `orgs/{org}/files/{upload}/`), verified by listing nothing back.
 
 No `deletions` row per document: the organization's own record covers them.
+
+**Since (contracts Q257).** This is now the contract `KnowledgePurge`, implemented by `PgKnowledgePurge` (`src/purge.ts`, factory `createKnowledgePurge`), which passes `knowledgePurgeContract`: `dropSpaces` does step 1 and answers one `search_index` record per index, and `afterPurge` rebuilds nothing (Q19).
 
 ### Q7. Where do the chunks of FAQs and services live?
 
@@ -67,3 +71,9 @@ No `deletions` row per document: the organization's own record covers them.
 **Design.** 4.4: Postgres 18 "pgvector included"; no F2 migration creates the extension.
 
 **Reading.** This package's first knowledge migration runs `CREATE EXTENSION IF NOT EXISTS vector`, which needs the migrating user to be allowed to (the image's Postgres superuser is).
+
+### Q19. Who rebuilds the HNSW index after a large purge?
+
+**Design.** 7.7: "A large purge rebuilds the HNSW index with `REINDEX INDEX CONCURRENTLY` before vacuum". `KnowledgePurge.afterPurge` is where W1-KNOW would do it (contracts Q257).
+
+**Reading.** Nothing to rebuild for now. Searches never read `kb_vectors_hnsw` (search-postgres Q3), so its state after a purge doesn't touch search quality. The service roles also can't `REINDEX` an index they don't own, and `REINDEX … CONCURRENTLY` can't run inside the transaction every query runs in. `afterPurge` logs the rows deleted and returns, and autovacuum, tightened on `kb_chunks` and `kb_vectors`, reclaims the space. For Yuri: drop the HNSW index, since exact search is the plan up to 20,000 chunks per organization, or keep it for a future large-organization path. If it stays and should be rebuilt, that is an operator step in the runbook, run as the database owner.

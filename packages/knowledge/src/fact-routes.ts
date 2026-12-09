@@ -13,7 +13,14 @@ import {
   org,
   services,
 } from '@devresponse/voice-api-kit';
-import type { OfferedService, OrgTransaction } from '@devresponse/voice-contracts';
+import {
+  type Money,
+  type MoneyJson,
+  moneyFromJson,
+  moneyToJson,
+  type OfferedService,
+  type OrgTransaction,
+} from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import {
   type ClosurePayload,
@@ -55,6 +62,8 @@ export function serviceJson(fact: Fact<'service'>) {
     name: fact.payload.name,
     description: fact.payload.description,
     duration_minutes: fact.payload.durationMinutes,
+    price: fact.payload.price === null ? null : moneyToJson(fact.payload.price as Money),
+    price_note: fact.payload.priceNote,
     booking: fact.payload.booking,
     ...stamps(fact),
   };
@@ -123,11 +132,25 @@ function registerHours(routes: Router): void {
     const store = new FactStore({ now });
     const json = await withOrg(db, c.get('orgId'), async (tx) => {
       assertIfMatch(c, etagOf(await hoursJson(store, tx)));
-      await refusedAs422(['periods'], () => store.putHours(tx, body.periods));
+      await refusedAs422(['periods'], () =>
+        store.putHours(
+          tx,
+          body.periods.map((period) => ({ ...period, closes: storedCloses(period.closes) })),
+        ),
+      );
       return hoursJson(store, tx);
     });
     return c.json(json, 200);
   });
+}
+
+/** The API writes midnight at the end of the day as 00:00; the stored hours, like the tools, as 24:00. */
+function storedCloses(closes: string): string {
+  return closes === '00:00' ? '24:00' : closes;
+}
+
+function apiCloses(closes: string): string {
+  return closes === '24:00' ? '00:00' : closes;
 }
 
 /**
@@ -144,7 +167,7 @@ async function hoursJson(store: FactStore, tx: OrgTransaction) {
     periods: hours.payload.weekly.map((interval) => ({
       day: interval.day,
       opens: interval.opens,
-      closes: interval.closes,
+      closes: apiCloses(interval.closes),
     })),
     updated_at: hours.updatedAt.toISOString(),
   };
@@ -205,6 +228,8 @@ interface ServiceBody {
   name: string;
   description?: string | null | undefined;
   duration_minutes: number;
+  price?: MoneyJson | null | undefined;
+  price_note?: string | null | undefined;
   booking: OfferedService['booking'];
 }
 
@@ -217,9 +242,8 @@ const SERVICES: FactApi<'service', ServiceBody, ReturnType<typeof serviceJson>> 
       name: body.name,
       description: body.description ?? null,
       durationMinutes: body.duration_minutes,
-      // The API has no price fields yet (QUESTIONS.md Q5): a service made here has no single price.
-      price: null,
-      priceNote: null,
+      price: body.price ? moneyFromJson(body.price) : null,
+      priceNote: body.price_note ?? null,
       booking: body.booking,
     }),
   patch: (current, body) =>
@@ -228,6 +252,8 @@ const SERVICES: FactApi<'service', ServiceBody, ReturnType<typeof serviceJson>> 
       ...(body.name === undefined ? {} : { name: body.name }),
       ...(body.description === undefined ? {} : { description: body.description }),
       ...(body.duration_minutes === undefined ? {} : { durationMinutes: body.duration_minutes }),
+      ...(body.price === undefined ? {} : { price: body.price === null ? null : moneyFromJson(body.price) }),
+      ...(body.price_note === undefined ? {} : { priceNote: body.price_note }),
       ...(body.booking === undefined ? {} : { booking: body.booking }),
     }),
 };
@@ -237,7 +263,7 @@ function servicePayload(service: ServicePayload): ServicePayload {
     return checkedService(service);
   } catch (error) {
     if (!(error instanceof FactRefused)) throw error;
-    const field: Record<string, string> = { duration_minutes: 'duration_minutes' };
+    const field: Record<string, string> = { durationMinutes: 'duration_minutes', priceNote: 'price_note' };
     throw new FactRefused(
       error.path.map((key) => (typeof key === 'string' ? (field[key] ?? key) : key)),
       error.message,

@@ -4,5 +4,6 @@
 
 export * from './facts.ts';
 export * from './hours.ts';
+export { createKnowledgePurge, PgKnowledgePurge } from './purge.ts';
 export * from './service.ts';
 export type { KnowledgeDatabase, KnowledgeTables } from './tables.ts';

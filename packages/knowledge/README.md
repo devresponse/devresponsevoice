@@ -9,14 +9,21 @@
 | `src/service.ts` | `PgKnowledgeService`, the contracts' `KnowledgeService`: getOrgHours, getServices, noteUnansweredQuestion, openingHours, findService. searchKnowledge answers `unavailable` and warm does nothing until the knowledge base arrives. |
 | `src/fact-routes.ts`, `src/routes.ts` | `/v1/hours`, `/v1/closures`, `/v1/services`, `/v1/faqs` (10.4 "Facts"). |
 | `src/tables.ts`, `migrations/` | `org_facts` and `kb_unanswered_questions` (QUESTIONS.md Q1). |
+| `src/purge.ts` | `PgKnowledgePurge`, the contracts' `KnowledgePurge` for W1-API's organization purge: drops the organization's spaces in external indexes and answers the deletion record's evidence for them (contracts Q257). |
 | `QUESTIONS.md` | What the design left open, and the reading taken; Q6 is what the organization purge must call. |
 
 ## Wiring (apps/server)
 
 ```ts
-import { createKnowledgeService } from '@devresponse/voice-knowledge';
+import { createKnowledgePurge, createKnowledgeService } from '@devresponse/voice-knowledge';
 
 services.domains.knowledge = createKnowledgeService({ now: services.now, logger: services.logger });
+services.domains.knowledgePurge = createKnowledgePurge({
+  db: services.db,
+  adapters: services.adapters,
+  now: services.now,
+  logger: services.logger,
+});
 ```
 
 The router (`src/routes.ts`) is discovered like every package's.
