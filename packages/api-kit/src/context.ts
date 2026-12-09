@@ -4,6 +4,7 @@
 
 import type { KitCaller, OrgId, RouteGroup } from '@devresponse/voice-contracts';
 import type { Context } from 'hono';
+import type { Services } from './services.ts';
 
 export interface ApiVariables {
   /** The verified kit token (`KitCaller`): routes and the audit log use it. */
@@ -17,6 +18,11 @@ export interface ApiVariables {
   actAs: boolean;
   /** The route group whose rule the request met (contracts `ROUTE_SCOPES`). */
   routeGroup: RouteGroup;
+  /**
+   * The process's database, adapters, jobs, clock, logger and other packages' services
+   * (`createApiApp({ services })`). Read them with `services(c)`, which says when they are missing.
+   */
+  services?: Services;
 }
 
 export interface ApiEnv {

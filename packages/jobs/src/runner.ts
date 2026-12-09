@@ -56,6 +56,12 @@ export interface QueueMetrics {
 export interface StartJobsOptions {
   /** The service's database, on which jobs open `withOrg` or `withPlatform` and `job.dead` is written. */
   db: Kysely<VoiceDatabase>;
+  /**
+   * What every run gets as `job.services`: the server's `Services` (`@devresponse/voice-api-kit`), which a
+   * job reads with `jobServices(job)` (AGENTS.md "Services"). Opaque here, because this library sits
+   * below the API kit. Left out, `job.services` is undefined and `jobServices` throws.
+   */
+  services?: unknown;
   /** Every job definition (collectJobs). */
   definitions: readonly JobDefinition[];
   /** The runner works queues, keeps schedules and turns dead letters into events; the edge only sends. */
@@ -197,7 +203,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           includeMetadata: true,
           perJobResults: true,
         },
-        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, send, logger),
+        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, send, options.services, logger),
       );
     }
     await boss.work(
@@ -250,6 +256,7 @@ async function runBatch(
   batch: JobWithMetadata<unknown>[],
   db: Kysely<VoiceDatabase>,
   send: JobSender,
+  services: unknown,
   parent: Logger,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
@@ -283,6 +290,7 @@ async function runBatch(
         logger,
         db,
         send,
+        services,
       });
       logger.info('job completed', { ms: Date.now() - started });
       results.push({ id: job.id, status: 'completed' });
