@@ -65,63 +65,71 @@ function failureOf(error: unknown): VendorFailureKind {
   return 'unavailable';
 }
 
-/** Runs every check once and records a sample for each. Never throws; checks run one dependency at a time. */
+/** Runs every check once and records a sample for each. Never throws; every check runs at once. */
 export async function runApiChecks(deps: ApiCheckDeps): Promise<ApiCheckResult[]> {
   const results: ApiCheckResult[] = [];
   const timeoutMs = deps.timeoutMs ?? API_CHECK_TIMEOUT_MS;
+  const checks: Array<{ dependency: Dependency; entry: ReturnType<AdapterLookup['adapters']>[number] }> = [];
   for (const dependency of DEPENDENCIES) {
-    let adapters: ReturnType<AdapterLookup['adapters']>;
     try {
-      adapters = deps.lookup.adapters(dependency);
+      for (const entry of deps.lookup.adapters(dependency)) checks.push({ dependency, entry });
     } catch {
-      continue; // No binding for this dependency: nothing is bound, so nothing to check.
+      // No binding for this dependency: nothing is bound, so nothing to check.
     }
-    await Promise.all(
-      adapters
-        .filter((entry) => entry.level !== 'coded')
-        .map(async (entry) => {
-          const adapter = entry.adapter as { check: (credential?: unknown) => Promise<void>; vendor?: unknown };
-          const started = deps.now().getTime();
-          let outcome: ApiCheckResult['outcome'] = 'ok';
-          try {
-            if (CREDENTIALED.has(dependency)) {
-              const vendor = String(adapter.vendor);
-              const credential = await deps.credentials.byId(`env:${vendor}` as DefaultCredentialId);
-              if (credential === null) {
-                outcome = 'skipped';
-              } else {
-                await withTimeout(adapter.check(credential), timeoutMs);
-              }
-            } else {
-              await withTimeout(adapter.check(), timeoutMs);
-            }
-          } catch (error) {
-            outcome = failureOf(error);
-          }
-          const latencyMs = Math.max(0, deps.now().getTime() - started);
-          results.push({ dependency, adapter: entry.id, outcome, latencyMs });
-          if (outcome === 'skipped') {
-            deps.logger.warn('observability.api_check_no_credential', { dependency, adapter: entry.id });
-            return;
-          }
-          const base = {
-            dependency,
-            adapter: entry.id,
-            account: { kind: 'default' as const },
-            latencyMs,
-            probe: true,
-            at: deps.now(),
-          };
-          try {
-            await deps.health.record(
-              outcome === 'ok' ? { ...base, ok: true } : { ...base, ok: false, failure: outcome },
-            );
-          } catch (error) {
-            deps.logger.warn('observability.health_record_failed', { dependency, adapter: entry.id, error });
-          }
-        }),
-    );
   }
+  // Every check at once, each with its own timeout, so one minute's checks end within about one
+  // timeout whatever hangs (QUESTIONS.md Q8).
+  await Promise.all(
+    checks
+      .filter(({ entry }) => entry.level !== 'coded')
+      .map(async ({ dependency, entry }) => {
+        const adapter = entry.adapter as { check: (credential?: unknown) => Promise<void>; vendor?: unknown };
+        const started = deps.now().getTime();
+        let outcome: ApiCheckResult['outcome'] = 'ok';
+        try {
+          if (CREDENTIALED.has(dependency)) {
+            const vendor = String(adapter.vendor);
+            // Reading the credential is Voice's own work, not the vendor's: when it fails, the check is
+            // skipped rather than counted against the vendor.
+            const credential = await withTimeout(
+              deps.credentials.byId(`env:${vendor}` as DefaultCredentialId),
+              timeoutMs,
+            ).catch((error: unknown) => {
+              deps.logger.warn('observability.api_check_credential_failed', { dependency, adapter: entry.id, error });
+              return null;
+            });
+            if (credential === null) {
+              outcome = 'skipped';
+            } else {
+              await withTimeout(adapter.check(credential), timeoutMs);
+            }
+          } else {
+            await withTimeout(adapter.check(), timeoutMs);
+          }
+        } catch (error) {
+          outcome = failureOf(error);
+        }
+        const latencyMs = Math.max(0, deps.now().getTime() - started);
+        results.push({ dependency, adapter: entry.id, outcome, latencyMs });
+        if (outcome === 'skipped') {
+          deps.logger.warn('observability.api_check_no_credential', { dependency, adapter: entry.id });
+          return;
+        }
+        const base = {
+          dependency,
+          adapter: entry.id,
+          account: { kind: 'default' as const },
+          latencyMs,
+          probe: true,
+          at: deps.now(),
+        };
+        try {
+          await deps.health.record(outcome === 'ok' ? { ...base, ok: true } : { ...base, ok: false, failure: outcome });
+        } catch (error) {
+          deps.logger.warn('observability.health_record_failed', { dependency, adapter: entry.id, error });
+        }
+      }),
+  );
   return results.sort((a, b) =>
     a.dependency === b.dependency ? (a.adapter < b.adapter ? -1 : 1) : a.dependency < b.dependency ? -1 : 1,
   );

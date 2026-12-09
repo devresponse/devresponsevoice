@@ -3,10 +3,10 @@
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { DEAD_MANS_SWITCH_NAMES } from '@devresponse/voice-contracts';
+import { DEAD_MANS_SWITCH_NAMES, SLOS } from '@devresponse/voice-contracts';
 import { findRepoRoot } from '@devresponse/voice-core';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { PAGE_RULES, switchCondition } from '../src/index.ts';
+import { BURN_RUNBOOK, PAGE_RULES, PAGED_LOG_LINES, switchCondition } from '../src/index.ts';
 
 const ROOT = findRepoRoot();
 const RUNBOOKS = join(ROOT, 'docs', 'runbooks');
@@ -47,6 +47,8 @@ describe('runbooks', () => {
       ...DEAD_MANS_SWITCH_NAMES.map(
         (name) => switchCondition(name, undefined, { now: new Date(0), firstRunAt: new Date(0) }).runbook ?? '',
       ),
+      ...SLOS.map((slo) => `${BURN_RUNBOOK}#${slo.name.replaceAll('_', '-')}`),
+      ...Object.values(PAGED_LOG_LINES).map((line) => line.runbook),
     ];
     const problems = named.map((target) => problem(target, join(ROOT, 'README.md'))).filter((p) => p !== null);
     expect(problems).toEqual([]);
