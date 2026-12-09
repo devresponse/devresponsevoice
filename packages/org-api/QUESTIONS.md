@@ -97,3 +97,27 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** F2's `AgentsTable` declares them `Generated<JSONColumnType<...>>`. Kysely leaves the select type of that wrapped, so a selected row's `voices` is typed as the column type, not the object.
 
 **Reading.** This package spells the row type out (`AgentRow` in src/agents.ts) and casts. **Change request for F2:** declare them `ColumnType<T, string | undefined, string>` so readers get `T`.
+
+### Q18. When is a number a verified caller ID?
+
+**Design.** `PhoneNumberSchema.verified_caller_id`: "It may be shown as the caller ID on outbound calls." `phone_numbers.verified_caller_id_on` lists the carriers where the number is verified (11.3).
+
+**Reading.** True for a number bought here (it has a trunk, and the account that holds it shows it as caller ID), and for any other number where `verified_caller_id_on` names its own carrier. Caller-ID verification itself is W2-CID's.
+
+### Q19. Who may buy a number, and how is the allowance counted?
+
+**Design.** Briefs: "until Wave 4's plans exist a number is bought only on a managed account and within it." `ManagedAllowances.phoneNumbers`.
+
+**Reading.** An account that isn't managed is refused with 409 (`managedTerms` null). Every `phone_numbers` row counts, forwarding numbers too. The count is checked before buying and again, with the organization's row locked, before the number is recorded; a number bought that can't be kept is released at the carrier at once, and a failed release is logged as an error for the operator.
+
+### Q20. What does releasing a number do when its carrier account was removed?
+
+**Reading.** `CredentialResolver.byId` answers null once the organization removed its own carrier credential. The number is in the organization's own account, which Voice can no longer reach, so only the row is deleted, with a warning. A carrier that answers `not_found` already released it, so the row is deleted too. Any other carrier failure keeps the row and answers 503.
+
+### Q21. What does `GET /v1/numbers/available` answer for `locality` and `region`?
+
+**Reading.** Null: `Carrier.searchNumbers` answers numbers only. A country other than CA or US is refused with 422; the carrier contract sells in those two.
+
+### Q22. Which settings does a number's text URL read?
+
+**Reading.** The API kit's `VOICE_PUBLIC_ORIGIN`, read when a number is bought (or set per `Services` with `usePublicOrigin`). Without it, buying answers 503 and logs an error, as briefs Q13 says.
