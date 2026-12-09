@@ -1,5 +1,6 @@
 // The deletion log's key and body (7.7 "Restores"; QUESTIONS.md Q245): what W1-KNOW and W1-API write
-// and infra's replay reads after a point-in-time restore.
+// and infra's replay reads after a point-in-time restore. Then FakeDeletionLog against
+// deletionLogContract (Q254), and its own controls.
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -10,6 +11,8 @@ import {
   deletionLogKey,
   loggedAtOfKey,
 } from '../src/documents.ts';
+import { FakeDeletionLog } from '../src/fakes/deletion-log.ts';
+import { deletionLogContract } from '../src/suites/deletion-log.ts';
 
 const record = (id: string, status: DeletionRecord['status'] = 'running'): DeletionRecord => ({
   id,
@@ -75,5 +78,64 @@ describe('the deletion log', () => {
     expect(() =>
       DeletionLogEntrySchema.parse({ logged_at: '2026-12-09T14:05:07.123+01:00', record: record('del_03') }),
     ).toThrow();
+  });
+});
+
+/** A clock a test sets by hand. */
+class ManualClock {
+  #ms = Date.parse('2026-12-09T09:00:00Z');
+  readonly now = (): Date => new Date(this.#ms);
+
+  set(at: Date): void {
+    this.#ms = at.getTime();
+  }
+}
+
+deletionLogContract('FakeDeletionLog', {
+  create: () => {
+    const clock = new ManualClock();
+    const subject = new FakeDeletionLog({ now: clock.now });
+    return {
+      subject,
+      driver: {
+        objects: () => subject.objects(),
+        setUnavailable: (unavailable: boolean) => subject.setUnavailable(unavailable),
+        setClock: (at: Date) => clock.set(at),
+      },
+    };
+  },
+});
+
+describe('FakeDeletionLog', () => {
+  it('stands still at 2026-01-01 without a clock, and logs each entry a millisecond after the one before', async () => {
+    const log = new FakeDeletionLog();
+    const first = await log.append(record('del_01'));
+    const second = await log.append(record('del_01', 'verified'));
+    expect(first.loggedAt.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(second.loggedAt.toISOString()).toBe('2026-01-01T00:00:00.001Z');
+    expect(log.entries()).toEqual([
+      { logged_at: '2026-01-01T00:00:00.000Z', record: record('del_01') },
+      { logged_at: '2026-01-01T00:00:00.001Z', record: record('del_01', 'verified') },
+    ]);
+  });
+
+  it('logs after the entry before it when its clock goes back, so the key order stays the order logged', async () => {
+    const clock = new ManualClock();
+    const log = new FakeDeletionLog({ now: clock.now });
+    clock.set(new Date('2026-12-09T14:05:07.123Z'));
+    await log.append(record('del_01'));
+    clock.set(new Date('2026-12-09T14:00:00.000Z'));
+    const later = await log.append(record('del_02'));
+    expect(later.loggedAt.toISOString()).toBe('2026-12-09T14:05:07.124Z');
+    expect(log.entries().map((entry) => entry.record.id)).toEqual(['del_01', 'del_02']);
+  });
+
+  it('writes nothing while unavailable, and keeps what it logged before', async () => {
+    const log = new FakeDeletionLog();
+    await log.append(record('del_01'));
+    log.setUnavailable(true);
+    await expect(log.append(record('del_02'))).rejects.toThrow(/couldn't be recorded/);
+    log.setUnavailable(false);
+    expect(log.entries().map((entry) => entry.record.id)).toEqual(['del_01']);
   });
 });

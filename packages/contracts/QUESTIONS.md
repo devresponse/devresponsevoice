@@ -1669,6 +1669,14 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** The format is a contract, because the writers can't import `infra/`: `deletionLogKey`, `deletionLogEntry`, `loggedAtOfKey`, `DeletionLogEntrySchema` and `DELETION_LOG_PREFIX` (`src/documents.ts`), as W1-INFRA first wrote them. One object per change of a `deletions` row, never overwritten or deleted: key `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{id}.{status}.json`, body `{ logged_at, record }`, with the record checked by `DeletionRecordSchema`, so no title or file name can reach the log. The entry for a new deletion, `running`, is written before the transaction that inserts its row commits (7.7 step 1, and the organization purge's first step): a log write that fails fails the request or the step, and nothing commits, so no deletion is ever accepted without its entry, whatever point a restore picks. Later changes (`verified`, `failed`) are logged after their transaction commits, retried with the job, because the replay sets every logged deletion back to `running` and needs only the first entry. An entry logged just before a commit that a restore point falls between is still replayed, because the replay reads from a margin before the restore point (infra), and replaying a deletion twice is harmless (7.7: every step can safely run twice). The integrator's reading.
 
+### Q254. How do W1-KNOW and W1-API reach the deletion log's bucket?
+
+**Design.** 7.7 "Restores": the log is a bucket of its own, copied to the second provider with the backups from phase 3. W1-KNOW's card has "the verified deletion workflow, the deletion log", and the organization purge is W1-API's. `adapterFor('storage')` gives the files bucket, and a package never builds a store or an adapter itself (AGENTS.md, "Services").
+
+**Reading.** A `DeletionLog` service (`src/domains/deletion-log.ts`) with one method, `append(record)`. It writes the record as a new entry at `deletionLogKey` with `deletionLogEntry`'s body, by the service's clock, each entry at least a millisecond after the one the same service wrote before it, so it never writes a key twice and the bucket's lock never has to refuse an overwrite. A record the contracts refuse throws before anything is written, as the caller's mistake. A bucket that doesn't take the entry throws `DomainError('unavailable')` with the store's failure as its cause: a request to delete a document answers 503 and nothing commits (Q245), and a job tries again. The integrator implements it in apps/server over a store of its own, made from the storage adapter's `R2_DELETION_LOG_*` settings (a second token, allowed on that bucket only) and never registered as an adapter, and wires it as the `deletionLog` service (api-kit `DomainServices`). `FakeDeletionLog` and `deletionLogContract` are the test double and the suite.
+
+While R2 is down nothing can be logged, so a new deletion is refused until it answers. The log has no second store to fail over to: the design copies it to the second provider from phase 3 (W3-AWS) instead, and infra's replay reads it from R2. A `running` entry is written before its transaction commits, so a request that fails after that leaves an entry for a deletion that never committed; a later restore's replay then carries that deletion out, which is what the person asked for. The integrator's reading.
+
 ## Credentials: readings from the review of W1-CRED's first pull request
 
 ### Q247. What does `credentialFor` throw when an organization's own carrier key can't be decrypted?
@@ -1733,7 +1741,6 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 Decisions still to take, with the entries they touch and who takes them.
 
-- Q245: how W1-KNOW and W1-API reach the deletion log's bucket, which is not the files bucket `adapterFor('storage')` gives: a `DeletionLog` service the integrator wires over a second store, to settle before their briefs: the integrator.
 - Q9, Q244: the trunk termination password is W1-CRED's, through `TerminationSecrets` in a table of its own (briefs Q7). W1-CRED implements it and its rotation job; W1-FAIL's `drv ops prepare` and W2-DIAL call it: the integrator, in their briefs.
 - Q5: `calls.credential_version`, and each dialled leg's carrier credential ID and version: change requests to F2.
 - Q6: an organization account's breaker opening at its first `quota` failure, without 7.3's minimum of 10 attempts within 60 s, which `BREAKER_RULE`, FakeAdapterLookup and the adapter lookup suite already apply: Yuri.

@@ -26,6 +26,11 @@ export interface R2StoreSettings {
   timeoutMs?: number;
   /** See S3ApiStoreOptions.listPageSize. Default 1,000. */
   listPageSize?: number;
+  /**
+   * The variables the settings come from, named when one is missing. Default: `R2_ACCOUNT_ID`,
+   * `R2_BUCKET`, `R2_ACCESS_KEY_ID` and `R2_SECRET_ACCESS_KEY`.
+   */
+  settingNames?: Partial<Record<'accountId' | 'bucket' | 'accessKeyId' | 'secretAccessKey', string>>;
 }
 
 /** The settings in the environment (`R2_*`, src/env.ts). */
@@ -40,17 +45,42 @@ export function r2SettingsFromEnv(source?: Readonly<Record<string, string | unde
 }
 
 /**
+ * The deletion log's bucket (7.7 "Restores"; infra QUESTIONS.md Q1): the account of `R2_ACCOUNT_ID`,
+ * with the bucket and the token of `R2_DELETION_LOG_*` (src/env.ts). apps/server builds the deletion
+ * log on a store made from these (contracts QUESTIONS.md Q254), and never registers it as an adapter:
+ * `adapterFor('storage')` gives the files bucket.
+ */
+export function r2DeletionLogSettingsFromEnv(source?: Readonly<Record<string, string | undefined>>): R2StoreSettings {
+  const vars = env.read(source);
+  return {
+    accountId: vars.R2_ACCOUNT_ID,
+    bucket: vars.R2_DELETION_LOG_BUCKET,
+    accessKeyId: vars.R2_DELETION_LOG_ACCESS_KEY_ID,
+    secretAccessKey:
+      vars.R2_DELETION_LOG_SECRET_ACCESS_KEY === undefined
+        ? undefined
+        : new Secret(vars.R2_DELETION_LOG_SECRET_ACCESS_KEY),
+    settingNames: {
+      bucket: 'R2_DELETION_LOG_BUCKET',
+      accessKeyId: 'R2_DELETION_LOG_ACCESS_KEY_ID',
+      secretAccessKey: 'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+    },
+  };
+}
+
+/**
  * The R2 store, registered as `r2` (`AdapterFactory`, packages/jobs). It holds no organization
  * credential, so it ignores any binding. Missing settings don't stop it from being built: each call
  * then fails as `auth`, naming them (QUESTIONS.md Q2). R2 signs with the region `auto`.
  */
 export function createR2Store(settings: R2StoreSettings = r2SettingsFromEnv()): BlobStore {
   const { accountId, bucket, accessKeyId, secretAccessKey } = settings;
+  const names = settings.settingNames ?? {};
   const missing = [
-    accountId === undefined && settings.bucketUrl === undefined ? 'R2_ACCOUNT_ID' : null,
-    bucket === undefined ? 'R2_BUCKET' : null,
-    accessKeyId === undefined ? 'R2_ACCESS_KEY_ID' : null,
-    secretAccessKey === undefined ? 'R2_SECRET_ACCESS_KEY' : null,
+    accountId === undefined && settings.bucketUrl === undefined ? (names.accountId ?? 'R2_ACCOUNT_ID') : null,
+    bucket === undefined ? (names.bucket ?? 'R2_BUCKET') : null,
+    accessKeyId === undefined ? (names.accessKeyId ?? 'R2_ACCESS_KEY_ID') : null,
+    secretAccessKey === undefined ? (names.secretAccessKey ?? 'R2_SECRET_ACCESS_KEY') : null,
   ].filter((name) => name !== null);
   const bucketUrl =
     settings.bucketUrl ??
