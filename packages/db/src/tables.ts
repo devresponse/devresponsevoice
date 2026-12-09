@@ -267,6 +267,16 @@ export interface DeletionsTable {
   updated_at: TimestampDefault;
 }
 
+/**
+ * A dead man's switch's newest report (switches.ts; 13.4). Written only through the SQL function
+ * `voice_report_dead_mans_switch`.
+ */
+export interface DeadMansSwitchesTable {
+  name: string;
+  age_ms: ColumnType<string, string | number | bigint | undefined, string | number | bigint>;
+  reported_at: TimestampDefault;
+}
+
 /** The shared tables F2 creates. */
 export interface VoiceDatabase {
   orgs: OrgsTable;
@@ -285,4 +295,5 @@ export interface VoiceDatabase {
   vendor_bindings: VendorBindingsTable;
   vendor_health: VendorHealthTable;
   deletions: DeletionsTable;
+  dead_mans_switches: DeadMansSwitchesTable;
 }

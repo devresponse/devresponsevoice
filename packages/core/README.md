@@ -9,6 +9,7 @@
 | `ids.ts` | Prefixed IDs: `newId('contact')` gives `con_…`; `ID_PREFIXES`, `isPrefixedId`, `idTime` | 10.4 "Format" |
 | `logger.ts` | `createLogger`: JSON lines with bindings, trace IDs and secrets redacted | 13.4 |
 | `telemetry.ts` | `withSpan(name, work)` on the OpenTelemetry API | 5 "Telemetry" |
+| `metrics.ts` | `countMetric` and `recordDuration` for the contracts' metric catalog (`METRICS`), on the OpenTelemetry API | 13.4 "SLOs" |
 | `workspace.ts` | `findRepoRoot`, `listPackages`, `shortName`: how discovery finds packages | AGENTS.md rule 4 |
 
 ## Environment variables
@@ -42,6 +43,22 @@ A route answers any error with `problemResponse(problemFromError(error, { instan
 `createLogger({ level, bindings })` writes one JSON object per line on stdout. `child({ org_id })` adds bindings. Inside `withSpan`, each line carries `trace_id` and `span_id`. Log IDs and codes, never a caller's number, name or words (design 12). Keys that name a secret are written as `[redacted]`.
 
 `withSpan` uses only the OpenTelemetry API: with no SDK registered, spans cost nothing. W1-OPS registers the SDK and its exporter.
+
+## Metrics
+
+The contracts list every metric another package records (`METRICS` in `telemetry.ts`, contracts QUESTIONS.md Q269): its name, unit, buckets and attributes, and who records it. Record one with the helpers, never with the OpenTelemetry API directly:
+
+```ts
+import { METRICS } from '@devresponse/voice-contracts';
+import { countMetric, recordDuration } from '@devresponse/voice-core';
+
+countMetric(METRICS.INBOUND_CALLS, { answered_by: 'agent' });
+recordDuration(METRICS.TOOL_DURATION, elapsedMs, { tool: 'searchKnowledge', outcome: 'ok' });
+```
+
+Each data point carries exactly the catalog's attributes. A value the catalog doesn't allow, or a `code` that isn't one, is recorded as `other`, so no ID, number, name or words reach a metric and its cardinality stays bounded. A count below 0 or a value that isn't a finite number is dropped; a duration below 0, which only two machines' clocks can give, counts as 0. With no SDK registered every call is a no-op; W1-OPS registers the SDK, its readers and exporters, and computes the SLOs from these metrics.
+
+In tests, `recordMetrics()` from `@devresponse/voice-core/testing` registers a meter provider that keeps every data point: start it in `beforeEach`, read `points(METRICS.X)`, and `stop()` it in `afterEach`, since the global meter provider is the whole process's.
 
 ## Testing
 

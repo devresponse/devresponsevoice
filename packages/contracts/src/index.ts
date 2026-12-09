@@ -26,6 +26,7 @@ export * from './domains/uploads.ts';
 export * from './events.ts';
 export * from './hours.ts';
 export * from './permissions.ts';
+export * from './telemetry.ts';
 export * from './tokens.ts';
 export * from './tools.ts';
 export * from './vendors/billing-provider.ts';

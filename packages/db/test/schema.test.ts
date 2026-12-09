@@ -34,9 +34,9 @@ describe('the schema spec (design 20.5 F2)', () => {
     for (const table of DESIGN_TABLES) expect(names).toContain(table);
   });
 
-  it('gives F2 exactly the shared tables of its card, plus the runner table', () => {
+  it("gives F2 exactly the shared tables of its card, plus the runner's table and the dead man's switches", () => {
     const f2 = TABLES.filter((t) => t.owner === 'F2').map((t) => t.name);
-    expect(f2.sort()).toEqual([...SHARED_TABLES, 'voice_migrations'].sort());
+    expect(f2.sort()).toEqual([...SHARED_TABLES, 'voice_migrations', 'dead_mans_switches'].sort());
   });
 
   it('adds the columns and tables the merged contracts ask for (docs/briefs/F2.md)', () => {
