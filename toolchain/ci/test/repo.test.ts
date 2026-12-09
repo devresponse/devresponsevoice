@@ -319,13 +319,53 @@ describe('workflows', () => {
       expect(checks.indexOf('ownership.ts HEAD^1')).toBeLessThan(checks.indexOf(step));
     });
 
-    it('opens an issue when main fails, and only then holds a right to write', () => {
+    it('opens an issue when main fails, publishing included, and gives no job that checks a right to write', () => {
       expect(whole).toMatch(/^permissions:\n {2}contents: read$/m);
       for (const job of ['checks', 'test', 'image']) expect(code(ci[job])).not.toMatch(/: write/);
       const report = code(ci.report);
-      expect(report).toMatch(/needs: \[checks, test, image\]/);
+      expect(report).toMatch(/needs: \[checks, test, image, publish\]/);
       expect(report).toContain("if: failure() && github.event_name != 'pull_request'");
       expect(report).toMatch(/permissions:\n\s+issues: write\n/);
+    });
+
+    describe('publishing the checked images', () => {
+      const when =
+        "github.repository == 'devresponse/devresponsevoice' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')";
+      const count = (text: string, part: string): number => text.split(part).length - 1;
+
+      it("runs only in main's own runs in this repository, once the checks, the tests and both image checks passed", () => {
+        const publish = code(ci.publish);
+        expect(publish).toContain('    needs: [checks, test, image]\n');
+        expect(publish).toContain(`    if: ${when}\n`);
+      });
+
+      it('may write packages and nothing else, keeps no token on disk and runs no dependency', () => {
+        const publish = code(ci.publish);
+        expect(publish).toContain('    permissions:\n      contents: read\n      packages: write\n    steps:\n');
+        expect(count(publish, ': write')).toBe(1);
+        expect(publish).not.toMatch(/bun install|bun run|bunx|npm /);
+        expect(publish).toContain('persist-credentials: false');
+        // publish.ts recognizes the merge bot's own commit by comparing it with its parent.
+        expect(publish).toContain('fetch-depth: 2');
+        // The token reaches the one step that publishes.
+        expect(count(publish, 'github.token')).toBe(1);
+        expect(publish).toContain(
+          `        env:\n          GITHUB_TOKEN: ${expression('github.token')}\n        run: bun toolchain/ci/src/publish.ts "$RUNNER_TEMP/images"\n`,
+        );
+      });
+
+      it('publishes the very images the image job checked, labelled with their commit, one manifest each', () => {
+        const image = code(ci.image);
+        expect(image).toContain('--label "org.opencontainers.image.revision=$GITHUB_SHA"');
+        expect(image).toContain('--label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"');
+        expect(image).toContain('--provenance=false --sbom=false');
+        // Saved after the check, and only in the runs that publish.
+        expect(image.indexOf('src/image.ts voice:')).toBeLessThan(image.indexOf('docker save'));
+        expect(count(image, `        if: ${when}\n`)).toBe(2);
+        expect(image).toContain(`docker save --output "$RUNNER_TEMP/image/voice-${expression('matrix.runtime')}.tar"`);
+        expect(image).toContain(`name: image-${expression('matrix.runtime')}`);
+        expect(code(ci.publish)).toContain('pattern: image-*');
+      });
     });
   });
 
