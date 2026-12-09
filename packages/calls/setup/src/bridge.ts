@@ -25,7 +25,7 @@ import {
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
-import { boundEngine, type EngineHook, rejectCall } from './engine.ts';
+import { boundEngine, type EngineHook, recordSetupDuration, rejectCall, skipSetupDuration } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
 import { callTokenClaims, outboundInstructions, outboundTools, sessionPlan } from './plan.ts';
 import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
@@ -34,7 +34,7 @@ const DEPENDENCY = 'voice.outbound';
 
 export async function acceptBridge(ctx: EngineHook, call: IncomingCall, taskId: string): Promise<WebhookResponse> {
   const { services: s, hook } = ctx;
-  const notServed = () => rejectCall(ctx, call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED, DEPENDENCY);
+  const notServed = () => rejectCall(ctx, call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED, DEPENDENCY, 'rejected');
   const credential = hook.credential;
 
   const row = await withPlatform(s.db, (tx) =>
@@ -138,6 +138,7 @@ export async function acceptBridge(ctx: EngineHook, call: IncomingCall, taskId: 
   } catch (error) {
     if (isUniqueViolation(error)) {
       s.logger.info('call_setup.retry', { adapter: call.engine, event_id: hook.eventId });
+      skipSetupDuration(ctx);
       return EMPTY_OK;
     }
     throw error;
@@ -163,8 +164,9 @@ export async function acceptBridge(ctx: EngineHook, call: IncomingCall, taskId: 
   if (!result.ok) {
     // The dialer learns how the leg went from the carrier's statuses and owns the row (QUESTIONS.md Q7).
     s.logger.warn('call_setup.answer_failed', { call_id: row.id, code: result.failure });
-    return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, DEPENDENCY);
+    return rejectCall(ctx, call, SIP_REJECT_STATUS.PASS_ON, DEPENDENCY, 'failed');
   }
+  recordSetupDuration(ctx, 'accepted');
   try {
     await withOrg(s.db, row.org_id, (tx) => domain(s, 'handoff').handOff(tx, row.id));
   } catch (error) {
