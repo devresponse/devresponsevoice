@@ -646,7 +646,7 @@ A wrong type, a wrong size or an empty file is refused at `/complete` (10.9), be
 | Type | The declared extension and the type read from the bytes must match. A DOCX must be a ZIP from byte 0 whose `[Content_Types].xml` declares a Word document, with no macro-enabled type and no `vbaProject.bin`. OLE files are refused, which covers legacy `.doc` files and password-protected Word files |
 | Polyglots | The whole file is scanned for a second container signature, and a PDF carrying a ZIP or OLE structure after its last `%%EOF` is refused |
 | ZIP bombs | Before mammoth sees a DOCX, a preflight with yauzl reads only the archive's directory, with entry sizes validated: at most about 2,000 entries and 200 MB uncompressed in total, a ratio of 100–200:1 for large entries, and no overlapping entries. Nothing is ever extracted to disk |
-| XML | A part containing `<!DOCTYPE` is refused (billion laughs, XXE), and so is any relationship with `TargetMode="External"` (mammoth's CVE-2025-11849). Embedded objects are skipped |
+| XML | A part containing `<!DOCTYPE` is refused (billion laughs, XXE), and so is any relationship with `TargetMode="External"` (mammoth's CVE-2025-11849) except a hyperlink, which mammoth only writes into the text as a link and never follows. Embedded objects are skipped |
 | Versions | pdf.js 6.2.108 or later (CVE-2024-4367, CVE-2026-16633) with `isEvalSupported: false`, and no older copy anywhere in `node_modules`; mammoth 1.11.0 or later |
 | Malware | No antivirus at launch: macro-enabled, OLE and password-protected files are refused, and originals are served only as attachments. When a customer requires scanning, ClamAV joins as its own service (it needs 3–4 GiB of memory) with macro and encryption alerts on, and processing and downloads wait for its verdict |
 
@@ -697,7 +697,7 @@ Every organization table has `org_id` (the kit's organization ID), forced row-le
 | `kb_index_state` | org_id, adapter, generation, fingerprint, status (building, active, retired), chunk count, verified_at |
 | `kb_index_outbox` | org_id, generation, operation (upsert, remove, drop space), chunk or document ID, created_at, applied_at |
 | `contacts` | e164, name, email, timezone, locale, blocked_at |
-| `appointments`, `availability_rules`, `messages` | |
+| `staff`, `appointments`, `availability_rules`, `messages` | |
 | `calls` | direction, from, to, engine, engine_call_id, carrier, carrier_call_id, route, credential_id, task_id, status, outcome, answered_at, ended_at, billed_seconds, recording_key, summary |
 | `call_attempt_legs` | call_id, route, failure_class, detail |
 | `call_turns` | call_id, seq, speaker, text, at_ms (unique per call and seq) |
@@ -913,13 +913,14 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Organization | `GET/PATCH /v1/org`: outbound window, caps, voicemail, route order, auto-callback, backup number and safety-net mode, retention |
 | Agents | `GET/POST /v1/agents`; `GET/PATCH/DELETE /v1/agents/{id}`: voice per engine, languages, greeting (text, or a recording by `upload_id`), instructions, transfer targets |
 | Facts | `/v1/hours`, `/v1/closures`, `/v1/services`, `/v1/faqs` |
+| Staff and availability | `GET/POST /v1/staff`; `GET/PATCH/DELETE /v1/staff/{id}`: the people appointments are booked with. Removing one removes their availability and leaves their appointments with nobody named. `GET/POST /v1/availability-rules`; `GET/PATCH/DELETE /v1/availability-rules/{id}`: the weekly windows `findOpenings` offers slots from (IN-3), each for one staff member or for anyone, for one service or for every service, with optional first and last dates and a slot length. Both need the same permission as the facts |
 | Uploads | `POST /v1/uploads` (kind, file name, content type, size) → a signed `PUT` URL valid 10 minutes and an `upload_id`; `POST /v1/uploads/{id}/complete` checks the real size and first bytes, moves the file to a key no signed URL can write, and marks it ready (10.9) |
 | Knowledge | `POST /v1/knowledge/documents` (from an `upload_id`; queues processing); `GET /v1/knowledge/documents` (filter by status, with counts per status); `GET /v1/knowledge/documents/{id}` (status, stage, progress, error, warnings, counts); `GET …/{id}/text` (the extracted text the agent reads, as plain text); `GET …/{id}/file` (redirects to a signed URL valid 5 minutes, as an attachment); `POST …/{id}/reprocess` (after a retryable failure); `DELETE …/{id}` (202 with a `deletion_id`; 7.7); `POST /v1/knowledge/search` |
 | Deletions | `GET /v1/deletions/{id}` (the deletion's evidence: each store's counts and verification times) |
 | Live events | `GET /v1/events/stream` (server-sent events for the caller's organization; see [10.9](#109-ui-layer)) |
 | Numbers | `GET /v1/numbers` (the organization's own numbers, each with the agent that answers it); `GET /v1/numbers/available`; `POST /v1/numbers`; `DELETE /v1/numbers/{id}` |
 | Credentials | `GET /v1/credentials`; `PUT /v1/credentials/openai`; `PUT /v1/credentials/twilio`; `POST /v1/credentials/{vendor}/verify`; `DELETE /v1/credentials/{vendor}` (back to the default) |
-| Contacts | CRUD; `POST …/block`, `…/unblock` |
+| Contacts | CRUD; `POST …/block`, `…/unblock`; `PUT/DELETE /v1/contacts/{id}/pin`: the keypad PIN a caller proves who they are with (IN-5), written and never shown; setting one also lifts the lock that wrong entries put on it |
 | Consents | `GET /v1/contacts/{id}/consents`; `POST /v1/consents` |
 | Do-not-call | `GET/POST/DELETE /v1/do-not-call` |
 | Calls | `GET /v1/calls?direction=&outcome=&engine=&carrier=`; `GET /v1/calls/{id}` (with turns and legs); `GET /v1/calls/{id}/recording` (redirects to a signed URL valid 5 minutes); archive; delete |
@@ -937,7 +938,7 @@ Operator endpoints (`/v1/ops`), used by the Voice UI's operator screens and `drv
 | Resource | Endpoints |
 | --- | --- |
 | Organizations | `GET /v1/ops/orgs`; `PUT /v1/ops/orgs/{kit org id}` (enable Voice for a kit organization); `GET/PATCH /v1/ops/orgs/{id}` (allowances, outbound on or off; plans through `/v1/ops/billing`); `POST …/suspend\|resume` |
-| Act as an organization | Header `DR-Act-As: <org id>` on any `/v1` call, for tokens with `voice.ops.manage` (read-only with `voice.ops.read`); every use audited. Staff acting for an organization see everything outbound but only stop or restrict calling: they may cancel a call task, pause or cancel a campaign, add a do-not-call entry, and add, correct or block a contact. They never start calls or campaigns, record consent, remove a do-not-call entry, unblock or delete a contact, turn on a reminder call or change the outbound settings, because every call starts from the organization's own action. Webhooks are view-only |
+| Act as an organization | Header `DR-Act-As: <org id>` on any `/v1` call, for tokens with `voice.ops.manage` (read-only with `voice.ops.read`); every use audited. Staff acting for an organization see everything outbound but only stop or restrict calling: they may cancel a call task, pause or cancel a campaign, add a do-not-call entry, and add, correct or block a contact, where setting or removing its keypad PIN counts as a correction. They never start calls or campaigns, record consent, remove a do-not-call entry, unblock or delete a contact, turn on a reminder call or change the outbound settings, because every call starts from the organization's own action. Webhooks are view-only |
 | Vendors | `GET /v1/ops/vendors` (bindings, levels, health, breakers); `POST /v1/ops/vendors/{dependency}/failover\|switch-back\|prepare` |
 | Search index | `GET /v1/ops/search-index` (active adapter, each organization's generation and counts, outbox lag); `POST /v1/ops/search-index/orgs/{id}/resync` |
 | Routes and drills | `POST /v1/ops/routes/{route}/test`; `POST /v1/ops/drills/{scenario}`; `GET /v1/ops/drills/{id}` |

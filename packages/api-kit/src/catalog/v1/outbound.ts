@@ -3,6 +3,7 @@
 // the scope check enforces it from the path, and the routes need not say so again.
 
 import {
+  CallerPinSchema,
   CallTaskReasonSchema,
   CallTaskStatusSchema,
   CallTaskSubjectSchema,
@@ -136,6 +137,48 @@ export const unblockContact = defineRoute(
     summary: 'Unblock a contact',
     request: { params: IdParams },
     responses: { 200: jsonResponse(ContactSchema, 'The contact, unblocked.') },
+  },
+);
+
+// A contact's keypad PIN (IN-5; briefs QUESTIONS.md Q17): written, never shown.
+
+export const ContactPinPutSchema = z
+  .object({
+    pin: CallerPinSchema.meta({
+      description: 'The digits the caller keys in to prove who they are before an appointment changes (IN-5).',
+    }),
+  })
+  .meta({ id: 'ContactPinPut' });
+
+export const putContactPin = defineRoute(
+  { group: 'contacts' },
+  {
+    method: 'put',
+    path: '/v1/contacts/{id}/pin',
+    operationId: 'putContactPin',
+    tags: ['Contacts'],
+    summary: "Set a contact's keypad PIN",
+    description:
+      'Replaces any earlier PIN and lifts the lock that wrong entries put on it. The PIN is kept only as a slow hash and never shown again.',
+    request: {
+      params: IdParams,
+      body: { content: { 'application/json': { schema: ContactPinPutSchema } }, required: true },
+    },
+    responses: { 204: emptyResponse('Set.') },
+  },
+);
+
+export const deleteContactPin = defineRoute(
+  { group: 'contacts' },
+  {
+    method: 'delete',
+    path: '/v1/contacts/{id}/pin',
+    operationId: 'deleteContactPin',
+    tags: ['Contacts'],
+    summary: "Remove a contact's keypad PIN",
+    description: 'Also answers 204 when the contact has none. Callers then prove who they are by a texted code only.',
+    request: { params: IdParams },
+    responses: { 204: emptyResponse('Removed.') },
   },
 );
 
@@ -479,6 +522,8 @@ export const OUTBOUND_ROUTES = [
   deleteContact,
   blockContact,
   unblockContact,
+  putContactPin,
+  deleteContactPin,
   listContactConsents,
   createConsent,
   getDoNotCall,
