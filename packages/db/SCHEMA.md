@@ -38,6 +38,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W2-TASK,
 | [`kb_vectors`](#kb_vectors) | W1-KNOW | org |
 | [`kb_index_state`](#kb_index_state) | W1-KNOW | org |
 | [`kb_index_outbox`](#kb_index_outbox) | W1-KNOW | org |
+| [`kb_drift_state`](#kb_drift_state) | W1-KNOW | org |
 | [`kb_unanswered_questions`](#kb_unanswered_questions) | W1-KNOW | org |
 | [`uploads`](#uploads) | W1-UPL | org |
 | [`staff`](#staff) | W1-APPT | org |
@@ -783,6 +784,7 @@ Keys and constraints:
 - `CHECK (jsonb_typeof(warnings) = 'array')`
 - `CHECK (parse_kills >= 0)`
 - `INDEX (org_id, status, created_at, id)`
+- `INDEX (updated_at) WHERE status = 'queued'`
 
 ### `kb_chunks`
 
@@ -873,7 +875,7 @@ Keys and constraints:
 
 Owner: **W1-KNOW** (`packages/knowledge`). Design: 8, 7.6 "Writes". Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-Writes for the external index, in the transaction of the chunk change; applied and coalesced per document by a job.
+Writes for the external indexes, in the transaction of the chunk change: one row per external space that holds the generation, so one index's backfill or resync targets its own rows, and an index that fails keeps them without holding back another's (knowledge QUESTIONS.md Q36). Applied and coalesced per document by a job. A row with no adapter, as deletion step 1 wrote before the column, needs no applying: the deletion's own job removes the document from every index.
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -885,12 +887,32 @@ Writes for the external index, in the transaction of the chunk change; applied a
 | `doc_id` | `text` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `applied_at` | `timestamptz` | yes |  |  |
+| `adapter` | `text` | yes |  | The external index the row is for (`search.index` adapter ID); null on rows written before the column. |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY`
 - `CHECK (operation IN ('upsert', 'remove', 'drop_space'))`
 - `INDEX (created_at) WHERE applied_at IS NULL`
+- `INDEX (org_id, adapter, id) WHERE applied_at IS NULL`
+
+### `kb_drift_state`
+
+Owner: **W1-KNOW** (`packages/knowledge`). Design: 13.4 "Detection"; contracts `DEAD_MANS_SWITCHES`; knowledge QUESTIONS.md Q41. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+The last daily drift run (`knowledge.drift`) each organization finished, every step included: its drift job writes the row once all its steps are done, then counts the organizations that finished the same run, so the last to finish beats the `storage_reconciler` switch.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | Primary key: the kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `run_id` | `text` | no |  | The drift run: the `knowledge.drift` job's ID. |
+| `finished_at` | `timestamptz` | no | `now()` | When the organization finished that run. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `INDEX (run_id)`
 
 ### `kb_unanswered_questions`
 
