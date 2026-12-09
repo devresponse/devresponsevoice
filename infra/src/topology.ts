@@ -44,6 +44,13 @@ const DATABASE_URL: VariableSpec = {
   literal: 'postgresql://voice:${{postgres.VOICE_DB_PASSWORD}}@${{postgres.RAILWAY_PRIVATE_DOMAIN}}:5432/voice',
 };
 
+/**
+ * Where the edge and the runner reach the parser (7.7 "Where": its own service, only on the private
+ * network), built by Railway from the parser service's private host name. Without it, document
+ * extraction fails, naming `PARSER_URL` (packages/parser).
+ */
+const PARSER_URL: VariableSpec = { literal: `http://\${{parser.RAILWAY_PRIVATE_DOMAIN}}:${PORT}` };
+
 /** Variables the image and Railway read that no package declares. */
 export const PLATFORM_VARIABLES = ['ROLE', 'PORT', 'NODE_ENV'] as const;
 
@@ -88,6 +95,7 @@ export const APP_SERVICES: readonly AppService[] = [
     variables: {
       ...common('edge'),
       DATABASE_URL,
+      PARSER_URL,
     },
   },
   {
@@ -99,7 +107,7 @@ export const APP_SERVICES: readonly AppService[] = [
     drainingSeconds: PLAN_CALL_LIMIT_SECONDS + RUNNER_DRAIN_MARGIN_SECONDS,
     public: false,
     migrates: true,
-    variables: { ...common('runner'), DATABASE_URL },
+    variables: { ...common('runner'), DATABASE_URL, PARSER_URL },
   },
   {
     name: 'parser',
