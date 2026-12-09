@@ -11,3 +11,4 @@ export type { ColumnSpec, TableAccess, TableSpec } from './spec/types.ts';
 export * from './switches.ts';
 export * from './tables.ts';
 export * from './transactions.ts';
+export * from './volumes.ts';

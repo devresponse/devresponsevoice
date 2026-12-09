@@ -300,3 +300,21 @@ export type DeadMansSwitchName = keyof typeof DEAD_MANS_SWITCHES;
 
 /** Every switch name, in 13.4's order. */
 export const DEAD_MANS_SWITCH_NAMES = Object.keys(DEAD_MANS_SWITCHES) as DeadMansSwitchName[];
+
+/**
+ * The database volume's page (13.4 "Detection"; docs/briefs/QUESTIONS.md Q44, decided by Yuri on
+ * 9 December 2026). The Postgres image reports what its volume holds every round of its backup loop,
+ * with the volume's size, `VOICE_VOLUME_BYTES` (packages/db `volume_reports`). W1-OPS pages while the
+ * newest report is at `pageAtShare` of the size or more. With no size, or no report for
+ * `staleAfterMs`, nothing pages and the digest says why: a Postgres that stopped can't report, and the
+ * paging tool's heartbeat check pages for it.
+ */
+export const DATABASE_VOLUME = {
+  /** The volume's name in `volume_reports`. */
+  volume: 'postgres',
+  owner: 'W1-INFRA',
+  /** The backup loop's round (`VOICE_BACKUP_CHECK_SECONDS`, 600 by default). */
+  everyMs: 10 * MINUTE_MS,
+  staleAfterMs: HOUR_MS,
+  pageAtShare: 0.8,
+} as const;

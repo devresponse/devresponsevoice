@@ -27,7 +27,7 @@ FROM pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d774
 COPY --from=walg /out/wal-g /usr/local/bin/wal-g
 COPY infra/postgres/voice-entrypoint.sh infra/postgres/voice-backup.sh infra/postgres/voice-restore.sh /usr/local/bin/
 COPY infra/postgres/initdb/ /docker-entrypoint-initdb.d/
-COPY infra/postgres/voice-backups-switch.sql /usr/local/share/voice/
+COPY infra/postgres/voice-backups-switch.sql infra/postgres/voice-volume-report.sql /usr/local/share/voice/
 RUN chmod 0755 /usr/local/bin/voice-entrypoint.sh /usr/local/bin/voice-backup.sh /usr/local/bin/voice-restore.sh
 
 # Archiving (NF-17: "at most about 1 minute of data lost"): a WAL segment is shipped when it fills

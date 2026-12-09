@@ -662,6 +662,25 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: ['PRIMARY KEY (name)', "CHECK (name ~ '^[a-z][a-z0-9_]{0,62}$')", 'CHECK (age_ms >= 0)'],
   },
+  {
+    name: 'volume_reports',
+    ...F2,
+    design: '13.4 "Detection"; contracts `DATABASE_VOLUME`; briefs Q44',
+    access: 'platform',
+    note: "Each volume's newest report of what it holds: one row per volume, written only through `voice_report_volume(volume, used_bytes, size_bytes)` (the Postgres image's backup loop by SQL every 10 minutes, or `reportVolume` in `src/volumes.ts`), timed by the database's clock. W1-OPS pages while the newest report is at 80% of the size or more; with no size, or no report for an hour, nothing pages and the digest says why.",
+    columns: [
+      col('volume', 'text', 'Primary key: the volume, such as `postgres` (contracts `DATABASE_VOLUME.volume`).'),
+      col('used_bytes', 'bigint', 'What the volume holds, in bytes: every file under its mount.'),
+      col('size_bytes', 'bigint?', "The volume's size in bytes (`VOICE_VOLUME_BYTES`); null when not set."),
+      col('reported_at', 'timestamptz', "When the newest report came, by the database's clock.", { default: 'now()' }),
+    ],
+    keys: [
+      'PRIMARY KEY (volume)',
+      "CHECK (volume ~ '^[a-z][a-z0-9_]{0,62}$')",
+      'CHECK (used_bytes >= 0)',
+      'CHECK (size_bytes > 0)',
+    ],
+  },
 
   // W1-CRED -----------------------------------------------------------------------------------------
   {

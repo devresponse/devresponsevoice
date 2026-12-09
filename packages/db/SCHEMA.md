@@ -28,6 +28,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, 
 | [`deletions`](#deletions) | F2 | org |
 | [`voice_migrations`](#voice_migrations) | F2 | platform |
 | [`dead_mans_switches`](#dead_mans_switches) | F2 | platform |
+| [`volume_reports`](#volume_reports) | F2 | platform |
 | [`credentials`](#credentials) | W1-CRED | org |
 | [`termination_credentials`](#termination_credentials) | W1-CRED | platform |
 | [`failover_breakers`](#failover_breakers) | W1-FAIL | platform |
@@ -602,6 +603,26 @@ Keys and constraints:
 - `PRIMARY KEY (name)`
 - `CHECK (name ~ '^[a-z][a-z0-9_]{0,62}$')`
 - `CHECK (age_ms >= 0)`
+
+### `volume_reports`
+
+Owner: **F2** (`packages/db`). Design: 13.4 "Detection"; contracts `DATABASE_VOLUME`; briefs Q44. Access: Platform only (`voice_platform_table`).
+
+Each volume's newest report of what it holds: one row per volume, written only through `voice_report_volume(volume, used_bytes, size_bytes)` (the Postgres image's backup loop by SQL every 10 minutes, or `reportVolume` in `src/volumes.ts`), timed by the database's clock. W1-OPS pages while the newest report is at 80% of the size or more; with no size, or no report for an hour, nothing pages and the digest says why.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `volume` | `text` | no |  | Primary key: the volume, such as `postgres` (contracts `DATABASE_VOLUME.volume`). |
+| `used_bytes` | `bigint` | no |  | What the volume holds, in bytes: every file under its mount. |
+| `size_bytes` | `bigint` | yes |  | The volume's size in bytes (`VOICE_VOLUME_BYTES`); null when not set. |
+| `reported_at` | `timestamptz` | no | `now()` | When the newest report came, by the database's clock. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (volume)`
+- `CHECK (volume ~ '^[a-z][a-z0-9_]{0,62}$')`
+- `CHECK (used_bytes >= 0)`
+- `CHECK (size_bytes > 0)`
 
 ### `credentials`
 
