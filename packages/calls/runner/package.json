@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-calls-runner",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The call runner: hand-overs from call setup and the dialer, the commands the transferCall and endCall tools queue, leases with epochs and the sweeper, following each call, transcript turns, the greeting nudge, hang-ups, the keypad PIN, the running clock, the finish with its summary and recording jobs, and drain mode (W1-RUN, design 4.4, 6.2, 9.1, 9.3, 10.2, 14.5).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
