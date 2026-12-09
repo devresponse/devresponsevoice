@@ -1,10 +1,11 @@
 // W1-API's jobs (AGENTS.md rule 4; packages/jobs README): the kit organization sync every 5 minutes
-// (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS).
+// (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS), and the conversion of an agent's recorded greeting (10.9 step 5).
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { KIT_SYNC } from '@devresponse/voice-contracts';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
+import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
 import { syncOrganizations } from './org-sync.ts';
 
@@ -34,4 +35,25 @@ export const syncOrgsJob = defineJob({
   },
 });
 
-export const jobs = [syncOrgsJob];
+/**
+ * Converts an agent's recorded greeting to the engines' clip formats (greetings.ts). Sent in the
+ * transaction that attaches the upload, keyed by the upload, so a resend while one waits is dropped.
+ * A run that finds the agent no longer holds the upload does nothing.
+ */
+export const convertGreetingJob = defineJob({
+  name: 'greetings.convert',
+  data: z.strictObject({ orgId: z.string().min(1), agentId: z.string().min(1), uploadId: z.string().min(1) }),
+  policy: 'singleton',
+  // Each format may take the parser's 60 s twice (two kills), and there are few formats.
+  timeoutSeconds: 600,
+  retry: { limit: 5, delaySeconds: 30, backoff: true },
+  async run(job) {
+    const result = await convertGreeting(jobServices(job), job.data, job.logger);
+    job.logger.info('greeting conversion done', {
+      outcome: result.outcome,
+      ...(result.outcome === 'converted' ? { stored: result.stored.length, failed: result.failed.length } : {}),
+    });
+  },
+});
+
+export const jobs = [syncOrgsJob, convertGreetingJob];

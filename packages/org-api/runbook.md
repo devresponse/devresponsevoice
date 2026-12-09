@@ -24,3 +24,13 @@ Error line with `alert: org_sync`, one per organization per run (every 5 minutes
 ## Suspending an organization
 
 `POST /v1/ops/orgs/{id}/suspend` with a reason: inbound calls go to its safety net and outbound tasks pause (6.4). `resume` undoes it. A suspension by the kit (its status `suspended` or `deleted`) is separate and only the kit lifts it.
+
+## Greeting conversion (`greetings.convert`)
+
+Queued when an agent is saved with a new recorded greeting. It writes one clip per engine clip format next to the upload (`orgs/{org}/files/{upload}/clip-*`). Log lines:
+
+- `greeting given up after the parser was killed on it`: the parser was killed twice on that file. It is not retried. Ask the organization to upload the greeting again, as a short plain WAV or MP3; meanwhile calls speak the greeting's text.
+- `greeting could not be converted` with a `code`: the file isn't valid audio of its type, or runs past 60 s. Same advice.
+- Attempts failing with `GreetingRetryError` or a parser `unavailable` error: the parser role is down or the original isn't in any store yet. The job retries with backoff; check the parser role's health.
+
+The job does nothing when the agent no longer holds that upload, so a replaced greeting is never converted late.
