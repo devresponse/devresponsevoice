@@ -509,7 +509,12 @@
       "name": "@devresponse/voice-safety-net",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
         "zod": "4.6.7",
       },
       "devDependencies": {
