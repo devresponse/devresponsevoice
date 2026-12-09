@@ -48,6 +48,7 @@ export const jobs = [rateUsage, rateAll];
 
 - **Data is IDs only.** pg-boss's tables have no row-level security and their own retention, so a job carries IDs and flags, never a caller's number, name or words. The data is checked against its schema when sent and again when run, and refused past `JOB_DATA_MAX_BYTES`. An `orgId` field names the job's organization for its logs and its `job.dead` event.
 - **Work runs as the organization.** `job.db` is the service's database; open `withOrg` or `withPlatform` on it. pg-boss's own connections can't read Voice tables.
+- **Other services.** Everything else a run needs, such as the adapters, the events or another package's service, comes from `jobServices(job)` in `@devresponse/voice-api-kit`, which reads `job.services`: whatever the server passed to `startJobs({ services })` (AGENTS.md, "Services"). This library hands it over untouched.
 - **Throw to fail an attempt.** It is retried per `retry`; after the last attempt the job goes to the dead letters (`jobs.dead`), the runner emits `job.dead`, and an operator can retry it by ID. Data its schema refuses at run time goes straight to the dead letters.
 - **Abort on `job.signal`.** It fires when the attempt times out or the runner stops.
 - **Schedules.** A schedule's data is fixed. Give a recurring job empty data and let its run send one job per organization, as above. A schedule for one organization needs a `key` of its own, so two of them don't replace each other.
@@ -65,6 +66,7 @@ const jobs = await startJobs({
   work: true,                                     // the edge passes false: it only sends
   events,                                         // W1-EVT's EventSink<PlatformTransaction>, for job.dead
   logger,
+  services,                                       // the server's Services: each run reads them with jobServices(job)
   applicationName: 'voice-runner-jobs',
 });
 // …

@@ -20,11 +20,13 @@ const logger = createLogger({ level: 'error', write: () => undefined });
 const events = new FakeEventSink<PlatformTransaction>();
 
 const ORG: OrgId = 'org_jobs_a';
+/** What the server passes as `services`: opaque to this library, handed to every run as is. */
+const SERVICES = Object.freeze({ marker: 'the server services' });
 const IdData = z.strictObject({ orgId: z.string().min(1), ref: z.string().min(1) });
 
 /** What the jobs saw, for the tests to wait on. */
 const seen = {
-  echo: [] as Array<{ id: string; ref: string; attempt: number; orgName: string | null }>,
+  echo: [] as Array<{ id: string; ref: string; attempt: number; orgName: string | null; services: unknown }>,
   flaky: [] as number[],
   doomed: 0,
   slow: 0,
@@ -41,7 +43,13 @@ const echo = defineJob({
     const org = await withOrg(job.db, job.data.orgId, (tx) =>
       orgDb(tx).selectFrom('orgs').select('name').where('id', '=', job.data.orgId).executeTakeFirst(),
     );
-    seen.echo.push({ id: job.id, ref: job.data.ref, attempt: job.attempt, orgName: org?.name ?? null });
+    seen.echo.push({
+      id: job.id,
+      ref: job.data.ref,
+      attempt: job.attempt,
+      orgName: org?.name ?? null,
+      services: job.services,
+    });
   },
 });
 
@@ -114,6 +122,7 @@ beforeAll(async () => {
     work: true,
     events,
     logger,
+    services: SERVICES,
     pollIntervalMs: 500,
     stopTimeoutMs: 2_000,
     cronMonitorIntervalSeconds: 1,
@@ -154,7 +163,10 @@ describe('jobs on pg-boss', () => {
         ref: 'call_1',
         attempt: 1,
         orgName: 'Jobs Org A',
+        services: SERVICES,
       });
+      // The very object startJobs was given, which the API kit's jobServices(job) reads.
+      expect(seen.echo.find((entry) => entry.id === id)?.services).toBe(SERVICES);
     },
     { timeout: 30_000 },
   );

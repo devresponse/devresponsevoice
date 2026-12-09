@@ -46,8 +46,11 @@
       "dependencies": {
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
         "@hono/zod-openapi": "1.6.4",
         "hono": "4.13.23",
+        "kysely": "0.29.9",
         "zod": "4.6.7",
       },
       "devDependencies": {
