@@ -46,6 +46,7 @@ import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import type { AppointmentDeps } from './deps.ts';
 import { type AvailabilityRule, bySlotStart, parseSlotId, readRules, type Slot, slotsOn } from './slots.ts';
+import { queueStaffEmail } from './staff-emails.ts';
 import type { AppointmentTables } from './tables.ts';
 import { addDays, formatMinutes, localDateOf, startOfDay, wallClock } from './time.ts';
 
@@ -170,7 +171,9 @@ export class PostgresAppointmentService implements AppointmentService {
       .where('status', '<>', 'cancelled')
       .executeTakeFirst();
     if (retry !== undefined) {
-      return { appointment_id: retry.id, status: retry.status === 'booked' ? 'booked' : 'requested' };
+      // A row confirmed since is still booked; only a request still waiting is `requested`.
+      const booked = retry.status === 'booked' || retry.status === 'confirmed';
+      return { appointment_id: retry.id, status: booked ? 'booked' : 'requested' };
     }
     const now = this.#deps.now();
     if (slot.startsAt.getTime() < now.getTime()) {
@@ -215,6 +218,7 @@ export class PostgresAppointmentService implements AppointmentService {
       .executeTakeFirst();
     if (inserted === undefined) throw slotTaken();
     await this.#deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status } });
+    await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { appointment_id: id, status };
   }
 
@@ -353,6 +357,8 @@ export class PostgresAppointmentService implements AppointmentService {
         oc.columns(['org_id', 'call_id', 'appointment_id', 'input_key']).doUpdateSet({ version, result }),
       )
       .execute();
+    // A confirmation leaves nothing for the staff; a move, a cancellation or a request does (10.4).
+    if (result !== 'confirmed') await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { result, reason: null };
   }
 

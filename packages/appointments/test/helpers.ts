@@ -285,6 +285,15 @@ export class TextingWorld
   }
 }
 
+/** A job a service sent through `deps.jobs()`. */
+export interface SentJob {
+  name: string;
+  data: unknown;
+  singletonKey: string | undefined;
+  /** Sent in the caller's transaction (`{ tx }`). */
+  inTx: boolean;
+}
+
 export interface Harness {
   clock: ManualClock;
   knowledge: KnowledgeWithBooking;
@@ -299,6 +308,8 @@ export interface Harness {
   messages: PostgresMessageService;
   /** The TaskService the services were given: `tasks`, recording the callbacks asked for. */
   callbacks: RecordingCallbacks;
+  /** The jobs the services sent, oldest first. */
+  sentJobs: SentJob[];
   /** The carrier, credentials, opt-outs and text allowance the verification reads. */
   texting: TextingWorld;
   /** The createCallback errors `messages` reported (onCallbackFailure), oldest first. */
@@ -333,6 +344,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
   const callbackFailures: Array<{ orgId: OrgId; error: unknown }> = [];
   const callbacks = new RecordingCallbacks(tasks);
   const texting = new TextingWorld();
+  const sentJobs: SentJob[] = [];
   const deps: AppointmentDeps = {
     now: clock.now,
     logger: () => logger,
@@ -345,6 +357,17 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     credentials: () => texting,
     consent: () => texting,
     limits: () => texting,
+    jobs: () => ({
+      send: async (definition, data, sendOptions) => {
+        sentJobs.push({
+          name: definition.name,
+          data,
+          singletonKey: sendOptions?.singletonKey,
+          inTx: sendOptions?.tx !== undefined,
+        });
+        return `job_${sentJobs.length}`;
+      },
+    }),
   };
   const appointments = new PostgresAppointmentService({ deps });
   holder.appointments = appointments;
@@ -367,6 +390,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     callbacks,
     callbackFailures,
     texting,
+    sentJobs,
   };
 }
 
