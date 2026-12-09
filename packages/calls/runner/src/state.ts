@@ -17,6 +17,12 @@ export const CallRunStateSchema = z.object({
   /** Greeting nudges sent (9.1, up to GREETING_MAX_NUDGES). */
   nudges: z.number().int().nonnegative().default(0),
   agentSpoke: z.boolean().default(false),
+  /**
+   * When the engine first reported the agent's audio (epoch ms), null until then: saved before
+   * `voice.call.first_agent_audio` is recorded, so a copy that takes the call over records it no
+   * second time (13.4; QUESTIONS.md Q16).
+   */
+  firstAgentAudioAt: z.number().nullable().default(null),
   /** Connected seconds, the engine's latest usage reading (14.5). */
   connectedSeconds: z.number().int().nonnegative().default(0),
   limitWarned: z.boolean().default(false),

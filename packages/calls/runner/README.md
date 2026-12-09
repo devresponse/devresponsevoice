@@ -34,6 +34,8 @@ process.on('SIGTERM', async () => {
 
 `handoff` and `calls` run in the caller's transaction and hold no state. The runner reads `events`, `limits` and `credentials` (required), and `knowledge` (the warm-up), `verification` (the keypad PIN), `dialer` (outbound legs), `failover` (summaries, delegation) and `toolDispatcher` (delegation) when they are wired. Its jobs need `adapters` with `storage` and the call's engine, `credentials` and `failover`. The deploy must let a draining copy run for up to the plan's call limit (9.3; contracts Q196).
 
+For 13.4's SLOs it records `voice.inbound.calls` (by `answered_by`) when it finishes an inbound call and `voice.call.first_agent_audio` at the agent's first audio, through core's metric helpers, and reports the `lease_sweeper` dead man's switch after a sweep, at most once a minute per copy (QUESTIONS.md Q16).
+
 ## Testing
 
 `bun test packages/calls/runner` and `node toolchain/testing/src/run-node.ts packages/calls/runner`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). The tests run `callHandoffContract` and `callCommandsContract`, the call loop against the GPT-Live fake with a clock they move (`test/runner.test.ts`, `test/outbound.test.ts`), the jobs, and crash takeover on real time with the design's timings (`test/takeover.test.ts`, about 9 s).
