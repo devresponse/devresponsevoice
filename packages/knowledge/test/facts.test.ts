@@ -348,6 +348,23 @@ async function call(method: string, path: string, token: string, body?: unknown,
 }
 
 describe('/v1/hours', () => {
+  it('reads 00:00 as midnight at the end of the day, and answers it the same way', async () => {
+    const periods = [
+      { day: 'fri', opens: '18:00', closes: '00:00' },
+      { day: 'sat', opens: '00:00', closes: '00:00' },
+    ];
+    const put = await call('PUT', '/v1/hours', 'manager', { periods });
+    expect(put.status).toBe(200);
+    expect(put.body.periods).toEqual(periods);
+    const service = createKnowledgeService({ now: () => NOW });
+    const hours = await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
+    expect(JSON.stringify(hours)).toContain('24:00');
+    const backwards = await call('PUT', '/v1/hours', 'manager', {
+      periods: [{ day: 'mon', opens: '09:00', closes: '08:00' }],
+    });
+    expect(backwards.status).toBe(422);
+  });
+
   it('starts empty, is replaced whole by PUT, and refuses an interval that closes before it opens', async () => {
     const empty = await call('GET', '/v1/hours', 'manager');
     expect(empty.status).toBe(200);
@@ -452,6 +469,35 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     ]);
     const patched = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', { booking: 'request' });
     expect(patched.body.booking).toBe('request');
+  });
+
+  it('takes a price and a price note on create and patch, and getServices gives them', async () => {
+    const created = await call('POST', '/v1/services', 'manager', {
+      name: 'Colour',
+      duration_minutes: 90,
+      price: { amount_minor: 8500, currency: 'CAD' },
+      price_note: 'from $85',
+      booking: 'book',
+    });
+    expect(created.status).toBe(201);
+    expect(created.body).toMatchObject({ price: { amount_minor: 8500, currency: 'CAD' }, price_note: 'from $85' });
+    const cleared = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', { price: null });
+    expect(cleared.body).toMatchObject({ price: null, price_note: 'from $85' });
+    const noted = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', {
+      price: { amount_minor: 9000, currency: 'CAD' },
+      price_note: null,
+    });
+    expect(noted.body).toMatchObject({ price: { amount_minor: 9000, currency: 'CAD' }, price_note: null });
+    const service = createKnowledgeService({ now: () => NOW });
+    const listed = await withOrg(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
+    expect(listed.services[0]).toMatchObject({ price: { amount_minor: 9000, currency: 'CAD' }, price_note: null });
+    const negative = await call('POST', '/v1/services', 'manager', {
+      name: 'Refund',
+      duration_minutes: 10,
+      price: { amount_minor: -1, currency: 'CAD' },
+      booking: 'book',
+    });
+    expect(negative.status).toBe(422);
   });
 
   it('a stale If-Match on a FAQ change is refused with 412; a current one goes ahead', async () => {
