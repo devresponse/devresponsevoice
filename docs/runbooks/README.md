@@ -1,6 +1,6 @@
 # Runbooks
 
-Every runbook in the repository: what each alert pages with, which runbook covers each situation of design 13.1 and 13.4, and each package's own `runbook.md`. Owned by W1-OPS (AGENTS.md "Where things go"). A new runbook starts from [the template](template.md) and gets a row here; `packages/observability/test/runbooks.test.ts` fails when a runbook in the repository isn't linked from this page or a link here doesn't resolve.
+Every runbook in the repository: what each alert pages with, which runbook covers each situation of design 13.1 and 13.4, and each package's own `runbook.md`. Owned by W1-OPS (AGENTS.md "Where things go"). A new runbook starts from [the template](template.md). Each package's runbook lives in its own folder as `runbook.md` (AGENTS.md rule 4), and the integrator adds its row to "Every package's runbook" when the package merges. `packages/observability/test/runbooks.test.ts` fails when a file in this folder isn't linked from this page, or when a link or anchor here doesn't resolve.
 
 ## Alerts that page
 
@@ -84,4 +84,4 @@ When callers are affected, whatever the cause:
 
 ### Not yet written
 
-The 13.1 and 13.4 rows above marked "not yet written", each with the package that should write it. Packages of later waves add their own `runbook.md` and a row here when they land.
+The 13.1 and 13.4 rows above marked "not yet written", each with the package that should write it. Packages of later waves add their own `runbook.md`; the integrator adds its row here when it merges.
