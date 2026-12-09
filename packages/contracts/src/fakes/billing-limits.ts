@@ -34,10 +34,13 @@ import {
   type CountedCallUsage,
   type InboundLimitCheck,
   type InboundLimitInput,
+  type ManagedTerms,
+  type ManagedTermsChanges,
   type OutboundReservation,
   type OutboundReservationInput,
   type OutboundReservationRefusal,
 } from '../domains/billing-limits.ts';
+import { DomainError } from '../domains/errors.ts';
 import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '../suites/billing-limits.ts';
 import { BillingAccountStateSchema } from '../vendors/billing-provider.ts';
 import { REFERENCE_MAY_CALL_SHORT_DELAYS_MS } from './rules.ts';
@@ -181,6 +184,10 @@ interface Balance {
  * - A reservation refused for the minutes answers the cycle's end, which is after now unless a test
  *   holds the cycle past it (holdCycle); then now plus
  *   REFERENCE_MAY_CALL_SHORT_DELAYS_MS.CALLS_AT_ONCE (OutboundReservation.nextAttemptAt).
+ *
+ * - Managed terms: a managed account's seeded plan is its terms (BillingLimits.managedTerms), with no
+ *   numbers when the seed gives none. changeManagedTerms edits that plan in place, keeping the cycle,
+ *   its counters and the calls in progress; turning outbound on gives `all` unless it had outbound.
  *
  * Test controls: `seedAccount`, `updateAccount`, `holdCycle`, `callsInProgress`.
  */
@@ -379,6 +386,42 @@ export class FakeBillingLimits implements BillingLimits {
     if (earlier !== undefined) move(earlier.paidBy, -earlier.segments);
     move(input.paidBy, input.segments);
     account.texts.set(input.carrierMessageId, { segments: input.segments, paidBy: input.paidBy });
+  }
+
+  async managedTerms(tx: OrgTransaction): Promise<ManagedTerms | null> {
+    const { account } = this.#read(tx);
+    return termsOf(account);
+  }
+
+  async changeManagedTerms(tx: OrgTransaction, changes: ManagedTermsChanges): Promise<ManagedTerms> {
+    const { account } = this.#read(tx);
+    const plan = account.state === 'managed' ? account.plan : null;
+    if (plan === null) {
+      throw new DomainError('conflict', "This organization isn't on a managed plan.");
+    }
+    const next: BillingLimitsPlanSeed = structuredClone(plan);
+    try {
+      if (changes.allowances !== undefined) {
+        const { voiceMinutes, textSegments, transfers, phoneNumbers } = changes.allowances;
+        for (const [name, value] of Object.entries({ voiceMinutes, textSegments, transfers, phoneNumbers })) {
+          wholeNumber(`allowances.${name}`, value);
+        }
+        Object.assign(next, { voiceMinutes, textSegments, transfers, phoneNumbers });
+      }
+      if (changes.callLimitSeconds !== undefined) {
+        if (changes.callLimitSeconds === null) delete next.callLimitSeconds;
+        else {
+          positiveWholeNumber('callLimitSeconds', changes.callLimitSeconds);
+          next.callLimitSeconds = changes.callLimitSeconds;
+        }
+      }
+    } catch (error) {
+      throw new DomainError('invalid_input', error instanceof Error ? error.message : String(error));
+    }
+    if (changes.outboundAllowed === false) next.outbound = 'off';
+    if (changes.outboundAllowed === true && next.outbound === 'off') next.outbound = 'all';
+    account.plan = next;
+    return termsOf(account) as ManagedTerms;
   }
 
   /**
@@ -588,6 +631,22 @@ function effectOf(account: Account, now: number, freeCallLimit: number): Billing
 }
 
 /** Applies a seed's or an update's account fields, checking the result. */
+/** A managed account's terms (BillingLimits.managedTerms), or null for any other account. */
+function termsOf(account: Account): ManagedTerms | null {
+  const plan = account.plan;
+  if (account.state !== 'managed' || plan === null) return null;
+  return {
+    allowances: {
+      voiceMinutes: plan.voiceMinutes,
+      textSegments: plan.textSegments,
+      transfers: plan.transfers,
+      phoneNumbers: plan.phoneNumbers ?? 0,
+    },
+    callLimitSeconds: plan.callLimitSeconds ?? null,
+    outboundAllowed: plan.outbound !== 'off',
+  };
+}
+
 function applyChanges(account: Account, changes: FakeBillingLimitsAccountChanges, now: number): void {
   const state = changes.state ?? account.state;
   if (!BillingAccountStateSchema.safeParse(state).success) throw new TypeError(`unknown account state: ${state}`);
@@ -632,6 +691,7 @@ function checkPlan(plan: BillingLimitsPlanSeed): void {
   wholeNumber('plan.voiceMinutes', plan.voiceMinutes);
   wholeNumber('plan.textSegments', plan.textSegments);
   wholeNumber('plan.transfers', plan.transfers);
+  if (plan.phoneNumbers !== undefined) wholeNumber('plan.phoneNumbers', plan.phoneNumbers);
   if (!['off', 'callbacks_and_reminders', 'all'].includes(plan.outbound)) {
     throw new TypeError(`unknown plan outbound: ${plan.outbound}`);
   }
