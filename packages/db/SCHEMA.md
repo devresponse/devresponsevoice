@@ -89,6 +89,11 @@ One row per kit organization Voice is enabled for, created by the operator (8). 
 | `kit_synced_at` | `timestamptz` | yes |  | The last successful read from the kit; the operator is alerted after 30 minutes without one (6.4). |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `outbound_window` | `jsonb` | yes |  | The organization's narrower outbound window in the callee's local time (10.4; contracts `OrgCallingWindow`): `{ "weekdays", "weekends" }`, each `{ "start", "end" }` or null for no calls; null when it set none, so L-3's applies alone (contracts Q120, Q252). |
+| `outbound_calls_at_once` | `int` | yes |  | Outbound calls at once; null for the default, 2 (`OUTBOUND_CAPS.ORG_CALLS_AT_ONCE`; contracts Q119). |
+| `outbound_calls_per_day` | `int` | yes |  | Outbound calls placed per day, the organization's local day; null for the default, 50 (`OUTBOUND_CAPS.ORG_CALLS_PER_DAY`). |
+| `outbound_minutes_percent` | `double precision` | yes |  | The share of the cycle's included minutes outbound may use, in percent; null for the default, 50 (contracts `OrgOutboundCaps.monthlyMinutesPercent`). A higher setting changes nothing (Q119). |
+| `outbound_leave_voicemail` | `bool` | no | `true` | Whether an outbound call that reaches a machine leaves the voicemail (9.2 step 4; 10.4 "voicemail"); default on. |
 
 Keys and constraints:
 
@@ -97,6 +102,10 @@ Keys and constraints:
 - `CHECK (safety_net_mode <> 'forward' OR backup_number IS NOT NULL)`
 - `CHECK (kit_status IN ('active', 'suspended', 'deleted'))`
 - `CHECK (backup_number ~ '^\+[1-9][0-9]{1,14}$')`
+- `CHECK (jsonb_typeof(outbound_window) = 'object')`
+- `CHECK (outbound_calls_at_once >= 0)`
+- `CHECK (outbound_calls_per_day >= 0)`
+- `CHECK (outbound_minutes_percent BETWEEN 0 AND 100)`
 - `CHECK (recording_retention_days > 0 AND transcript_retention_days > 0)`
 
 ### `agents`
@@ -246,6 +255,7 @@ One row per call, inbound or outbound. `status` and `outcome` use the vocabulary
 | `summary` | `text` | yes |  | The summary written after the call. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+| `archived_at` | `timestamptz` | yes |  | When the organization archived the call (10.4 "Calls": archive): it leaves the default list and keeps everything else; null while not archived. |
 
 Keys and constraints:
 

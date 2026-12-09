@@ -34,6 +34,17 @@ export interface OrgsTable {
   kit_synced_at: Timestamp | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
+  // Added after the first migration, so after the timestamps (contracts Q252).
+  /** contracts `OrgCallingWindow`, or null when the organization set none. */
+  outbound_window: JSONColumnType<
+    { weekdays: { start: string; end: string } | null; weekends: { start: string; end: string } | null } | null,
+    string | null | undefined,
+    string | null
+  >;
+  outbound_calls_at_once: number | null;
+  outbound_calls_per_day: number | null;
+  outbound_minutes_percent: number | null;
+  outbound_leave_voicemail: Generated<boolean>;
 }
 
 export interface AgentsTable {
@@ -121,6 +132,8 @@ export interface CallsTable {
   summary: string | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
+  // Added after the first migration, so after the timestamps (contracts Q252).
+  archived_at: Timestamp | null;
 }
 
 export interface CallAttemptLegsTable {

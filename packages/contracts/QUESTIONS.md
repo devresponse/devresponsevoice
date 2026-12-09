@@ -1713,6 +1713,14 @@ Each refusal uses no attempt and texts nothing, and checking a code already text
 
 **Reading.** The termination address is a `sips:` URI with its port, such as `sips:<host>:5061`: engines reach the carrier over TLS, so a carrier adapter answers its TLS address, with the port so no engine depends on DNS SRV records the carrier may not publish. An engine adapter passes it on in its vendor's form (GPT-Live as given; an engine that wants `sip:…;transport=tls` rewrites it). The carrier suite requires a `sips:` URI, the fakes answer one, and the Twilio adapter answers `sips:<trunk domain>:5061`, the form phase 0's Out-A check already dials (`phase0/src/checks/live-common.ts`). Whether Twilio also needs its `Secure` flag (SRTP) for an engine stays phase 0's (W1-TW's QUESTIONS.md Q11). The integrator's reading.
 
+## Organization settings and archived calls
+
+### Q252. Where do the organization's outbound settings and an archived call live?
+
+**Design.** 10.4 `/v1/org` reads and changes the organization's "outbound window, caps, voicemail", and "Calls" offers archive next to delete. Section 8 gives `orgs` none of those three settings and `calls` no archive column, so the API had nowhere to keep them (found preparing W1-API's brief).
+
+**Reading.** Five columns on `orgs` (packages/db, the integrator's change to F2's table), each the organization's own setting that `voice_app` may update: `outbound_window` (jsonb, contracts `OrgCallingWindow`: `{ "weekdays", "weekends" }`, each `{ "start", "end" }` or null for no calls on those days), `outbound_calls_at_once` and `outbound_calls_per_day` (whole numbers, not negative), `outbound_minutes_percent` (0 to 100, `OrgOutboundCaps.monthlyMinutesPercent`; the API's `share_of_included_minutes` is the same value divided by 100), and `outbound_leave_voicemail` (on by default, 9.2 step 4). A null setting keeps the design's default: `OUTBOUND_CAPS` for the caps, and L-3's window alone. A setting can only narrow the default: the `/v1/org` route refuses a wider one, and mayCall applies the smaller of the two anyway (Q119, Q120), so a wider value that reaches the table some other way changes nothing. `calls.archived_at` is null until the organization archives the call: archiving hides the call from the default list and keeps everything else, and deleting it stays separate (12). A partial index on `(org_id, started_at DESC)` over the calls not archived serves the default list. The integrator's reading.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
