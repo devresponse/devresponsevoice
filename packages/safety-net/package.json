@@ -1,0 +1,18 @@
+{
+  "name": "@devresponse/voice-safety-net",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The carrier safety net (W1-SAFE, design 9.1, IN-10): the Twilio Function that answers when Voice can't, the number map pushed to Twilio Sync, the voicemail import into messages and the recordings' purge.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
