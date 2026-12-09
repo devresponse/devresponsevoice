@@ -6,3 +6,4 @@
 export * from './answers.ts';
 export * from './call-context.ts';
 export * from './dispatcher.ts';
+export * from './mcp.ts';

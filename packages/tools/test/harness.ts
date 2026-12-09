@@ -460,3 +460,65 @@ export async function viaHttp(server: ToolServer, token: string, name: string, i
 }
 
 export type Route = (server: ToolServer, token: string, name: string, input: unknown) => Promise<RouteAnswer>;
+
+let rpcIds = 0;
+
+/** POST /mcp with one JSON-RPC message, as a 2025-era client sends it (Streamable HTTP, no session). */
+export async function postMcp(
+  server: ToolServer,
+  token: string,
+  message: unknown,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; contentType: string | null; body: unknown }> {
+  const res = await server.app.request(
+    new Request('http://voice.test/mcp', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'mcp-protocol-version': '2025-06-18',
+        ...headers,
+      },
+      body: typeof message === 'string' ? message : JSON.stringify(message),
+    }),
+  );
+  const text = await res.text();
+  return {
+    status: res.status,
+    contentType: res.headers.get('content-type'),
+    body: text === '' ? null : JSON.parse(text),
+  };
+}
+
+/** A `tools/call` over /mcp, its MCP result read back as the dispatcher's answer (contracts Q25). */
+export async function viaMcp(server: ToolServer, token: string, name: string, input: unknown): Promise<RouteAnswer> {
+  rpcIds += 1;
+  const answer = await postMcp(server, token, {
+    jsonrpc: '2.0',
+    id: rpcIds,
+    method: 'tools/call',
+    params: { name, arguments: input },
+  });
+  if (answer.status !== 200) return { status: answer.status, result: null, body: answer.body };
+  const rpc = answer.body as {
+    result?: {
+      content: Array<{ type: string; text: string }>;
+      structuredContent?: Record<string, unknown>;
+      isError?: boolean;
+    };
+    error?: unknown;
+  };
+  if (rpc.result === undefined) throw new Error(`a JSON-RPC error, not a tool answer: ${JSON.stringify(rpc.error)}`);
+  const { content, structuredContent, isError } = rpc.result;
+  if (content.length !== 1 || content[0]?.type !== 'text') throw new Error('a tool answer is one text block');
+  const parsed: unknown = JSON.parse(content[0].text);
+  if (isError === true) {
+    if (structuredContent !== undefined) throw new Error('an error carries no structuredContent (Q25)');
+    return { status: 200, result: { ok: false, error: parsed } as ToolCallResult<ToolName>, body: parsed };
+  }
+  if (JSON.stringify(parsed) !== JSON.stringify(structuredContent)) {
+    throw new Error('the text block and structuredContent disagree');
+  }
+  return { status: 200, result: { ok: true, output: structuredContent } as ToolCallResult<ToolName>, body: parsed };
+}

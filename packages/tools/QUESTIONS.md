@@ -25,3 +25,15 @@ Reading: the body is the tool's input as a JSON object. An empty body (or only w
 The brief: `keypad` is `can.keypadEvents` of `adapter('voice.inbound', calls.engine)`. `adapter` answers null for an ID no adapter has.
 
 Reading: no keypad, so verifyCaller's `pin` is refused and the agent uses `text_code` (contracts Q21): the conservative side, since a keypad that isn't reported would put the digits in the transcript.
+
+## Q5. Which MCP SDK, and which protocol versions?
+
+The brief asks for the MCP TypeScript SDK, pinned exactly, a new server and stateless transport per request, and no stream held open. The SDK's v2 line (`@modelcontextprotocol/server`) serves both the 2025-era protocol (`initialize`, up to 2025-11-25) and the 2026-07-28 revision (per-request envelope), and depends only on Zod and the OpenTelemetry API; v1 (`@modelcontextprotocol/sdk`) pulls Express and more into the image.
+
+Reading: `@modelcontextprotocol/server` 2.4.0 (2.5.0 is younger than the install's 24-hour minimum). A 2025-era request gets a new low-level `Server` on a new `WebStandardStreamableHTTPServerTransport` with no session ID generator and JSON answers; a 2026-07-28 request gets the SDK's `createMcpHandler` with the same server factory, `legacy: 'reject'` (that leg never sees 2025-era traffic), JSON answers, no keep-alive and no subscriptions (`maxSubscriptions: 0`, and no capability but `tools`). Phase 0 shows which version each engine's client speaks (20.1 row 1); both are served until then.
+
+## Q6. How is a `tools/call` the token doesn't allow refused on `/mcp`?
+
+The brief: refused "the same way" as on `/tools/{name}`, a 403 problem, never a tool error. A JSON-RPC body can be a batch.
+
+Reading: the route reads the body before any MCP server is made; when any `tools/call` in it (one message or a batch) names a tool the token's `tools` claim doesn't, or names none, the whole request is a 403 problem and nothing in it runs. A name that is no tool is refused the same way, since no token names it. The server's own `tools/call` handler checks again and answers `not_allowed` as a tool error if a request ever reaches it another way.
