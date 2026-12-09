@@ -166,6 +166,7 @@ describe('scopes over all routes', () => {
         KIT_URL: 'http://kit.invalid',
         VOICE_OPERATOR_ORG_ID: undefined,
         VOICE_UI_ORIGIN: undefined,
+        VOICE_PUBLIC_ORIGIN: undefined,
         API_RATE_LIMIT_PER_MINUTE: 1_000_000,
         API_IDEMPOTENCY_WINDOW_SECONDS: 60,
         API_BODY_LIMIT_BYTES: 1_000_000,

@@ -24,7 +24,7 @@ Questions the design didn't answer while building the composition root, with the
 
 **Design.** 10.9 and 12: the kit's tokens are verified against its JWKS, fetched from `KIT_URL`. Nothing says which protocol.
 
-**Reading (integrator, 8 December 2026).** `https:` only, except `http:` on this computer (`localhost`, `127.0.0.1`, `[::1]`) for a kit run locally. Keys fetched in the clear could be swapped on the way, and a swapped key lets anyone mint tokens Voice accepts. The checks use `https://kit.invalid`, which nothing fetches at start.
+**Reading (integrator, 8 December 2026).** `https:` only, except `http:` on this computer (`localhost`, `127.0.0.1`, `[::1]`) for a kit run locally. Keys fetched in the clear could be swapped on the way, and a swapped key lets anyone mint tokens Voice accepts. The checks use `https://kit.invalid`, which nothing fetches at start. Since 9 December 2026 the variable is the API kit's, for the edge and the runner, with the same rule (packages/api-kit QUESTIONS.md Q14).
 
 ### Q5. How do a route and a job reach the database and other packages' services?
 

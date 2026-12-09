@@ -3,6 +3,7 @@
 // `routes.ts`; the server (apps/server) composes them with `createApiApp`.
 
 export * from './app.ts';
+export * from './audit.ts';
 export * from './auth.ts';
 export * from './catalog/index.ts';
 export * from './context.ts';

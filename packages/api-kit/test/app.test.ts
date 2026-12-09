@@ -1,13 +1,13 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { createRouter, undeclaredRoutes } from '../src/app.ts';
-import type { ActAsUse } from '../src/auth.ts';
+import type { AuditedRequest } from '../src/audit.ts';
 import { org } from '../src/catalog/index.ts';
 import { assertIfMatch, etagOf } from '../src/etag.ts';
 import { MemoryIdempotencyStore } from '../src/idempotency.ts';
 import { decodeCursor, encodeCursor } from '../src/paging.ts';
 import type { ApiProblem } from '../src/problem.ts';
 import { jsonResponse } from '../src/route.ts';
-import { caller, NOW, OPERATOR_ORG, ORG, request, testApp } from './helpers.ts';
+import { caller, memoryLogger, NOW, OPERATOR_ORG, ORG, request, testApp } from './helpers.ts';
 
 const AGENT = {
   id: 'agt_1',
@@ -108,15 +108,18 @@ describe('scopes', () => {
 
 describe('DR-Act-As', () => {
   it('lets an operator read as an organization and records the use', async () => {
-    const uses: ActAsUse[] = [];
-    const response = await app({ audit: { record: (use) => void uses.push(use) } }).fetch(
+    const audited: AuditedRequest[] = [];
+    const response = await app({ audit: { record: (entry) => void audited.push(entry) } }).fetch(
       request('GET', '/v1/agents', { token: 'operator', headers: { 'DR-Act-As': ORG } }),
     );
     expect(response.status).toBe(200);
-    expect(uses).toHaveLength(1);
-    expect(uses[0]?.orgId).toBe(ORG);
-    expect(uses[0]?.group).toBe('agents');
-    expect(uses[0]?.at).toEqual(NOW);
+    expect(audited).toHaveLength(1);
+    expect(audited[0]?.orgId).toBe(ORG);
+    expect(audited[0]?.actAs).toBe(true);
+    expect(audited[0]?.caller.orgId).toBe(OPERATOR_ORG);
+    expect(audited[0]?.group).toBe('agents');
+    expect(audited[0]?.status).toBe(200);
+    expect(audited[0]?.at).toEqual(NOW);
   });
 
   it('refuses act-as to a token without operator permissions', async () => {
@@ -155,6 +158,126 @@ describe('DR-Act-As', () => {
     const body = await json(response);
     expect(body.code).toBe('invalid_input');
     expect(body.errors).toEqual([{ pointer: '/headers/dr-act-as', detail: 'not an organization ID' }]);
+  });
+});
+
+describe('the audit log (8 `audit_log`, 12 "Operator access")', () => {
+  function audited(options: { fail?: boolean } = {}, counter: { creates: number; fail?: boolean } = { creates: 0 }) {
+    const entries: AuditedRequest[] = [];
+    const { logger, lines } = memoryLogger();
+    const instance = app(
+      {
+        logger,
+        audit: {
+          record: async (entry) => {
+            await Promise.resolve();
+            if (options.fail === true) throw new Error('audit_log is down');
+            entries.push(entry);
+          },
+        },
+      },
+      counter,
+    );
+    return { instance, entries, lines };
+  }
+
+  it('records every write once answered, with its route, parameters and status', async () => {
+    const { instance, entries } = audited();
+    const created = await instance.fetch(
+      request('POST', '/v1/agents', {
+        token: 'agents',
+        headers: { 'Idempotency-Key': 'k-audit' },
+        body: { name: 'Desk', languages: ['en'] },
+      }),
+    );
+    expect(created.status).toBe(201);
+    const patched = await instance.fetch(request('PATCH', '/v1/agents/agt_7', { token: 'agents', body: {} }));
+    expect(patched.status).toBe(200);
+    expect(entries.map((entry) => [entry.method, entry.path, entry.route, entry.params, entry.status])).toEqual([
+      ['POST', '/v1/agents', '/v1/agents', {}, 201],
+      ['PATCH', '/v1/agents/agt_7', '/v1/agents/{id}', { id: 'agt_7' }, 200],
+    ]);
+    expect(entries[0]).toMatchObject({ orgId: ORG, actAs: false, group: 'agents', at: NOW });
+    expect(entries[0]?.caller.source).toEqual({ kind: 'api_key', id: 'key_1' });
+  });
+
+  it("leaves out an organization's own reads", async () => {
+    const { instance, entries } = audited();
+    const response = await instance.fetch(request('GET', '/v1/agents/agt_7', { token: 'agents' }));
+    expect(response.status).toBe(200);
+    expect(entries).toEqual([]);
+  });
+
+  it('records every /v1/ops request, reads included, even one no package answers yet', async () => {
+    const { instance, entries } = audited();
+    const response = await instance.fetch(request('GET', '/v1/ops/jobs', { token: 'operator' }));
+    expect(response.status).toBe(501);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      orgId: OPERATOR_ORG,
+      actAs: false,
+      method: 'GET',
+      route: '/v1/ops/jobs',
+      group: 'ops.jobs',
+      status: 501,
+    });
+  });
+
+  it('records a write whose handler failed, with the 500 it answered', async () => {
+    const { instance, entries } = audited({}, { creates: 0, fail: true });
+    const response = await instance.fetch(
+      request('POST', '/v1/agents', {
+        token: 'agents',
+        headers: { 'Idempotency-Key': 'k-fail' },
+        body: { name: 'Desk', languages: ['en'] },
+      }),
+    );
+    expect(response.status).toBe(500);
+    expect(entries.map((entry) => entry.status)).toEqual([500]);
+  });
+
+  it('records a replayed write too, with no route, since the stored answer replied', async () => {
+    const { instance, entries } = audited();
+    const create = () =>
+      request('POST', '/v1/agents', {
+        token: 'agents',
+        headers: { 'Idempotency-Key': 'k-replay' },
+        body: { name: 'Desk', languages: ['en'] },
+      });
+    await instance.fetch(create());
+    const replay = await instance.fetch(create());
+    expect(replay.status).toBe(201);
+    expect(entries.map((entry) => [entry.route, entry.status])).toEqual([
+      ['/v1/agents', 201],
+      [null, 201],
+    ]);
+    expect(entries[1]?.path).toBe('/v1/agents');
+  });
+
+  it('leaves out what authentication or the scopes refused', async () => {
+    const { instance, entries } = audited();
+    const refused = await instance.fetch(
+      request('POST', '/v1/agents', { token: 'calls', headers: { 'Idempotency-Key': 'k-403' }, body: {} }),
+    );
+    expect(refused.status).toBe(403);
+    const anonymous = await instance.fetch(request('POST', '/v1/agents', { body: {} }));
+    expect(anonymous.status).toBe(401);
+    expect(entries).toEqual([]);
+  });
+
+  it("answers 500 with none of the answer's own headers when the audit fails, and logs why", async () => {
+    const { instance, entries, lines } = audited({ fail: true });
+    const response = await instance.fetch(
+      request('GET', '/v1/agents', { token: 'operator', headers: { 'DR-Act-As': ORG } }),
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get('content-type')).toContain('application/problem+json');
+    expect((await json(response)).code).toBe('internal_error');
+    expect(response.headers.get('etag')).toBeNull();
+    expect(response.headers.get('ratelimit')).not.toBeNull();
+    expect(entries).toEqual([]);
+    const failure = lines.find((line) => line.msg === 'audit write failed');
+    expect(failure).toMatchObject({ method: 'GET', path: '/v1/agents', status: 200 });
   });
 });
 

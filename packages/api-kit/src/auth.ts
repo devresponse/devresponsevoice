@@ -4,14 +4,13 @@
 // 2. `authorize`: the route group of the path (contracts `routeGroupForPath`) and the request's
 //    method decide the rule (`requiredScope`), with `DR-Act-As` and the path for the outbound
 //    groups' listed writes; the token's permissions must meet it (`scopeSatisfies`).
-// The scopes, groups and act-as policies all come from the contracts (`src/permissions.ts`).
+// The scopes, groups and act-as policies all come from the contracts (`src/permissions.ts`). Once a
+// request is answered, the audit log records it when it must (audit.ts).
 
 import {
   ACT_AS_HEADER,
   IdSchema,
   type KitCaller,
-  type OrgId,
-  type RouteGroup,
   type RouteMethod,
   requiredScope,
   routeGroupForPath,
@@ -23,40 +22,6 @@ import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
 import { KitTokenError, type KitTokenVerifier } from './kit-token.ts';
 import { ApiProblem, fieldError } from './problem.ts';
-
-/** Every use of `DR-Act-As` is audited (10.4 "Act as an organization", 12 "Operator access"). */
-export interface ActAsUse {
-  caller: KitCaller;
-  /** The organization acted as. */
-  orgId: OrgId;
-  method: RouteMethod;
-  path: string;
-  group: RouteGroup;
-  at: Date;
-}
-
-/**
- * Where act-as uses go. The audit log is a table (8 `audit_log`) that F2 creates and W1-API writes;
- * until then the default writes a log line (QUESTIONS.md Q6).
- */
-export interface ActAsAudit {
-  record(use: ActAsUse): Promise<void> | void;
-}
-
-export function loggingActAsAudit(logger: Logger = createLogger()): ActAsAudit {
-  return {
-    record: (use) =>
-      logger.info('act-as', {
-        user: use.caller.userId,
-        from_org: use.caller.orgId,
-        org: use.orgId,
-        source: `${use.caller.source.kind}:${use.caller.source.id}`,
-        method: use.method,
-        path: use.path,
-        group: use.group,
-      }),
-  };
-}
 
 const ROUTE_METHODS: readonly string[] = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
@@ -113,11 +78,11 @@ export function describeRule(rule: ScopeRule | null): string {
 
 /**
  * Step 2: the route group's rule, with `DR-Act-As`. Sets `orgId` to the organization acted as,
- * `actAs` and `routeGroup`, and records the act-as use. 404 for a path no group covers (10.8: a route
- * without a scope is refused), 403 when the token's permissions don't meet the rule.
+ * `actAs` and `routeGroup`. 404 for a path no group covers (10.8: a route without a scope is refused),
+ * 403 when the token's permissions don't meet the rule. The audit log records the request once it is
+ * answered (audit.ts).
  */
-export function authorize(options: { audit: ActAsAudit; now?: () => Date }): MiddlewareHandler<ApiEnv> {
-  const now = options.now ?? (() => new Date());
+export function authorize(): MiddlewareHandler<ApiEnv> {
   return async (c, next) => {
     const caller = c.get('caller');
     const path = c.req.path;
@@ -149,7 +114,6 @@ export function authorize(options: { audit: ActAsAudit; now?: () => Date }): Mid
     if (actAs && header !== undefined) {
       c.set('actAs', true);
       c.set('orgId', header);
-      await options.audit.record({ caller, orgId: header, method: routeMethod, path, group, at: now() });
     }
     await next();
   };
