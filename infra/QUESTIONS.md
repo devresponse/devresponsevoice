@@ -32,11 +32,15 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 
 **Reading.** WAL-G's OpenPGP encryption (`WALG_PGP_KEY`), because it needs no C library (libsodium would), so WAL-G builds as one static binary. The database server holds only the **public** key: it can write backups but not read them. The private key stays offline with Yuri, escrowed like the KMS key material (7.1 "Secrets"), and goes into a restore service's variables only during a restore. The local drill does exactly that, with a key made for the run.
 
+**Decided** (Yuri, 9 December 2026, item 2 of the open decisions after Wave 1): as read. Yuri makes one key pair for each environment and gives it a passphrase, kept offline with the private key (runbook, "First setup", step 2). A restore sets `WALG_PGP_KEY` to the private key and `WALG_PGP_KEY_PASSPHRASE` to its passphrase, and both go back to the public key alone once the restored server is promoted (runbook, "Restore to a chosen minute", steps 3 and 5). The local drill's key has no passphrase, so the first drill on staging is the first restore with one.
+
 ### Q5. Which DNS zone, at which provider? (for Yuri)
 
 **Design.** 7.1: one DNS provider, a second from phase 3, "the zone as code"; 5 names octoDNS. No domain or provider is named; `voice.devresponse.com` appears only as an example.
 
 **Reading.** The zone is the subdomain `voice.devresponse.com`, delegated from `devresponse.com` with NS records, so octoDNS never touches the kit's records in the parent zone. Production's edge is the zone's apex, staging's `staging.voice.devresponse.com`. The provider is Cloudflare, already used for R2. The targets come from Railway when the custom domains are added, so the zone holds placeholders ending in `.invalid` until then.
+
+**Decided** (Yuri, 9 December 2026, item 3 of the open decisions after Wave 1): as read.
 
 ### Q6. Can Railway keep a deploying runner for a whole call? (for Yuri, contracts Q196)
 
@@ -45,6 +49,8 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 **Finding.** Railway's documentation of overlap and draining gives no maximum ([deployment teardown](https://docs.railway.com/deployments/deployment-teardown)). Its schema takes `drainingSeconds` as a number, with no limit stated.
 
 **Reading.** The runner's draining time is 1,860 s: the 30-minute limit plus a minute. The first staging deploy checks that Railway keeps it (runbook, "First setup", last step). If Railway caps it lower, the call limit has to come down with it, which goes back to Yuri. Stopping new leases on `SIGTERM` and exiting after the last call is the runner's code (W1-RUN), not this package's.
+
+**Decided** (Yuri, 9 December 2026, item 4 of the open decisions after Wave 1): as read. If the first staging deploy shows Railway keeping the old runner for less than 1,860 s, the call limit comes down to match, and that goes back to Yuri.
 
 ### Q7. May infra use Railway's npm package? (for the integrator, composition Q2)
 

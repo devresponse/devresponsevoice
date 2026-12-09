@@ -7,6 +7,7 @@
 #   WALG_S3_PREFIX            where this server archives, such as s3://voice-backups-staging/walg
 #   AWS_ENDPOINT, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   the R2 bucket's S3 endpoint and token
 #   WALG_PGP_KEY              the backups' OpenPGP key, armored (infra/QUESTIONS.md Q4)
+#   WALG_PGP_KEY_PASSPHRASE   the private key's passphrase, set with it only during a restore
 #   VOICE_BACKUPS=off         runs without archiving; only for local tests, never on Railway
 #   RESTORE_TARGET_TIME       a minute in UTC, such as 2026-12-09T14:05:00Z, to restore to
 #   RESTORE_FROM_PREFIX       the prefix to restore from (the old server's WALG_S3_PREFIX)

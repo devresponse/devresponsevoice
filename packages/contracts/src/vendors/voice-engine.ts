@@ -80,9 +80,9 @@ export interface IncomingCall {
  * call is recorded"), worded like the approved outbound opening (9.2 "Opening"; L-4). `{organization}`
  * stands for the organization's name. Organizations write or record their own greeting (10.4), so
  * nothing else guarantees the two statements. It comes before the organization's own greeting (Yuri,
- * 8 December 2026, review item 22), and English and French come first (IN-1). The English wording is
- * Yuri's; the French one is a draft that comes to Yuri with the other fixed texts (review item 104;
- * QUESTIONS.md Q201).
+ * 8 December 2026, review item 22), and English and French come first (IN-1). Both wordings are
+ * Yuri's: the English one of 8 December 2026, the French one approved on 9 December 2026 with the other
+ * fixed texts (review item 104; QUESTIONS.md Q201).
  */
 export const INBOUND_NOTICE_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
   en: 'Hello, this is the automated assistant for {organization}. This call is recorded.',
@@ -108,8 +108,8 @@ function isFrench(language: LanguageTag): boolean {
 
 /**
  * The question that ends the outbound opening when the callee's name is known (9.2 "Opening": "Am I
- * speaking with {first name}?"). The English wording is the design's; the French one is a draft that
- * comes to Yuri with the other fixed texts (review item 104; QUESTIONS.md Q264).
+ * speaking with {first name}?"). The English wording is the design's; Yuri approved the French one with
+ * the other fixed texts on 9 December 2026 (review item 104; QUESTIONS.md Q264).
  */
 export const OUTBOUND_NAME_QUESTION_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
   en: 'Am I speaking with {first name}?',
@@ -140,9 +140,8 @@ export function outboundOpening(organizationName: string, contactName: string | 
 
 /**
  * What an inbound agent says after the notice when its organization set no greeting: `agents.greeting`
- * is optional (8; 10.4), and GreetingPlan.text is never empty. The English wording is the integrator's
- * and the French one a draft; both come to Yuri with the other fixed texts (review item 104;
- * QUESTIONS.md Q262).
+ * is optional (8; 10.4), and GreetingPlan.text is never empty. Yuri approved both wordings with the
+ * other fixed texts on 9 December 2026 (review item 104; QUESTIONS.md Q262).
  */
 export const DEFAULT_GREETING_TEMPLATES: Readonly<Record<'en' | 'fr', string>> = {
   en: 'How can I help you today?',
