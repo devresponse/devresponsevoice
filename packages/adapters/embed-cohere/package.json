@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-adapter-embed-cohere",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Cohere embed-v4.0 at 1024 dimensions, an embeddings fallback, on the platform's own key (W1-SUPB, design 7.1, 7.6).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
