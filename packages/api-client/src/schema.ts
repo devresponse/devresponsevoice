@@ -3305,6 +3305,8 @@ export type components = {
         OpenAiCredentialPut: {
             api_key: string;
             project_id?: string;
+            /** @description The `whsec_` signing secret of the webhook the organization adds in its OpenAI project, at `https://<edge>/hooks/openai/{route_token}` with this credential's `public.route_token` (7.5 "Webhooks"). Until it is saved the key stays `unverified`, and calls and jobs use the platform's. Left out, the one saved before stays. */
+            webhook_secret?: string;
         };
         /** @description One opening period of one weekday; a day may have several. */
         OpeningHours: {
