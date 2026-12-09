@@ -39,6 +39,7 @@
         "@devresponse/voice-failover": "workspace:*",
         "@devresponse/voice-jobs": "workspace:*",
         "@devresponse/voice-knowledge": "workspace:*",
+        "@devresponse/voice-observability": "workspace:*",
         "@devresponse/voice-org-api": "workspace:*",
         "@devresponse/voice-parser": "workspace:*",
         "@devresponse/voice-tools": "workspace:*",
