@@ -47,3 +47,21 @@ Reading: 60 days, `date_from` (or today, when `date_from` has passed) included, 
 A slot belongs to one service, but a staff member is one person.
 
 Reading: a slot with a staff member is taken while any live appointment of that staff member overlaps it, whatever its service; bookings for one staff member take a transaction lock on them (`pg_advisory_xact_lock`), so two calls booking overlapping slots of one person at the same time end with one booking and one `conflict`. A slot with nobody named is taken only by an appointment on that very slot.
+
+## Q8. How long an appointment staff book through the API lasts
+
+`POST /v1/appointments` takes `starts_at` but no end (AppointmentCreateSchema), and `appointments.ends_at` is required.
+
+Reading: it lasts the service's duration (`OfferedService.durationMinutes`). A service with no duration is refused with 422, asking for the duration to be set, rather than guessing a length. `PATCH` with a new `starts_at` keeps the appointment's length. An appointment made or moved through the API holds no slot of the rules (`slot_key` null); a staff member's slots that it overlaps are taken all the same (Q7).
+
+## Q9. Staff booking one person twice
+
+The design lets staff book and change appointments freely through the API.
+
+Reading, the conservative one: staff may book any time, outside the rules too, but never one staff member twice at the same time: `POST` and `PATCH` answer 409 `conflict` when a live appointment of that staff member overlaps, under the same lock as bookings by phone. An appointment with nobody named never conflicts.
+
+## Q10. Events when staff delete an appointment
+
+The event catalog has `appointment.created`, `.changed`, `.cancelled` and `.change_requested`, and no deletion event (10.5).
+
+Reading: deleting a live appointment (`DELETE /v1/appointments/{id}`) emits `appointment.cancelled` with status `cancelled`, so webhook receivers stop counting on it; deleting one already cancelled emits nothing. `PATCH` emits `appointment.cancelled` when it cancels, else `appointment.changed` when anything changed, and nothing when nothing did. Changes made through the API queue no staff email: 10.4 "Staff emails" are for what a call left.
