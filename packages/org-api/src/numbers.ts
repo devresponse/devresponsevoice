@@ -1,7 +1,9 @@
-// Numbers (design 10.4 "Numbers"; 7.5 "Trunks"; briefs QUESTIONS.md Q13). New numbers follow
-// `carrier.numbers`, bound to the organization (`adapterFor('carrier.numbers', { orgId })`), so an
-// organization's own carrier account buys in that account; an existing number stays with the carrier
-// and the account that hold it, so releasing one binds the carrier to the row's own credential.
+// Numbers (design 10.4 "Numbers"; 7.5 "Trunks"; briefs QUESTIONS.md Q13). Searching and buying are new
+// work on `carrier.numbers`, run through `withFailover('carrier.numbers', …, { orgId })` (10.6), which
+// binds the carrier to the organization's credential (its own account, or the operator's) and records
+// the outcome toward that account's breaker (7.3); the credential is read again inside the run for the
+// texts' route token and the row. An existing number stays with the carrier and the account that hold
+// it, so releasing one binds the carrier to the row's own credential.
 //
 // Buying runs in three steps, so no transaction stays open across a vendor request: checks in one
 // organization transaction; the trunk and the purchase at the carrier; then the row, in a second
@@ -16,6 +18,7 @@ import {
   type Credential,
   DomainError,
   type E164,
+  type OrgId,
   type OrgTransaction,
   OwnCarrierUnavailableError,
   type TrunkRef,
@@ -113,12 +116,14 @@ export async function searchAvailable(
   if (!isCountry(query.country)) {
     throw new DomainError('invalid_input', `Numbers are sold in ${COUNTRIES.join(' and ')} only.`);
   }
+  const country = query.country;
   try {
-    const carrier = s.adapters.adapterFor('carrier.numbers', { orgId });
-    const found = await carrier.searchNumbers({
-      country: query.country,
-      ...(query.areaCode === undefined ? {} : { areaCode: query.areaCode }),
-    });
+    const found = await domain(s, 'failover').withFailover(
+      'carrier.numbers',
+      (carrier) =>
+        carrier.searchNumbers({ country, ...(query.areaCode === undefined ? {} : { areaCode: query.areaCode }) }),
+      { orgId: orgId as OrgId },
+    );
     return found.slice(0, query.limit);
   } catch (error) {
     throw carrierProblem(error, 'list numbers');
@@ -210,7 +215,7 @@ export async function chooseTrunk(
     const values = {
       carrier: ref.carrier,
       carrier_trunk_id: ref.carrierTrunkId,
-      origination: JSON.stringify(origination) as never,
+      origination: JSON.stringify(origination),
       termination_uri: ref.terminationUri,
       disaster_recovery_url: platform.disaster_recovery_url,
     };
@@ -294,19 +299,25 @@ export async function buyNumber(
       "Numbers can't be bought yet: the platform's address isn't set. Try again later.",
     );
   }
-  let carrier: Carrier;
-  let credential: Credential;
-  let trunk: TrunkChoice;
-  let bought: { numberId: string };
+  let purchase: { carrier: Carrier; credential: Credential; trunk: TrunkChoice; numberId: string };
   try {
-    carrier = s.adapters.adapterFor('carrier.numbers', { orgId });
-    credential = await domain(s, 'credentials').credentialFor(orgId, carrier.vendor);
-    trunk = await chooseTrunk(s, orgId, carrier, credential);
-    const smsUrl = `${origin}/hooks/${carrier.id}/${encodeURIComponent(credential.routeToken)}/sms`;
-    bought = await carrier.buyNumber(input.phone as E164, trunk.ref, smsUrl);
+    purchase = await domain(s, 'failover').withFailover(
+      'carrier.numbers',
+      async (carrier) => {
+        // The account withFailover bound the carrier to: the same answer, for the route token and the row.
+        const credential = await domain(s, 'credentials').credentialFor(orgId, carrier.vendor);
+        const trunk = await chooseTrunk(s, orgId, carrier, credential);
+        const smsUrl = `${origin}/hooks/${carrier.id}/${encodeURIComponent(credential.routeToken)}/sms`;
+        const bought = await carrier.buyNumber(input.phone as E164, trunk.ref, smsUrl);
+        return { carrier, credential, trunk, numberId: bought.numberId };
+      },
+      { orgId: orgId as OrgId },
+    );
   } catch (error) {
     throw carrierProblem(error, 'sell that number');
   }
+  const { carrier, credential, trunk } = purchase;
+  const bought = { numberId: purchase.numberId };
   try {
     return await withOrg(s.db, orgId, async (tx) => {
       // Locks the organization, so two purchases at once count one after the other.

@@ -2,7 +2,8 @@
 // archived calls out unless asked for them. A recording is served by redirecting to a signed URL from
 // the store that holds it (7.1 "reads try both"). Deleting a call removes its row in one `DELETE`,
 // which takes its legs, turns, state and commands with it and keeps its usage (packages/db SCHEMA.md,
-// `calls`), and then its recording object in every store.
+// `calls`), and queues the deletion of its recording object in every store in the same transaction
+// (`calls.delete_recording`, jobs.ts), which pg-boss retries while a store fails (QUESTIONS.md Q25).
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
@@ -199,18 +200,44 @@ export async function deleteEverywhere(s: Services, key: string): Promise<string
   return failed;
 }
 
+/** What the recording deletion job is given: IDs and the object's key only. */
+export interface RecordingDeletion {
+  orgId: string;
+  callId: string;
+  key: string;
+}
+
+/** Queues a recording's deletion in the call's transaction; passed in so the route and tests choose the sender. */
+export type QueueRecordingDeletion = (tx: OrgTransaction, data: RecordingDeletion) => Promise<void>;
+
+/** A store failed to delete a deleted call's recording: the job throws it, so pg-boss tries again. */
+export class RecordingDeletionError extends Error {
+  override readonly name = 'RecordingDeletionError';
+}
+
 /**
- * Deletes a call for good (10.4; 12 "immediately for calls"): the row first, with its children, then
- * its recording in every store. A call still in progress is refused with 409 (QUESTIONS.md Q25).
+ * Deletes a deleted call's recording in every store (`calls.delete_recording`). Throws while any store
+ * fails, so the job runs again; a store that no longer has the object counts as deleted.
  */
-export async function deleteCall(s: Services, orgId: string, id: string): Promise<void> {
-  const key = await withOrg(s.db, orgId, async (tx) => {
+export async function deleteRecording(s: Services, data: RecordingDeletion): Promise<void> {
+  const failed = await deleteEverywhere(s, data.key);
+  if (failed.length > 0) {
+    throw new RecordingDeletionError(`the recording of deleted call ${data.callId} is still in ${failed.join(', ')}`);
+  }
+}
+
+/**
+ * Deletes a call for good (10.4; 12 "immediately for calls"): the row, with its children, and in the
+ * same transaction the job that deletes its recording in every store, so the job exists only once the
+ * row is gone. A call still in progress is refused with 409 (QUESTIONS.md Q25).
+ */
+export async function deleteCall(s: Services, orgId: string, id: string, queue: QueueRecordingDeletion): Promise<void> {
+  await withOrg(s.db, orgId, async (tx) => {
     const row = await requireCall(tx, id);
     if (row.ended_at === null && apiStatus(row) !== 'ended' && apiStatus(row) !== 'failed') {
       throw new DomainError('conflict', 'This call is still in progress. Delete it once it has ended.');
     }
     await orgDb(tx).deleteFrom('calls').where('id', '=', id).execute();
-    return row.recording_key;
+    if (row.recording_key !== null) await queue(tx, { orgId, callId: id, key: row.recording_key });
   });
-  if (key !== null) await deleteEverywhere(s, key);
 }

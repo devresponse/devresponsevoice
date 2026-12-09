@@ -2,9 +2,26 @@
 // QUESTIONS.md Q10). The API kit's `authorize` asks for `voice.calls.manage` to archive a call and for
 // both `voice.calls.read` and `voice.agents.manage` to delete one (contracts `ROUTE_SCOPES`).
 
-import { calls, type createRouter, decodeCursor, encodeCursor, services } from '@devresponse/voice-api-kit';
+import {
+  calls,
+  type createRouter,
+  decodeCursor,
+  encodeCursor,
+  type Services,
+  services,
+} from '@devresponse/voice-api-kit';
 import { orgDb, withOrg } from '@devresponse/voice-db';
-import { archiveCall, type CallPosition, callDetail, callJson, deleteCall, pageCalls, recordingUrl } from './calls.ts';
+import {
+  archiveCall,
+  type CallPosition,
+  callDetail,
+  callJson,
+  deleteCall,
+  pageCalls,
+  type QueueRecordingDeletion,
+  recordingUrl,
+} from './calls.ts';
+import { deleteRecordingJob } from './jobs.ts';
 import { auditJson, monthAt, orgTimeZone, pageAudit, usageLines } from './usage-audit.ts';
 
 function callPosition(cursor: string | undefined): CallPosition | undefined {
@@ -15,6 +32,13 @@ function callPosition(cursor: string | undefined): CallPosition | undefined {
 
 function flag(value: 'true' | 'false' | undefined): boolean | undefined {
   return value === undefined ? undefined : value === 'true';
+}
+
+/** Sends `calls.delete_recording` in the transaction that deletes the call. */
+export function recordingDeletionQueue(s: Services): QueueRecordingDeletion {
+  return async (tx, data) => {
+    await s.jobs.send(deleteRecordingJob, data, { tx });
+  };
 }
 
 export function registerCallRoutes(routes: ReturnType<typeof createRouter>): void {
@@ -65,7 +89,8 @@ export function registerCallRoutes(routes: ReturnType<typeof createRouter>): voi
 
   routes.openapi(calls.deleteCall, async (c) => {
     const { id } = c.req.valid('param');
-    await deleteCall(services(c), c.get('orgId'), id);
+    const s = services(c);
+    await deleteCall(s, c.get('orgId'), id, recordingDeletionQueue(s));
     return c.body(null, 204);
   });
 
