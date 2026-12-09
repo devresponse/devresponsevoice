@@ -14,6 +14,11 @@ export type TimestampDefault = ColumnType<Date, Date | string | undefined, Date 
 export type Int8 = ColumnType<string, string | number | bigint, string | number | bigint>;
 /** A generated bigint identity: read as a string, never written. */
 export type Int8Identity = ColumnType<string, never, never>;
+/**
+ * A JSON column with a default: a select reads `T`, an insert may leave it out or give JSON text, an update
+ * gives JSON text. `Generated<JSONColumnType<T>>` left a select's type wrapped (org-api QUESTIONS.md Q17).
+ */
+export type JsonDefault<T> = ColumnType<T, string | undefined, string>;
 
 export interface OrgsTable {
   id: string;
@@ -51,12 +56,12 @@ export interface AgentsTable {
   id: string;
   org_id: string;
   name: string;
-  voices: Generated<JSONColumnType<Record<string, string>>>;
+  voices: JsonDefault<Record<string, string>>;
   languages: Generated<string[]>;
   greeting: string | null;
   greeting_upload_id: string | null;
   extra_instructions: string | null;
-  transfer_targets: Generated<JSONColumnType<Array<{ name: string; e164: string }>>>;
+  transfer_targets: JsonDefault<Array<{ name: string; e164: string }>>;
   deleted_at: Timestamp | null;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
@@ -67,7 +72,7 @@ export interface TrunksTable {
   org_id: string | null;
   carrier: string;
   carrier_trunk_id: string;
-  origination: Generated<JSONColumnType<Array<{ uri: string; priority: number }>>>;
+  origination: JsonDefault<Array<{ uri: string; priority: number }>>;
   termination_uri: string | null;
   credential_id: string;
   disaster_recovery_url: string | null;
@@ -169,7 +174,7 @@ export interface CallStateTable {
   holder: string | null;
   epoch: Generated<Int8>;
   lease_until: Timestamp | null;
-  state: Generated<JSONColumnType<Record<string, unknown>>>;
+  state: JsonDefault<Record<string, unknown>>;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }
@@ -179,7 +184,7 @@ export interface CallCommandsTable {
   org_id: string;
   call_id: string;
   kind: string;
-  payload: Generated<JSONColumnType<Record<string, unknown>>>;
+  payload: JsonDefault<Record<string, unknown>>;
   status: Generated<string>;
   handled_at: Timestamp | null;
   created_at: TimestampDefault;
@@ -257,7 +262,7 @@ export interface DeletionsTable {
   status: Generated<'running' | 'verified' | 'failed'>;
   requested_at: TimestampDefault;
   verified_at: Timestamp | null;
-  stores: Generated<JSONColumnType<unknown[]>>;
+  stores: JsonDefault<unknown[]>;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }

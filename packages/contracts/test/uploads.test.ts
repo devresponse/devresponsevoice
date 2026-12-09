@@ -7,7 +7,7 @@ import type { OrgId, OrgTransaction } from '../src/common.ts';
 import { UPLOAD_LIMITS } from '../src/constants.ts';
 import type { UploadKind } from '../src/documents.ts';
 import { isDomainError } from '../src/domains/errors.ts';
-import { uploadFinalKey, uploadFolder, uploadStagingKey } from '../src/domains/uploads.ts';
+import { greetingClipKey, uploadFinalKey, uploadFolder, uploadStagingKey } from '../src/domains/uploads.ts';
 import { fakeOrgTransaction } from '../src/fakes/org-transaction.ts';
 import { type FakeUploadSeed, FakeUploadService } from '../src/fakes/uploads.ts';
 import { type UploadServiceDriver, uploadServiceContract } from '../src/suites/uploads.ts';
@@ -70,6 +70,18 @@ describe('Upload keys (10.9 steps 2 and 4)', () => {
     expect(uploadStagingKey('org_a', 'upl_1')).toBe('staging/org_a/upl_1');
     expect(uploadFolder('org_a', 'upl_1')).toBe('orgs/org_a/files/upl_1/');
     expect(uploadFinalKey('org_a', 'upl_1')).toBe('orgs/org_a/files/upl_1/original');
+  });
+
+  it("puts a greeting's clips in its upload's folder, one name per clip format (Q256)", () => {
+    const wav = { contentType: 'audio/wav', sampleRateHz: 24000, channels: 1 } as const;
+    const mp3 = { contentType: 'audio/mpeg', sampleRateHz: 16000, channels: 1 } as const;
+    expect(greetingClipKey('org_a', 'upl_1', wav)).toBe('orgs/org_a/files/upl_1/clip-24000-1.wav');
+    expect(greetingClipKey('org_a', 'upl_1', mp3)).toBe('orgs/org_a/files/upl_1/clip-16000-1.mp3');
+    expect(greetingClipKey('org_a', 'upl_1', wav).startsWith(uploadFolder('org_a', 'upl_1'))).toBe(true);
+    expect(greetingClipKey('org_a', 'upl_1', { ...wav, sampleRateHz: 8000 })).not.toBe(
+      greetingClipKey('org_a', 'upl_1', wav),
+    );
+    expect(() => greetingClipKey('org_a', 'upl/1', wav)).toThrow(TypeError);
   });
 
   it("ends a folder with a slash, so as a prefix it never covers another upload's folder", () => {

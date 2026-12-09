@@ -3,7 +3,7 @@
 // schedule, and pg-boss's connections reach only their own schema. The same file runs on Bun and on
 // Node 24, which is F5's evidence for design 19's "pg-boss on Bun" (QUESTIONS.md Q7).
 
-import type { OrgId } from '@devresponse/voice-contracts';
+import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
@@ -137,7 +137,16 @@ const hopeless = defineJob({
   },
 });
 
-const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless];
+/** At most one waits or runs per key (policy `exclusive`). Never run by the tests: each sends it for later. */
+const unique = defineJob({
+  name: 'sample.unique',
+  data: IdData,
+  policy: 'exclusive',
+  retry: { limit: 0 },
+  async run() {},
+});
+
+const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless, unique];
 
 let runner: Jobs;
 let edge: Jobs;
@@ -283,6 +292,97 @@ describe('jobs on pg-boss', () => {
     if (id === null) throw new Error('not sent');
     expect(await edge.cancel(id)).toBe(true);
     expect(await edge.cancel(id)).toBe(false);
+  });
+});
+
+describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle"; Q10)', () => {
+  it(
+    "exists only once the organization's transaction commits, and then runs, while the transaction keeps its role",
+    async () => {
+      let id: string | null = null;
+      let seenBeforeCommit: unknown = 'unread';
+      await withOrg(database.db, ORG, async (tx) => {
+        id = await edge.send(echo, { orgId: ORG, ref: 'tx_commit' }, { tx });
+        // pg-boss's own pool, another connection, doesn't see it yet.
+        seenBeforeCommit = id === null ? null : await edge.get(id);
+        const { rows } = await sql<{
+          role: string;
+          org: string;
+        }>`select current_user as role, current_setting('voice.org_id') as org`.execute(orgDb(tx));
+        expect(rows[0]).toEqual({ role: 'voice_app', org: ORG });
+        // Row-level security still holds: the organization reads its own row, as before the send.
+        const org = await orgDb(tx).selectFrom('orgs').select('name').where('id', '=', ORG).executeTakeFirst();
+        expect(org?.name).toBe('Jobs Org A');
+      });
+      expect(id).not.toBeNull();
+      expect(seenBeforeCommit).toBeNull();
+      expect((await edge.get(id as unknown as string))?.name).toBe('sample.echo');
+      await until('the job sent in the transaction', () => seen.echo.some((entry) => entry.id === id));
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    'never exists when the transaction rolls back',
+    async () => {
+      let id: string | null = null;
+      await expect(
+        withOrg(database.db, ORG, async (tx) => {
+          id = await edge.send(echo, { orgId: ORG, ref: 'tx_rollback' }, { tx });
+          throw new Error('rolled back');
+        }),
+      ).rejects.toThrow('rolled back');
+      expect(id).not.toBeNull();
+      expect(await edge.get(id as unknown as string)).toBeNull();
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(seen.echo.some((entry) => entry.ref === 'tx_rollback')).toBe(false);
+    },
+    { timeout: 30_000 },
+  );
+
+  it(
+    "sends in the platform's transaction too, and a run's job.send takes it the same way",
+    async () => {
+      let id: string | null = null;
+      await withPlatform(database.db, async (tx) => {
+        id = await runner.send(echo, { orgId: ORG, ref: 'tx_platform' }, { tx });
+        const { rows } = await sql<{ role: string }>`select current_user as role`.execute(platformDb(tx));
+        expect(rows[0]?.role).toBe('voice_platform');
+      });
+      await until('the job sent in the platform transaction', () => seen.echo.some((entry) => entry.id === id));
+    },
+    { timeout: 30_000 },
+  );
+
+  it('keeps a singleton key in the transaction: a second send with the key is turned away', async () => {
+    const later = new Date(Date.now() + 3_600_000);
+    let first: string | null = null;
+    let second: string | null = 'unsent';
+    await withOrg(database.db, ORG, async (tx) => {
+      first = await edge.send(
+        unique,
+        { orgId: ORG, ref: 'tx_single' },
+        { tx, singletonKey: 'tx-key', startAfter: later },
+      );
+      second = await edge.send(
+        unique,
+        { orgId: ORG, ref: 'tx_single_2' },
+        { tx, singletonKey: 'tx-key', startAfter: later },
+      );
+    });
+    expect(first).not.toBeNull();
+    expect(second).toBeNull();
+    expect(await edge.cancel(first as unknown as string)).toBe(true);
+  });
+
+  it('refuses a handle whose transaction has ended', async () => {
+    let kept: OrgTransaction | undefined;
+    await withOrg(database.db, ORG, async (tx) => {
+      kept = tx;
+    });
+    await expect(edge.send(echo, { orgId: ORG, ref: 'tx_late' }, { tx: kept as OrgTransaction })).rejects.toThrow(
+      /ended/,
+    );
   });
 });
 

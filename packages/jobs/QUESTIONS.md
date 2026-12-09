@@ -50,6 +50,12 @@ Questions the design didn't answer while building F5, with the reading chosen (A
 
 **Reading.** `createAdapterLookup` takes them as a value (`AdapterFactories`: per dependency, a factory per adapter ID). apps/server, which the integrator owns, builds that value when the adapter packages exist (W1). A discovered file (`src/adapters.ts`, like `jobs.ts`) would fit AGENTS.md rule 4, but adding a convention is the integrator's call.
 
+### Q10. How is a job queued in the same transaction as the rows it works on?
+
+**Design.** 7.7 "Lifecycle": `POST /v1/knowledge/documents` "creates the document and queues its processing in one transaction, so every job has a document from its first second"; 10.9 step 5: "The same transaction queues the work" for documents and greetings. `Jobs.send` inserted on pg-boss's own pool, so a job sent inside a transaction could start before that transaction committed, find nothing, and end, or outlive a rollback (found reviewing W1-API's greeting conversion).
+
+**Reading.** The integrator's reading. `SendOptions.tx` takes the caller's `withOrg` or `withPlatform` handle, and the send passes pg-boss a `db` over that transaction (pg-boss's per-call `db` option), so the job's row is inserted in it: it is visible, and can start, only from the commit, and a rollback removes it. pg-boss's schema stays closed to the service roles (Q1): the insert runs as `voice_jobs`, set with `set_config('role', …, true)` for that statement only, and the transaction's own role is put back at once, with the organization setting untouched, so the caller's work goes on under row-level security. A role may be changed this way because the service's login user is a member of all three (the migrations grant them). A singleton key holds inside the transaction as outside. Sending without `tx` is unchanged.
+
 ### Q9. How does the operator's API list jobs and show one?
 
 **Design.** 10.4 `GET /v1/ops/jobs` lists jobs ("such as the failed ones"), and `POST /v1/ops/jobs/{id}/retry|cancel` answer the job (the catalog's `Job`: ID, name, organization, status, attempts, last error, created and updated). `Jobs` had only `retry`, `cancel` and `metrics`, and pg-boss's `findJobs` reads one queue at a time.

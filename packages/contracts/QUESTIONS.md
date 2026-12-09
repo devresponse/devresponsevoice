@@ -1747,6 +1747,14 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** An organization is suspended in Voice while the operator has suspended it, or while the kit's last explicit answer was `suspended` or `deleted`. `BillingLimits.effect().suspended` reports both, read from the organization's own `orgs` row in its transaction, so every check that refuses a suspended organization sees one flag and no package but W1-API reads the kit. W1-API writes both columns: suspend and resume set and clear `operator_suspended_at`, and the organization sync sets `kit_status`. The interface is unchanged: FakeBillingLimits takes `suspended` as it did, and the suite seeds it the same way. The integrator's reading.
 
+## Uploads: where a greeting's clips go
+
+### Q256. Where is a recorded greeting's converted clip stored, and how does call setup find it?
+
+**Design.** 10.9 step 5: the transaction that attaches a greeting queues its "conversion to the engine's format". `GreetingPlan.fixtureUrl` is call setup's (W1-SETUP). No contract named the clip's key, and W1-SETUP may not import W1-API's package (org-api QUESTIONS.md Q14, change request).
+
+**Reading.** `greetingClipKey(orgId, uploadId, format)`, next to `uploadFolder`: `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}`, one per distinct `fixtureFormat` among the `voice.inbound` engines that play clips, written by W1-API's `greetings.convert` to the active store. Call setup signs the active engine's clip; a missing one means the engine speaks the text (Q201). In the upload's folder, the drift job keeps the clips while the upload is live and they go with it (Q182). The integrator's reading, taking W1-API's key unchanged.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

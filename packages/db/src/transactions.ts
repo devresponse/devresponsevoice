@@ -116,6 +116,15 @@ export function platformDb<DB = VoiceDatabase>(tx: PlatformTransaction): Transac
   return unwrap<DB>(tx, 'platformDb');
 }
 
+/**
+ * The Kysely transaction behind either kind of handle, for code that serves both, such as sending a
+ * job in the caller's transaction (packages/jobs, `SendOptions.tx`). Domain code uses `orgDb` or
+ * `platformDb`, which say which kind they take.
+ */
+export function transactionOf<DB = VoiceDatabase>(handle: OrgTransaction | PlatformTransaction): Transaction<DB> {
+  return unwrap<DB>(handle, 'transactionOf');
+}
+
 /** Whether a value is a handle this package opened and whose transaction is still open. */
 export function isOpenTransaction(handle: unknown): boolean {
   return typeof handle === 'object' && handle !== null && opened.get(handle)?.open === true;
