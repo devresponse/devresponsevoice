@@ -43,7 +43,7 @@ It reads no environment variable itself: the operator's default comes from the r
 
 ## Tests
 
-`bun test packages/adapters/carrier-twilio`, and on Node 24 `node toolchain/testing/src/run-node.ts packages/adapters/carrier-twilio`. The suite runs against the HTTP fake with every feature but `outbound-registration` (QUESTIONS.md Q9): `failures` and `clock` run. Every key and token is a made-up value built at run time; numbers are fictional `+1 NPA 555 01xx`.
+`bun test packages/adapters/carrier-twilio`, and on Node 24 `node toolchain/testing/src/run-node.ts packages/adapters/carrier-twilio`. The suite runs against the HTTP fake with every feature but `outbound-registration` (QUESTIONS.md Q9) and `probe-calls` (13.4's synthetic probe calls, contracts QUESTIONS.md Q270, not built yet): `failures` and `clock` run. Every key and token is a made-up value built at run time; numbers are fictional `+1 NPA 555 01xx`.
 
 ## Running against Twilio
 

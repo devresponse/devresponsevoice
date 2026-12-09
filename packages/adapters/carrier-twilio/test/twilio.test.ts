@@ -18,8 +18,8 @@ import type { FakeHttpRequest } from './fake-twilio.ts';
 
 carrierContract('twilio (HTTP fake)', {
   // Trust Hub registration is not built in Wave 1 (QUESTIONS.md Q9): the carrier has no
-  // registerOutboundNumber yet.
-  skip: ['outbound-registration'],
+  // registerOutboundNumber yet. Probe calls (13.4; contracts QUESTIONS.md Q270) are W1-TW's next step.
+  skip: ['outbound-registration', 'probe-calls'],
   create: async () => {
     const { driver, bound } = await setup();
     return { subject: bound(), driver };

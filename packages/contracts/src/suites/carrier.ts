@@ -18,6 +18,7 @@
 //       return { subject: carrier, driver: vendor.driverFor(carrier) };
 //     },
 //     skip: ['outbound-registration'], // no equivalent yet: registerOutboundNumber answers unsupported
+//     // and 'probe-calls' for a carrier without placeProbeCall and probeCallStatus (13.4)
 //   });
 
 import { describe, expect } from '@devresponse/voice-testing';
@@ -30,8 +31,12 @@ import type {
   CarrierEvent,
   CarrierWebhook,
   DialAndBridgeInput,
+  ProbeCallInput,
+  ProbeCallStatus,
+  ProbeStep,
   TrunkSpec,
 } from '../vendors/carrier.ts';
+import { PROBE_CALLS } from '../vendors/carrier.ts';
 import type { Credential, CredentialRef } from '../vendors/credentials.ts';
 import { CREDENTIAL_VENDORS, credentialRef, Secret } from '../vendors/credentials.ts';
 import type { CredentialBinding } from '../vendors/dependency.ts';
@@ -57,8 +62,11 @@ type Awaitable<T> = T | Promise<T>;
  * - `outbound-registration`: the carrier's optional `registerOutboundNumber` (11.3, 12), with the
  *   driver's `registration`, `holdRegistration` and `approveRegistration`. A carrier with no
  *   equivalent yet, which answers `unsupported` (QUESTIONS.md Q12), lists it.
+ * - `probe-calls`: the carrier's optional `placeProbeCall` and `probeCallStatus` (13.4 synthetic probe
+ *   calls; QUESTIONS.md Q270), with the driver's `probeCalls` and `settleProbeCall`. A carrier without
+ *   them lists it.
  */
-export type CarrierFeature = 'failures' | 'clock' | 'outbound-registration';
+export type CarrierFeature = 'failures' | 'clock' | 'outbound-registration' | 'probe-calls';
 
 /** A number the carrier's vendor side offers for sale (10.6 searchNumbers). */
 export interface CarrierSeedNumber {
@@ -130,6 +138,21 @@ export interface CarrierDialRecord {
   amdUrl: string;
 }
 
+/** A probe call as the carrier received it (13.4; Carrier.placeProbeCall). */
+export interface CarrierProbeCallRecord {
+  carrierCallId: string;
+  from: E164;
+  to: E164;
+  /** The script as the carrier will run it, read back as ProbeSteps: lines word for word. */
+  script: readonly ProbeStep[];
+  /** How long the carrier lets it ring. */
+  ringSeconds: number;
+  /** When the carrier ends it after it is answered. */
+  maxDurationSeconds: number;
+  /** Whether answering-machine detection was asked for: never, for a probe. */
+  amd: boolean;
+}
+
 /** What the carrier did with a dialled call after its AMD webhook (9.2). */
 export type CarrierAmdAction =
   /** Bridged the call to the engine's SIP address, with these SIP headers. */
@@ -195,6 +218,8 @@ export type CarrierFailurePoint =
   | 'sendText'
   | 'dialAndBridge'
   | 'hangUp'
+  | 'placeProbeCall'
+  | 'probeCallStatus'
   | 'handleWebhook'
   | 'check';
 
@@ -210,6 +235,8 @@ export const CARRIER_FAILURE_POINTS: readonly CarrierFailurePoint[] = [
   'sendText',
   'dialAndBridge',
   'hangUp',
+  'placeProbeCall',
+  'probeCallStatus',
   'handleWebhook',
   'check',
 ];
@@ -306,6 +333,13 @@ export interface CarrierDriver {
   holdRegistration?(e164: E164): unknown;
   /** Feature `outbound-registration`: the vendor approves the number's registration: a pending one is registered. */
   approveRegistration?(e164: E164): unknown;
+  /** Feature `probe-calls`: every probe call the carrier received, in any account, oldest first (13.4). */
+  probeCalls?(): Awaitable<readonly CarrierProbeCallRecord[]>;
+  /**
+   * Feature `probe-calls`: the probe call reaches this status at the carrier, with this billed duration
+   * and SIP code where given, which probeCallStatus then reads (13.4). A status that is over ends the call.
+   */
+  settleProbeCall?(input: CarrierCallStatusInput): unknown;
   /** The trunk with this carrier ID, in any account, or null. */
   trunk(carrierTrunkId: string): Awaitable<CarrierTrunkState | null>;
   /** The number with this ID while the carrier holds it for us, or null. */
@@ -341,6 +375,20 @@ const DISASTER_RECOVERY_URL = 'https://safety-net.example.test/inbound';
 const INBOUND_TRUNK = 'contract-inbound';
 const OUTBOUND_TRUNK = 'contract-outbound';
 const CALLER_NAME = 'Contract Dental';
+/** The test organization's number a probe rings (13.4). Any carrier may hold it, or none in the test. */
+const PROBE_TO: E164 = '+15145550150';
+/**
+ * A probe's script (13.4): silence through the greeting, a question that needs a tool, the answer,
+ * goodbye. Its French line has accents, an apostrophe and every punctuation mark a line may hold, so
+ * an adapter that drops or mangles one fails.
+ */
+const PROBE_SCRIPT: readonly ProbeStep[] = [
+  { kind: 'pause', seconds: 6 },
+  { kind: 'say', text: 'What is the probe passphrase?', language: 'en' },
+  { kind: 'pause', seconds: 8 },
+  { kind: 'say', text: "Merci, c\u2019est noté: 10-12! Où est l'été? Au revoir.", language: 'fr' },
+  { kind: 'pause', seconds: 2 },
+];
 const HOOK_KINDS = ['sms', 'call-status', 'amd'] as const;
 const REPLAY_WINDOW_MS = INBOUND_WEBHOOKS.REPLAY_WINDOW_MS;
 /** Well inside or outside the replay window, whatever the clocks do while a test runs. */
@@ -394,6 +442,17 @@ async function bridge(driver: CarrierDriver, carrier: Carrier, routeToken: strin
   };
 }
 
+/** A probe call from a number the account of `routeToken`'s credential holds (`sender`), to PROBE_TO. */
+async function probeInput(driver: CarrierDriver, routeToken: string): Promise<ProbeCallInput> {
+  return {
+    from: await sender(driver, routeToken),
+    to: PROBE_TO,
+    script: PROBE_SCRIPT.map((step) => ({ ...step })),
+    ringSeconds: 20,
+    maxDurationSeconds: 60,
+  };
+}
+
 // Helpers ------------------------------------------------------------------------------------------
 
 type Instance = SuiteInstance<Carrier, CarrierDriver>;
@@ -422,6 +481,23 @@ function registerOn(carrier: Carrier): (e164: E164, callerName: string) => Promi
     );
   }
   return register.bind(carrier);
+}
+
+interface ProbeMethods {
+  place(input: ProbeCallInput): Promise<{ carrierCallId: string }>;
+  status(carrierCallId: string): Promise<ProbeCallStatus>;
+}
+
+/** The carrier's optional probe-call methods, bound to it. Throws, naming them, when the carrier lacks either. */
+function probesOn(carrier: Carrier): ProbeMethods {
+  const place = carrier.placeProbeCall;
+  const status = carrier.probeCallStatus;
+  if (place === undefined || status === undefined) {
+    throw new Error(
+      "The carrier lacks placeProbeCall or probeCallStatus. Implement both, or list 'probe-calls' in the suite's skip option.",
+    );
+  }
+  return { place: place.bind(carrier), status: status.bind(carrier) };
 }
 
 /** The first of a test's features that `skip` lists, or its first: a test that needs several is skipped when any is. */
@@ -592,6 +668,16 @@ async function attemptAt(
     case 'hangUp': {
       const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, credential.routeToken));
       return () => carrier.hangUp(carrierCallId);
+    }
+    case 'placeProbeCall': {
+      const probes = probesOn(carrier);
+      const input = await probeInput(driver, credential.routeToken);
+      return () => probes.place(input);
+    }
+    case 'probeCallStatus': {
+      const probes = probesOn(carrier);
+      const { carrierCallId } = await probes.place(await probeInput(driver, credential.routeToken));
+      return () => probes.status(carrierCallId);
     }
     case 'handleWebhook': {
       const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, credential.routeToken));
@@ -1359,6 +1445,204 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       });
     });
 
+    describe('probe calls (13.4 synthetic probe calls; Q270)', () => {
+      test('a carrier has placeProbeCall and probeCallStatus both, or neither (13.4)', async ({ subject: carrier }) => {
+        expect(carrier.placeProbeCall === undefined).toBe(carrier.probeCallStatus === undefined);
+      });
+
+      test(
+        'placeProbeCall rings the number from a number the account holds, with the script word for word, the ring and duration limits, and no answering-machine detection (13.4)',
+        async ({ subject: carrier, driver }) => {
+          const probes = probesOn(carrier);
+          const probeCalls = driverMethod(driver, 'probeCalls');
+          const input = await probeInput(driver, (await driver.credentials()).default.routeToken);
+          const { carrierCallId } = await probes.place(input);
+          expect(carrierCallId.length).toBeGreaterThan(0);
+          const record = present(
+            (await probeCalls()).find((candidate) => candidate.carrierCallId === carrierCallId),
+            'the probe call at the carrier',
+          );
+          expect({
+            from: record.from,
+            to: record.to,
+            script: record.script,
+            ringSeconds: record.ringSeconds,
+            maxDurationSeconds: record.maxDurationSeconds,
+            amd: record.amd,
+          }).toEqual({
+            from: input.from,
+            to: PROBE_TO,
+            script: PROBE_SCRIPT,
+            ringSeconds: 20,
+            maxDurationSeconds: 60,
+            amd: false,
+          });
+          expect(await driver.callIsUp(carrierCallId)).toBe(true);
+          // A probe isn't an Out-B dial: nothing bridges it to an engine, and no AMD webhook comes.
+          expect((await driver.dials()).map((dial) => dial.carrierCallId)).not.toContain(carrierCallId);
+          const second = await probes.place(input);
+          expect(second.carrierCallId).not.toBe(carrierCallId);
+        },
+        'probe-calls',
+      );
+
+      test(
+        "placeProbeCall refuses a caller ID the account neither holds nor has verified, another account's or nobody's, and rings nothing (11.3; Q199)",
+        async ({ driver }) => {
+          const probeCalls = driverMethod(driver, 'probeCalls');
+          const credentials = await contractCredentials(driver);
+          const ofOrg = await sender(driver, credentials.org.routeToken);
+          const probes = probesOn(await driver.bound());
+          const input = await probeInput(driver, credentials.default.routeToken);
+          for (const from of [ofOrg, '+15145550109'] as const) {
+            const refused = await vendorError(() => probes.place({ ...input, from }));
+            expect({ from, kind: refused.kind }).toEqual({ from, kind: 'invalid_request' });
+          }
+          expect(await probeCalls()).toEqual([]);
+        },
+        'probe-calls',
+      );
+
+      test(
+        'placeProbeCall refuses an input outside ProbeCallInputSchema with invalid_request, and rings nothing (13.4; PROBE_CALLS)',
+        async ({ subject: carrier, driver }) => {
+          const probes = probesOn(carrier);
+          const probeCalls = driverMethod(driver, 'probeCalls');
+          const input = await probeInput(driver, (await driver.credentials()).default.routeToken);
+          const say = (text: string): ProbeStep => ({ kind: 'say', text, language: 'en' });
+          const pause = (seconds: number): ProbeStep => ({ kind: 'pause', seconds });
+          const invalid: Array<{ why: string; input: ProbeCallInput }> = [
+            { why: 'no steps', input: { ...input, script: [] } },
+            {
+              why: 'too many steps',
+              input: { ...input, script: Array.from({ length: PROBE_CALLS.MAX_STEPS + 1 }, () => pause(1)) },
+            },
+            { why: 'a pause of 0 s', input: { ...input, script: [pause(0)] } },
+            { why: 'a pause too long', input: { ...input, script: [pause(PROBE_CALLS.MAX_PAUSE_SECONDS + 1)] } },
+            { why: 'a pause not whole', input: { ...input, script: [pause(1.5)] } },
+            { why: 'an empty line', input: { ...input, script: [say('')] } },
+            { why: 'a line too long', input: { ...input, script: [say('a'.repeat(PROBE_CALLS.MAX_LINE_CHARS + 1))] } },
+            { why: 'markup in a line', input: { ...input, script: [say('Hello <Hangup/>')] } },
+            { why: 'an ampersand in a line', input: { ...input, script: [say('Smith & Sons')] } },
+            {
+              why: 'a language no probe speaks',
+              input: { ...input, script: [{ kind: 'say', text: 'Hallo', language: 'de' } as unknown as ProbeStep] },
+            },
+            { why: 'a ring too short', input: { ...input, ringSeconds: PROBE_CALLS.MIN_RING_SECONDS - 1 } },
+            { why: 'a ring too long', input: { ...input, ringSeconds: PROBE_CALLS.MAX_RING_SECONDS + 1 } },
+            {
+              why: 'a duration too short',
+              input: { ...input, maxDurationSeconds: PROBE_CALLS.MIN_DURATION_SECONDS - 1 },
+            },
+            {
+              why: 'a duration too long',
+              input: { ...input, maxDurationSeconds: PROBE_CALLS.MAX_DURATION_SECONDS + 1 },
+            },
+            { why: 'a number that is not E.164', input: { ...input, to: '5145550150' as E164 } },
+          ];
+          for (const { why, input: bad } of invalid) {
+            const refused = await vendorError(() => probes.place(bad));
+            expect({ why, kind: refused.kind }).toEqual({ why, kind: 'invalid_request' });
+          }
+          expect(await probeCalls()).toEqual([]);
+        },
+        'probe-calls',
+      );
+
+      test(
+        'probeCallStatus reads the status the carrier reports, the billed duration once the call is over, and the SIP code where the carrier gives one (13.4)',
+        async ({ subject: carrier, driver }) => {
+          const probes = probesOn(carrier);
+          const settleProbeCall = driverMethod(driver, 'settleProbeCall');
+          const { routeToken } = (await driver.credentials()).default;
+          const answered = await probes.place(await probeInput(driver, routeToken));
+          await settleProbeCall({ carrierCallId: answered.carrierCallId, status: 'ringing' });
+          expect(await probes.status(answered.carrierCallId)).toMatchObject({
+            status: 'ringing',
+            durationSeconds: null,
+          });
+          await settleProbeCall({ carrierCallId: answered.carrierCallId, status: 'answered' });
+          expect((await probes.status(answered.carrierCallId)).status).toBe('answered');
+          expect(await driver.callIsUp(answered.carrierCallId)).toBe(true);
+          await settleProbeCall({ carrierCallId: answered.carrierCallId, status: 'completed', durationSeconds: 37 });
+          expect(await probes.status(answered.carrierCallId)).toMatchObject({
+            status: 'completed',
+            durationSeconds: 37,
+          });
+          expect(await driver.callIsUp(answered.carrierCallId)).toBe(false);
+          for (const [status, sipCode] of [
+            ['busy', 486],
+            ['no_answer', 480],
+            ['failed', 503],
+          ] as const) {
+            const { carrierCallId } = await probes.place(await probeInput(driver, routeToken));
+            await settleProbeCall({ carrierCallId, status, sipCode });
+            const read = await probes.status(carrierCallId);
+            expect({ status: read.status, sipCodeKnown: read.sipCode === sipCode || read.sipCode === null }).toEqual({
+              status,
+              sipCodeKnown: true,
+            });
+            expect(await driver.callIsUp(carrierCallId)).toBe(false);
+          }
+        },
+        'probe-calls',
+      );
+
+      test(
+        "probeCallStatus answers not_found for another account's call and for an unknown ID (7.5)",
+        async ({ driver }) => {
+          const credentials = await contractCredentials(driver);
+          const theirs = probesOn(await driver.bound({ credential: credentials.org }));
+          const { carrierCallId } = await theirs.place(await probeInput(driver, credentials.org.routeToken));
+          const ours = probesOn(await driver.bound());
+          for (const id of [carrierCallId, 'no-such-call']) {
+            const refused = await vendorError(() => ours.status(id));
+            expect({ id, kind: refused.kind }).toEqual({ id, kind: 'not_found' });
+          }
+          expect((await theirs.status(carrierCallId)).status).not.toBe('completed');
+        },
+        'probe-calls',
+      );
+
+      test(
+        'hangUp ends a probe call, ringing or answered, and is idempotent; its status is then over (13.4)',
+        async ({ subject: carrier, driver }) => {
+          const probes = probesOn(carrier);
+          const settleProbeCall = driverMethod(driver, 'settleProbeCall');
+          const { routeToken } = (await driver.credentials()).default;
+          const ringing = await probes.place(await probeInput(driver, routeToken));
+          await carrier.hangUp(ringing.carrierCallId);
+          expect(await driver.callIsUp(ringing.carrierCallId)).toBe(false);
+          expect(['canceled', 'completed']).toContain((await probes.status(ringing.carrierCallId)).status);
+          const answered = await probes.place(await probeInput(driver, routeToken));
+          await settleProbeCall({ carrierCallId: answered.carrierCallId, status: 'answered' });
+          await carrier.hangUp(answered.carrierCallId);
+          await carrier.hangUp(answered.carrierCallId);
+          expect(await driver.callIsUp(answered.carrierCallId)).toBe(false);
+          expect((await probes.status(answered.carrierCallId)).status).toBe('completed');
+        },
+        'probe-calls',
+      );
+
+      test(
+        "a probe call is placed, read and hung up with the bound credential, the organization's included (7.5)",
+        async ({ driver }) => {
+          const credentials = await contractCredentials(driver);
+          for (const through of [credentials.default, credentials.org]) {
+            const carrier = await driver.bound({ credential: through });
+            const probes = probesOn(carrier);
+            const input = await probeInput(driver, through.routeToken);
+            const made = await requestsFromNow(driver);
+            const { carrierCallId } = await probes.place(input);
+            await probes.status(carrierCallId);
+            await carrier.hangUp(carrierCallId);
+            expectAllUsed(await made(), credentialRef(through), ['placeProbeCall', 'probeCallStatus', 'hangUp']);
+          }
+        },
+        'probe-calls',
+      );
+    });
+
     describe('webhooks (10.1, 12)', () => {
       test('verifyWebhook accepts a correctly signed webhook of every kind, with its kind, credential, event ID, query and time (10.1)', async ({
         subject: carrier,
@@ -1634,7 +1918,11 @@ export function carrierContract(subject: string, options: CarrierContractOptions
     describe('vendor failures (7.3)', () => {
       for (const point of CARRIER_FAILURE_POINTS) {
         const features: [CarrierFeature, ...CarrierFeature[]] =
-          point === 'registerOutboundNumber' ? ['failures', 'outbound-registration'] : ['failures'];
+          point === 'registerOutboundNumber'
+            ? ['failures', 'outbound-registration']
+            : point === 'placeProbeCall' || point === 'probeCallStatus'
+              ? ['failures', 'probe-calls']
+              : ['failures'];
         test(
           `${point} throws a VendorError with the failure's kind and the carrier's id (7.3)`,
           async ({ subject: carrier, driver }) => {

@@ -1850,6 +1850,17 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 W1-OPS's brief takes it from here: the SDK, `/v1/ops/slos`, burn-rate alerts and the evaluator. The owners add their metric and their switch in their own packages.
 
+### Q270. How does a carrier place 13.4's synthetic probe calls?
+
+**Design.** 13.4: "A real call from a test number to a test organization every 5 minutes on the live path, and hourly on each Ready fallback. It checks the greeting, one tool and the hang-up." Results feed the breakers (7.3, three failed probes in a row open the platform account's) and the switch-back screen; `GET /v1/ops/probes` lists them (10.9). 20.5 gives W1-OPS "synthetic probe calls through the adapters". The Carrier interface had no way to place such a call: `dialAndBridge` is Out-B, with answering-machine detection and a bridge to an engine, and nothing in it plays a caller.
+
+**Reading.** Two optional Carrier methods, present together or not at all (`src/vendors/carrier.ts`):
+
+- `placeProbeCall(input)`: the carrier rings `to` (the test organization's number) from `from`, a number the bound account holds or has verified, as for `dialAndBridge` (Q199). Once the call is answered it runs a short script in order: pauses, while the agent speaks, and lines its own text-to-speech says, in English or French. Then it hangs up. `ringSeconds` bounds the ringing and `maxDurationSeconds` the call. There is no answering-machine detection and no webhook. `ProbeCallInputSchema` and `PROBE_CALLS` bound the input: at most 8 steps, pauses of 1 to 30 s, lines of at most 200 characters of letters, digits, spaces and plain punctuation, so no line can carry markup into a carrier's call script (Twilio's TwiML, at most 4,000 characters). An input the schema refuses, or a `from` the account may not show, is a `VendorError` `invalid_request`, and nothing rings.
+- `probeCallStatus(carrierCallId)`: the call's status as the carrier reports it now, the billed duration once it is over, and the SIP code where the carrier gives one (Twilio's call resource gives none). Another account's call or an unknown ID is `not_found`. `hangUp` ends a probe call too.
+
+The prober learns what the agent did from Voice's own records of the call (the `calls` row, its turns), not from the carrier: the carrier can only say whether the call was answered and how long it lasted. Telling a carrier fault (the call never answered) from an engine or Voice fault (answered, but no greeting) is why the status is there. A probe can ring a number any carrier holds, so a carrier without the methods (Telnyx until W3-TX adds them) leaves its numbers to probes placed from another carrier's account. The suite tests them under the feature `probe-calls`; `FakeCarrier` implements them, and the Twilio adapter lists the feature in `skip` until W1-TW adds them (inline TwiML: `<Pause>`, `<Say>`, `<Hangup>`, with `Timeout` and `TimeLimit`). Which test numbers, scripts and checks the probes use is W1-OPS's brief.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
@@ -1869,6 +1880,7 @@ Decisions still to take, with the entries they touch and who takes them.
 - Q12: how the dialer gets W2-VM's clips (the outbound opening for `SessionPlan.greeting.fixtureUrl`, the voicemail recording for `DialTask.voicemailAudioUrl`): W2-DIAL and W2-VM.
 - Q172: whether a caller name over a carrier's CNAM limit is cut or refused: W2-CID and the carrier adapters, after phase 0.
 - Q74: whether quota alerts are throttled, and through which channel they go: W1-CRED.
+- Q270: `placeProbeCall` and `probeCallStatus` in the Twilio adapter: W1-TW. In the Telnyx adapter: W3-TX.
 - Q266: the wording of a voicemail's message body and staff email, in English only like the other staff emails, and whether staff can play the recording: Yuri.
 - Q48, Q242: `voice.calls.manage` in the kit's permission catalog and on its organization lookup's `call_readers`: W1-KIT. Refusing outbound-setting changes on `PATCH /v1/org` under `DR-Act-As`: W1-API.
 - Q56: whether the kit's user IDs match Voice's: W1-KIT.
