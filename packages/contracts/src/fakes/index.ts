@@ -27,6 +27,7 @@ export * from './people.ts';
 export * from './rules.ts';
 export * from './search-index.ts';
 export * from './tasks.ts';
+export * from './termination-secrets.ts';
 export * from './text-model.ts';
 export * from './tool-dispatcher.ts';
 export * from './uploads.ts';
