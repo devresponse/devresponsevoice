@@ -6,7 +6,19 @@ Error line with `fact_id` and `kind`: a row in `org_facts` no longer passes the 
 
 ## searchKnowledge answers `unavailable`
 
-Until search is built (docs/briefs/W1-KNOW.md, the next pull request), every search answers `unavailable` and the agent offers to take a message.
+The agent offers to take a message. It means neither the active index nor Postgres answered within `KNOWLEDGE_SEARCH.TIMEOUT_MS` (or Postgres, as the active index, failed once). Look for `knowledge.search_unavailable` (warn) with the adapter and the failure, and at the `search.index` breaker and health in `GET /v1/ops/health`. Every search failing at once with `knowledge.search_not_wired` (error) means the server built the service without its adapter lookup and failover: the wiring is `createKnowledgeService(services)` (README.md, "Wiring").
+
+## Searches fall back to Postgres
+
+`knowledge.search_fell_back` (warn), with the external index and the failure: Postgres answered instead, at full quality while its HNSW index stands. Each one counts toward the external index's breaker, which moves every search back to Postgres when it opens (7.6 "Failover"). Nothing to do for a few; many point at the index's own status page.
+
+## Answers seem to ignore meaning, matching words only
+
+Searches go by keyword alone while the question's embedding fails or is late (`knowledge.query_embedding_failed`, `knowledge.query_embedding_slow`, warn), and while the organization's spaces hold another model's vectors during a re-embed (QUESTIONS.md Q20). Check the `embeddings` breaker; a late embedding still fills the cache for the next time the question is asked.
+
+## A FAQ or service isn't found by meaning
+
+Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built have no chunk until they are next changed.
 
 ## A document stays `processing`
 
@@ -18,3 +30,4 @@ Look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `s
 - `the parser was killed on a document` (warn), with `kills`: at `PARSER_LIMITS.KILLS_BEFORE_FAILURE` the document fails as `parse_limit_exceeded` and is never tried again. Many of these point at a parser limit to tune (QUESTIONS.md Q11).
 - `a document has an extraction file that does not parse; extracting again` (warn): the saved text was unreadable; the parser reads the original once more.
 - `a knowledge document names a file that is in no store` (warn): `…/file` found the original in neither store. Check the upload's folder in both buckets.
+- `knowledge.warm_failed` (warn), `knowledge.warm_slow` (info): the call's warm-up failed or took longer than `KNOWLEDGE_SEARCH.TIMEOUT_MS`. Calls go on; only their first search may be slower.

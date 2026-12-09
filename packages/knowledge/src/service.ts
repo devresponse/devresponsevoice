@@ -1,11 +1,12 @@
 // The KnowledgeService (contracts domains/knowledge.ts; design 10.3, 7.6; 20.5 W1-KNOW): the facts
 // tools getOrgHours and getServices, noteUnansweredQuestion, openingHours and findService over
-// `org_facts`, and searchKnowledge and warm over the knowledge base. Every method runs in the
-// organization's transaction it is given, so it reads only that organization's rows (12).
+// `org_facts`, and searchKnowledge and warm over the knowledge base (src/search.ts). Every method runs
+// in the organization's transaction it is given, so it reads only that organization's rows (12).
 
+import type { DomainServices } from '@devresponse/voice-api-kit';
 import {
+  type AdapterLookup,
   type CallContext,
-  DomainError,
   type GetOrgHoursOutput,
   type GetServicesOutput,
   type KnowledgeService,
@@ -13,6 +14,7 @@ import {
   type OfferedService,
   type OrgOpeningHours,
   type OrgTransaction,
+  referenceOpenAt,
   type SearchKnowledgeInput,
   type SearchKnowledgeOutput,
   type ToolNoInput,
@@ -21,21 +23,30 @@ import {
 import { type Logger, newPrefixedId } from '@devresponse/voice-core';
 import { orgDb } from '@devresponse/voice-db';
 import { closureOf, FactStore, offeredService, toolServiceOf } from './facts.ts';
-import { openAt, sortedWeekly, upcomingClosures, wallClock } from './hours.ts';
+import { sortedWeekly, upcomingClosures, wallClock } from './hours.ts';
+import { KnowledgeSearch } from './search.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 
 /** The prefix of an unanswered question's ID (core ID_PREFIXES has none yet; QUESTIONS.md Q1). */
 export const UNANSWERED_QUESTION_ID_PREFIX = 'unq';
 
-/** What `createKnowledgeService` takes: the server's clock and logger (AGENTS.md "Services"). */
+/**
+ * What `createKnowledgeService` takes (AGENTS.md "Services"): the server's clock and logger, and for
+ * searchKnowledge and warm the adapter lookup and the other packages' services, of which they read
+ * `failover` when they run. The server's `Services` object is one: `createKnowledgeService(services)`.
+ * Without `adapters` and `domains`, searchKnowledge answers `unavailable` and warm does nothing.
+ */
 export interface KnowledgeServiceOptions {
   now: () => Date;
   logger?: Logger;
+  adapters?: AdapterLookup;
+  domains?: Partial<DomainServices>;
 }
 
 export class PgKnowledgeService implements KnowledgeService {
   readonly #now: () => Date;
   readonly #facts: FactStore;
+  readonly #search: KnowledgeSearch;
 
   constructor(options: KnowledgeServiceOptions) {
     this.#now = options.now;
@@ -43,6 +54,12 @@ export class PgKnowledgeService implements KnowledgeService {
     this.#facts = new FactStore({
       now: options.now,
       onBadRow: (row) => logger?.error('knowledge.fact_unreadable', { fact_id: row.id, kind: row.kind }),
+    });
+    this.#search = new KnowledgeSearch({
+      now: options.now,
+      logger,
+      adapters: options.adapters,
+      domains: options.domains,
     });
   }
 
@@ -56,7 +73,7 @@ export class PgKnowledgeService implements KnowledgeService {
       today: here.date,
       today_weekday: here.weekday,
       now: here.time,
-      open_now: openAt(hours, now),
+      open_now: referenceOpenAt(hours, now),
       weekly: sortedWeekly(hours.weekly),
       closures: upcomingClosures(hours.closures, here.date).map((closure) => ({
         start_date: closure.startDate,
@@ -75,12 +92,10 @@ export class PgKnowledgeService implements KnowledgeService {
   async searchKnowledge(
     tx: OrgTransaction,
     ctx: CallContext,
-    _input: SearchKnowledgeInput,
+    input: SearchKnowledgeInput,
   ): Promise<SearchKnowledgeOutput> {
     assertContextInTransaction(tx, ctx);
-    // Search arrives with the knowledge base (docs/briefs/W1-KNOW.md, the search pull request). Until
-    // then the agent is told the search isn't answering, and offers to take a message.
-    throw new DomainError('unavailable', "Knowledge search isn't answering right now. Offer to take a message.");
+    return { passages: await this.#search.search(tx, input.query) };
   }
 
   async noteUnansweredQuestion(
@@ -89,6 +104,8 @@ export class PgKnowledgeService implements KnowledgeService {
     input: NoteUnansweredQuestionInput,
   ): Promise<ToolOkOutput> {
     assertContextInTransaction(tx, ctx);
+    // `created_at` is the transaction's own time, as for facts: questions noted one after another
+    // list in that order even while a test's clock stands still.
     await orgDb<KnowledgeDatabase>(tx)
       .insertInto('kb_unanswered_questions')
       .values({
@@ -96,14 +113,13 @@ export class PgKnowledgeService implements KnowledgeService {
         org_id: tx.orgId,
         call_id: ctx.callId,
         question: input.question,
-        created_at: this.#now(),
       })
       .execute();
     return { ok: true };
   }
 
-  async warm(_tx: OrgTransaction): Promise<void> {
-    // Nothing to warm until the knowledge base arrives: Postgres, the only index, needs no warm-up.
+  async warm(tx: OrgTransaction): Promise<void> {
+    await this.#search.warm(tx);
   }
 
   async openingHours(tx: OrgTransaction): Promise<OrgOpeningHours> {

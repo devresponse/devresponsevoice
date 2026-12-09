@@ -1,7 +1,7 @@
 // The facts half of the KnowledgeService (getOrgHours, getServices, openingHours, findService,
 // noteUnansweredQuestion) on the test database, and the facts endpoints through the API kit: paging,
 // checks, If-Match and the isolation of one organization from another. The whole
-// knowledgeServiceContract runs once search is built (README.md, "Tests").
+// knowledgeServiceContract runs in search.test.ts.
 
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import type {
