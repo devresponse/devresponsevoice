@@ -15,18 +15,19 @@ Do it for staging first, then production.
    wrangler r2 bucket lock set voice-deletion-log-<env> --file infra/r2/deletion-log-lock.json
    wrangler r2 bucket lock set voice-backups-<env> --file infra/r2/backups-lock.json
    ```
-   No lifecycle rule on the backups bucket: WAL-G alone deletes there, and only what is older than 30 days. Its lock refuses any delete before then, so a compromised database server can't wipe the backups with its own token. Make two R2 API tokens per environment: one with object read and write on `voice-backups-<env>` only (for Postgres), one with read on `voice-deletion-log-<env>` only (for restores). W1-SUPB's adapters get their own tokens for the files and the log.
+   No lifecycle rule on the backups bucket: WAL-G alone deletes there, and only what is older than 30 days. Its lock refuses any delete before then, so a compromised database server can't wipe the backups with its own token. Make two R2 API tokens per environment: one with object read and write on `voice-backups-<env>` only (for Postgres), one with read on `voice-deletion-log-<env>` only (for restores). W1-SUPB's adapters get their own tokens for the files and the log; the log's go into `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID` and `R2_DELETION_LOG_SECRET_ACCESS_KEY` on the edge and the runner, which the file keeps (step 5).
 2. **Backup key.** On your computer: `gpg --quick-gen-key 'Voice backups <env>' rsa3072 sign never`, add an encryption subkey (`gpg --quick-add-key <fingerprint> rsa3072 encr never`), export the public key (`gpg --armor --export`) for Railway, and keep the private key offline with the KMS key material (QUESTIONS.md Q4). Without it no backup can be read.
-3. **Railway project.** Create the project with environments `staging` and `production`, and connect Railway's GitHub app to `devresponse/devresponsevoice` (its own connection: no Railway token in GitHub). The CLI runs the file with Node 24 and reads every package's `env.ts`, so run it from a checkout of `main` with `bun install` done. Then:
+3. **Image access (once, Yuri).** CI publishes the app image to `ghcr.io/devresponse/devresponsevoice`. In GitHub, the `devresponse` account's profile (a user account, not an organization), the **Packages** tab, `devresponsevoice`, **Package settings**, **Change visibility**: make it **public**. The code is public already, so the image shows nothing new, and Railway follows only public images: it doesn't auto-update an image from a private registry ([docs](https://docs.railway.com/deployments/image-auto-updates)). If it must stay private, make a GitHub token with `read:packages` only, put it in Railway alone (each app service, **Settings**, **Source**, registry credentials), and know that staging then no longer follows `main-bun` on its own: redeploy it by hand after a merge (QUESTIONS.md Q13).
+4. **Railway project.** Create the project with environments `staging` and `production`, and connect Railway's GitHub app to `devresponse/devresponsevoice` for Postgres's build (its own connection: no Railway token in GitHub). The CLI runs the file with Node 24 and reads every package's `env.ts`, so run it from a checkout of `main` with `bun install` done. Then:
    ```sh
    railway link            # the project, environment staging
    railway config plan --file infra/railway/project.ts
    railway config apply --file infra/railway/project.ts
    ```
-   For production, link it and add `PROMOTE_COMMIT=<commit>` (see "Promote"). The plan must show production's services with no branch and no automatic deploys (QUESTIONS.md Q3). Read every plan against "Reading a plan" below before you apply it.
-4. **Variables Railway keeps.** On `postgres`: `POSTGRES_PASSWORD` and `VOICE_DB_PASSWORD` (long random values; make them sealed), `AWS_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the backups token), `WALG_PGP_KEY` (the **public** key). On `edge`: `KIT_URL`, `VOICE_UI_ORIGIN`. Other packages' variables are added as they arrive (their `env.ts`).
-5. **Domains.** On `edge`, add the custom domain `staging.voice.devresponse.com` (staging) or `voice.devresponse.com` (production). Put the targets and verification records Railway shows into `infra/dns/zones/voice.devresponse.com.yaml` through a pull request, replacing the `.invalid` placeholders (and the list in `test/files.test.ts`). Delegate `voice.devresponse.com` from `devresponse.com` with the NS records Cloudflare gives. Then, with a zone-scoped `CLOUDFLARE_TOKEN` in your shell: `octodns-sync --config-file=infra/dns/config.yaml` (prints the plan), then again with `--doit`.
-6. **Check.** Postgres's log shows `voice-backup: base backup done`; `wal-g backup-list` in its shell lists one. The edge answers `https://<domain>/healthz`. Deploy staging twice and check in the runner's deployment that the old copy stays up during its draining time (1,860 s; QUESTIONS.md Q6). Then run the drill below on staging.
+   For production, link it and add `PROMOTE_IMAGE` and `POSTGRES_COMMIT` (see "Promote"). The plan must show production's app services on an image digest with auto-updates off, and `postgres` with no branch (QUESTIONS.md Q3). Read every plan against "Reading a plan" below before you apply it.
+5. **Variables Railway keeps.** On `postgres`: `POSTGRES_PASSWORD` and `VOICE_DB_PASSWORD` (long random values; make them sealed), `AWS_ENDPOINT` (`https://<account>.r2.cloudflarestorage.com`), `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` (the backups token), `WALG_PGP_KEY` (the **public** key). On `edge`: `KIT_URL`, `VOICE_UI_ORIGIN`. Other packages' variables are added as they arrive (their `env.ts`).
+6. **Domains.** On `edge`, add the custom domain `staging.voice.devresponse.com` (staging) or `voice.devresponse.com` (production). Put the targets and verification records Railway shows into `infra/dns/zones/voice.devresponse.com.yaml` through a pull request, replacing the `.invalid` placeholders (and the list in `test/files.test.ts`). Delegate `voice.devresponse.com` from `devresponse.com` with the NS records Cloudflare gives. Then, with a zone-scoped `CLOUDFLARE_TOKEN` in your shell: `octodns-sync --config-file=infra/dns/config.yaml` (prints the plan), then again with `--doit`.
+7. **Check.** Postgres's log shows `voice-backup: base backup done`; `wal-g backup-list` in its shell lists one. The edge answers `https://<domain>/healthz`. Deploy staging twice and check in the runner's deployment that the old copy stays up during its draining time (1,860 s; QUESTIONS.md Q6). Then run the drill below on staging.
 
 ## Reading a plan
 
@@ -34,19 +35,28 @@ Do it for staging first, then production.
 
 - **deletes a variable.** The file keeps every variable a package declares, read from the packages' `env.ts` when the CLI runs it, so a deletion means someone set a variable no package declares, or the checkout is behind the commit being deployed. Plan from an up-to-date checkout (`git pull`, `bun install`); if the variable is still deleted, it belongs in a package's `env.ts`, through that package's pull request.
 - **creates or changes a kept variable's value.** A kept variable is `preserve()`d: the plan should leave it alone, whether or not Railway holds a value. Railway's documentation doesn't say what a plan shows for a kept variable Railway doesn't hold yet (QUESTIONS.md Q11). If the plan proposes a value or an error for one, stop and set the variable in Railway first.
-- **redeploys `postgres` when `infra/postgres/` hasn't changed** between the commit it runs and the one you apply: `git diff --quiet <running> <new> -- infra/postgres` exits 0. A new commit for Postgres's source may restart production's database on every promotion (QUESTIONS.md Q12). Until that is settled, apply production only when the plan leaves `postgres` alone or its files changed, and otherwise ask the integrator.
+- **changes `postgres`'s source when you meant only to promote the app.** Production's database is pinned to `POSTGRES_COMMIT` on its own (QUESTIONS.md Q12): pass the commit it runs now, and the plan leaves it alone.
 - **deletes a service, a volume or a domain.**
 
 ## Deploys and promotion (9.3)
 
-- **Staging:** every merge to `main` deploys on its own, after the commit's GitHub checks pass. Before the new edge and runner start, `infra/railway/migrate.sh` applies the migrations. Postgres rebuilds only when `infra/postgres/` changes.
-- **Promote to production:** pick the commit staging runs and has passed its checks there (Railway, staging, any app service, the deployment's commit). Check the release gates of design 20.4. Then, linked to production, from a checkout of that same commit (`git checkout <commit>`, `bun install`), so the file keeps exactly the variables that commit declares:
-  ```sh
-  PROMOTE_COMMIT=<full 40-character commit> railway config plan  --file infra/railway/project.ts
-  PROMOTE_COMMIT=<full 40-character commit> railway config apply --file infra/railway/project.ts
-  ```
-  Without `PROMOTE_COMMIT` the file refuses production. Read the plan against "Reading a plan" first: Postgres's source moves to that commit too, and whether Railway then restarts it is not yet known (QUESTIONS.md Q12).
-- **Roll back:** promote the previous commit the same way, or redeploy the previous production deployment in Railway.
+- **Staging:** after a merge, CI checks the commit, builds and checks both images, and publishes them as `sha-<commit>-bun` and `sha-<commit>-node`, then moves `main-bun` to it while the commit is still `main`'s head. Staging's app services follow `main-bun` with Railway's image auto-updates. Railway caches what a tag points to for up to a few hours, so staging can trail `main` by that long ([docs](https://docs.railway.com/deployments/image-auto-updates)); to deploy now, redeploy the service in Railway (staging, the service, **Deployments**, **Redeploy**). Before the new edge and runner start, `infra/railway/migrate.sh` applies the migrations. Postgres builds from `main` and rebuilds only when `infra/postgres/` changes.
+- **Promote to production** (one command, the exact image staging tested):
+  1. Find the image staging runs: Railway, staging, `edge`, the active deployment's image digest (`sha256:…`). Look up its commit:
+     ```sh
+     gh api 'users/devresponse/packages/container/devresponsevoice/versions?per_page=100' \
+       --jq '.[] | select(.name == "sha256:<digest>") | .metadata.container.tags'
+     ```
+     The tag `sha-<commit>-bun` names the commit. Check the release gates of design 20.4 for it.
+  2. Find the commit production's database runs: Railway, production, `postgres`, the active deployment's commit. Keep it, unless this promotion also carries a change in `infra/postgres/` that staging has run: then use the new commit.
+  3. From a checkout of the app's commit (`git checkout <commit>`, `bun install`), so the file keeps exactly the variables that commit declares, linked to production:
+     ```sh
+     export PROMOTE_IMAGE=ghcr.io/devresponse/devresponsevoice@sha256:<digest> POSTGRES_COMMIT=<40-character commit>
+     railway config plan  --file infra/railway/project.ts
+     railway config apply --file infra/railway/project.ts
+     ```
+     The file refuses production without both, and refuses a tag or another registry in place of the digest. Read the plan against "Reading a plan" first. The edge and the runner migrate before the new copies start, as on staging.
+- **Roll back:** promote the previous digest the same way (Railway, production, the previous deployment's image), or redeploy the previous production deployment in Railway. A migration doesn't roll back: the previous image runs on the newer schema.
 
 ## Backups (4.4, 7.7)
 

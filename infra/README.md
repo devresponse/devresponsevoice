@@ -4,7 +4,7 @@
 
 | Path | What | Design |
 | --- | --- | --- |
-| `railway/project.ts` | Railway's project definition (Infrastructure as Code, applied with the Railway CLI): `postgres`, `edge`, `runner` and `parser` in `staging` and `production`. Staging follows `main` once its checks pass; production runs only the commit a person promotes (`PROMOTE_COMMIT`). No secret: each is `preserve()`d in Railway | 4.4, 9.3 |
+| `railway/project.ts` | Railway's project definition (Infrastructure as Code, applied with the Railway CLI): `postgres`, `edge`, `runner` and `parser` in `staging` and `production`. Staging's app services follow CI's checked `main` image (`ghcr.io/devresponse/devresponsevoice:main-bun`); production runs only the image digest a person promotes (`PROMOTE_IMAGE`), and its database stays on its own commit (`POSTGRES_COMMIT`). No secret: each is `preserve()`d in Railway | 4.4, 9.3 |
 | `railway/migrate.sh` | The edge's and the runner's pre-deploy command: the migrations, before the new copies start | 9.3 |
 | `src/topology.ts` | The services as data: copies, overlap and draining, the only public service, each one's variables | 4.4, 7.7, 9.3 |
 | `postgres/` | Voice's Postgres image: Postgres 18 with pgvector, WAL-G built from a pinned commit, archiving at least once a minute, a daily base backup, 30 days kept, and the restore to a chosen minute | 4.4, 7.7, NF-17 |
