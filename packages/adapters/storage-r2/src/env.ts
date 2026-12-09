@@ -22,5 +22,15 @@ export const env = defineEnv({
     R2_ACCESS_KEY_ID: optional,
     /** Its secret access key. */
     R2_SECRET_ACCESS_KEY: optional,
+    /**
+     * The deletion log's bucket, `voice-deletion-log-{environment}`, in the same account (7.7
+     * "Restores"; infra QUESTIONS.md Q1). apps/server writes the deletion log there (contracts
+     * QUESTIONS.md Q254); nothing else does.
+     */
+    R2_DELETION_LOG_BUCKET: optional,
+    /** A second R2 API token's access key ID, with Object Read & Write on the deletion log's bucket only. */
+    R2_DELETION_LOG_ACCESS_KEY_ID: optional,
+    /** Its secret access key. */
+    R2_DELETION_LOG_SECRET_ACCESS_KEY: optional,
   },
 });

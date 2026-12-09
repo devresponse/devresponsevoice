@@ -6,18 +6,27 @@ import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import { z } from 'zod';
 import program, { EDGE_DOMAINS } from '../railway/project.ts';
-import { APP_SERVICES, PLATFORM_VARIABLES, serviceVariables, sourceFor } from '../src/topology.ts';
+import { APP_SERVICES, appImageFor, PLATFORM_VARIABLES, postgresSourceFor, serviceVariables } from '../src/topology.ts';
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
-const saved = process.env.PROMOTE_COMMIT;
+const DIGEST = `ghcr.io/devresponse/devresponsevoice@sha256:${'ab'.repeat(32)}`;
+const PROMOTE = { image: DIGEST, postgres: COMMIT };
+const saved = { image: process.env.PROMOTE_IMAGE, postgres: process.env.POSTGRES_COMMIT };
+function setEnv(name: string, value: string | undefined) {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 afterAll(() => {
-  if (saved === undefined) delete process.env.PROMOTE_COMMIT;
-  else process.env.PROMOTE_COMMIT = saved;
+  setEnv('PROMOTE_IMAGE', saved.image);
+  setEnv('POSTGRES_COMMIT', saved.postgres);
 });
 
-async function definition(environment: string, promote?: string): Promise<ProjectDefinition> {
-  if (promote === undefined) delete process.env.PROMOTE_COMMIT;
-  else process.env.PROMOTE_COMMIT = promote;
+async function definition(
+  environment: string,
+  promote: { image?: string; postgres?: string } = {},
+): Promise<ProjectDefinition> {
+  setEnv('PROMOTE_IMAGE', promote.image);
+  setEnv('POSTGRES_COMMIT', promote.postgres);
   return program(createRailwayContext({ environmentName: environment }), (name, d) => ({ name, ...d }));
 }
 
@@ -28,32 +37,57 @@ function services(def: ProjectDefinition): Map<string, ServiceNode> {
   );
 }
 
-describe('deploys (9.3)', () => {
-  it('staging follows main, once its checks pass', async () => {
-    for (const node of services(await definition('staging')).values()) {
-      expect(node.source).toMatchObject({
-        type: 'github',
-        repo: 'devresponse/devresponsevoice',
-        branch: 'main',
-        checkSuites: true,
+describe('deploys (9.3, Q3)', () => {
+  it("staging's app services follow main's checked image; its database follows main's checks", async () => {
+    const all = services(await definition('staging'));
+    for (const name of ['edge', 'runner', 'parser']) {
+      expect(all.get(name)?.source).toMatchObject({
+        type: 'image',
+        image: 'ghcr.io/devresponse/devresponsevoice:main-bun',
+        autoUpdates: { type: 'patch' },
       });
+      expect(all.get(name)?.build?.builder ?? null).toBeNull();
     }
+    expect(all.get('postgres')?.source).toMatchObject({
+      type: 'github',
+      repo: 'devresponse/devresponsevoice',
+      branch: 'main',
+      checkSuites: true,
+    });
   });
 
-  it('production tracks no branch, so a merge never reaches it, and runs only the promoted commit', async () => {
-    const prod = services(await definition('production', COMMIT));
+  it('production runs only the promoted image, by digest, and never follows a tag or a branch', async () => {
+    const prod = services(await definition('production', PROMOTE));
     expect([...prod.keys()].sort()).toEqual(['edge', 'parser', 'postgres', 'runner']);
-    for (const node of prod.values()) {
-      expect(node.source?.branch ?? null).toBeNull();
-      expect(node.source?.commitSha).toBe(COMMIT);
+    for (const name of ['edge', 'runner', 'parser']) {
+      expect(prod.get(name)?.source).toMatchObject({ type: 'image', image: DIGEST, autoUpdates: { type: 'disabled' } });
     }
+    expect(prod.get('postgres')?.source?.branch ?? null).toBeNull();
+    expect(prod.get('postgres')?.source?.commitSha).toBe(COMMIT);
   });
 
-  it('refuses production without a full commit to promote', async () => {
-    await expect(definition('production')).rejects.toThrow(/PROMOTE_COMMIT/);
-    await expect(definition('production', 'main')).rejects.toThrow(/PROMOTE_COMMIT/);
-    await expect(definition('production', COMMIT.slice(0, 7))).rejects.toThrow(/PROMOTE_COMMIT/);
-    expect(() => sourceFor('production', COMMIT.toUpperCase())).toThrow();
+  it("pins production's database apart from the app, so a promotion never restarts it (Q12)", async () => {
+    const other = '89abcdef0123456789abcdef0123456789abcdef';
+    const prod = services(await definition('production', { image: DIGEST, postgres: other }));
+    expect(prod.get('postgres')?.source?.commitSha).toBe(other);
+  });
+
+  it('refuses production without a promoted digest from our registry, or without a database commit', async () => {
+    await expect(definition('production', { postgres: COMMIT })).rejects.toThrow(/PROMOTE_IMAGE/);
+    for (const image of [
+      'ghcr.io/devresponse/devresponsevoice:main-bun',
+      `ghcr.io/devresponse/devresponsevoice:sha-${COMMIT}-bun`,
+      `ghcr.io/someone/else@sha256:${'ab'.repeat(32)}`,
+      `docker.io/devresponse/devresponsevoice@sha256:${'ab'.repeat(32)}`,
+      `ghcr.io/devresponse/devresponsevoice@sha256:${'AB'.repeat(32)}`,
+      `${DIGEST}0`,
+    ]) {
+      await expect(definition('production', { image, postgres: COMMIT })).rejects.toThrow(/PROMOTE_IMAGE/);
+    }
+    await expect(definition('production', { image: DIGEST })).rejects.toThrow(/POSTGRES_COMMIT/);
+    await expect(definition('production', { image: DIGEST, postgres: 'main' })).rejects.toThrow(/POSTGRES_COMMIT/);
+    expect(() => postgresSourceFor('production', COMMIT.toUpperCase())).toThrow();
+    expect(appImageFor('staging', DIGEST).image).toBe('ghcr.io/devresponse/devresponsevoice:main-bun');
   });
 
   it('refuses an environment Voice does not have', async () => {
@@ -78,7 +112,7 @@ describe('services (4.4, 7.7)', () => {
 
   it('gives only the edge a public name', async () => {
     for (const environment of ['staging', 'production'] as const) {
-      const all = services(await definition(environment, COMMIT));
+      const all = services(await definition(environment, PROMOTE));
       for (const [name, node] of all) {
         const domains = Object.keys(node.networking?.customDomains ?? {});
         expect(domains).toEqual(name === 'edge' ? [EDGE_DOMAINS[environment]] : []);
@@ -134,7 +168,7 @@ describe('services (4.4, 7.7)', () => {
 
   it('holds no secret: each secret is preserved in Railway, and literals are references or public', async () => {
     for (const environment of ['staging', 'production'] as const) {
-      for (const node of services(await definition(environment, COMMIT)).values()) {
+      for (const node of services(await definition(environment, PROMOTE)).values()) {
         for (const [name, value] of Object.entries(node.variables ?? {})) {
           if (/PASSWORD|SECRET|KEY|TOKEN|ENDPOINT/.test(name))
             expect({ name, value }).toEqual({ name, value: { type: 'preserve' } });

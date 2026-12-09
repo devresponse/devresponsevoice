@@ -8,6 +8,14 @@ Cloudflare R2 is the live object storage (7.1). New writes go to the active stor
 2. The message says the bucket does not exist: the bucket setting is mistyped or the bucket was deleted. Fix the setting and redeploy; until then the store answers nothing, not empty.
 3. Otherwise the key was refused: check it still exists and is allowed on the bucket in the Cloudflare dashboard (R2, the bucket, Settings). Rotate it by saving the new pair, redeploying, then deleting the old one.
 
+## The deletion log can't be written
+
+A request to delete a document answers 503, an organization purge's step fails and is tried again, and the server logs `deletion log write failed` (apps/server; contracts QUESTIONS.md Q254). Read the failure in that line:
+
+1. It names missing settings: set `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID` and `R2_DELETION_LOG_SECRET_ACCESS_KEY` (and `R2_ACCOUNT_ID`) for the edge and the runner, and redeploy.
+2. `auth`: the deletion log's own token was refused, or isn't allowed on `voice-deletion-log-<env>`. Make a new token with Object Read & Write on that bucket only, save it, redeploy, then delete the old one.
+3. Anything else is R2 itself. Meanwhile a new deletion is refused and has to be asked for again, while a deletion already running finishes, and its job keeps trying to log it until R2 answers.
+
 ## `quota`
 
 The account can't be used: unpaid, suspended or disabled. Fix the account; meanwhile the failover moves new writes to the other store (7.3). Reads keep trying both.
