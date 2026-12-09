@@ -116,7 +116,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   const { role, logger } = options;
   const now = options.now ?? (() => new Date());
   const connection = options.connectionString === undefined ? {} : { connectionString: options.connectionString };
-  const db = createDatabase({ ...connection, applicationName: `voice-${role}` });
+  const db = createDatabase({ ...connection, applicationName: `voice-${role}`, logger });
   const notifications = createNotifications({ ...connection, applicationName: `voice-${role}-listen`, logger });
 
   // W1-CRED's resolver, built below once W1-FAIL's breakers exist.

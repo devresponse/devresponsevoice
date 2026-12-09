@@ -3,7 +3,13 @@
 // never on the bare pool, so every query runs under a role and its policies. Every connection starts
 // in the voice_none role, which holds no privilege: a query outside those transactions is refused
 // instead of running as the login user, who owns every table (fail closed).
+//
+// A connection Postgres drops while it sits idle in the pool (a restart, a crash, a failover,
+// `pg_terminate_backend`) makes the pool emit `error`. Node exits on an `error` event nobody listens
+// to, so the pool always has a listener: it logs, and the pool opens a new connection when one is
+// next needed. A query running on a dropped connection fails as usual, in its own transaction.
 
+import { createLogger, type Logger } from '@devresponse/voice-core';
 import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { env } from './env.ts';
@@ -17,7 +23,12 @@ export interface DatabaseOptions {
   max?: number;
   /** The `application_name` Postgres shows for these connections, such as `voice-edge`. */
   applicationName?: string;
+  /** Where a connection dropped while idle is reported, at `warn`. Default: core's logger, on stdout. */
+  logger?: Logger;
 }
+
+/** The line logged when Postgres drops a connection that sat idle in the pool. */
+export const IDLE_CONNECTION_LOST = 'an idle database connection was dropped; the pool opens a new one when needed';
 
 // bigint columns (identity IDs, counters) come back as strings, so nothing loses precision past 2^53;
 // `int8` parsing stays pg's default. Dates stay pg's `Date`.
@@ -37,6 +48,14 @@ export function createDatabase<DB = VoiceDatabase>(options: DatabaseOptions = {}
     // transaction switches away from it, and the connection returns to it when the transaction ends.
     options: `-c role=${DB_ROLES.none}`,
     ...(options.applicationName === undefined ? {} : { application_name: options.applicationName }),
+  });
+  const logger = options.logger ?? createLogger();
+  pool.on('error', (error: Error & { code?: string }) => {
+    logger.warn(IDLE_CONNECTION_LOST, {
+      ...(options.applicationName === undefined ? {} : { application_name: options.applicationName }),
+      error: error.message,
+      ...(typeof error.code === 'string' ? { code: error.code } : {}),
+    });
   });
   return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 }
