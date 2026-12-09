@@ -1755,6 +1755,12 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** `greetingClipKey(orgId, uploadId, format)`, next to `uploadFolder`: `orgs/{org}/files/{upload}/clip-{rate}-{channels}.{wav|mp3}`, one per distinct `fixtureFormat` among the `voice.inbound` engines that play clips, written by W1-API's `greetings.convert` to the active store. Call setup signs the active engine's clip; a missing one means the engine speaks the text (Q201). In the upload's folder, the drift job keeps the clips while the upload is live and they go with it (Q182). The integrator's reading, taking W1-API's key unchanged.
 
+### Q257. How does the organization purge drop an organization's knowledge spaces and look after the vector index?
+
+**Design.** 7.7 "Organization purge": "the same machinery drops its index spaces, deletes its prefixes in a loop (not lifecycle rules, which R2 caps at 1,000 a bucket), deletes its rows in batches, rebuilds the HNSW index and issues a deletion certificate". 7.7, Postgres: "A large purge rebuilds the HNSW index with `REINDEX INDEX CONCURRENTLY` before vacuum". Briefs QUESTIONS.md Q14 gives the purge to W1-API, which may not import W1-KNOW's package, and knowledge QUESTIONS.md Q6 lists what it needs from W1-KNOW.
+
+**Reading.** A domain service, `KnowledgePurge` (`src/domains/knowledge-purge.ts`), implemented by W1-KNOW and reached as `domain(services, 'knowledgePurge')`. `dropSpaces(orgId)` runs before the rows go: it drops each space the organization's `kb_index_state` rows list in an index outside the database and checks each counts 0, throws while an index fails, and does nothing once nothing is left. `afterPurge(orgId, deleted)` runs once the rows are gone, with the rows the purge deleted per table, and W1-KNOW rebuilds `kb_vectors`' HNSW indexes there when it judges the purge large. W1-API keeps the rest: the record and its log entries, the objects by prefix in every store, the rows of every organization table (knowledge's included) and the certificate. FakeKnowledgePurge and knowledgePurgeContract. The integrator's reading, from knowledge Q6.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.
