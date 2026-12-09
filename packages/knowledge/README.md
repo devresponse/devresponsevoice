@@ -22,8 +22,9 @@
 | `src/chunking.ts` | Chunks of at most `CHUNK_MAX_TOKENS`, per page, lines kept whole (QUESTIONS.md Q13, Q14). |
 | `src/extraction-file.ts` | The extracted text kept with the document's files, `{prefix}extracted.json` (Q15). |
 | `src/generations.ts` | The organization's live index generations; generation 1 starts with its first document (Q8, Q16). |
-| `src/reembed.ts` | The re-embed (QUESTIONS.md Q33 to Q35): after an embeddings switch, generation n+1 is filled with the new embedder's vectors while n answers by keyword only; the organization flips once every chunk has its vector, and n is retired and its vectors deleted. The same run mends chunks that lack the active embedder's vector. `knowledge.reembed` queues `knowledge.reembed_org` for every organization with knowledge. |
+| `src/reembed.ts` | The re-embed (QUESTIONS.md Q33 to Q35): after an embeddings switch, generation n+1 is filled with the new embedder's vectors while n answers by keyword only; the organization flips once every chunk has its vector, and n is retired and its vectors deleted. The same run mends chunks that lack the active embedder's vector. `knowledge.reembed` queues `knowledge.reembed_org` for every organization with knowledge but those the kit deleted (Q42). |
 | `src/vectors.ts` | A vector's check and pgvector's text form. |
+| `src/org-state.ts` | Whether an organization still takes knowledge work: one the kit deleted waits for its purge, and nothing is indexed or embedded for it (QUESTIONS.md Q37, Q42). |
 | `src/tables.ts`, `migrations/` | `org_facts`, `kb_unanswered_questions` and the `kb_*` tables (QUESTIONS.md Q1, Q7 to Q10), `kb_drift_state` among them (Q41). |
 | `QUESTIONS.md` | What the design left open, and the reading taken; Q6 is what the organization purge must call. |
 

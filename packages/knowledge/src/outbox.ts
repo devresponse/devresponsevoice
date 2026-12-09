@@ -28,6 +28,7 @@ import { sql } from 'kysely';
 import { z } from 'zod';
 import { emitDocument, findDocument, updateDocument } from './documents.ts';
 import { POSTGRES_INDEX } from './generations.ts';
+import { orgState } from './org-state.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 
 /** Outbox rows an applier batch reads, for one index. */
@@ -299,20 +300,6 @@ export async function waitsForExternalIndex(s: Services, tx: OrgTransaction): Pr
     .where('status', '=', 'active')
     .executeTakeFirst();
   return space !== undefined;
-}
-
-/**
- * Whether the organization exists and the kit hasn't deleted it. A deleted organization's knowledge
- * waits for its purge, which drops its spaces in every external index (7.7 "Organization purge"):
- * nothing is sent to an index for it any more, so no write can bring a space back after the purge
- * dropped it, and nothing is kept current for an organization that takes no calls.
- */
-async function orgState(s: Services, orgId: string): Promise<'live' | 'deleted' | 'missing'> {
-  const org = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('orgs').select('kit_status').where('id', '=', orgId).executeTakeFirst(),
-  );
-  if (org === undefined) return 'missing';
-  return org.kit_status === 'deleted' ? 'deleted' : 'live';
 }
 
 // Coalescing ----------------------------------------------------------------------------------------

@@ -20,12 +20,16 @@
 // in each external index holding one of the organization's, each vector saved is upserted there, and a
 // retired generation's spaces are retired and dropped with it. An external space of n+1 is searched
 // once the sync verifies it, after the flip; Postgres answers meanwhile.
+//
+// An organization the kit deleted is never re-embedded: it takes no calls, and its knowledge waits as
+// it is for its purge (src/org-state.ts; Q42).
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { DOC_PROGRESS_EVENT_MIN_INTERVAL_MS, type OrgTransaction } from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { POSTGRES_INDEX } from './generations.ts';
+import { orgState } from './org-state.ts';
 import { type ChunkRef, queueUpserts, retireExternalSpaces, startExternalGeneration } from './outbox.ts';
 import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
@@ -51,7 +55,9 @@ export type ReembedOutcome =
   /** A new generation was filled and is now the active one. */
   | 'flipped'
   /** The embeddings switched again during the run: the re-embed that switch queued carries on. */
-  | 'superseded';
+  | 'superseded'
+  /** The kit deleted the organization: nothing is embedded for it while it waits for its purge (Q42). */
+  | 'org_deleted';
 
 export interface ReembedResult {
   outcome: ReembedOutcome;
@@ -403,6 +409,7 @@ async function finish(
  * saved batch left off.
  */
 export async function reembedOrg(s: Services, orgId: string): Promise<ReembedResult> {
+  if ((await orgState(s, orgId)) === 'deleted') return { outcome: 'org_deleted', generation: null, embedded: 0 };
   const fingerprint = s.adapters.adapterFor('embeddings').fingerprint;
   const target = await plan(s, orgId, fingerprint);
   await deleteRetiredVectors(s, orgId);
@@ -424,16 +431,21 @@ export async function reembedOrg(s: Services, orgId: string): Promise<ReembedRes
   throw new Error(`generation ${target.generation} still lacks vectors after ${FILL_PASSES} passes`);
 }
 
-/** Every organization with a Postgres generation: those a switch of the embeddings re-embeds. */
+/**
+ * Every organization with a Postgres generation but those the kit deleted: those a switch of the
+ * embeddings re-embeds.
+ */
 export async function reembedOrgs(s: Services): Promise<string[]> {
   return withPlatform(s.db, async (tx) => {
     const rows = await platformDb<KnowledgeDatabase>(tx)
       .selectFrom('kb_index_state')
-      .select('org_id')
+      .innerJoin('orgs', 'orgs.id', 'kb_index_state.org_id')
+      .select('kb_index_state.org_id')
       .distinct()
-      .where('adapter', '=', POSTGRES_INDEX)
-      .where('status', '!=', 'retired')
-      .orderBy('org_id')
+      .where('kb_index_state.adapter', '=', POSTGRES_INDEX)
+      .where('kb_index_state.status', '!=', 'retired')
+      .where('orgs.kit_status', '!=', 'deleted')
+      .orderBy('kb_index_state.org_id')
       .execute();
     return rows.map((row) => row.org_id);
   });

@@ -2,7 +2,8 @@
 // "Generations"; QUESTIONS.md Q33 to Q35): the switch effect queues it; each organization gets
 // generation n+1 holding the new embedder's vectors while n answers by keyword only; it flips once every
 // chunk has its vector, n is retired and its vectors deleted; a switch back or a second switch retires
-// the generation in progress; and the same run mends chunks that lack the active embedder's vector.
+// the generation in progress; and the same run mends chunks that lack the active embedder's vector. An
+// organization the kit deleted is never re-embedded (Q42).
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { type EmbedOptions, type OrgId, VendorError } from '@devresponse/voice-contracts';
@@ -54,6 +55,11 @@ afterEach(async () => {
     await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_reembed_%').execute();
     await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_reembed_%').execute();
     await db.deleteFrom('org_facts').where('org_id', 'like', 'org_reembed_%').execute();
+    await db
+      .updateTable('orgs')
+      .set({ kit_status: 'active', kit_status_at: null })
+      .where('id', 'like', 'org_reembed_%')
+      .execute();
   });
 });
 
@@ -168,6 +174,17 @@ function job<S extends z.ZodType>(definition: JobDefinition<S>, data: z.output<S
     send: services.jobs.send,
     services,
   } as Parameters<JobDefinition<S>['run']>[0]);
+}
+
+/** The kit's status of the organization, as W1-API's organization sync writes it. */
+async function setKitStatus(orgId: OrgId, status: 'active' | 'deleted'): Promise<void> {
+  await withPlatform(database.db, (tx) =>
+    platformDb(tx)
+      .updateTable('orgs')
+      .set({ kit_status: status, kit_status_at: clock.now() })
+      .where('id', '=', orgId)
+      .execute(),
+  );
 }
 
 /** Switches the embeddings as W1-FAIL would, and waits until lookups read the new binding. */
@@ -607,6 +624,37 @@ describe('the re-embed after an embeddings switch', () => {
     sent = [];
     await job(driftOrgJob, { orgId: ORG_A });
     expect(sent).toEqual([]);
+  });
+
+  it('leaves out an organization the kit deleted: nothing is embedded for it while it waits for its purge', async () => {
+    await seedChunks(ORG_A, 2);
+    await seedChunks(ORG_B, 2);
+    await setKitStatus(ORG_B, 'deleted');
+    switchEmbeddings('cohere');
+    await job(reembedJob, {});
+    expect(sent.map(({ name, data }) => ({ name, data }))).toEqual([
+      { name: 'knowledge.reembed_org', data: { orgId: ORG_A } },
+    ]);
+
+    // A run queued before the deletion, or by a write since: it embeds nothing and changes nothing.
+    const before = await generations(ORG_B);
+    expect(await reembedOrg(services, ORG_B)).toEqual({ outcome: 'org_deleted', generation: null, embedded: 0 });
+    expect(await generations(ORG_B)).toEqual(before);
+    expect(cohere.calls).toEqual([]);
+    expect(progress(ORG_B)).toEqual([]);
+
+    // The drift job doesn't queue its re-embed either, though no chunk holds the active embedder's vector.
+    sent = [];
+    await job(driftOrgJob, { orgId: ORG_B });
+    expect(sent).toEqual([]);
+
+    // Active again, it is re-embedded like any other.
+    await setKitStatus(ORG_B, 'active');
+    await job(driftOrgJob, { orgId: ORG_B });
+    expect(sent.map(({ name, data }) => ({ name, data }))).toEqual([
+      { name: 'knowledge.reembed_org', data: { orgId: ORG_B } },
+    ]);
+    expect(await reembedOrg(services, ORG_B)).toMatchObject({ outcome: 'flipped', generation: 2, embedded: 2 });
   });
 
   it('does nothing for an organization without knowledge', async () => {
