@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-adapter-s3-api",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The S3 API client the R2 and S3 stores share: a BlobStore over plain fetch with AWS Signature V4, and its HTTP-level fake as a test-only export (W1-SUPB, design 7.1, 7.7, 10.9, 20.5). Not an adapter of its own.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./fake": "./src/fake.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "aws4fetch": "1.0.20"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

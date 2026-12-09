@@ -5,13 +5,15 @@
 | Path | What |
 | --- | --- |
 | `src/index.ts` | The embedder and `openAiEmbedderFactory` |
-| `src/http.ts` | JSON requests with a time limit, failures, batches and unit vectors. The same file is in each embedder (QUESTIONS.md Q1) |
 | `test/fake-openai.ts` | An HTTP-level fake of the vendor's API, built from its API reference |
 | `test/openai.test.ts` | `embedderContract` against the fake with every feature, plus the adapter's own tests |
 | `test/sandbox.ts` | The suite against the real API, for the operator (below) |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## What it does
+
+Requests, failures, batches and unit vectors go through [`packages/adapters/embed-http`](../embed-http/README.md), which the three embedders share (QUESTIONS.md Q1).
+
 
 - Sends 1024 as the output dimension, and scales every vector to unit length (contracts Q82).
 - Splits any number of texts into requests of at most 2,048 texts and 300,000 tokens, one after another, and returns the vectors in the order of the texts (Q83; QUESTIONS.md Q5).

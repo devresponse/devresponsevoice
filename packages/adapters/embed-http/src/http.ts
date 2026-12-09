@@ -1,7 +1,6 @@
-// What the embedding adapters share: one JSON request with a time limit, failures read into a
-// VendorError (7.3; Q6, Q194), batches, and unit-length vectors (Q82). `embed-openai`, `embed-cohere`
-// and `embed-voyage` each hold the same copy of this file (QUESTIONS.md Q1): adapters may import no
-// other Voice package but the contracts, core and the test API.
+// What the embedding adapters share (design 20.2, 20.5 W1-SUPB): one JSON request with a time limit,
+// failures read into a VendorError (7.3; Q6, Q194), batches, and unit-length vectors (Q82).
+// `embed-openai`, `embed-cohere` and `embed-voyage` import it. Not an adapter of its own.
 
 import {
   EMBEDDING_DIMENSIONS,
