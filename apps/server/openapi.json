@@ -2876,6 +2876,47 @@
         ],
         "description": "The work was queued and continues in the background."
       },
+      "Slos": {
+        "type": "object",
+        "properties": {
+          "slos": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "target": {
+                  "type": "number"
+                },
+                "actual": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "error_budget_remaining": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "description": "The share of this month's error budget left, 0 to 1."
+                }
+              },
+              "required": [
+                "name",
+                "target",
+                "actual",
+                "error_budget_remaining"
+              ]
+            }
+          }
+        },
+        "required": [
+          "slos"
+        ]
+      },
       "ContactPage": {
         "type": "object",
         "properties": {
@@ -6742,47 +6783,6 @@
         },
         "required": [
           "results"
-        ]
-      },
-      "Slos": {
-        "type": "object",
-        "properties": {
-          "slos": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "name": {
-                  "type": "string"
-                },
-                "target": {
-                  "type": "number"
-                },
-                "actual": {
-                  "type": [
-                    "number",
-                    "null"
-                  ]
-                },
-                "error_budget_remaining": {
-                  "type": [
-                    "number",
-                    "null"
-                  ],
-                  "description": "The share of this month's error budget left, 0 to 1."
-                }
-              },
-              "required": [
-                "name",
-                "target",
-                "actual",
-                "error_budget_remaining"
-              ]
-            }
-          }
-        },
-        "required": [
-          "slos"
         ]
       },
       "OpsCatalog": {
@@ -16707,6 +16707,84 @@
         }
       }
     },
+    "/v1/ops/slos": {
+      "get": {
+        "operationId": "getOpsSlos",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "SLOs and error budget",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.health",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "The SLOs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Slos"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/contacts": {
       "get": {
         "operationId": "listContacts",
@@ -25961,84 +26039,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Probes"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/slos": {
-      "get": {
-        "operationId": "getOpsSlos",
-        "tags": [
-          "Operator"
-        ],
-        "summary": "SLOs and error budget",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.health",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "responses": {
-          "200": {
-            "description": "The SLOs.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Slos"
                 }
               }
             }
