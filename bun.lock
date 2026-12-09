@@ -29,6 +29,10 @@
         "typescript": "5.9.3",
       },
     },
+    "infra": {
+      "name": "@devresponse/voice-infra",
+      "version": "0.0.0",
+    },
     "packages/api-client": {
       "name": "@devresponse/voice-api-client",
       "version": "0.0.0",
@@ -186,6 +190,8 @@
     "@devresponse/voice-core": ["@devresponse/voice-core@workspace:packages/core"],
 
     "@devresponse/voice-db": ["@devresponse/voice-db@workspace:packages/db"],
+
+    "@devresponse/voice-infra": ["@devresponse/voice-infra@workspace:infra"],
 
     "@devresponse/voice-jobs": ["@devresponse/voice-jobs@workspace:packages/jobs"],
 
