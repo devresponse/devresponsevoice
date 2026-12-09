@@ -14,8 +14,8 @@
 // - call items older than RECONCILE_AFTER_MS are checked for a recording that never got its item (a
 //   failed status callback, which Twilio doesn't repeat), imported if found, then deleted.
 
-import { E164Schema, type MessageService, type OrgTransaction } from '@devresponse/voice-contracts';
-import { newId } from '@devresponse/voice-core';
+import { E164Schema, METRICS, type MessageService, type OrgTransaction } from '@devresponse/voice-contracts';
+import { countMetric, newId } from '@devresponse/voice-core';
 import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { type AccountRow, accountClient, CARRIER, saveAccountRow, twilioCredential } from './accounts.ts';
@@ -265,6 +265,11 @@ async function countCalls(
     const tally = passedOn ? limited : outage;
     tally.set(number.org_id, (tally.get(number.org_id) ?? 0) + 1);
   }
+  // 13.4's inbound SLOs count the calls the safety net answered (contracts METRICS, Q269); calls for
+  // numbers the account doesn't hold aren't counted. Counted once, like the lines below.
+  const sum = (tally: Map<string, number>) => [...tally.values()].reduce((a, b) => a + b, 0);
+  if (sum(outage) > 0) countMetric(METRICS.INBOUND_CALLS, { answered_by: 'safety_net' }, sum(outage));
+  if (sum(limited) > 0) countMetric(METRICS.INBOUND_CALLS, { answered_by: 'safety_net_limits' }, sum(limited));
   for (const [orgId, count] of outage) deps.logger.error(ALERTS.tookCalls, { org_id: orgId, calls: count });
   for (const [orgId, count] of limited) deps.logger.warn(ALERTS.tookLimitedCalls, { org_id: orgId, calls: count });
   if (unknown > 0) deps.logger.error(ALERTS.tookUnknownCalls, { credential_id: account.credential_id, calls: unknown });
