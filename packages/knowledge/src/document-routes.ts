@@ -7,6 +7,7 @@ import {
   DomainError,
   KNOWLEDGE_SEARCH,
   type OrgTransaction,
+  storesThatMayHold,
   UPLOAD_LIMITS,
   uploadFinalKey,
   uploadFolder,
@@ -124,7 +125,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const orgId = c.get('orgId');
     const row = await withOrg(s.db, orgId, (tx) => servedDocument(tx, id));
     const key = uploadFinalKey(orgId, row.upload_id);
-    for (const { adapter } of s.adapters.adapters('storage')) {
+    for (const { adapter } of storesThatMayHold(s.adapters)) {
       if ((await adapter.head(key)) !== null) {
         const url = await adapter.signGet(key, UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
         c.header('cache-control', 'no-store');

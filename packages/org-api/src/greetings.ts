@@ -19,6 +19,7 @@ import {
   greetingClipKey,
   isTargetFormat,
   PARSER_LIMITS,
+  storesThatMayHold,
   UPLOAD_LIMITS,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
@@ -58,7 +59,7 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
 
 /** Reads the original from the first store that has it (7.1 "reads try both"), or null. */
 async function readOriginal(s: Services, key: string): Promise<Uint8Array | null> {
-  for (const { adapter } of s.adapters.adapters('storage')) {
+  for (const { adapter } of storesThatMayHold(s.adapters)) {
     const stream = await adapter.get(key, UPLOAD_LIMITS.GREETING_MAX_BYTES);
     if (stream !== null) return readAll(stream);
   }

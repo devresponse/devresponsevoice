@@ -13,7 +13,13 @@
 // while Postgres is the active index there is nothing to compare (the brief, "Drift and orphans").
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
-import { type OrgId, type OrgTransaction, RETENTION_DEFAULTS, uploadFolder } from '@devresponse/voice-contracts';
+import {
+  type OrgId,
+  type OrgTransaction,
+  RETENTION_DEFAULTS,
+  storesThatMayHold,
+  uploadFolder,
+} from '@devresponse/voice-contracts';
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { docs, emitDocument, findDocument, updateDocument } from './documents.ts';
@@ -188,7 +194,7 @@ async function deleteOrphans(s: Services, orgId: string, orphanAfterMs: number):
   const before = s.now().getTime() - orphanAfterMs;
   let deleted = 0;
   let failed = 0;
-  for (const { id, adapter } of s.adapters.adapters('storage')) {
+  for (const { id, adapter } of storesThatMayHold(s.adapters)) {
     const orphans: string[] = [];
     for await (const object of adapter.list(prefix)) {
       if (owned.some((folder) => object.key.startsWith(folder))) continue;

@@ -1825,6 +1825,14 @@ While R2 is down nothing can be logged, so a new deletion is refused until it an
 
 **Reading.** `SearchIndex.remove` on a space that was dropped, or never made, does nothing and doesn't fail, and `count` there answers 0, as FakeSearchIndex already does. The search index suite tests both, so the turbopuffer and Kosha adapters (W3-TPUF, W3-KOSHA) treat a namespace their vendor reports missing as empty, instead of failing the deletion until it's overdue.
 
+## Storage: which stores may hold an object
+
+### Q268. Which stores do a read that tries both, a deletion in every store and the storage reconciler reach?
+
+**Design.** 7.1 object storage: "New writes go to the fallback; reads try both". 7.7 deletion step 4 deletes the file prefix "in R2 and S3 whatever the upload record says", the organization purge deletes `orgs/{org}/` in each store, and the drift job "lists each organization's file prefix in both stores". 7.4 sets each adapter's level: Coded (implemented and contract-tested), Ready (can take traffic), live. The server's first bindings start S3 Coded (`apps/server` migration `20261209234000_server_vendor_bindings.sql`), and the S3 store has no settings until it is made Ready, so every call to it fails as `auth`. Every package that looped over `adapters('storage')` reached it: a deletion or a purge could never verify, the drift job failed every day, and a read missing from R2 failed instead of answering not found. FakeAdapterLookup makes every adapter but the active one Ready, so no test saw it.
+
+**Reading.** These go through `storesThatMayHold(lookup)` (`src/vendors/blob-store.ts`): every storage adapter but a Coded one, in the binding's order. A store takes writes only while it is the live one, an adapter becomes live only from Ready (W1-FAIL refuses a switch to anything else), and nothing sets a level back to Coded, so a Coded store never held an object. A Ready store stays in: it may hold what it took while it was live. W1-KNOW's deletion, drift job and reads, and W1-API's call recordings, greetings and organization purge use it; so does every later package that reads or deletes in every store (W1-SAFE's voicemail recordings among them).
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

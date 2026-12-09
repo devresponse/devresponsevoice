@@ -491,6 +491,25 @@ describe('deleting a document', () => {
     expect(docEvents(doc.id).filter((event) => event.type === 'knowledge_document.deleted')).toHaveLength(1);
   });
 
+  it('leaves a Coded store alone: it never held a file and has no settings to reach it with (contracts Q268)', async () => {
+    // As the real bindings start: S3 is Coded, and every call to it fails until it is made Ready.
+    lookup.setBinding(fakeBinding('storage', ['r2', 's3'], { levels: { s3: 'coded' } }));
+    s3.failAlways('auth');
+    const doc = await document();
+
+    const deletionId = await remove(doc);
+    clock.advance(5_000);
+    await runDeletion(doc, deletionId);
+
+    expect(filesOf(r2, doc)).toEqual([]);
+    const verified = await record(deletionId);
+    expect(verified.status).toBe('verified');
+    expect(verified.stores.map((store) => `${store.store}:${store.adapter}`)).toEqual([
+      'database:postgres',
+      'object_storage:r2',
+    ]);
+  });
+
   it('answers the same deletion while it runs, and needs voice.knowledge.manage', async () => {
     const doc = await document();
     const first = await remove(doc);

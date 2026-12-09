@@ -42,7 +42,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 1. **Index spaces.** For every `kb_index_state` row of the organization whose `adapter` isn't `postgres`, `SearchIndex.dropSpace({ orgId, generation, fingerprint })` on that adapter (`adapter('search.index', row.adapter)`), then `count(space)` reads 0. Postgres has no spaces: its rows go in step 2. Until Wave 3 no such row exists. Proposed contract: this package exports `dropKnowledgeSpaces(services, orgId)`, which does exactly this and throws while an index fails, so the purge retries.
 2. **Rows**, in batches by `org_id`, children first: `kb_vectors`, `kb_chunks`, `kb_index_outbox`, `kb_index_state`, `kb_docs`, `org_facts`, `kb_unanswered_questions`. Each batch counts first and compares, as 7.7 step 3 does, because a delete that row-level security filters away reports zero rows. Then `REINDEX INDEX CONCURRENTLY` on `kb_vectors`' HNSW indexes (named `kb_vectors_hnsw_*`) once the purge is large.
-3. **Objects.** Every key under `orgs/{org_id}/` in every store `adapters('storage')` lists (the documents' folders are `uploadFolder`'s `orgs/{org}/files/{upload}/`), verified by listing nothing back.
+3. **Objects.** Every key under `orgs/{org_id}/` in every store that may hold one (contracts `storesThatMayHold`: all but a Coded store; contracts Q268) (the documents' folders are `uploadFolder`'s `orgs/{org}/files/{upload}/`), verified by listing nothing back.
 
 No `deletions` row per document: the organization's own record covers them.
 
