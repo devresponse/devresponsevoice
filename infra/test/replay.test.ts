@@ -1,9 +1,8 @@
-import type { DeletionRecord } from '@devresponse/voice-contracts';
+import type { DeletionLogEntry, DeletionRecord } from '@devresponse/voice-contracts';
 import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
-import type { DeletionLogEntry } from '../src/deletion-log.ts';
 import { latestPerDeletion, replayDeletions } from '../src/replay.ts';
 
 const database = useTestDatabase();

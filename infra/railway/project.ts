@@ -7,8 +7,11 @@
 // in production with PROMOTE_COMMIT=<the commit staging runs> (infra/runbook.md). Railway never reads
 // this file on its own, and no workflow applies it: a person does, from their own computer. Every
 // value here is public; each secret is `preserve()`d, so its value stays in Railway's secret store.
+// The CLI evaluates this file with Node (`node --experimental-strip-types`), from a checkout with
+// `bun install` done, so core's discoverEnv can import every package's env.ts.
 // The services, numbers and rules come from src/topology.ts, which the tests hold to the design.
 
+import { discoverEnv } from '@devresponse/voice-core';
 import { defineRailway, github, preserve, project, service, volume } from 'railway/iac';
 import {
   APP_SERVICES,
@@ -17,6 +20,7 @@ import {
   PORT,
   POSTGRES,
   REPOSITORY,
+  serviceVariables,
   sourceFor,
   type VariableSpec,
 } from '../src/topology.ts';
@@ -39,8 +43,10 @@ function environmentOf(ctx: { isEnvironment(name: string): boolean }): Environme
   return found;
 }
 
-export default defineRailway((ctx) => {
+export default defineRailway(async (ctx) => {
   const environment = environmentOf(ctx);
+  // Every package's env.ts, read now, so each variable a role declares is kept (src/topology.ts).
+  const declared = await discoverEnv();
   const code = sourceFor(environment, process.env.PROMOTE_COMMIT);
   const source = github(REPOSITORY, code);
 
@@ -72,7 +78,7 @@ export default defineRailway((ctx) => {
         ...(app.migrates ? { preDeployCommand: ['sh infra/railway/migrate.sh'] } : {}),
       },
       ...(app.public ? { domains: [{ domain: EDGE_DOMAINS[environment], port: PORT }] } : {}),
-      env: variables(app.variables),
+      env: variables(serviceVariables(app, declared)),
     }),
   );
 

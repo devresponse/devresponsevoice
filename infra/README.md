@@ -8,8 +8,8 @@
 | `railway/migrate.sh` | The edge's and the runner's pre-deploy command: the migrations, before the new copies start | 9.3 |
 | `src/topology.ts` | The services as data: copies, overlap and draining, the only public service, each one's variables | 4.4, 7.7, 9.3 |
 | `postgres/` | Voice's Postgres image: Postgres 18 with pgvector, WAL-G built from a pinned commit, archiving at least once a minute, a daily base backup, 30 days kept, and the restore to a chosen minute | 4.4, 7.7, NF-17 |
-| `r2/` | The R2 buckets' rules: the staging prefix's backstop, and the deletion log's lock and expiry. Written by `bun run r2` from `src/r2.ts` | 7.7 |
-| `src/deletion-log.ts` | The deletion log's key layout and entry, and reading it after a restore point | 7.7 "Restores" |
+| `r2/` | The R2 buckets' rules: the staging prefix's backstop, the backups' 30-day lock, and the deletion log's lock and expiry. Written by `bun run r2` from `src/r2.ts` | 7.7 |
+| `src/deletion-log.ts` | Reading the deletion log from 10 minutes before a restore point (its key layout and entry are contracts, `documents.ts`) | 7.7 "Restores" |
 | `src/replay.ts`, `src/cli.ts` | The deletion replay: `bun infra/src/cli.ts replay --log <folder> --after <minute> [--apply]` | 7.7 "Restores" |
 | `src/drill.ts` | The restore drill, run locally in containers: restore to a minute, then the replay | NF-17 |
 | `dns/` | octoDNS: the `voice.devresponse.com` zone | 7.1 |
@@ -18,7 +18,7 @@ Everything runs on Bun and Node 24. How to set it up, deploy, promote, restore a
 
 ## Tests
 
-`bun test infra` and `node toolchain/testing/src/run-node.ts infra`, with `DATABASE_URL` as for packages/db (the replay's tests make a database of their own). They hold the Railway definition to the design (a merge reaches staging and never production; only the edge is public; the parser has no database URL or keys; the runner drains for the longest call; no secret in the file), the R2 rules and the image's settings to the contracts' numbers, and the replay to a real Postgres.
+`bun test infra` and `node toolchain/testing/src/run-node.ts infra`, with `DATABASE_URL` as for packages/db (the replay's tests make a database of their own). They hold the Railway definition to the design (a merge reaches staging and never production; every variable the packages declare is named, so an apply deletes none; only the edge is public; the parser has no database URL or keys; the runner drains for the longest call; no secret in the file), the R2 rules and the image's settings to the contracts' numbers, and the replay to a real Postgres.
 
 The drill needs Docker and gpg, so CI doesn't run it; run it after changing `postgres/`, the replay or the deletion log:
 

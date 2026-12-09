@@ -66,9 +66,26 @@ export function deletionLogLock() {
 /**
  * The backups bucket gets no lifecycle rule: WAL-G alone deletes there (`wal-g delete before
  * FIND_FULL`, infra/postgres/voice-backup.sh), because an age rule would delete WAL segments a
- * restore inside the window still needs (7.7 "Backups": never edited).
+ * restore inside the window still needs (7.7 "Backups": never edited). Its lock refuses every
+ * overwrite and delete for BACKUP_RETENTION_DAYS, so the database server's token, which must be able
+ * to delete for WAL-G's retention, can't wipe the backups if the server is compromised. WAL-G only
+ * ever deletes objects older than that, so the two never meet.
  */
+export function backupsLock() {
+  return {
+    rules: [
+      {
+        id: 'no-early-delete',
+        enabled: true,
+        prefix: '',
+        condition: { type: 'Age', maxAgeSeconds: DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS * DAY_SECONDS },
+      },
+    ],
+  };
+}
+
 export const R2_FILES = {
+  'backups-lock.json': backupsLock,
   'files-lifecycle.json': filesLifecycle,
   'deletion-log-lifecycle.json': deletionLogLifecycle,
   'deletion-log-lock.json': deletionLogLock,

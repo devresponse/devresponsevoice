@@ -8,11 +8,15 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 
 **Reading.** One object per change of a `deletions` row, never overwritten: key `deletions/{YYYY}/{MM}/{DD}/{logged_at}.{id}.{status}.json`, body `{ logged_at, record }` with `record` checked by the contracts' `DeletionRecordSchema` (`src/deletion-log.ts`: `deletionLogKey`, `deletionLogEntry`). The bucket, `voice-deletion-log-{environment}`, has a lock rule that refuses overwrites and deletes for 30 days (`BACKUP_RETENTION_DAYS`) and a lifecycle rule that deletes entries after 37 days: any minute of the last 30 days can be restored, and its base backup can be a day older. **Change request needed:** W1-KNOW and W1-API can't import `infra/`, so the key and body belong in `packages/contracts` (for example beside `DeletionRecordSchema` in `documents.ts`), with these two functions. This PR keeps them here until the integrator moves them.
 
+**Decided** (integrator, review of #34; #36): the key and the entry are contracts now (`documents.ts`, contracts Q245), and infra imports them. A new deletion's `running` entry is written before the transaction that inserts its row commits, so no accepted deletion is lost to a restore; later changes are logged after their commit. The replay therefore reads from 10 minutes before the restore point (`REPLAY_MARGIN_MS`): an entry logged before the point for a row committed after it, or clocks that differ, lose nothing.
+
 ### Q2. What does "replay a deletion" do to the restored database? (for the integrator: W1-KNOW and W1-API)
 
 **Design.** 7.7: the runbook "replays every deletion logged after the restore point, runs the reconciler, and only then reopens". Each step of the deletion workflow can safely run twice.
 
 **Reading.** The replay puts the restored database back into "deletion requested" and lets the owners' jobs do the work: it writes each logged deletion's row back as `running`, with `verified_at` null and no stores (inserting it if the restore rewound it), and sets a knowledge document to `deleting` when `kb_docs` exists. It touches no other table: an organization purge gets its row back only. This needs W1-KNOW's deletion job and W1-API's organization purge to pick up every `running` row when they start (a sweep), not only the rows they queued themselves. The replay runs in one transaction, refuses a log entry whose restored row names another subject, and is a dry run unless `--apply`.
+
+**Decided** (integrator, review of #34): the sweep goes into the W1-KNOW and W1-API briefs.
 
 ### Q3. How does a person promote a build to production in one step? (for Yuri)
 
@@ -46,7 +50,9 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 
 **Design.** Composition Q2: `infra` names no vendor SDK.
 
-**Reading.** Railway's Infrastructure as Code is written against `railway/iac` from the `railway` package, which the Railway CLI also runs. It is a dev dependency of this package only, pinned to 3.20.3: the image installs without dev dependencies, and no product code imports it. Only `infra/railway/project.ts` and its test do. It is not in the layout's vendor list, so the composition check passes; the integrator decides whether the rule should say so.
+**Reading.** Railway's Infrastructure as Code is written against `railway/iac` from the `railway` package, which the Railway CLI also runs. It is a dev dependency of this package only, pinned to 3.20.3: the image installs without dev dependencies, and no product code imports it. Only `infra/railway/project.ts` and its test do. It is not in the layout's vendor list, so the composition check passes.
+
+**Decided** (integrator, review of #34): accepted, as Railway's own package for its own configuration.
 
 ### Q8. How do services reach the database, and as whom?
 
@@ -54,10 +60,22 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 
 ### Q9. Who schedules base backups, and who alerts on old ones?
 
-**Reading.** The Postgres container itself: beside the server, a loop takes a base backup when the last is a day old and then runs `wal-g delete before FIND_FULL <30 days ago> --confirm` (`infra/postgres/voice-backup.sh`). 7.7's alert on "any backup older than 30 days" is monitoring (13.4, W1-OPS); the runbook gives the command it reads.
+**Reading.** The Postgres container itself: beside the server, a loop takes a base backup when the last is a day old and then runs `wal-g delete before FIND_FULL <30 days ago> --confirm` (`infra/postgres/voice-backup.sh`). The backups bucket is locked for 30 days (`r2/backups-lock.json`): the server's token must be able to delete for WAL-G's retention, and the lock keeps a compromised server from deleting anything younger, which WAL-G never does. 7.7's alert on "any backup older than 30 days" is monitoring (13.4, W1-OPS); the runbook gives the command it reads.
 
 ### Q10. How many parser copies?
 
 **Design.** 7.7: the parser takes "one or two files at a time"; 4.4 asks for two copies of the edge and the runner only.
 
 **Reading.** One copy in each environment. A deploy overlaps the new copy for 30 s, and a missing parser only delays documents, which the runner's job retries.
+
+### Q11. Which variables does the Railway file name, and what does a plan do with a kept one Railway doesn't hold? (review of #34)
+
+**Finding.** `railway config apply` makes an environment match the file and deletes a service variable the file doesn't name, so a key someone sets in Railway would be deleted by the next apply.
+
+**Reading.** `infra/railway/project.ts` calls core's `discoverEnv` when it runs and keeps (`preserve()`) every variable each role's packages declare, except the values it sets itself (`serviceVariables` in `src/topology.ts`). Nothing is kept by hand, so a package that declares a variable needs no change in `infra/`. Railway's CLI (5.79.0) evaluates the file with Node (`node --experimental-strip-types`, an embedded script that imports the file), so the dynamic imports work; checked by running that script on Node 24 against this file from a checkout with `bun install` done. Railway's documentation doesn't say what a plan shows for a kept variable that Railway doesn't hold yet (such as `JOBS_POOL_MAX`, which has a default). The runbook ("Reading a plan") stops on a plan that deletes a variable, or that proposes a value or an error for a kept one. Check this at the first staging plan and record what it shows here.
+
+### Q12. Does a promotion restart production's Postgres? (review of #34; waits on Q3)
+
+**Finding.** Postgres's source is pinned to the same commit as the app services. Whether Railway redeploys a commit-pinned service whose watch patterns don't match the change is not documented, so a promotion may restart production's database every time.
+
+**Reading.** The sources stay as they are until Yuri answers Q3. The runbook stops a production apply whose plan redeploys `postgres` when `infra/postgres/` didn't change between the two commits. Once Q3 is settled, Postgres gets a commit of its own (`POSTGRES_COMMIT`, moved only when `infra/postgres/` changes), or whatever the chosen promotion makes of it.

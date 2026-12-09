@@ -26,6 +26,16 @@ describe('R2 rules (7.7)', () => {
     expect(lock.prefix).toBe('');
     expect(DELETION_LOG_KEPT_DAYS).toBeGreaterThan(DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS);
   });
+
+  it('lock the backups for the retention window, so their own token cannot delete them early', () => {
+    const lock = JSON.parse(read('r2/backups-lock.json')).rules[0];
+    expect(lock).toEqual({
+      id: 'no-early-delete',
+      enabled: true,
+      prefix: '',
+      condition: { type: 'Age', maxAgeSeconds: DELETION_AND_BACKUPS.BACKUP_RETENTION_DAYS * 86_400 },
+    });
+  });
 });
 
 describe('the Postgres image (4.4, NF-17)', () => {
