@@ -1,0 +1,68 @@
+// Every runbook a rule names exists, with the section it points at, and every relative link in
+// docs/runbooks resolves (docs/briefs/W1-OPS.md, "Runbooks": "a test checks that every link resolves").
+
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { DEAD_MANS_SWITCH_NAMES } from '@devresponse/voice-contracts';
+import { findRepoRoot } from '@devresponse/voice-core';
+import { describe, expect, it } from '@devresponse/voice-testing';
+import { PAGE_RULES, switchCondition } from '../src/index.ts';
+
+const ROOT = findRepoRoot();
+const RUNBOOKS = join(ROOT, 'docs', 'runbooks');
+
+/** GitHub's anchor for a heading: lowercase, punctuation dropped, spaces as hyphens. */
+function slug(heading: string): string {
+  return heading
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+function anchors(file: string): Set<string> {
+  const text = readFileSync(file, 'utf8');
+  const found = new Set<string>();
+  for (const line of text.split('\n')) {
+    const heading = /^#{1,6}\s+(.*)$/.exec(line);
+    if (heading?.[1] !== undefined) found.add(slug(heading[1]));
+  }
+  return found;
+}
+
+/** Problems with a repository path with an optional `#anchor`, from `base`. */
+function problem(target: string, base: string): string | null {
+  const [path = '', anchor] = target.split('#');
+  const file = path === '' ? base : resolve(dirname(base), path);
+  if (!existsSync(file)) return `${target}: no such file`;
+  if (anchor !== undefined && file.endsWith('.md') && !anchors(file).has(anchor))
+    return `${target}: no section #${anchor}`;
+  return null;
+}
+
+describe('runbooks', () => {
+  it('every page rule and every switch names a runbook section that exists', () => {
+    const named = [
+      ...PAGE_RULES.map((rule) => rule.runbook),
+      ...DEAD_MANS_SWITCH_NAMES.map(
+        (name) => switchCondition(name, undefined, { now: new Date(0), firstRunAt: new Date(0) }).runbook ?? '',
+      ),
+    ];
+    const problems = named.map((target) => problem(target, join(ROOT, 'README.md'))).filter((p) => p !== null);
+    expect(problems).toEqual([]);
+  });
+
+  it('every relative link in docs/runbooks resolves', () => {
+    const problems: string[] = [];
+    for (const name of readdirSync(RUNBOOKS).filter((file) => file.endsWith('.md'))) {
+      const file = join(RUNBOOKS, name);
+      for (const match of readFileSync(file, 'utf8').matchAll(/\]\(([^)\s]+)\)/g)) {
+        const target = match[1] ?? '';
+        if (/^[a-z]+:/i.test(target)) continue;
+        const found = problem(target, file);
+        if (found !== null) problems.push(`${name}: ${found}`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+});
