@@ -109,7 +109,7 @@ export interface BillingLimitsAccountSeed {
    * elsewhere.
    */
   overageAllowed: boolean;
-  /** Suspended by the operator (10.4 `POST /v1/ops/orgs/{id}/suspend`; IN-7). */
+  /** Suspended in Voice, by the operator or by the kit (BillingAccountEffect.suspended; QUESTIONS.md Q255). */
   suspended: boolean;
   /** What the cycle has counted so far (14.4; BillingCycleCounters), with no call in progress. */
   used: Pick<

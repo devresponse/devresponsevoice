@@ -51,12 +51,17 @@ export const BILLING_CALLBACKS_AND_REMINDERS_PURPOSES: readonly OutboundPurpose[
  * allowance cycle ends: 14.5's "until the cycle ends" is read as the provider's period
  * (BillingProvider `cycle_end`; QUESTIONS.md Q15, Q235). On a monthly plan the two are the same day.
  *
- * Suspension is the operator's, apart from the state: a suspended organization takes no calls in
- * or out, whatever the rest says.
+ * Suspension stands apart from the state: a suspended organization takes no calls in or out,
+ * whatever the rest says. The operator suspends one, and so does the kit's explicit answer that it
+ * is suspended or deleted (6.4; QUESTIONS.md Q255).
  */
 export interface BillingAccountEffect {
   state: BillingAccountState;
-  /** Suspended by the operator (10.4 `POST /v1/ops/orgs/{id}/suspend`; IN-7). */
+  /**
+   * Suspended in Voice (IN-7): by the operator (10.4 `POST /v1/ops/orgs/{id}/suspend`), or by the
+   * kit, whose last explicit answer was `suspended` or `deleted` (6.4). Read from the organization's
+   * own `orgs` row (`operator_suspended_at`, `kit_status`), which W1-API writes (QUESTIONS.md Q255).
+   */
   suspended: boolean;
   /** Whose allowances apply now: the plan's, the Free plan's, or the operator's (managed; 14.7). */
   limits: 'plan' | 'free' | 'managed';

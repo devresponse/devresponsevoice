@@ -80,7 +80,7 @@ The script exits 0 when the order holds, 1 with one line per refused file, and 2
 Files can't set these. The owner sets them in GitHub, and until then the rule they back is only written down (QUESTIONS.md, Q2):
 
 - **The rule on `main`, and the merge bot's GitHub App:** below, "Protecting main".
-- **The container package** `devresponsevoice`: the first publish creates it under the `devresponse` account and links it to this repository. The owner makes it public once (infra/runbook.md, setup step 3). A package made any other way must give this repository write access (runbook, "Publish the checked images" fails).
+- **The container package** `devresponsevoice`: the first publish created it under the `devresponse` account, linked to this repository, and public (9 December 2026: a pull of `main-bun` without signing in works). Keep it public (infra/runbook.md, setup step 3). A package made any other way must give this repository write access (runbook, "Publish the checked images" fails).
 - **Issues** must be enabled: the workflows open an issue when CI fails on `main`, when the merge bot fails, when a security check fails on `main` or in the weekly run, and when newer time zone data exists.
 - **Security** (Settings, in the Security section): secret scanning with push protection, which refuses a push that holds a known provider's key before it reaches GitHub; private vulnerability reporting, which `SECURITY.md` sends reports to; and Dependabot alerts, which the weekly `Dependabot alerts` job reads. Leave CodeQL's "default setup" off: GitHub refuses the results of `security.yml`'s CodeQL job while it is on.
 
@@ -123,7 +123,7 @@ Production runs the exact image staging tested, from GitHub's container registry
 - **Which run publishes a commit.** Nothing is published for a commit `main` has moved past: the run for the newer commit publishes. The push run of the merge bot's own commit (`src/generated.ts`, `isRegeneration`) publishes nothing either: the run the merge bot starts publishes that commit, with the lock frozen. A merge the merge bot regenerates nothing for is published by its push run.
 - **No dependency where a token can write.** The `publish` job may write packages and nothing else, installs nothing and runs no package script: `src/publish.ts` imports only `node:` modules and files that do. The job's own token (`github.token`) reaches only that step; no other key is involved (AGENTS.md, "Where keys live"). It logs in with `docker login`, pushes with `docker push`, and moves the `main-` tags through the registry's API with a token GHCR's token service grants for that one package. `test/repo.test.ts` keeps the job in this shape.
 
-Each run's summary lists the digests and the `PROMOTE_IMAGE` value for the Bun image. The package must be public for Railway to follow `main-bun`: the owner makes it public once, after the first publish (infra/runbook.md, setup step 3).
+Each run's summary lists the digests and the `PROMOTE_IMAGE` value for the Bun image. The package must stay public for Railway to follow `main-bun` (infra/runbook.md, setup step 3).
 
 ## Security checks
 
