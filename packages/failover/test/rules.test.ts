@@ -291,9 +291,11 @@ describe('organization accounts (7.3 "Breakers per account", 7.5)', () => {
   });
 
   it("reports a refused credential or an exhausted quota on an organization's own account to W1-CRED", async () => {
-    const reports: Array<[string, string]> = [];
+    const reports: Array<[string, string, number | undefined]> = [];
     harness = await createHarness(database, {
-      credentialFailures: { reportFailure: async (id, kind) => void reports.push([id, kind]) },
+      credentialFailures: {
+        reportFailure: async (id, kind, _reason, version) => void reports.push([id, kind, version]),
+      },
     });
     const h = harness;
     const { db } = await database.ready();
@@ -303,7 +305,29 @@ describe('organization accounts (7.3 "Breakers per account", 7.5)', () => {
     await attempt(h, 'voice.outbound', 'auth', ORG_A);
     await attempt(h, 'voice.outbound', 'unavailable', ORG_A);
     await attempt(h, 'voice.outbound', 'auth');
-    expect(reports).toEqual([[credential.id, 'auth']]);
+    expect(reports).toEqual([[credential.id, 'auth', credential.version]]);
+  });
+
+  it('reports the version the work ran on, so a refusal of a replaced key is told apart (contracts Q248)', async () => {
+    const reports: Array<[string, string, number | undefined]> = [];
+    harness = await createHarness(database, {
+      credentialFailures: {
+        reportFailure: async (id, kind, _reason, version) => void reports.push([id, kind, version]),
+      },
+    });
+    const h = harness;
+    const { db } = await database.ready();
+    await writeBinding(db, fakeBinding('voice.outbound', ['gpt-live', 'ultravox']));
+    await h.lookup.refresh();
+    const first = h.credentials.save(seedFor(ORG_A, 'openai'));
+    await attempt(h, 'voice.outbound', 'auth', ORG_A);
+    const second = h.credentials.save(seedFor(ORG_A, 'openai'));
+    expect(second.version).toBeGreaterThan(first.version);
+    await attempt(h, 'voice.outbound', 'auth', ORG_A);
+    expect(reports).toEqual([
+      [first.id, 'auth', first.version],
+      [second.id, 'auth', second.version],
+    ]);
   });
 });
 

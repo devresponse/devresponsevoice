@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-uploads",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Signed uploads: POST /v1/uploads, /complete with the real size and first-bytes check and the copy to the final key, the 24-hour cleanup, and the UploadService other domains attach and release through (W1-UPL, design 10.9, 7.7, 12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

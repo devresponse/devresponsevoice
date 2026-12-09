@@ -183,9 +183,8 @@ export class OrgCredentials implements CredentialResolver {
             error: error instanceof Error ? error.message : String(error),
           });
           if (CARRIER_VENDORS.includes(vendor)) {
-            throw new Error(`The organization's own ${vendor} credential can't be read now; its work waits.`, {
-              cause: error,
-            });
+            // Its work waits, as for the other reasons (contracts Q247; QUESTIONS.md Q18).
+            throw new OwnCarrierUnavailableError({ orgId, vendor, credentialId: current.id, reason: 'unreadable' });
           }
           return this.#default(vendor);
         }
@@ -238,10 +237,13 @@ export class OrgCredentials implements CredentialResolver {
     return row === undefined ? null : this.#decode(row);
   }
 
-  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void> {
+  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string, version?: number): Promise<void> {
     if (isDefaultId(id)) return; // the platform's breakers and probes watch the operator's keys (Q74)
     const row = await this.#currentRow(id);
     if (row === null) return;
+    // A refusal of a version the owner has replaced since says nothing about the current one
+    // (contracts Q248; QUESTIONS.md Q17).
+    if (version !== undefined && version !== row.version) return;
     const vendor = row.vendor as Vendor;
     if (kind === 'auth') {
       const turned = await this.#markInvalid(row.org_id, id);
@@ -407,6 +409,20 @@ export class OrgCredentials implements CredentialResolver {
       throw new DomainError('conflict', 'An OpenAI credential stays unverified until its webhook secret is saved.');
     }
     await this.#writeStatus(row.org_id, id, row.version, status, null, { event: true });
+  }
+
+  /**
+   * A credential and its status, for work that names its account by ID (the termination rotation,
+   * rotation.ts): the operator's defaults are always `valid`. Null when there is no such credential.
+   */
+  async account(
+    id: CredentialId | DefaultCredentialId,
+  ): Promise<{ credential: Credential; status: CredentialStatus } | null> {
+    const credential = await this.byId(id);
+    if (credential === null) return null;
+    if (isDefaultId(id)) return { credential, status: 'valid' };
+    const status = await this.status(id as CredentialId);
+    return status === null ? null : { credential, status };
   }
 
   /** The current version's status, or null when there is none. */

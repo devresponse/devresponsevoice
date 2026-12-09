@@ -1,22 +1,18 @@
 // The trunk termination password store (7.3; 12 "rotated monthly"; contracts Q244; QUESTIONS.md Q16):
 // terminationSecretsContract, then encryption at rest and the per-trunk serialization of rotations.
 
+import { TerminationRotationBusyError, TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
 import { terminationSecretsContract } from '@devresponse/voice-contracts/suites';
 import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { CredentialTables } from '../src/tables.ts';
-import {
-  TERMINATION_ROTATION_LEASE_MS,
-  TerminationRotationBusyError,
-  TerminationStore,
-  TerminationVersionError,
-  terminationWrapContext,
-} from '../src/termination.ts';
+import { TerminationStore, TerminationVersionError, terminationWrapContext } from '../src/termination.ts';
 import { CountingWrapper, ManualClock } from './helpers.ts';
 
 const database = useTestDatabase();
 const TRUNK = 'trunk_term_1';
+const TERMINATION_ROTATION_LEASE_MS = TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
 
 async function clearTermination(): Promise<void> {
   await withPlatform(database.db, (tx) =>
@@ -38,12 +34,12 @@ function store(options: { leaseMs?: number; wrapper?: CountingWrapper; clock?: M
 
 afterEach(clearTermination);
 
-// The contract issues again at once to replace a waiting version; this store holds that off for a
-// lease (Q16), so the contract runs with no lease and the lease is tested below.
+// The contract holds a second rotation off for TERMINATION_ROTATION_LEASE_MS (contracts Q249; Q16), and
+// moves this store's clock past it.
 terminationSecretsContract('TerminationStore', {
   create: async () => {
     await clearTermination();
-    const { subject, clock } = store({ leaseMs: 0 });
+    const { subject, clock } = store();
     return { subject, driver: { advance: (ms: number) => clock.advance(ms) } };
   },
 });

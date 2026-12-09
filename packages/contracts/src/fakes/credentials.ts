@@ -67,7 +67,8 @@ const UNVERIFIED_UNTIL_WEBHOOK_SECRET =
  * - `reportFailure` (7.5 "On failure"; Q6): `auth` marks the credential `invalid` and raises one alert
  *   for its owners and the operator when it turns invalid; `quota` leaves its status as it is and
  *   raises an alert each time, because the account's breaker, not the status, moves work to the
- *   default meanwhile. Unknown IDs and the defaults are ignored. The owners are the kit's
+ *   default meanwhile. A report for a version older than the latest is ignored (Q248), and so are
+ *   unknown IDs and the defaults. The owners are the kit's
  *   (KitOrganizationSchema.owners; Q209); the fake keeps the alert and names no person.
  *
  * Secrets are held in Secret, so a credential never prints them. Results are copies.
@@ -129,9 +130,11 @@ export class FakeCredentialResolver implements CredentialResolver, CredentialRes
     return found === undefined || (version !== undefined && found.version !== version) ? null : copyCredential(found);
   }
 
-  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string): Promise<void> {
+  async reportFailure(id: CredentialId, kind: 'auth' | 'quota', reason: string, version?: number): Promise<void> {
     const row = this.#rows.get(id);
     if (row === undefined) return;
+    // A refusal of a version the owner has replaced since says nothing about the latest (Q248).
+    if (version !== undefined && version !== row.versions.length) return;
     if (kind === 'auth') {
       if (row.status === 'invalid') return;
       row.status = 'invalid';

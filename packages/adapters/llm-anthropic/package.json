@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-adapter-llm-anthropic",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Anthropic, the fallback model of LLM jobs such as call summaries, over the Messages API, on the platform's own key (W1-SUPA, design 7.1).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

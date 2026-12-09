@@ -138,7 +138,43 @@ describe('section 16, Credentials', () => {
     // Its other vendors still fall back as before.
     expect(await h.service.credentialFor(ORG_A, 'openai')).toMatchObject({ source: 'default' });
   });
+
+  it("makes an organization's own carrier work wait, reason unreadable, while its key can't be decrypted; other vendors use the default (contracts Q247; Q18)", async () => {
+    const saver = harness(database);
+    const { id } = await saver.service.save(twilio(ORG_A, 1));
+    await saver.service.save(openAi(ORG_A, 1));
+    // A process that starts while the key service is down: nothing cached, and every unwrap fails.
+    const down = harness(database, { wrapper: new DownWrapper() });
+    const refusal = await down.service.credentialFor(ORG_A, 'twilio').catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(OwnCarrierUnavailableError);
+    expect(refusal).toMatchObject({ orgId: ORG_A, vendor: 'twilio', credentialId: id, reason: 'unreadable' });
+    expect(refusal).not.toBeInstanceOf(VendorError);
+    expect(await down.service.credentialFor(ORG_A, 'openai')).toMatchObject({ source: 'default' });
+  });
+
+  it('ignores a refusal reported for a version the owner has replaced since (contracts Q248; Q17)', async () => {
+    const h = harness(database);
+    const { id } = await h.service.save(openAi(ORG_A, 1));
+    const old = await h.service.credentialFor(ORG_A, 'openai');
+    await h.service.save(openAi(ORG_A, 2));
+    h.notices.length = 0;
+    await h.service.reportFailure(id, 'auth', 'the vendor answered 401', old.version);
+    await h.service.reportFailure(id, 'quota', 'the vendor answered 429 insufficient_quota', old.version);
+    expect(await h.service.status(id)).toBe('valid');
+    expect(h.notices).toEqual([]);
+    expect(h.alerts).toEqual([]);
+    await h.service.reportFailure(id, 'auth', 'the vendor answered 401', old.version + 1);
+    expect(await h.service.status(id)).toBe('invalid');
+  });
 });
+
+/** A key wrapper whose key service is down: wrapping works, unwrapping always fails (7.5 "Cache"). */
+class DownWrapper extends CountingWrapper {
+  override unwrap(): Promise<Uint8Array> {
+    this.unwraps += 1;
+    return Promise.reject(new Error('the key service is not answering'));
+  }
+}
 
 describe('storage at rest (7.5, 12)', () => {
   it('stores secrets only encrypted, each row with its own wrapped data key, and the clear fields in the clear', async () => {

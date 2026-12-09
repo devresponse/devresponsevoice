@@ -1,0 +1,17 @@
+{
+  "name": "@devresponse/voice-adapter-carrier-twilio",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Twilio, the live carrier: trunks, numbers, texts, Out-B calls with AMD, webhook signatures and verified caller IDs, on the organization's own account or the operator's default (W1-TW, design 7.1, 7.5, 9.1, 10.2, 11.3).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
