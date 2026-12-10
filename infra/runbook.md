@@ -4,6 +4,8 @@ Deploys, promotion, backups, the restore to a chosen minute with the deletion re
 
 Names: environments `staging` and `production`; services `postgres`, `edge`, `runner`, `parser`; buckets `voice-files-<env>`, `voice-backups-<env>`, `voice-deletion-log-<env>`.
 
+The prototype, DevResponse Kit and Voice in one Railway project for demos, has its own guide: [docs/deployment/railway-prototype.md](../docs/deployment/railway-prototype.md). Nothing in it applies to staging or production.
+
 ## First setup (STATUS.md, human track H1)
 
 Do it for staging first, then production.

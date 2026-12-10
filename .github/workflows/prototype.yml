@@ -1,0 +1,178 @@
+name: Prototype
+
+# Keeps the prototype deployable (docs/deployment/railway-prototype.md): DevResponse Kit and DevResponse
+# Voice in one Railway project, on one Postgres 18 server. The boot job builds every image the
+# prototype runs, boots them together as Railway would (infra/src/prototype-check.ts, from the same
+# layout as infra/railway/prototype.ts) and checks they work together.
+# pull_request, merge_group: a change that would break the prototype fails before it merges.
+# push: a merge to main also publishes the images it checked (the publish job), which Railway follows.
+# schedule: daily, against the kit's newest commit instead of the pinned one, so a kit change that
+#   would break the prototype shows before anyone moves the pin. It publishes nothing.
+# workflow_dispatch: by hand, with the pinned kit.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+# Every job only reads the checkout. Raise permissions per job if a step ever needs more, never here.
+permissions:
+  contents: read
+
+env:
+  ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/toolchain/ci/tz
+
+concurrency:
+  group: prototype-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  boot:
+    name: Prototype boots kit and Voice on one Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Which kit commit to build (pinned, or the kit's newest on the daily run)
+        id: kit
+        env:
+          EVENT: ${{ github.event_name }}
+        run: bun toolchain/ci/src/prototype-kit.ts >> "$GITHUB_OUTPUT"
+
+      # The same build as CI's image job on Bun, which publishes the main-bun the prototype runs.
+      - name: Build Voice's image (Bun)
+        run: >-
+          docker build
+          --build-arg RUNTIME=bun
+          --build-arg "VOICE_VERSION=$GITHUB_SHA"
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --provenance=false --sbom=false
+          --tag voice:bun .
+
+      - name: Build Voice's Postgres image
+        run: >-
+          docker build
+          --file infra/postgres/Dockerfile
+          --label "org.opencontainers.image.revision=$GITHUB_SHA"
+          --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          --provenance=false --sbom=false
+          --tag prototype-postgres:check .
+
+      # The kit's own Dockerfile, unchanged: its runtime image and its `builder` stage, which holds the
+      # migrators and the seed (kit docs/docker.md §4). The builder is built first, so the full build
+      # reuses its layers.
+      - name: Build DevResponse Kit's server and migrator images from its own Dockerfile
+        env:
+          KIT_REPOSITORY: ${{ steps.kit.outputs.repository }}
+          KIT_COMMIT: ${{ steps.kit.outputs.commit }}
+          KIT_SOURCE: ${{ steps.kit.outputs.source }}
+        run: |
+          echo "Building the kit at $KIT_COMMIT ($KIT_SOURCE)"
+          git init --quiet "$RUNNER_TEMP/kit"
+          git -C "$RUNNER_TEMP/kit" fetch --quiet --depth 1 "$KIT_REPOSITORY" "$KIT_COMMIT"
+          git -C "$RUNNER_TEMP/kit" checkout --quiet FETCH_HEAD
+          for target in builder runner; do
+            name=prototype-kit:check
+            if [ "$target" = builder ]; then name=prototype-kit-migrate:check; fi
+            docker build --target "$target" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "dev.devresponse.kit.revision=$KIT_COMMIT" \
+              --provenance=false --sbom=false \
+              --tag "$name" "$RUNNER_TEMP/kit"
+          done
+
+      - name: Boot the prototype from its images and check it works together
+        env:
+          PROTOTYPE_IMAGES: '{"voice":"voice:bun","postgres":"prototype-postgres:check","kit":"prototype-kit:check","kitMigrate":"prototype-kit-migrate:check"}'
+        run: bun infra/src/prototype-check.ts
+
+      # Only in the runs the publish job runs in: it publishes these very images, never a rebuild.
+      - name: Save the checked images for the publish job
+        if: github.repository == 'devresponse/devresponsevoice' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          mkdir -p "$RUNNER_TEMP/images"
+          docker save --output "$RUNNER_TEMP/images/postgres.tar" prototype-postgres:check
+          docker save --output "$RUNNER_TEMP/images/kit.tar" prototype-kit:check
+          docker save --output "$RUNNER_TEMP/images/kit-migrate.tar" prototype-kit-migrate:check
+
+      - name: Hand the checked images to the publish job
+        if: github.repository == 'devresponse/devresponsevoice' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: prototype-images
+          path: ${{ runner.temp }}/images/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish the prototype's images
+    needs: [boot]
+    if: github.repository == 'devresponse/devresponsevoice' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: prototype-images
+          path: ${{ runner.temp }}/images
+
+      # No `bun install` and no package script in this job: publish-prototype.ts imports only node:
+      # modules and files that do, so no dependency runs where a token can write packages.
+      - name: Push sha-<commit>-postgres, -kit and -kit-migrate, then move their main- tags to them
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bun toolchain/ci/src/publish-prototype.ts "$RUNNER_TEMP/images"
+
+  report:
+    name: Open an issue when the prototype fails outside a pull request
+    needs: [boot, publish]
+    if: failure() && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, or add to the open one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          TITLE: The prototype stopped booting
+        run: |
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ "$EVENT" = schedule ]; then
+            what="The daily run with DevResponse Kit's newest commit failed: a kit change breaks the prototype. Fix it in the kit, or keep the pin where it is (docs/deployment/railway-prototype.md, \"Moving the kit\")."
+          else
+            what="The prototype failed on main at ${GITHUB_SHA}: Railway's prototype keeps running the last images that passed. Fix main (docs/deployment/railway-prototype.md)."
+          fi
+          body="${what} ${run_url}"
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$TITLE\"" --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$body"
+          fi

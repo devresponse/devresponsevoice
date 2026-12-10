@@ -1,0 +1,582 @@
+// The prototype (docs/deployment/railway-prototype.md): DevResponse Kit and Voice in one Railway
+// project on one Postgres server. These tests hold its layout to the rules that keep it deployable
+// and keep the design's two databases apart; CI's prototype job boots the same layout from its images
+// (src/prototype-check.ts).
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { discoverEnv, ROLES } from '@devresponse/voice-core';
+import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
+import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
+import program from '../railway/prototype.ts';
+import {
+  imageRef,
+  KIT_PIN_FILE,
+  KIT_REPOSITORY,
+  PROTOTYPE_SECRETS,
+  PROTOTYPE_TAGS,
+  prototypeServices,
+  VENDOR_KEYS,
+} from '../src/prototype.ts';
+import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
+import {
+  Deployment,
+  domainFrom,
+  idFrom,
+  kitConnect,
+  makeSecret,
+  parseEnvFile,
+  prototypeCommand,
+  type RunResult,
+  secretsFile,
+  sessionToken,
+  settingsFile,
+  stateFile,
+  type Tools,
+} from '../src/prototype-deploy.ts';
+import { PLATFORM_VARIABLES } from '../src/topology.ts';
+
+const ROOT = new URL('../..', import.meta.url).pathname;
+const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
+
+const savedTemplate = process.env.PROTOTYPE_TEMPLATE;
+afterAll(() => {
+  if (savedTemplate === undefined) delete process.env.PROTOTYPE_TEMPLATE;
+  else process.env.PROTOTYPE_TEMPLATE = savedTemplate;
+});
+
+async function definition(template = false): Promise<Map<string, ServiceNode>> {
+  if (template) process.env.PROTOTYPE_TEMPLATE = '1';
+  else delete process.env.PROTOTYPE_TEMPLATE;
+  const def: ProjectDefinition = await program(
+    createRailwayContext({ environmentName: 'production', projectName: 'voice-demo' }),
+    (name, d) => ({ name, ...d }),
+  );
+  expect(def.name).toBe('voice-demo');
+  const nodes = (def.resources ?? []).flat() as { type: string }[];
+  return new Map(
+    nodes.filter((n): n is ServiceNode => n.type === 'service').map((n) => [n.name, n] as [string, ServiceNode]),
+  );
+}
+
+/** A variable's text, or `preserve` for a value kept in Railway. */
+function text(node: ServiceNode | undefined, name: string): string {
+  const value = node?.variables?.[name];
+  if (!value) return '';
+  if (value.type === 'preserve') return 'preserve';
+  return value.type === 'literal' ? (value.value ?? '') : `(${value.type})`;
+}
+
+const allText = (node: ServiceNode | undefined): string =>
+  Object.keys(node?.variables ?? {})
+    .map((name) => `${name}=${text(node, name)}`)
+    .join('\n');
+
+const VOICE = ['edge', 'runner', 'parser'];
+const KIT = ['kit', 'kit-migrate', 'kit-cron'];
+
+describe('the Railway project', () => {
+  it('runs one Postgres, the kit with its migrator and cron job, and the three Voice roles', async () => {
+    const all = await definition();
+    expect([...all.keys()]).toEqual(['postgres', 'kit-migrate', 'kit', 'kit-cron', 'edge', 'runner', 'parser']);
+    for (const node of all.values()) expect(node.deploy?.numReplicas).toBe(1);
+  });
+
+  it('builds nothing: every service runs an image CI checked and published, and follows its tag', async () => {
+    const all = await definition();
+    for (const [name, node] of all) {
+      expect({ name, type: node.source?.type, autoUpdates: node.source?.autoUpdates }).toEqual({
+        name,
+        type: 'image',
+        autoUpdates: { type: 'patch' },
+      });
+      expect(Object.values(PROTOTYPE_TAGS).map((tag) => `ghcr.io/devresponse/devresponsevoice:${tag}`)).toContain(
+        node.source?.image,
+      );
+      expect(node.build?.builder ?? null).toBeNull();
+    }
+    expect(all.get('edge')?.source?.image).toBe(imageRef('voice'));
+    expect(all.get('postgres')?.source?.image).toBe(imageRef('postgres'));
+    expect(all.get('kit')?.source?.image).toBe(imageRef('kit'));
+    expect(all.get('kit-migrate')?.source?.image).toBe(imageRef('kitMigrate'));
+  });
+
+  it('keeps the database on a volume, without archiving (no bucket in the prototype)', async () => {
+    const pg = (await definition()).get('postgres');
+    const attached = Object.values(
+      (pg as { volumeAttachments?: Record<string, { mountPath?: string }> }).volumeAttachments ?? {},
+    );
+    expect(attached.map((a) => a.mountPath)).toEqual(['/var/lib/postgresql']);
+    expect(text(pg, 'VOICE_BACKUPS')).toBe('off');
+    for (const name of ['POSTGRES_PASSWORD', 'VOICE_DB_PASSWORD', 'KIT_DB_PASSWORD'])
+      expect(text(pg, name)).toBe('preserve');
+    expect(pg?.deploy?.restartPolicyType).toBe('ALWAYS');
+  });
+
+  it('migrates before Voice starts, and waits for the kit to be migrated and ready', async () => {
+    const all = await definition();
+    for (const name of ['edge', 'runner']) {
+      expect(all.get(name)?.deploy?.preDeployCommand).toEqual(['sh infra/railway/migrate.sh']);
+    }
+    for (const name of VOICE) expect(all.get(name)?.deploy?.healthcheckPath).toBe('/healthz');
+    expect(all.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    expect(all.get('kit-migrate')?.deploy?.startCommand).toBe(
+      'sh -c "pnpm db:auth:migrate && pnpm db:app:migrate && pnpm db:seed"',
+    );
+    expect(all.get('kit-migrate')?.deploy?.restartPolicyType).toBe('ON_FAILURE');
+    expect(all.get('kit-cron')?.deploy?.cronSchedule).toBe('0 8 * * *');
+  });
+
+  it('declares no domain: the deploy command asks Railway for the kit and the edge only', async () => {
+    for (const node of (await definition()).values()) {
+      expect(Object.keys(node.networking?.customDomains ?? {})).toEqual([]);
+      expect(Object.keys(node.networking?.tcpProxies ?? {})).toEqual([]);
+    }
+    const services = prototypeServices(await discoverEnv());
+    expect(services.filter((s) => s.public).map((s) => s.name)).toEqual(['kit', 'edge']);
+  });
+
+  it("names every variable a Voice role's packages declare, so an apply never deletes one set in Railway", async () => {
+    const declared = await discoverEnv();
+    const all = await definition();
+    for (const role of ROLES.filter((r) => r !== 'parser')) {
+      const names = declared
+        .filter((d) => d.declaration.roles.includes(role))
+        .flatMap((d) => Object.keys(d.declaration.vars));
+      const missing = [...new Set([...names, ...PLATFORM_VARIABLES])].filter(
+        (n) => !(n in (all.get(role)?.variables ?? {})),
+      );
+      expect({ role, missing }).toEqual({ role, missing: [] });
+    }
+  });
+});
+
+describe('two databases on one server (AGENTS.md "Two databases"; design 6.4, NF-15)', () => {
+  it("never gives Voice the kit's database, nor the kit Voice's", async () => {
+    const all = await definition();
+    for (const name of VOICE) {
+      expect(allText(all.get(name))).not.toMatch(/KIT_DB_PASSWORD|\/kit\b|kit:\$\{\{/);
+    }
+    for (const name of KIT) {
+      expect(allText(all.get(name))).not.toMatch(/VOICE_DB_PASSWORD|\/voice\b|voice:\$\{\{/);
+    }
+    expect(text(all.get('edge'), 'DATABASE_URL')).toMatch(/^postgresql:\/\/voice:.*:5432\/voice$/);
+    expect(text(all.get('kit'), 'DATABASE_URL')).toMatch(/^postgresql:\/\/kit:.*:5432\/kit$/);
+  });
+
+  it('gives the parser no database URL, no storage or model keys (7.7)', async () => {
+    const names = Object.keys((await definition()).get('parser')?.variables ?? {});
+    expect(names.sort()).toEqual(['NODE_ENV', 'PORT', 'ROLE']);
+  });
+
+  it("makes the kit's database only when asked, with a login of its own that nobody else may use", () => {
+    const script = read('infra/postgres/initdb/20-kit.sh');
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: shell parameter expansion
+    expect(script).toContain('if [ -n "${KIT_DB_PASSWORD:-}" ]; then');
+    expect(script).toContain('CREATE DATABASE kit OWNER kit;');
+    expect(script).toContain('REVOKE ALL ON DATABASE kit FROM PUBLIC;');
+    expect(script).toContain('GRANT CONNECT, TEMPORARY ON DATABASE kit TO kit;');
+    for (const extension of ['vector', 'pg_trgm', 'pgcrypto']) {
+      expect(script).toContain(`CREATE EXTENSION IF NOT EXISTS ${extension} WITH SCHEMA public;`);
+    }
+    // Never `exit`: a script the entrypoint sources would end the entrypoint with it.
+    expect(script).not.toMatch(/^\s*exit\b/m);
+    expect((statSync(join(ROOT, 'infra/postgres/initdb/20-kit.sh')).mode & 0o111) !== 0).toBe(true);
+    expect(read('infra/postgres/Dockerfile')).toContain('COPY infra/postgres/initdb/ /docker-entrypoint-initdb.d/');
+  });
+});
+
+describe('secrets', () => {
+  it('holds none: each is kept in Railway on the one service that holds it, and read elsewhere by reference', async () => {
+    const all = await definition();
+    for (const [service, node] of all) {
+      for (const [name, value] of Object.entries(node.variables ?? {})) {
+        if (!/PASSWORD|SECRET|_KEYS?$|TOKEN|PRIVATE/.test(name)) continue;
+        const ok = value.type === 'preserve' || /^\$\{\{[\w-]+\.[A-Z0-9_]+\}\}$/.test(text(node, name));
+        expect({ service, name, ok }).toEqual({ service, name, ok: true });
+      }
+    }
+    for (const secret of PROTOTYPE_SECRETS) expect(text(all.get(secret.service), secret.name)).toBe('preserve');
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+    expect(text(all.get('runner'), 'CALL_TOKEN_KEYS')).toBe('${{edge.CALL_TOKEN_KEYS}}');
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+    expect(text(all.get('kit-migrate'), 'BETTER_AUTH_SECRET')).toBe('${{kit.BETTER_AUTH_SECRET}}');
+  });
+
+  it('never points a reference at another reference, which Railway may not resolve', async () => {
+    const services = prototypeServices(await discoverEnv());
+    const byName = new Map(services.map((s) => [s.name, s]));
+    for (const s of services) {
+      for (const spec of Object.values(s.variables)) {
+        if (spec === 'kept') continue;
+        for (const [, other, name] of spec.literal.matchAll(/\$\{\{([\w-]+)\.([A-Z0-9_]+)\}\}/g)) {
+          const target = byName.get(other ?? '')?.variables[name ?? ''];
+          if (target === undefined || target === 'kept') continue;
+          expect({ from: s.name, to: `${other}.${name}`, nested: target.literal.includes('${{') }).toEqual({
+            from: s.name,
+            to: `${other}.${name}`,
+            nested: false,
+          });
+        }
+      }
+    }
+  });
+
+  it('writes each secret as a template function in a template project, where Railway has one', async () => {
+    const all = await definition(true);
+    for (const secret of PROTOTYPE_SECRETS) {
+      const value = text(all.get(secret.service), secret.name);
+      expect({ name: secret.name, value }).toEqual({ name: secret.name, value: secret.templateValue ?? 'preserve' });
+    }
+    // The shapes the services check: a key ring entry, 32 bytes in base64.
+    const sample = (template: string) =>
+      template.replace(/\$\{\{secret\((\d+), "[^"]+"\)\}\}/g, (_, n) => 'A'.repeat(Number(n)));
+    const byName = new Map(PROTOTYPE_SECRETS.map((s) => [s.name, s.templateValue ?? '']));
+    expect(sample(byName.get('CALL_TOKEN_KEYS') ?? '')).toMatch(/^[\w-]{1,64}:[A-Za-z0-9+/_-]{43,512}={0,2}$/);
+    expect(sample(byName.get('CREDENTIALS_LOCAL_KEY') ?? '')).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(byName.get('API_JWT_PRIVATE_KEY')).toBe('');
+  });
+
+  it('makes values in the forms the kit and Voice check', () => {
+    expect(makeSecret('key-ring')).toMatch(/^proto:[A-Za-z0-9+/]{43}=$/);
+    expect(makeSecret('base64-32')).toMatch(/^[A-Za-z0-9+/]{43}=$/);
+    expect(makeSecret('password')).toMatch(/^[\w-]{40}$/);
+    expect(makeSecret('password')).not.toBe(makeSecret('password'));
+    const jwk = JSON.parse(makeSecret('ed25519-jwk')) as Record<string, string>;
+    expect(jwk.kty).toBe('OKP');
+    expect(jwk.crv).toBe('Ed25519');
+    expect(typeof jwk.d).toBe('string');
+  });
+});
+
+describe('everything the edge and the runner need to start', () => {
+  it('gets a value in the prototype, so a new required variable fails here before it fails a deploy', async () => {
+    // apps/server/check-env.json names every variable the roles need to start (toolchain/ci/src/env.ts).
+    const required = Object.keys(JSON.parse(read('apps/server/check-env.json')) as Record<string, string>);
+    const services = prototypeServices(await discoverEnv());
+    const resolved = resolveVariables({
+      services,
+      images: { voice: 'v', postgres: 'p', kit: 'k', kitMigrate: 'm' },
+      kept: checkValues(services, ROOT),
+    });
+    for (const role of ['edge', 'runner']) {
+      const values = resolved.get(role) ?? {};
+      const missing = required.filter((name) => !values[name]);
+      expect({ role, missing }).toEqual({ role, missing: [] });
+    }
+  });
+
+  it('sets every vendor key the deploy command owns on the edge, read by the runner by reference', async () => {
+    const all = await definition();
+    for (const name of VENDOR_KEYS) {
+      expect(text(all.get('edge'), name)).toBe('preserve');
+      expect(text(all.get('runner'), name)).toBe(`\${{edge.${name}}}`);
+    }
+  });
+});
+
+describe('the Compose file CI boots', () => {
+  async function file() {
+    const services = prototypeServices(await discoverEnv());
+    const kept = Object.fromEntries(keptNames(services).map((key) => [key, `v-${key}`]));
+    return composeFile({
+      services,
+      images: { voice: 'voice:bun', postgres: 'pg', kit: 'kit', kitMigrate: 'kit-migrate' },
+      kept,
+    }) as {
+      services: Record<
+        string,
+        {
+          environment: Record<string, string>;
+          depends_on?: Record<string, unknown>;
+          profiles?: string[];
+          image: string;
+        }
+      >;
+    };
+  }
+
+  it("resolves every reference, Railway's public domains to this machine over loopback http", async () => {
+    const { services } = await file();
+    for (const [name, s] of Object.entries(services)) {
+      const unresolved = Object.entries(s.environment).filter(([, value]) => value.includes('${{'));
+      expect({ name, unresolved }).toEqual({ name, unresolved: [] });
+    }
+    expect(services.edge?.environment.KIT_URL).toBe(`http://127.0.0.1:${COMPOSE_PORTS.kit}`);
+    expect(services.kit?.environment.VOICE_PUBLIC_ORIGIN).toBe(`http://127.0.0.1:${COMPOSE_PORTS.edge}`);
+    expect(services.runner?.environment.PARSER_URL).toBe(`http://127.0.0.1:${COMPOSE_PORTS.parser}`);
+    expect(services.runner?.environment.PORT).toBe(String(COMPOSE_PORTS.runner));
+    expect(services.runner?.environment.CALL_TOKEN_KEYS).toBe('v-edge.CALL_TOKEN_KEYS');
+    expect(services.kit?.environment.DATABASE_URL).toBe(
+      'postgresql://kit:v-postgres.KIT_DB_PASSWORD@127.0.0.1:5432/kit',
+    );
+  });
+
+  it("starts in Railway's order: Postgres, the migrators, then the apps; the cron job only when asked", async () => {
+    const { services } = await file();
+    expect(services.kit?.depends_on).toMatchObject({ 'kit-migrate': { condition: 'service_completed_successfully' } });
+    expect(services.edge?.depends_on).toMatchObject({
+      'edge-predeploy': { condition: 'service_completed_successfully' },
+    });
+    expect(services['edge-predeploy']?.image).toBe('voice:bun');
+    expect(services['kit-cron']?.profiles).toEqual(['cron']);
+    expect(services.parser?.depends_on).toMatchObject({ postgres: { condition: 'service_healthy' } });
+  });
+
+  it('refuses a reference to a variable nobody sets', async () => {
+    const services = prototypeServices(await discoverEnv());
+    expect(() =>
+      resolveVariables({ services, images: { voice: 'v', postgres: 'p', kit: 'k', kitMigrate: 'm' }, kept: {} }),
+    ).toThrow(/no value for postgres.POSTGRES_PASSWORD/);
+  });
+});
+
+describe('the kit the prototype runs', () => {
+  it("is pinned to one commit of the kit, built by CI with the kit's own Dockerfile", () => {
+    const pin = JSON.parse(read(KIT_PIN_FILE)) as { repository: string; commit: string };
+    expect(pin.repository).toBe(KIT_REPOSITORY);
+    expect(pin.commit).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
+
+// ── The deploy command, with a fake Railway CLI and a fake kit ─────────────────────────────────────
+
+interface Call {
+  args: string[];
+  input?: string;
+  env?: Record<string, string>;
+}
+
+function fakeTools(
+  options: { fail?: (args: string[]) => boolean; responses?: Record<string, Response | (() => Response)> } = {},
+) {
+  const calls: Call[] = [];
+  const lines: string[] = [];
+  const fetches: string[] = [];
+  let clock = Date.parse('2026-12-10T08:00:00Z');
+  const tools: Tools = {
+    run(command, args, opts = {}): RunResult {
+      if (command !== 'railway') throw new Error(`unexpected ${command}`);
+      calls.push({
+        args: [...args],
+        ...(opts.input === undefined ? {} : { input: opts.input }),
+        ...(opts.env ? { env: opts.env } : {}),
+      });
+      if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
+      if (args[0] === 'domain')
+        return { status: 0, stdout: JSON.stringify({ domain: `${args[2]}-x1.up.railway.app` }), stderr: '' };
+      return { status: 0, stdout: '{}', stderr: '' };
+    },
+    fetch: (async (input: string | URL | Request) => {
+      const url = String(input);
+      fetches.push(url);
+      for (const [part, response] of Object.entries(options.responses ?? {})) {
+        if (url.includes(part)) return typeof response === 'function' ? response() : response.clone();
+      }
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch,
+    log: (line) => lines.push(line),
+    sleep: async () => {
+      clock += 10_000;
+    },
+    now: () => new Date(clock),
+  };
+  return { tools, calls, lines, fetches };
+}
+
+function kitResponses(registerStatus = 201): Record<string, () => Response> {
+  return {
+    '/api/auth/sign-in/email': () =>
+      new Response('{}', {
+        status: 200,
+        headers: [['set-cookie', 'better-auth.session_token=abc.def%3D; Path=/; HttpOnly']],
+      }),
+    '/api/v1/me': () => Response.json({ organizationId: 'org-1', appUserId: 'user-1' }),
+    '/api/v1/admin/oauth-clients': () =>
+      registerStatus === 201
+        ? Response.json({ clientId: 'client-1', clientSecret: 'client-secret-1' }, { status: 201 })
+        : new Response('{}', { status: registerStatus }),
+  };
+}
+
+/** A folder standing in for the repository root: placeholders() reads apps/server/check-env.json there. */
+function newDeployment(): { root: string; name: string } {
+  const root = mkdtempSync(join(tmpdir(), 'voice-prototype-test-'));
+  mkdirSync(join(root, 'apps/server'), { recursive: true });
+  writeFileSync(join(root, 'apps/server/check-env.json'), read('apps/server/check-env.json'));
+  return { root, name: 'voice-demo' };
+}
+
+async function initialised(): Promise<{ files: { root: string; name: string } }> {
+  const files = newDeployment();
+  const { tools } = fakeTools();
+  new Deployment(files, tools).init();
+  const settings = readFileSync(settingsFile(files), 'utf8').replace('ADMIN_EMAIL=', 'ADMIN_EMAIL=admin@example.com');
+  writeFileSync(settingsFile(files), settings);
+  return { files };
+}
+
+describe('the deploy command (prototype init, up, connect, template, down)', () => {
+  it('init writes a settings file and a private secrets file, and never overwrites them', async () => {
+    const { files } = await initialised();
+    expect(parseEnvFile(readFileSync(settingsFile(files), 'utf8'))).toMatchObject({ PROJECT_NAME: 'voice-demo' });
+    expect(statSync(secretsFile(files)).mode & 0o777).toBe(0o600);
+    const { tools } = fakeTools();
+    expect(() => new Deployment(files, tools).init()).toThrow(/exists already/);
+    expect(() => new Deployment({ root: files.root, name: 'Bad Name' }, tools).init()).toThrow(/lower case/);
+  });
+
+  it('up --dry-run calls nothing and writes nothing', async () => {
+    const { files } = await initialised();
+    const { tools, calls, lines } = fakeTools();
+    await new Deployment(files, tools, { dryRun: true }).up();
+    expect(calls).toEqual([]);
+    expect(existsSync(stateFile(files))).toBe(false);
+    expect(lines.filter((l) => l.startsWith('~ ')).length).toBe(8);
+  });
+
+  it('up makes the project, applies the file, sets secrets on standard input, deploys, waits and connects', async () => {
+    const { files } = await initialised();
+    const { tools, calls } = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, tools).up();
+    const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
+    expect(verbs.slice(0, 3)).toEqual(['init --name', 'link --project', 'config apply']);
+    expect(calls[2]?.args).toEqual([
+      'config',
+      'apply',
+      '--file',
+      'infra/railway/prototype.ts',
+      '--project',
+      'proj-1',
+      '--environment',
+      'production',
+      '--yes',
+    ]);
+    // Every secret goes to Railway on standard input, never on the command line.
+    const sets = calls.filter((c) => c.args[0] === 'variable');
+    for (const set of sets) {
+      expect(set.args).toContain('--stdin');
+      expect(set.args.join(' ')).not.toContain(set.input ?? 'no input');
+      expect(set.input).toBeTruthy();
+    }
+    const setOn = sets.map((c) => `${c.args[c.args.indexOf('--service') + 1]}.${c.args[2]}`);
+    for (const secret of PROTOTYPE_SECRETS) expect(setOn).toContain(`${secret.service}.${secret.name}`);
+    expect(setOn).toContain('edge.KIT_PLATFORM_CLIENT_SECRET');
+    expect(setOn).toContain('kit.VOICE_OPERATOR_ORG_ID');
+    expect(calls.filter((c) => c.args[0] === 'domain').map((c) => c.args.slice(1, 5))).toEqual([
+      ['--service', 'kit', '--port', '3000'],
+      ['--service', 'edge', '--port', '8080'],
+    ]);
+    expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
+    // The secrets it made are kept, so the next run sets the same values.
+    const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    for (const secret of PROTOTYPE_SECRETS) expect(kept[secret.name]).toBeTruthy();
+    expect(kept.KIT_PLATFORM_CLIENT_SECRET).toBe('client-secret-1');
+    expect(statSync(secretsFile(files)).mode & 0o777).toBe(0o600);
+    const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as {
+      projectId: string;
+      domains: Record<string, string>;
+    };
+    expect(state.projectId).toBe('proj-1');
+    expect(state.domains).toEqual({ kit: 'kit-x1.up.railway.app', edge: 'edge-x1.up.railway.app' });
+
+    // A second run skips every finished step.
+    const again = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, again.tools).up();
+    expect(again.calls).toEqual([]);
+  });
+
+  it('gives placeholders for missing vendor keys and the real ones once they are in the secrets file', async () => {
+    const { files } = await initialised();
+    const deployment = new Deployment(files, fakeTools().tools);
+    deployment.load();
+    const fake = JSON.parse(read('apps/server/check-env.json')) as Record<string, string>;
+    expect(deployment.secretValues().find((v) => v.name === 'OPENAI_API_KEY')?.value).toBe(fake.OPENAI_API_KEY);
+    expect(deployment.placeholderKeys()).toEqual([...VENDOR_KEYS]);
+    deployment.secrets.OPENAI_API_KEY = 'sk-real-one-for-the-test-0000';
+    expect(deployment.secretValues().find((v) => v.name === 'OPENAI_API_KEY')?.value).toBe(
+      'sk-real-one-for-the-test-0000',
+    );
+  });
+
+  it('stops at a failed step, says so, and goes on from there on the next run', async () => {
+    const { files } = await initialised();
+    const first = fakeTools({ fail: (args) => args[0] === 'config' });
+    expect(await prototypeCommand(['up', files.name], files.root, first.tools)).toBe(1);
+    expect(first.lines.join('\n')).toMatch(/Stopped: railway config apply failed/);
+    const second = fakeTools({ responses: kitResponses() });
+    expect(await prototypeCommand(['up', files.name], files.root, second.tools)).toBe(0);
+    expect(second.calls[0]?.args.slice(0, 2)).toEqual(['config', 'apply']);
+  });
+
+  it('fails the wait with the URL when a service never answers', async () => {
+    const { files } = await initialised();
+    const { tools } = fakeTools({ responses: { '/api/health/ready': () => new Response('', { status: 503 }) } });
+    const deployment = new Deployment(files, tools);
+    deployment.load();
+    deployment.state.domains = { kit: 'kit-x1.up.railway.app', edge: 'edge-x1.up.railway.app' };
+    await expect(deployment.waitReady(60_000)).rejects.toThrow(
+      /kit did not answer https:\/\/kit-x1.up.railway.app\/api\/health\/ready in time \(HTTP 503\)/,
+    );
+  });
+
+  it('makes the template from a layout-only project of its own, with template functions for the secrets', async () => {
+    const { files } = await initialised();
+    const { tools, calls } = fakeTools();
+    expect(await prototypeCommand(['template', files.name], files.root, tools)).toBe(0);
+    expect(calls[0]?.args.slice(0, 3)).toEqual(['init', '--name', 'voice-demo-template']);
+    const apply = calls.find((c) => c.args[0] === 'config');
+    expect(apply?.env?.PROTOTYPE_TEMPLATE).toBe('1');
+    expect(calls.some((c) => c.args[0] === 'variable')).toBe(false);
+    expect(calls.at(-1)?.args.slice(0, 2)).toEqual(['templates', 'create']);
+    expect(existsSync(stateFile(files, true))).toBe(true);
+    expect(existsSync(stateFile(files))).toBe(false);
+  });
+
+  it('down deletes the project only with --yes', async () => {
+    const { files } = await initialised();
+    writeFileSync(stateFile(files), JSON.stringify({ projectId: 'proj-1', domains: {}, done: {} }));
+    const first = fakeTools();
+    expect(await prototypeCommand(['down', files.name], files.root, first.tools)).toBe(1);
+    expect(first.calls).toEqual([]);
+    const second = fakeTools();
+    expect(await prototypeCommand(['down', files.name, '--yes'], files.root, second.tools)).toBe(0);
+    expect(second.calls[0]?.args).toEqual(['delete', '--project', 'proj-1', '--yes', '--json']);
+  });
+
+  it('refuses an unknown option and a missing name', async () => {
+    const { tools } = fakeTools();
+    expect(await prototypeCommand(['up', 'x', '--force'], ROOT, tools)).toBe(2);
+    expect(await prototypeCommand(['up'], ROOT, tools)).toBe(2);
+    expect(await prototypeCommand(['keygen'], ROOT, tools)).toBe(0);
+  });
+});
+
+describe("the kit's side of the connection", () => {
+  it('signs in, reads the organization and registers the platform client with the session and the origin', async () => {
+    const { tools, fetches } = fakeTools({ responses: kitResponses() });
+    const result = await kitConnect(tools.fetch, 'https://kit.example', 'a@example.com', 'pw');
+    expect(result).toMatchObject({ organizationId: 'org-1', appUserId: 'user-1', client: { clientId: 'client-1' } });
+    expect(fetches).toEqual([
+      'https://kit.example/api/auth/sign-in/email',
+      'https://kit.example/api/v1/me',
+      'https://kit.example/api/v1/admin/oauth-clients',
+    ]);
+    expect(sessionToken(result.cookie)).toBe('abc.def=');
+  });
+
+  it('takes a kit that already holds a platform client (409) without failing', async () => {
+    const { tools } = fakeTools({ responses: kitResponses(409) });
+    expect((await kitConnect(tools.fetch, 'https://kit.example', 'a@example.com', 'pw')).client).toBeNull();
+  });
+
+  it("reads Railway's answers", () => {
+    expect(idFrom('{"id":"p1"}')).toBe('p1');
+    expect(idFrom('{"project":{"id":"p2"}}')).toBe('p2');
+    expect(idFrom('not json')).toBeUndefined();
+    expect(domainFrom('{"domain":"https://Kit-Production-1a2b.up.railway.app"}')).toBe(
+      'kit-production-1a2b.up.railway.app',
+    );
+  });
+});

@@ -145,7 +145,7 @@ describe('workflows', () => {
   /** A GitHub Actions expression, as it is written in a workflow file. */
   const expression = (inner: string): string => `\${{ ${inner} }}`;
 
-  const workflowFiles = ['ci.yml', 'merge-bot.yml', 'tz-watch.yml', 'security.yml'].map(
+  const workflowFiles = ['ci.yml', 'merge-bot.yml', 'tz-watch.yml', 'security.yml', 'prototype.yml'].map(
     (name) => `.github/workflows/${name}`,
   );
 
@@ -369,6 +369,55 @@ describe('workflows', () => {
     });
   });
 
+  describe('the prototype (docs/deployment/railway-prototype.md)', () => {
+    const prototype = jobs('.github/workflows/prototype.yml');
+    const whole = read('.github/workflows/prototype.yml');
+    const when =
+      "github.repository == 'devresponse/devresponsevoice' && github.ref == 'refs/heads/main' && github.event_name == 'push'";
+    const count = (text: string, part: string): number => text.split(part).length - 1;
+
+    it('boots on every pull request, every merge, in a merge queue, daily and by hand', () => {
+      const triggers = whole.slice(whole.indexOf('\non:\n'), whole.indexOf('\npermissions:'));
+      for (const trigger of ['pull_request', 'merge_group', 'workflow_dispatch', 'schedule']) {
+        expect(triggers).toMatch(new RegExp(`^ {2}${trigger}:$`, 'm'));
+      }
+      expect(triggers).toMatch(/^ {2}push:\n {4}branches: \[main\]$/m);
+      expect(whole).toMatch(/^permissions:\n {2}contents: read$/m);
+      expect(code(prototype.boot)).not.toMatch(/: write/);
+      expect(code(prototype.boot)).toContain('run: bun infra/src/prototype-check.ts');
+    });
+
+    it("builds the kit from its own Dockerfile at the commit prototype-kit.ts names, the daily run at the kit's newest", () => {
+      const boot = code(prototype.boot);
+      expect(boot).toContain(`EVENT: ${expression('github.event_name')}`);
+      expect(boot).toContain('run: bun toolchain/ci/src/prototype-kit.ts >> "$GITHUB_OUTPUT"');
+      expect(boot).toContain('for target in builder runner; do');
+      expect(boot).toContain('--label "org.opencontainers.image.revision=$GITHUB_SHA"');
+    });
+
+    it('publishes only on a merge to main, the very images the boot job checked, from a job that runs no dependency', () => {
+      const publish = code(prototype.publish);
+      expect(publish).toContain('    needs: [boot]\n');
+      expect(publish).toContain(`    if: ${when}\n`);
+      expect(publish).toContain('    permissions:\n      contents: read\n      packages: write\n    steps:\n');
+      expect(count(publish, ': write')).toBe(1);
+      expect(publish).not.toMatch(/bun install|bun run|bunx|npm /);
+      expect(publish).toContain('persist-credentials: false');
+      expect(count(publish, 'github.token')).toBe(1);
+      expect(publish).toContain('run: bun toolchain/ci/src/publish-prototype.ts "$RUNNER_TEMP/images"');
+      const boot = code(prototype.boot);
+      expect(boot.indexOf('prototype-check.ts')).toBeLessThan(boot.indexOf('docker save'));
+      expect(count(boot, `        if: ${when}\n`)).toBe(2);
+    });
+
+    it('opens an issue when main or the daily run fails', () => {
+      const report = code(prototype.report);
+      expect(report).toMatch(/needs: \[boot, publish\]/);
+      expect(report).toContain("if: failure() && github.event_name != 'pull_request'");
+      expect(report).toMatch(/permissions:\n\s+issues: write\n/);
+    });
+  });
+
   describe('security checks', () => {
     const file = '.github/workflows/security.yml';
     const security = jobs(file);
@@ -582,6 +631,7 @@ describe('the rule on main', () => {
       'Image on node',
       'Image scan on bun',
       'Image scan on node',
+      'Prototype boots kit and Voice on one Postgres',
       'Secret scan',
       'Tests and roles on bun',
       'Tests and roles on node',

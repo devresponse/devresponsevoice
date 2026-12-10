@@ -125,6 +125,14 @@ Production runs the exact image staging tested, from GitHub's container registry
 
 Each run's summary lists the digests and the `PROMOTE_IMAGE` value for the Bun image. The package must stay public for Railway to follow `main-bun` (infra/runbook.md, setup step 3).
 
+## The prototype check
+
+`.github/workflows/prototype.yml` keeps the prototype deployable ([docs/deployment/railway-prototype.md](../../docs/deployment/railway-prototype.md)). Its job "Prototype boots kit and Voice on one Postgres" runs on every pull request, in the merge queue, on `main` and daily, and is a required check in `github/main-ruleset.json`: Yuri re-imports the ruleset for it to be required on GitHub.
+
+- It builds the Voice image (Bun), the Postgres image and DevResponse Kit's two images (its `Dockerfile`'s `builder` and `runner` stages) from the kit commit in `infra/railway/prototype-kit.json`; the daily run takes the kit's `main` instead (`src/prototype-kit.ts`). It boots them with `infra/src/prototype-check.ts`.
+- On `main`, the `publish` job pushes the three prototype images as `sha-<commit>-<part>` and moves `main-postgres`, `main-kit` and `main-kit-migrate`, with the same rules as the Voice image above (`src/publish-prototype.ts` reuses `src/publish.ts`). Like that job it installs nothing and its token may write packages only.
+- A failure outside a pull request opens the issue "The prototype stopped booting", or comments on the open one.
+
 ## Security checks
 
 `.github/workflows/security.yml` runs the checks of review item 4 (Yuri, 8 December 2026), as DevResponse Kit runs them, on every pull request, on every change to `main`, every Monday against an unchanged `main`, and by hand. `test/repo.test.ts` keeps its shape: the triggers, each job's rights, the names the rule on `main` requires, and what each check fails on.

@@ -102,3 +102,16 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 - The loop now times the next round from the start of the last backup, not its end. Rounds start within 10 minutes (the check interval) of the backup falling due, so reports come every 24 hours plus at most 10 minutes, plus the difference between two days' backup lengths: well inside 26 hours. Timed from the end, each day's backup and report would drift later by the backup's length.
 - The first base backup of a new server comes before the first migration, so its report fails and is logged. The first report then comes with the next day's backup, or at once if someone removes the loop's marker after migrating (runbook, first setup step 7). The list goes through the command line, which caps one argument at 128 KiB, or about 200 backups. Past that the report fails, is logged, and the switch pages: far beyond 31 days of daily backups and any likely number of holds.
 - The local drill checks the failed first report, the age against WAL-G's own list, the legal hold and a restored server's report; `test/backups-switch.test.ts` runs the SQL against the migrated database.
+
+### Q15. How does the prototype run Voice without AWS, backups or a second kit? (integrator, prototype)
+
+**Ask** (Yuri, 10 December 2026): a deployable prototype with the kit and Voice in one Railway project and one Postgres 18 container (docs/deployment/railway-prototype.md).
+
+**Reading.**
+- Two databases on one server, `voice` and `kit`, each owned by its own non-superuser role and closed to `PUBLIC` (`postgres/initdb/20-kit.sh`, which does nothing where `KIT_DB_PASSWORD` is unset, so staging and production are unchanged). No connection crosses them, so design 6.4 and NF-15 hold; CI checks that `voice` can't open `kit`.
+- `NODE_ENV=prototype` with `CREDENTIALS_KEY_WRAPPER=local`: packages/credentials refuses the local wrapper only where `NODE_ENV` is `production`, and nothing else in Voice reads `NODE_ENV`. The prototype holds test keys only, so it needs no AWS account. `KMS_KEY_ID` gets a placeholder because the edge requires it to start.
+- `VOICE_BACKUPS=off`, with the `wal_archive` and `backups` switches off: a prototype has nothing worth restoring and no R2 bucket.
+- The kit reads the client's address from `x-real-ip` (`CLIENT_IP_SOURCE`), which Railway's proxy sets.
+- The kit's Vercel crons run as a Railway cron service on the kit's image at 08:00 UTC, calling the same routes with `CRON_SECRET`.
+- No kit code changes: the kit already ships a standalone production image, and its build stage runs its migrations and seed.
+- To check at the first live deploy, and record here: template functions in a generated template, a cron service on an image, and the delay before Railway follows a moved `main-` tag (Q13).
