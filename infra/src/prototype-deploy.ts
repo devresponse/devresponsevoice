@@ -1,0 +1,691 @@
+// The prototype's deployment scenario: DevResponse Kit and DevResponse Voice in one Railway project
+// (src/prototype.ts), set up by one command. Modelled on the current product's bootstrap command
+// (devresponse/lobbystack `devops/bootstrap.mjs`): a settings file and a secrets file per deployment,
+// `init`, `doctor`, `up [--dry-run]`, `connect`, `status`, `template` and `down`, each step recorded
+// in a state file so a run that stops can be run again and goes on where it stopped. The guide is
+// docs/deployment/railway-prototype.md.
+//
+//   bun infra/src/cli.ts prototype init <name>
+//   bun infra/src/cli.ts prototype doctor <name>
+//   bun infra/src/cli.ts prototype up <name> [--dry-run]
+//
+// It drives the Railway CLI (`railway`, signed in, or RAILWAY_API_TOKEN), never Railway's API
+// directly, and never prints a secret: secrets go to Railway on the CLI's standard input.
+
+import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  KIT_PORT,
+  PROTOTYPE_SECRETS,
+  PROTOTYPE_TAGS,
+  type PrototypeSecret,
+  SEED_ADMIN_EMAIL_VARIABLE,
+  VENDOR_KEYS,
+} from './prototype.ts';
+import { IMAGE, PORT } from './topology.ts';
+
+/** A new Railway project has one environment, named so. */
+export const ENVIRONMENT = 'production';
+export const DEFINITION_FILE = 'infra/railway/prototype.ts';
+/** The services `up` redeploys once their secrets are set; kit-cron runs on its schedule. */
+export const DEPLOYED = ['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser'] as const;
+/** The two public services and their ports. */
+export const PUBLIC_SERVICES = { kit: KIT_PORT, edge: PORT } as const;
+
+export interface RunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+}
+
+export interface Tools {
+  /** Runs a program with arguments (never through a shell), with optional standard input and extra environment. */
+  run(command: string, args: readonly string[], options?: { input?: string; env?: Record<string, string> }): RunResult;
+  fetch: typeof fetch;
+  log(line: string): void;
+  sleep(ms: number): Promise<void>;
+  now(): Date;
+}
+
+export interface Files {
+  /** The repository root: where the files are kept, and where the Railway CLI runs. */
+  root: string;
+  name: string;
+}
+
+export const settingsFile = (f: Files): string => join(f.root, `.env.prototype-${f.name}`);
+export const secretsFile = (f: Files): string => `${settingsFile(f)}.secrets`;
+export const stateFile = (f: Files, template = false): string =>
+  `${settingsFile(f)}${template ? '.template' : ''}.state.json`;
+
+const NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export const SETTINGS_TEMPLATE = (
+  name: string,
+): string => `# Settings for the prototype deployment "${name}" (docs/deployment/railway-prototype.md).
+# Read by: bun infra/src/cli.ts prototype <command> ${name}. This file holds no secret.
+
+# The Railway project's name. Railway makes a new project with it.
+PROJECT_NAME=${name}
+
+# Optional: the Railway workspace (ID or name) to make the project in. Empty: your default one.
+RAILWAY_WORKSPACE=
+
+# The kit's first super admin: the seed makes this account, and its password is in the secrets file.
+ADMIN_EMAIL=
+`;
+
+export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never commit this file (.gitignore keeps .env.* out).
+# Read by: bun infra/src/cli.ts prototype <command> <name>.
+
+# Optional: the operator's own OpenAI and Twilio keys (infra/runbook.md, "Before the first deploy").
+# Left empty, the edge and the runner get placeholders: everything starts and the API works, but no
+# call connects. Set them here and run \`up\` again (or \`railway variable set\` on the edge).
+${VENDOR_KEYS.map((name) => `${name}=`).join('\n')}
+
+# Made by \`up\` on its first run, and kept here so a later run sets the same values. Leave them.
+`;
+
+/** Reads KEY=value lines; a value is the rest of the line, so a JSON value needs no quoting. */
+export function parseEnvFile(text: string): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (match?.[1] !== undefined) values[match[1]] = (match[2] ?? '').trim();
+  }
+  return values;
+}
+
+/** A new value for a secret, in the form the service that reads it checks. */
+export function makeSecret(kind: PrototypeSecret['kind']): string {
+  switch (kind) {
+    case 'password':
+      return randomBytes(30).toString('base64url');
+    case 'base64-32':
+      return randomBytes(32).toString('base64');
+    case 'key-ring':
+      return `proto:${randomBytes(32).toString('base64')}`;
+    case 'ed25519-jwk':
+      return JSON.stringify(generateKeyPairSync('ed25519').privateKey.export({ format: 'jwk' }));
+  }
+}
+
+/** The checks' placeholder for each vendor key (apps/server/check-env.json): valid in form, not real. */
+export function placeholders(root: string): Record<string, string> {
+  const all = JSON.parse(readFileSync(join(root, 'apps/server/check-env.json'), 'utf8')) as Record<string, string>;
+  return Object.fromEntries(VENDOR_KEYS.map((name) => [name, all[name] ?? '']));
+}
+
+export interface State {
+  projectId?: string;
+  domains: Record<string, string>;
+  done: Record<string, string>;
+}
+
+function readState(path: string): State {
+  if (!existsSync(path)) return { domains: {}, done: {} };
+  const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<State>;
+  return {
+    domains: parsed.domains ?? {},
+    done: parsed.done ?? {},
+    ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
+  };
+}
+
+function writePrivate(path: string, text: string): void {
+  writeFileSync(path, text, { mode: 0o600 });
+  chmodSync(path, 0o600);
+}
+
+/** The first `id` in Railway's JSON answer, wherever it puts it. */
+export function idFrom(stdout: string): string | undefined {
+  try {
+    const parsed = JSON.parse(stdout) as { id?: unknown; project?: { id?: unknown }; projectId?: unknown };
+    const id = parsed.id ?? parsed.project?.id ?? parsed.projectId;
+    return typeof id === 'string' ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The generated domain in `railway domain --json`'s answer, as a bare host name. */
+export function domainFrom(stdout: string): string | undefined {
+  const found = /([a-z0-9-]+(?:\.[a-z0-9-]+)*\.up\.railway\.app)/i.exec(stdout);
+  return found?.[1]?.toLowerCase();
+}
+
+export class Deployment {
+  readonly files: Files;
+  readonly tools: Tools;
+  readonly dryRun: boolean;
+  readonly template: boolean;
+  settings: Record<string, string> = {};
+  secrets: Record<string, string> = {};
+  state: State = { domains: {}, done: {} };
+
+  constructor(files: Files, tools: Tools, options: { dryRun?: boolean; template?: boolean } = {}) {
+    this.files = files;
+    this.tools = tools;
+    this.dryRun = options.dryRun ?? false;
+    this.template = options.template ?? false;
+  }
+
+  /** Writes the two files for a new deployment; refuses to overwrite either. */
+  init(): void {
+    if (!NAME.test(this.files.name)) throw new Error('Give a short name in lower case, such as voice-demo.');
+    for (const path of [settingsFile(this.files), secretsFile(this.files)]) {
+      if (existsSync(path)) throw new Error(`${path} exists already: edit it, or pick another name.`);
+    }
+    writeFileSync(settingsFile(this.files), SETTINGS_TEMPLATE(this.files.name));
+    writePrivate(secretsFile(this.files), SECRETS_TEMPLATE);
+    this.tools.log(`Wrote ${settingsFile(this.files)} and ${secretsFile(this.files)}.`);
+    this.tools.log(`Set ADMIN_EMAIL, then run: bun infra/src/cli.ts prototype doctor ${this.files.name}`);
+  }
+
+  load(): void {
+    const path = settingsFile(this.files);
+    if (!existsSync(path)) {
+      throw new Error(`${path} is missing: run bun infra/src/cli.ts prototype init ${this.files.name} first.`);
+    }
+    this.settings = parseEnvFile(readFileSync(path, 'utf8'));
+    this.secrets = existsSync(secretsFile(this.files))
+      ? parseEnvFile(readFileSync(secretsFile(this.files), 'utf8'))
+      : {};
+    this.state = readState(stateFile(this.files, this.template));
+    const project = this.projectName();
+    if (!NAME.test(project)) throw new Error(`PROJECT_NAME "${project}" must be a short name in lower case.`);
+    if (!this.template && !EMAIL.test(this.settings.ADMIN_EMAIL ?? '')) {
+      throw new Error(`Set ADMIN_EMAIL in ${path}: the kit's first super admin.`);
+    }
+  }
+
+  projectName(): string {
+    const base = this.settings.PROJECT_NAME || this.files.name;
+    return this.template ? `${base}-template` : base;
+  }
+
+  private saveState(): void {
+    if (!this.dryRun) writeFileSync(stateFile(this.files, this.template), `${JSON.stringify(this.state, null, 2)}\n`);
+  }
+
+  /** Keeps a secret this run made in the secrets file, so the next run sets the same value. */
+  private keepSecret(name: string, value: string): void {
+    this.secrets[name] = value;
+    const path = secretsFile(this.files);
+    const text = existsSync(path) ? readFileSync(path, 'utf8') : SECRETS_TEMPLATE;
+    writePrivate(path, `${text.replace(/\n?$/, '\n')}${name}=${value}\n`);
+  }
+
+  private railway(args: readonly string[], options: { input?: string; env?: Record<string, string> } = {}): string {
+    const result = this.tools.run('railway', args, {
+      ...options,
+      env: { ...options.env, RAILWAY_CALLER: 'script:prototype' },
+    });
+    if (result.status !== 0) {
+      const said = (result.stderr || result.stdout).trim().split('\n').slice(-3).join('\n');
+      throw new Error(
+        `railway ${args.slice(0, 2).join(' ')} failed (exit ${result.status})${said ? `:\n${said}` : ''}`,
+      );
+    }
+    return result.stdout;
+  }
+
+  private where(): string[] {
+    if (!this.state.projectId) throw new Error('No project yet: run up first.');
+    return ['--project', this.state.projectId, '--environment', ENVIRONMENT];
+  }
+
+  private async step(id: string, title: string, work: () => Promise<void> | void): Promise<void> {
+    if (this.state.done[id]) {
+      this.tools.log(`= ${title} (done ${this.state.done[id]})`);
+      return;
+    }
+    this.tools.log(`${this.dryRun ? '~' : '+'} ${title}`);
+    if (this.dryRun) return;
+    await work();
+    this.state.done[id] = this.tools.now().toISOString();
+    this.saveState();
+  }
+
+  /** Sets one variable on one service, its value on standard input, without a deploy. */
+  private setVariable(service: string, name: string, value: string): void {
+    this.railway(['variable', 'set', name, '--stdin', '--service', service, ...this.where(), '--skip-deploys'], {
+      input: value,
+    });
+  }
+
+  /** The value `up` sets for each `'kept'` variable it owns, making and keeping any secret it lacks. */
+  secretValues(): { service: string; name: string; value: string }[] {
+    const values = PROTOTYPE_SECRETS.map((secret) => {
+      let value = this.secrets[secret.name];
+      if (!value) {
+        value = makeSecret(secret.kind);
+        if (!this.dryRun) this.keepSecret(secret.name, value);
+      }
+      return { service: secret.service, name: secret.name, value };
+    });
+    const fallback = placeholders(this.files.root);
+    for (const name of VENDOR_KEYS) {
+      values.push({ service: 'edge', name, value: this.secrets[name] || fallback[name] || '' });
+    }
+    values.push({ service: 'kit-migrate', name: SEED_ADMIN_EMAIL_VARIABLE, value: this.settings.ADMIN_EMAIL ?? '' });
+    return values;
+  }
+
+  /** The vendor keys still on placeholders. */
+  placeholderKeys(): string[] {
+    return VENDOR_KEYS.filter((name) => !this.secrets[name]);
+  }
+
+  async up(): Promise<void> {
+    this.load();
+    this.tools.log(
+      `${this.dryRun ? 'Dry run: nothing is called or changed.\n' : ''}Prototype "${this.projectName()}" on Railway`,
+    );
+    this.tools.log(`Progress: ${stateFile(this.files)}\n`);
+    await this.createProject();
+    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () => {
+      this.railway(['config', 'apply', '--file', DEFINITION_FILE, ...this.where(), '--yes']);
+    });
+    await this.step(
+      'secrets',
+      'The secrets, the operator keys and the first admin, each on the service that holds it',
+      () => {
+        for (const { service, name, value } of this.secretValues()) this.setVariable(service, name, value);
+        const missing = this.placeholderKeys();
+        if (missing.length)
+          this.tools.log(`  placeholders for ${missing.join(', ')}: no call connects until they are real`);
+      },
+    );
+    await this.step('domains', 'Public domains for the kit and the edge', () => {
+      for (const [service, port] of Object.entries(PUBLIC_SERVICES)) {
+        const out = this.railway(['domain', '--service', service, '--port', String(port), ...this.where(), '--json']);
+        const domain = domainFrom(out);
+        if (!domain) throw new Error(`Railway made a domain for ${service} but its answer names none:\n${out.trim()}`);
+        this.state.domains[service] = domain;
+        this.tools.log(`  ${service}: https://${domain}`);
+      }
+    });
+    await this.step('deploy', 'Deploy every service with its settings', () => {
+      for (const service of DEPLOYED) this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+    });
+    await this.step('ready', 'Wait for the kit and the edge to answer', () => this.waitReady());
+    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', () =>
+      this.connectKit(),
+    );
+    if (!this.dryRun) this.summary();
+  }
+
+  private async createProject(): Promise<void> {
+    await this.step('project', `A Railway project named ${this.projectName()}`, () => {
+      const workspace = this.settings.RAILWAY_WORKSPACE ? ['--workspace', this.settings.RAILWAY_WORKSPACE] : [];
+      const out = this.railway(['init', '--name', this.projectName(), ...workspace, '--json']);
+      const id = idFrom(out);
+      if (!id) throw new Error(`railway init made a project but its answer names no id:\n${out.trim()}`);
+      this.state.projectId = id;
+      this.tools.log(`  project ${id}`);
+    });
+    await this.step('link', 'Link this checkout to it', () => {
+      this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
+    });
+  }
+
+  async waitReady(timeoutMs = 20 * 60_000): Promise<void> {
+    const checks = [
+      ['kit', `https://${this.state.domains.kit}/api/health/ready`],
+      ['edge', `https://${this.state.domains.edge}/healthz`],
+    ] as const;
+    const deadline = this.tools.now().getTime() + timeoutMs;
+    for (const [service, url] of checks) {
+      let last = 'no answer';
+      for (;;) {
+        try {
+          const response = await this.tools.fetch(url);
+          if (response.ok) break;
+          last = `HTTP ${response.status}`;
+        } catch (error) {
+          last = (error as Error).message;
+        }
+        if (this.tools.now().getTime() > deadline) {
+          throw new Error(
+            `${service} did not answer ${url} in time (${last}). Look at its deploy logs in Railway, then run up again.`,
+          );
+        }
+        await this.tools.sleep(10_000);
+      }
+      this.tools.log(`  ${service} answers ${url}`);
+    }
+  }
+
+  /** Registers Voice's platform client in the kit and gives Voice the kit's operator organization. */
+  async connectKit(): Promise<void> {
+    const origin = `https://${this.state.domains.kit}`;
+    const password = this.secrets.SEED_ADMIN_PASSWORD;
+    if (!password) throw new Error('SEED_ADMIN_PASSWORD is missing from the secrets file: run up first.');
+    const result = await kitConnect(this.tools.fetch, origin, this.settings.ADMIN_EMAIL ?? '', password);
+    this.setVariable('kit', 'VOICE_OPERATOR_ORG_ID', result.organizationId);
+    this.setVariable('edge', 'VOICE_OPERATOR_ORG_ID', result.organizationId);
+    if (result.client) {
+      this.keepSecret('KIT_PLATFORM_CLIENT_ID', result.client.clientId);
+      this.keepSecret('KIT_PLATFORM_CLIENT_SECRET', result.client.clientSecret);
+    }
+    const clientId = this.secrets.KIT_PLATFORM_CLIENT_ID;
+    const clientSecret = this.secrets.KIT_PLATFORM_CLIENT_SECRET;
+    if (!clientId || !clientSecret) {
+      throw new Error(
+        'The kit has a platform client already, and the secrets file has no copy of it. Revoke it in the kit (Administrator, OAuth clients), then run connect again.',
+      );
+    }
+    this.setVariable('edge', 'KIT_PLATFORM_CLIENT_ID', clientId);
+    this.setVariable('edge', 'KIT_PLATFORM_CLIENT_SECRET', clientSecret);
+    for (const service of ['kit', 'edge', 'runner'])
+      this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+    this.tools.log(`  operator organization ${result.organizationId}; platform client ${clientId}`);
+  }
+
+  /** `connect` on its own: after a kit was reset, or when the client was revoked. */
+  async connect(): Promise<void> {
+    this.load();
+    delete this.state.done.connect;
+    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', () =>
+      this.connectKit(),
+    );
+  }
+
+  summary(): void {
+    const { kit, edge } = this.state.domains;
+    this.tools.log('\nThe prototype is up.');
+    this.tools.log(
+      `  Kit (admin): https://${kit}  sign in as ${this.settings.ADMIN_EMAIL}, password SEED_ADMIN_PASSWORD in ${secretsFile(this.files)}`,
+    );
+    this.tools.log(`  Voice API:   https://${edge}/v1  (OpenAI webhook: https://${edge}/hooks/openai/env_openai)`);
+    const missing = this.placeholderKeys();
+    if (missing.length)
+      this.tools.log(`  Calls: placeholders for ${missing.join(', ')}. Set them in the secrets file and run up again.`);
+  }
+
+  async status(): Promise<void> {
+    this.load();
+    this.tools.log(`Prototype "${this.projectName()}": project ${this.state.projectId ?? '(not made yet)'}`);
+    for (const id of ['project', 'link', 'apply', 'secrets', 'domains', 'deploy', 'ready', 'connect']) {
+      this.tools.log(
+        `  ${this.state.done[id] ? 'done' : 'open'}  ${id}${this.state.done[id] ? ` ${this.state.done[id]}` : ''}`,
+      );
+    }
+    for (const [service, path] of [
+      ['kit', '/api/health/ready'],
+      ['edge', '/healthz'],
+    ] as const) {
+      const domain = this.state.domains[service];
+      if (!domain) continue;
+      let answer: string;
+      try {
+        answer = `HTTP ${(await this.tools.fetch(`https://${domain}${path}`)).status}`;
+      } catch (error) {
+        answer = (error as Error).message;
+      }
+      this.tools.log(`  ${service}: https://${domain}${path} -> ${answer}`);
+    }
+  }
+
+  /** Checks the tools, the files and the published images before anything is made. */
+  async doctor(): Promise<boolean> {
+    this.load();
+    let ok = true;
+    const report = (good: boolean, line: string) => {
+      this.tools.log(`${good ? 'ok  ' : 'FIX '} ${line}`);
+      if (!good) ok = false;
+    };
+    const version = this.tools.run('railway', ['--version']);
+    report(
+      version.status === 0,
+      version.status === 0 ? version.stdout.trim() : 'the Railway CLI: npm install --global @railway/cli',
+    );
+    if (version.status === 0) {
+      const who = this.tools.run('railway', ['whoami']);
+      report(
+        who.status === 0,
+        who.status === 0 ? `signed in: ${who.stdout.trim()}` : 'railway login, or set RAILWAY_API_TOKEN',
+      );
+    }
+    report(
+      existsSync(join(this.files.root, 'infra/node_modules/railway')),
+      'bun install done (the definition file imports the Railway SDK and every package env.ts)',
+    );
+    report(EMAIL.test(this.settings.ADMIN_EMAIL ?? ''), `ADMIN_EMAIL=${this.settings.ADMIN_EMAIL ?? ''}`);
+    const missing = this.placeholderKeys();
+    this.tools.log(
+      `${missing.length ? 'note' : 'ok  '} operator keys: ${missing.length ? `placeholders for ${missing.join(', ')} (no call connects)` : 'all set'}`,
+    );
+    for (const tag of Object.values(PROTOTYPE_TAGS)) {
+      const found = await published(this.tools.fetch, tag);
+      report(found, `${IMAGE}:${tag}${found ? '' : ' is not published: CI publishes it from main (prototype.yml)'}`);
+    }
+    return ok;
+  }
+
+  /**
+   * A layout-only project, `<name>-template`, with each secret written as the template function that
+   * makes it, and a Railway template generated from it. The prototype's own project has secrets, which
+   * a template made from it would copy, so the template comes from a project of its own.
+   */
+  async makeTemplate(): Promise<void> {
+    this.load();
+    this.tools.log(
+      `${this.dryRun ? 'Dry run: nothing is called or changed.\n' : ''}Template project "${this.projectName()}"`,
+    );
+    await this.createProject();
+    await this.step('apply', `The services, with each secret as a template function (${DEFINITION_FILE})`, () => {
+      this.railway(['config', 'apply', '--file', DEFINITION_FILE, ...this.where(), '--yes'], {
+        env: { PROTOTYPE_TEMPLATE: '1' },
+      });
+    });
+    await this.step('domains', 'Public domains for the kit and the edge', () => {
+      for (const [service, port] of Object.entries(PUBLIC_SERVICES)) {
+        this.railway(['domain', '--service', service, '--port', String(port), ...this.where(), '--json']);
+      }
+    });
+    await this.step('template', 'A Railway template of it (an unpublished draft in your workspace)', () => {
+      const out = this.railway(['templates', 'create', ...this.where(), '--json']);
+      this.tools.log(out.trim());
+    });
+    this.tools.log(
+      '\nOpen the draft in Railway (Templates), check each service and variable, then publish it privately or share its link (docs/deployment/railway-prototype.md, "The template").',
+    );
+  }
+
+  async down(confirmed: boolean): Promise<void> {
+    this.load();
+    if (!this.state.projectId) throw new Error('This deployment has no Railway project.');
+    if (!confirmed) {
+      throw new Error(
+        `This deletes Railway project ${this.state.projectId} and every service and volume in it. Run down again with --yes.`,
+      );
+    }
+    this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
+    this.state = { domains: {}, done: {} };
+    this.saveState();
+    this.tools.log('Railway accepted the deletion. The settings and secrets files are left as they are.');
+  }
+}
+
+/** Whether GitHub's registry has the tag, asked without credentials, as Railway pulls. */
+export async function published(fetcher: typeof fetch, tag: string): Promise<boolean> {
+  const name = IMAGE.replace(/^ghcr\.io\//, '');
+  try {
+    const auth = await fetcher(`https://ghcr.io/token?scope=repository:${name}:pull`);
+    const token = ((await auth.json()) as { token?: string }).token ?? '';
+    const response = await fetcher(`https://ghcr.io/v2/${name}/manifests/${tag}`, {
+      method: 'HEAD',
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept:
+          'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json',
+      },
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export interface KitConnection {
+  organizationId: string;
+  appUserId: string;
+  /** The new platform client, or null when the kit holds one already (it allows one active client). */
+  client: { clientId: string; clientSecret: string } | null;
+  /** The session cookie, for a caller that goes on to ask for a token. */
+  cookie: string;
+}
+
+/** The `name=value` pairs of a response's cookies, for a Cookie header. */
+export function cookiesOf(response: Response): string {
+  const lines = response.headers.getSetCookie?.() ?? [];
+  return lines
+    .map((line) => line.split(';')[0]?.trim() ?? '')
+    .filter(Boolean)
+    .join('; ');
+}
+
+/**
+ * Signs in to the kit as the seeded super admin, reads its organization, and registers Voice's
+ * platform client (kit docs/configuration.md, "Connecting Voice, step by step", steps 1 and 5).
+ */
+export async function kitConnect(
+  fetcher: typeof fetch,
+  origin: string,
+  email: string,
+  password: string,
+): Promise<KitConnection> {
+  const signIn = await fetcher(`${origin}/api/auth/sign-in/email`, {
+    method: 'POST',
+    headers: { origin, 'content-type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!signIn.ok)
+    throw new Error(
+      `The kit refused the admin's sign-in: HTTP ${signIn.status}. Check ADMIN_EMAIL and SEED_ADMIN_PASSWORD.`,
+    );
+  const cookie = cookiesOf(signIn);
+  if (!cookie) throw new Error('The kit signed the admin in but set no session cookie.');
+  const meResponse = await fetcher(`${origin}/api/v1/me`, { headers: { cookie, origin } });
+  if (!meResponse.ok) throw new Error(`The kit's /api/v1/me answered ${meResponse.status}.`);
+  const me = (await meResponse.json()) as { organizationId?: string; appUserId?: string };
+  if (!me.organizationId || !me.appUserId) throw new Error("The kit's /api/v1/me names no organization or user.");
+  const register = await fetcher(`${origin}/api/v1/admin/oauth-clients`, {
+    method: 'POST',
+    headers: { cookie, origin, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      name: 'DevResponse Voice',
+      scopes: ['platform.voice.lookup'],
+      serviceAppUserId: me.appUserId,
+    }),
+  });
+  let client: KitConnection['client'] = null;
+  if (register.status === 201) {
+    const body = (await register.json()) as { clientId?: string; clientSecret?: string };
+    if (!body.clientId || !body.clientSecret)
+      throw new Error('The kit made the platform client but sent no id or secret.');
+    client = { clientId: body.clientId, clientSecret: body.clientSecret };
+  } else if (register.status !== 409) {
+    throw new Error(
+      `The kit refused the platform client: HTTP ${register.status} ${(await register.text()).slice(0, 300)}`,
+    );
+  }
+  return { organizationId: me.organizationId, appUserId: me.appUserId, client, cookie };
+}
+
+/** The value of the kit's session cookie, for its session grant. */
+export function sessionToken(cookie: string): string | undefined {
+  for (const pair of cookie.split(';')) {
+    const [name, ...rest] = pair.trim().split('=');
+    if (name?.endsWith('session_token')) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+/** A Voice token for the signed-in admin's organization, from the kit's session grant (ADR-0003). */
+export async function voiceToken(
+  fetcher: typeof fetch,
+  kitOrigin: string,
+  voiceOrigin: string,
+  connection: KitConnection,
+): Promise<string> {
+  const token = sessionToken(connection.cookie);
+  if (!token) throw new Error('No session_token cookie in the kit sign-in.');
+  const response = await fetcher(`${kitOrigin}/api/v1/auth/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: kitOrigin },
+    body: new URLSearchParams({
+      grant_type: 'session',
+      session_token: token,
+      organization_id: connection.organizationId,
+      resource: `${voiceOrigin}/v1`,
+    }).toString(),
+  });
+  const body = (await response.json().catch(() => ({}))) as { access_token?: string };
+  if (!response.ok || !body.access_token) {
+    throw new Error(`The kit minted no Voice token: HTTP ${response.status} ${JSON.stringify(body).slice(0, 300)}`);
+  }
+  return body.access_token;
+}
+
+/** The command line: `prototype <command> <name> [--dry-run] [--yes]`. */
+export async function prototypeCommand(args: readonly string[], root: string, tools: Tools): Promise<number> {
+  const flags = new Set(args.filter((a) => a.startsWith('--')));
+  const [command, name] = args.filter((a) => !a.startsWith('--'));
+  const usage =
+    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|keygen> <name> [--dry-run] [--yes]\n' +
+    '  docs/deployment/railway-prototype.md explains each command.';
+  for (const flag of flags) {
+    if (!['--dry-run', '--yes'].includes(flag)) {
+      tools.log(`Unknown option ${flag}.\n${usage}`);
+      return 2;
+    }
+  }
+  if (command === 'keygen') {
+    tools.log(makeSecret('ed25519-jwk'));
+    return 0;
+  }
+  if (!command || !name) {
+    tools.log(usage);
+    return 2;
+  }
+  const files = { root, name };
+  const dryRun = flags.has('--dry-run');
+  try {
+    switch (command) {
+      case 'init':
+        new Deployment(files, tools).init();
+        return 0;
+      case 'doctor':
+        return (await new Deployment(files, tools).doctor()) ? 0 : 1;
+      case 'up':
+        await new Deployment(files, tools, { dryRun }).up();
+        return 0;
+      case 'connect':
+        await new Deployment(files, tools).connect();
+        return 0;
+      case 'status':
+        await new Deployment(files, tools).status();
+        return 0;
+      case 'template':
+        await new Deployment(files, tools, { dryRun, template: true }).makeTemplate();
+        return 0;
+      case 'down':
+        await new Deployment(files, tools).down(flags.has('--yes'));
+        return 0;
+      default:
+        tools.log(usage);
+        return 2;
+    }
+  } catch (error) {
+    tools.log(`\nStopped: ${(error as Error).message}`);
+    tools.log(
+      `Fix that, then run the same command again: finished steps are skipped (${stateFile(files, command === 'template')}).`,
+    );
+    return 1;
+  }
+}

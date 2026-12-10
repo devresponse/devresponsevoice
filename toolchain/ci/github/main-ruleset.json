@@ -33,6 +33,7 @@
           { "context": "Tests and roles on node", "integration_id": 15368 },
           { "context": "Image on bun", "integration_id": 15368 },
           { "context": "Image on node", "integration_id": 15368 },
+          { "context": "Prototype boots kit and Voice on one Postgres", "integration_id": 15368 },
           { "context": "Secret scan", "integration_id": 15368 },
           { "context": "Dependency audit", "integration_id": 15368 },
           { "context": "Image scan on bun", "integration_id": 15368 },
