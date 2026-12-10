@@ -1,15 +1,16 @@
 // The TaskService contract (W2-TASK; OUT-1 to OUT-4, OUT-8; 10.3 setTaskOutcome; 10.4 "Call tasks";
-// 11.1; 11.2; 9.2; QUESTIONS.md Q18, Q20, Q23, Q111, Q114, Q160, Q193). W2-TASK's service passes it
-// against its test database, and so does FakeTaskService. The driver seeds what the interface can't
-// create (contacts, messages, appointments, campaigns), sets what the service reads from elsewhere
-// (the clock, `orgs.auto_callback`, and what mayCall answers, 11.2), and runs every call in a
-// transaction it opens as the organization (TransactionDriver). One test claims a task from five
-// transactions at once: the driver never queues them, which the test checks first
-// (expectConcurrentTransactions), so it tests the service's own lock. The subject runs with a callback
-// delay of more than 0, as a real service does (TaskServiceOptions), and the suite's first test checks
-// it. Each test sets the clock first and only moves it forward. Partial matches use toMatchObject,
-// which compares Dates by their time on both runtimes (toolchain/testing README); a nested object or
-// array that must match exactly is asserted with toEqual.
+// 11.1; 11.2; 9.2; 12 "Erasing a person"; QUESTIONS.md Q18, Q20, Q23, Q111, Q114, Q160, Q193, Q273).
+// W2-TASK's service passes it against its test database, and so does FakeTaskService. The driver
+// seeds what the interface can't create (contacts, messages, appointments, campaigns), sets what the
+// service reads from elsewhere (the clock, `orgs.auto_callback`, and what mayCall answers, 11.2), and
+// runs every call in a transaction it opens as the organization (TransactionDriver). Two tests run
+// work from several transactions at once (five claims of a task; an erase and a claim): the driver
+// never queues them, which each test checks first (expectConcurrentTransactions), so they test the
+// service's own locks. The subject runs with a callback delay of more than 0, as a real service does
+// (TaskServiceOptions), and the suite's first test checks it. Each test sets the clock first and only
+// moves it forward. Partial matches use toMatchObject, which compares Dates by their time on both
+// runtimes (toolchain/testing README); a nested object or array that must match exactly is asserted
+// with toEqual.
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type {
@@ -34,6 +35,7 @@ import type {
   CallTaskAttemptResult,
   CallTaskCreateInput,
   CallTaskCreateResult,
+  CallTaskErasure,
   CallTaskReason,
   CallTaskStart,
   CallTaskSubject,
@@ -278,6 +280,10 @@ class TaskSuiteCase {
 
   finish(id: CallTaskId, result: CallTaskAttemptResult, orgId: OrgId = ORG_A): Promise<CallTask> {
     return this.driver.inTransaction(orgId, (tx) => this.#service.finishAttempt(tx, { taskId: id, result }));
+  }
+
+  erase(contactId: ContactId, orgId: OrgId = ORG_A): Promise<CallTaskErasure> {
+    return this.driver.inTransaction(orgId, (tx) => this.#service.eraseContact(tx, contactId));
   }
 
   /** Moves the clock to when the task is next due (never backwards). */
@@ -1321,6 +1327,77 @@ export function taskServiceContract(subject: string, options: TaskServiceContrac
         expect(await refusal(c.finish('task_missing_tasks_contract', called('call_missing', 'completed')))).toBe(
           'not_found',
         );
+      });
+    });
+
+    describe('eraseContact', () => {
+      test('erases every task the contact has: the open ones are cancelled, then all are deleted, and other contacts\' tasks stay (12 "Erasing a person")', async (c) => {
+        const jane = await c.contact(JANE);
+        const john = await c.contact(JOHN, 'John Roe');
+        const scheduled = await c.made(followUp(jane, { notBefore: later(HOUR_MS) }));
+        await c.driver.setAutoCallback(ORG_A, false);
+        const message = await c.driver.seedMessage(ORG_A, { from: JANE });
+        const held = (await c.callback({ messageId: message, phone: JANE, name: null, goal: CALLBACK_GOAL })).task;
+        expect(held).toMatchObject({ contactId: jane, status: 'held' });
+        const done = await c.made(followUp(jane));
+        await c.claim(done.id);
+        await c.finish(done.id, called('call_erase_done', 'completed'));
+        const expired = await c.made(followUp(jane));
+        await c.claim(expired.id);
+        await c.finish(expired.id, skipped('expired', null));
+        const blocked = await c.made(followUp(jane));
+        await c.claim(blocked.id);
+        await c.finish(blocked.id, skipped('contact_blocked', null));
+        const johns = await c.made(followUp(john));
+        const janes = [scheduled.id, held.id, done.id, expired.id, blocked.id];
+
+        const erased = await c.erase(jane);
+        expect([...erased.deleted].sort()).toEqual([...janes].sort());
+        expect([...erased.cancelled].sort()).toEqual([scheduled.id, held.id].sort());
+        for (const id of janes) expect(await c.get(id)).toBeNull();
+        expect(await c.open(JANE)).toEqual([]);
+        await c.advance(2 * HOUR_MS);
+        expect(await refusal(c.start(scheduled.id))).toBe('not_found');
+        expect(await c.get(johns.id)).toEqual(johns);
+        expect(await c.erase(jane)).toEqual({ deleted: [], cancelled: [] });
+      });
+
+      test('is refused while one of the contact\'s tasks is in progress: conflict, and nothing changes until the attempt finishes (12 "Erasing a person")', async (c) => {
+        const jane = await c.contact(JANE);
+        const calling = await c.made(followUp(jane));
+        const waiting = await c.made(followUp(jane, { notBefore: later(HOUR_MS) }));
+        const claimed = await c.claim(calling.id);
+        expect(await refusal(c.erase(jane))).toBe('conflict');
+        expect(await c.get(calling.id)).toEqual(claimed);
+        expect(await c.get(waiting.id)).toEqual(waiting);
+        await c.finish(calling.id, called('call_erase_in_progress', 'completed'));
+        const erased = await c.erase(jane);
+        expect([...erased.deleted].sort()).toEqual([calling.id, waiting.id].sort());
+        expect(erased.cancelled).toEqual([waiting.id]);
+      });
+
+      test('of an erase and a claim at the same time, either the claim wins and the erase is refused, or the erase wins and the claim finds no task (12 "Erasing a person"; 9.2)', async (c) => {
+        const jane = await c.contact(JANE);
+        const task = await c.made(followUp(jane));
+        await expectConcurrentTransactions(c.driver, ORG_A);
+        const [erase, start] = await Promise.allSettled([c.erase(jane), c.start(task.id)]);
+        if (start.status === 'fulfilled' && start.value.started) {
+          expect(erase.status === 'rejected' && isDomainError(erase.reason) && erase.reason.code).toBe('conflict');
+          expect(await c.get(task.id)).toMatchObject({ status: 'in_progress' });
+        } else {
+          expect(erase).toEqual({ status: 'fulfilled', value: { deleted: [task.id], cancelled: [task.id] } });
+          expect(start.status === 'rejected' && isDomainError(start.reason) && start.reason.code).toBe('not_found');
+          expect(await c.get(task.id)).toBeNull();
+        }
+      });
+
+      test('a contact with no task, an unknown contact and another organization\'s contact erase nothing (12; AGENTS.md "Tenant isolation")', async (c) => {
+        const jane = await c.contact(JANE);
+        expect(await c.erase(jane)).toEqual({ deleted: [], cancelled: [] });
+        const task = await c.made(followUp(jane));
+        expect(await c.erase(jane, ORG_B)).toEqual({ deleted: [], cancelled: [] });
+        expect(await c.erase('con_missing_tasks_contract')).toEqual({ deleted: [], cancelled: [] });
+        expect(await c.get(task.id)).toEqual(task);
       });
     });
 

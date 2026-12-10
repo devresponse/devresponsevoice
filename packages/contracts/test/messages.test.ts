@@ -16,6 +16,7 @@ import type {
   CallbackTaskResult,
   CallTask,
   CallTaskCreateResult,
+  CallTaskErasure,
   CallTaskStart,
   TaskService,
 } from '../src/domains/tasks.ts';
@@ -158,6 +159,10 @@ class CallbackTaskStub implements TaskService {
 
   finishAttempt(): Promise<CallTask> {
     return unused('finishAttempt');
+  }
+
+  eraseContact(): Promise<CallTaskErasure> {
+    return unused('eraseContact');
   }
 }
 
