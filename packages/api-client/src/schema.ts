@@ -563,7 +563,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The recording: a redirect to a signed URL valid 5 minutes, as an attachment */
+        /**
+         * The recording: a redirect to a signed URL valid 5 minutes, as an attachment
+         * @description Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.
+         */
         get: operations["getCallRecording"];
         put?: never;
         post?: never;
@@ -1081,7 +1084,10 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The original file: a redirect to a signed URL valid 5 minutes, as an attachment */
+        /**
+         * The original file: a redirect to a signed URL valid 5 minutes, as an attachment
+         * @description Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.
+         */
         get: operations["getKnowledgeDocumentFile"];
         put?: never;
         post?: never;
@@ -1202,7 +1208,7 @@ export type paths = {
         };
         /**
          * A voicemail's recording: a redirect to a signed URL valid 5 minutes, as an attachment
-         * @description Only a message whose `source` is `voicemail` has one (9.1 "Safety net"), until the organization's recording retention deletes it (12). Any other message answers 404.
+         * @description Only a message whose `source` is `voicemail` has one (9.1 "Safety net"), until the organization's recording retention deletes it (12). Any other message answers 404. Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.
          */
         get: operations["getMessageRecording"];
         put?: never;
@@ -3710,6 +3716,18 @@ export type components = {
             } | null;
             /** @description Words the agent gives about the price, such as "from $40". Left out or null: none. */
             price_note?: string | null;
+        };
+        SignedUrl: {
+            /**
+             * Format: date-time
+             * @description When the URL stops working. Ask again for a new one after it, rather than keeping it.
+             */
+            expires_at: string;
+            /**
+             * Format: uri
+             * @description The signed URL, valid 5 minutes. Storage serves the file as an attachment.
+             */
+            url: string;
         };
         Slos: {
             slos: {
@@ -6975,6 +6993,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The signed URL, when asked with `Accept: application/json`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
             /** @description Redirect to the recording. */
             302: {
                 headers: {
@@ -10365,6 +10392,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The signed URL, when asked with `Accept: application/json`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
             /** @description Redirect to the file. */
             302: {
                 headers: {
@@ -10897,6 +10933,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description The signed URL, when asked with `Accept: application/json`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
             /** @description Redirect to the recording. */
             302: {
                 headers: {

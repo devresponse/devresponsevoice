@@ -2623,6 +2623,25 @@
           "counts"
         ]
       },
+      "SignedUrl": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "description": "The signed URL, valid 5 minutes. Storage serves the file as an attachment."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the URL stops working. Ask again for a new one after it, rather than keeping it."
+          }
+        },
+        "required": [
+          "url",
+          "expires_at"
+        ]
+      },
       "KnowledgeSearchResult": {
         "type": "object",
         "properties": {
@@ -16031,6 +16050,7 @@
           "Knowledge"
         ],
         "summary": "The original file: a redirect to a signed URL valid 5 minutes, as an attachment",
+        "description": "Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.",
         "security": [
           {
             "kitToken": []
@@ -16078,6 +16098,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The signed URL, when asked with `Accept: application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedUrl"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Redirect to the file.",
             "headers": {
@@ -20355,6 +20385,7 @@
           "Calls"
         ],
         "summary": "The recording: a redirect to a signed URL valid 5 minutes, as an attachment",
+        "description": "Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.",
         "security": [
           {
             "kitToken": []
@@ -20403,6 +20434,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The signed URL, when asked with `Accept: application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedUrl"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Redirect to the recording.",
             "headers": {
@@ -23006,7 +23047,7 @@
           "Messages"
         ],
         "summary": "A voicemail's recording: a redirect to a signed URL valid 5 minutes, as an attachment",
-        "description": "Only a message whose `source` is `voicemail` has one (9.1 \"Safety net\"), until the organization's recording retention deletes it (12). Any other message answers 404.",
+        "description": "Only a message whose `source` is `voicemail` has one (9.1 \"Safety net\"), until the organization's recording retention deletes it (12). Any other message answers 404. Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`.",
         "security": [
           {
             "kitToken": []
@@ -23055,6 +23096,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "The signed URL, when asked with `Accept: application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedUrl"
+                }
+              }
+            }
+          },
           "302": {
             "description": "Redirect to the recording.",
             "headers": {
