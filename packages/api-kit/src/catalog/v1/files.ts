@@ -18,7 +18,7 @@ import {
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema } from '../../paging.ts';
 import { defineRoute, jsonResponse, redirectResponse } from '../../route.ts';
-import { Id, IdParams, Stamps, Timestamp, text } from '../shared.ts';
+import { Id, IdParams, SIGNED_URL_DESCRIPTION, SignedUrlSchema, Stamps, Timestamp, text } from '../shared.ts';
 
 // Uploads (10.9 "Signed uploads") -------------------------------------------------------------------
 
@@ -218,8 +218,12 @@ export const getKnowledgeDocumentFile = defineRoute(
     operationId: 'getKnowledgeDocumentFile',
     tags: ['Knowledge'],
     summary: 'The original file: a redirect to a signed URL valid 5 minutes, as an attachment',
+    description: SIGNED_URL_DESCRIPTION,
     request: { params: IdParams },
-    responses: { 302: redirectResponse('Redirect to the file.') },
+    responses: {
+      200: jsonResponse(SignedUrlSchema, 'The signed URL, when asked with `Accept: application/json`.'),
+      302: redirectResponse('Redirect to the file.'),
+    },
   },
 );
 

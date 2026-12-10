@@ -8,6 +8,7 @@ import {
   type EventEnvelope,
   type KitCaller,
   type OrgId,
+  UPLOAD_LIMITS,
   uploadFinalKey,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
@@ -153,7 +154,7 @@ const verifier: KitTokenVerifier = {
 
 let keys = 0;
 
-async function call(method: string, path: string, token: string, body?: unknown) {
+async function call(method: string, path: string, token: string, body?: unknown, headers: Record<string, string> = {}) {
   keys += 1;
   const { app } = createApiApp({ verifier, routers: [routes], logger, now: clock.now, services });
   const res = await app.request(
@@ -163,6 +164,7 @@ async function call(method: string, path: string, token: string, body?: unknown)
         authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         ...(method === 'POST' ? { 'idempotency-key': `docs-key-${keys}` } : {}),
+        ...headers,
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       redirect: 'manual',
@@ -359,10 +361,29 @@ describe('processing a document', () => {
   });
 
   it('serves the original from whichever store holds it', async () => {
-    const id = await create(await upload(ORG_A, PRICE_LIST, 'pdf', s3));
+    const uploadId = await upload(ORG_A, PRICE_LIST, 'pdf', s3);
+    const id = await create(uploadId);
     await process(id);
     expect((await call('GET', `/v1/knowledge/documents/${id}`, 'admin')).body.status).toBe('ready');
-    expect((await call('GET', `/v1/knowledge/documents/${id}/file`, 'admin')).status).toBe(302);
+    const signed = await s3.signGet(uploadFinalKey(ORG_A, uploadId), UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
+    const file = await call('GET', `/v1/knowledge/documents/${id}/file`, 'admin');
+    expect([file.status, file.headers.get('location'), file.headers.get('cache-control')]).toEqual([
+      302,
+      signed,
+      'no-store',
+    ]);
+    // Asked for JSON, it answers the URL and its expiry instead (10.4 "Files").
+    const json = await call('GET', `/v1/knowledge/documents/${id}/file`, 'admin', undefined, {
+      accept: 'application/json',
+    });
+    const expiresAt = new Date(
+      (Math.floor(clock.now().getTime() / 1000) + UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS) * 1000,
+    ).toISOString();
+    expect([json.status, json.headers.get('cache-control'), json.body]).toEqual([
+      200,
+      'no-store',
+      { url: signed, expires_at: expiresAt },
+    ]);
   });
 
   it('sends scanned pages to the OCR queue, then reads them and makes the document ready', async () => {

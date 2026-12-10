@@ -17,7 +17,7 @@ Twilio-specific by design (root QUESTIONS.md Q6; `workspace-layout.json`): the o
 | `src/map-sync.ts`, `src/pass.ts` | The map sync: each account's map from the database, only changed items written, everything rewritten daily; one pass over every account |
 | `src/import.ts` | The import: each recording item becomes a `safety_net_voicemails` row, a stored recording and one message (`recordVoicemail`), once; the count of calls taken (the operator's lines); the check for a recording whose item never came |
 | `src/purge.ts` | The nightly purge of voicemail recordings past the organization's recording retention, in every store that may hold them |
-| `src/routes.ts` | `GET /v1/messages/{id}/recording`: a voicemail's recording, as a redirect to a signed URL valid 5 minutes from the store that holds it (contracts Q266) |
+| `src/routes.ts` | `GET /v1/messages/{id}/recording`: a voicemail's recording, as a redirect to a signed URL valid 5 minutes from the store that holds it, or the URL as JSON when asked (contracts Q266; api-kit `answerSignedUrl`) |
 | `src/jobs.ts` | `safety_net.map_sync` and `safety_net.import` (every minute), `safety_net.deploy` (per account), `safety_net.purge` (03:37 UTC) |
 | `migrations/` | `safety_net_accounts` (QUESTIONS.md Q6), `safety_net_voicemails` (SCHEMA.md; Q10) |
 | `test/fake-twilio-api.ts` | The fake Twilio REST APIs: deploys run there, and the deployed Function runs from its uploaded source |

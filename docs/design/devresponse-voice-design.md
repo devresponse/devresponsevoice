@@ -906,6 +906,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Idempotency | `Idempotency-Key` on every POST |
 | Errors | RFC 9457 problem+json |
 | Concurrency | ETag and If-Match |
+| Files | The API never sends a stored file's bytes. A route that serves one (a call's or a voicemail's recording, a knowledge document's original) redirects to a signed URL for that one object, valid 5 minutes and served as an attachment. Asked with `Accept: application/json`, it answers the URL and its expiry instead (`{ url, expires_at }`), for a client that can't follow the redirect with its token, such as the Voice UI's audio player. Neither answer may be cached (Dec 10, 2026) |
 | Schema | OpenAPI 3.1 generated from the Hono routes' Zod schemas, published at `/v1/openapi.json` |
 
 | Resource | Endpoints |

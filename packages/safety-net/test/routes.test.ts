@@ -1,5 +1,6 @@
 // `GET /v1/messages/{id}/recording` (10.4 "Messages"; packages/contracts QUESTIONS.md Q266): a
-// voicemail's message redirects to a signed URL from the store that holds the recording; a message
+// voicemail's message redirects to a signed URL from the store that holds the recording, or answers
+// it as JSON with its expiry when asked with `Accept: application/json` (10.4 "Files"); a message
 // with no voicemail, a purged recording and one in no store answer 404; another organization's
 // voicemail is a 404 (12; AGENTS.md); reading messages is the scope, which staff acting for the
 // organization have too.
@@ -27,7 +28,7 @@ let call: (
   path: string,
   token: string,
   headers?: Record<string, string>,
-) => Promise<{ status: number; location: string | null; cacheControl: string | null }>;
+) => Promise<{ status: number; location: string | null; cacheControl: string | null; body: unknown }>;
 
 function caller(permissions: VoicePermission[], orgId: OrgId, now: Date): KitCaller {
   return {
@@ -117,11 +118,12 @@ beforeEach(async () => {
     const res = await app.request(
       new Request(`http://voice.test${path}`, { headers: { authorization: `Bearer ${token}`, ...headers } }),
     );
-    await res.text();
+    const text = await res.text();
     return {
       status: res.status,
       location: res.headers.get('location'),
       cacheControl: res.headers.get('cache-control'),
+      body: res.headers.get('content-type')?.startsWith('application/json') ? JSON.parse(text) : null,
     };
   };
 });
@@ -144,6 +146,26 @@ describe('GET /v1/messages/{id}/recording', () => {
       302,
       await w.stores.s3.signGet(older.key ?? '', UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS),
     ]);
+  });
+
+  it('answers the signed URL and its expiry as JSON when asked with Accept: application/json (10.4 "Files")', async () => {
+    const live = await voicemail(A, 7);
+    const json = { accept: 'application/json' };
+    const res = await call(`/v1/messages/${live.messageId}/recording`, 'reader', json);
+    const url = await w.stores.r2.signGet(live.key ?? '', UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS);
+    const expiresAt = new Date(
+      (Math.floor(w.clock.now().getTime() / 1000) + UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS) * 1000,
+    ).toISOString();
+    expect([res.status, res.location, res.cacheControl, res.body]).toEqual([
+      200,
+      null,
+      'no-store',
+      { url, expires_at: expiresAt },
+    ]);
+    const download = await w.stores.r2.downloadThroughSignedUrl(url);
+    expect(download.status).toBe(200);
+    // A message with no voicemail is still a 404, as problem+json.
+    expect((await call('/v1/messages/msg_play_none/recording', 'reader', json)).status).toBe(404);
   });
 
   it('answers 404 for a message with no voicemail, a purged recording and one in no store, which it logs', async () => {
