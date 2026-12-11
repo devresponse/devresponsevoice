@@ -9,6 +9,11 @@
 //   railway config plan --file infra/railway/prototype.ts
 //   railway config apply --file infra/railway/prototype.ts
 //
+// With PROTOTYPE_VALUES, a JSON object of `<service>.<NAME>` to value that the deploy command passes
+// in the environment (never on a command line), each kept variable it names is written with that value,
+// so the services Railway creates on the first apply, and the deployments it starts for them, already
+// have their passwords. Without it, every kept variable is preserved as Railway holds it.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
 // Every image is one CI checked and published (src/prototype.ts), so Railway builds nothing.
@@ -23,11 +28,13 @@ export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
 export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const services = prototypeServices(await discoverEnv());
+  const given = givenValues(process.env.PROTOTYPE_VALUES);
   const generated = new Map(PROTOTYPE_SECRETS.map((s) => [`${s.service}.${s.name}`, s.templateValue]));
 
   const value = (owner: PrototypeService, name: string, spec: PrototypeService['variables'][string]) => {
     if (spec !== 'kept') return spec.literal;
-    const made = template ? generated.get(`${owner.name}.${name}`) : undefined;
+    const key = `${owner.name}.${name}`;
+    const made = template ? generated.get(key) : given.get(key);
     return made ?? preserve();
   };
 
@@ -55,3 +62,17 @@ export default defineRailway(async (ctx) => {
   // (`railway domain`): Railway manages them itself, outside the definition.
   return project(ctx.projectName ?? DEFAULT_PROJECT_NAME, { resources });
 });
+
+/** Reads PROTOTYPE_VALUES; an empty value is left out, so Railway keeps what it holds. */
+export function givenValues(json: string | undefined): Map<string, string> {
+  if (!json) return new Map();
+  const parsed: unknown = JSON.parse(json);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('PROTOTYPE_VALUES must be a JSON object of "<service>.<NAME>" to value');
+  }
+  return new Map(
+    Object.entries(parsed).filter(
+      (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '',
+    ),
+  );
+}

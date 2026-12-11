@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { discoverEnv, ROLES } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
-import program from '../railway/prototype.ts';
+import program, { givenValues } from '../railway/prototype.ts';
 import {
   imageRef,
   KIT_PIN_FILE,
@@ -579,6 +579,33 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(await prototypeCommand(['up', files.name], files.root, old.tools)).toBe(1);
     expect(old.lines.join('\n')).toMatch(/needs 5\.70\.0 or later.*@railway\/cli@latest/);
     expect(old.calls.some((c) => c.args[0] === 'config')).toBe(false);
+  });
+
+  it('the first apply carries every secret, so the services Railway creates start with their passwords', async () => {
+    const { files } = await initialised();
+    const { tools, calls } = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, tools).up();
+    const apply = calls.find((c) => c.args[0] === 'config');
+    const values = JSON.parse(apply?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
+    const secrets = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    expect(values['postgres.VOICE_DB_PASSWORD']).toBe(secrets.VOICE_DB_PASSWORD);
+    expect(values['kit-migrate.SEED_ADMIN_EMAIL']).toBe('admin@example.com');
+    // Each value lands on a variable the definition keeps on that service, written as given.
+    const saved = process.env.PROTOTYPE_VALUES;
+    process.env.PROTOTYPE_VALUES = apply?.env?.PROTOTYPE_VALUES;
+    try {
+      const all = await definition();
+      for (const [key, value] of Object.entries(values)) {
+        const [service, name] = key.split('.') as [string, string];
+        if (value === '') expect(text(all.get(service), name)).toBe('preserve');
+        else expect({ key, value: text(all.get(service), name) }).toEqual({ key, value });
+      }
+    } finally {
+      if (saved === undefined) delete process.env.PROTOTYPE_VALUES;
+      else process.env.PROTOTYPE_VALUES = saved;
+    }
+    expect(text((await definition()).get('postgres'), 'VOICE_DB_PASSWORD')).toBe('preserve');
+    expect(() => givenValues('[1]')).toThrow(/JSON object/);
   });
 
   it('stops the deploy at a wave that fails, before starting the next', async () => {
