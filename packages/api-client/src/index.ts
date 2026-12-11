@@ -7,7 +7,7 @@ import type { paths } from './schema.ts';
 export type { components, operations, paths } from './schema.ts';
 
 export interface VoiceClientOptions extends ClientOptions {
-  /** The Voice API's origin, such as https://voice.devresponse.com. */
+  /** The Voice API's origin, such as https://api.voice.devresponse.com. */
   baseUrl: string;
   /** A DevResponse Kit token for Voice, fetched again before each request so it can be refreshed. */
   token: () => string | Promise<string>;
