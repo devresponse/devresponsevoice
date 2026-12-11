@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 // The prototype (docs/deployment/railway-prototype.md): DevResponse Kit and Voice in one Railway
 // project on one Postgres server. These tests hold its layout to the rules that keep it deployable
 // and keep the design's two databases apart; CI's prototype job boots the same layout from its images
@@ -21,7 +22,9 @@ import {
 import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
 import {
   cliVersion,
+  DEPLOY_WAVES,
   Deployment,
+  deploymentsFrom,
   domainFrom,
   idFrom,
   isAtLeast,
@@ -37,7 +40,7 @@ import {
   stateFile,
   type Tools,
 } from '../src/prototype-deploy.ts';
-import { commandFor, installHint } from '../src/run-program.ts';
+import { childEnv, commandFor, installHint } from '../src/run-program.ts';
 import { PLATFORM_VARIABLES } from '../src/topology.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -357,9 +360,12 @@ function fakeTools(
     responses?: Record<string, Response | (() => Response)>;
     node?: string | null;
     cli?: string;
+    /** The status each service's new deployment ends in; SUCCESS when not named. */
+    deployStatus?: Record<string, string>;
   } = {},
 ) {
   const calls: Call[] = [];
+  const deploys = new Map<string, number>();
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -378,6 +384,13 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      if (args[0] === 'redeploy') deploys.set(String(args[2]), (deploys.get(String(args[2])) ?? 0) + 1);
+      if (args[0] === 'deployment') {
+        const service = String(args[3]);
+        const n = deploys.get(service) ?? 0;
+        const status = n === 0 ? 'SUCCESS' : (options.deployStatus?.[service] ?? 'SUCCESS');
+        return { status: 0, stdout: JSON.stringify([{ id: `${service}-${n}`, status }]), stderr: '' };
+      }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
       if (args[0] === 'domain')
@@ -501,6 +514,10 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
       ['--service', 'edge', '--port', '8080'],
     ]);
     expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
+    // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
+    const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
+    expect(order.slice(0, 6)).toEqual(['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser']);
+    for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
     for (const secret of PROTOTYPE_SECRETS) expect(kept[secret.name]).toBeTruthy();
@@ -562,6 +579,22 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(await prototypeCommand(['up', files.name], files.root, old.tools)).toBe(1);
     expect(old.lines.join('\n')).toMatch(/needs 5\.70\.0 or later.*@railway\/cli@latest/);
     expect(old.calls.some((c) => c.args[0] === 'config')).toBe(false);
+  });
+
+  it('stops the deploy at a wave that fails, before starting the next', async () => {
+    const { files } = await initialised();
+    const { tools, calls, lines } = fakeTools({ deployStatus: { 'kit-migrate': 'CRASHED' } });
+    expect(await prototypeCommand(['up', files.name], files.root, tools)).toBe(1);
+    expect(lines.join('\n')).toMatch(/kit-migrate's deployment kit-migrate-1 ended CRASHED/);
+    expect(calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'kit')).toBe(false);
+  });
+
+  it("reads Railway's deployment list whatever object holds it", () => {
+    expect(deploymentsFrom('[{"id":"d1","status":"Success"}]')).toEqual([{ id: 'd1', status: 'SUCCESS' }]);
+    expect(deploymentsFrom('{"deployments":[{"id":"d2","status":"QUEUED","meta":{}}]}')).toEqual([
+      { id: 'd2', status: 'QUEUED' },
+    ]);
+    expect(deploymentsFrom('not json')).toEqual([]);
   });
 
   it('compares CLI versions', () => {
@@ -664,6 +697,13 @@ describe('running programs on Windows (src/run-program.ts)', () => {
     );
   });
 
+  it("names the resolved .exe in _, where Railway's IaC SDK looks for the CLI to check its version", () => {
+    const run = { file: npmExe, args: ['config', 'apply'] };
+    expect(childEnv(run, { PATH: 'x' }, 'win32')).toEqual({ PATH: 'x', _: npmExe });
+    expect(childEnv({ file: 'railway', args: [] }, { PATH: 'x' }, 'win32')).toEqual({ PATH: 'x' });
+    expect(childEnv(run, { PATH: 'x', _: '/usr/bin/bun' }, 'linux')).toEqual({ PATH: 'x', _: '/usr/bin/bun' });
+  });
+
   it("leaves a program it can't find to spawnSync, which reports ENOENT", () => {
     expect(commandFor('railway', [], 'win32', env, () => false).file).toBe('railway');
   });
@@ -681,5 +721,56 @@ describe('the hint for a missing install (infra/src/cli.ts)', () => {
     });
     expect(installHint(node)).toContain('@devresponse/voice-contracts');
     expect(installHint(new Error('the deletion log copy x is not a folder'))).toBeNull();
+  });
+});
+
+describe('the migrations wait for a database that is still starting (railway/migrate.sh)', () => {
+  // A fake `bun` that fails as told for its first runs, then migrates.
+  function runScript(failures: string[]): { status: number | null; output: string; runs: number } {
+    const dir = mkdtempSync(join(tmpdir(), 'voice-migrate-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(dir, 'failures'), failures.join('\n') + (failures.length ? '\n' : ''));
+    writeFileSync(
+      join(bin, 'bun'),
+      [
+        '#!/bin/sh',
+        `n=$(cat "${dir}/runs" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "${dir}/runs"`,
+        `line=$(sed -n "\${n}p" "${dir}/failures")`,
+        'if [ -n "$line" ]; then echo "$line" >&2; exit 1; fi',
+        'echo "migrations applied"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const result = spawnSync('sh', [join(process.cwd(), 'infra/railway/migrate.sh')], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        MIGRATE_APP_DIR: dir,
+        MIGRATE_WAIT_SECONDS: '2',
+        MIGRATE_RETRY_SECONDS: '1',
+      },
+    });
+    const runs = Number(readFileSync(join(dir, 'runs'), 'utf8'));
+    return { status: result.status, output: `${result.stdout}${result.stderr}`, runs };
+  }
+
+  it('tries again while Postgres refuses connections, then migrates', () => {
+    const result = runScript([
+      'error: connect ECONNREFUSED 10.0.0.5:5432',
+      'FATAL: the database system is starting up',
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.runs).toBe(3);
+    expect(result.output).toContain('migrations applied');
+  });
+
+  it('stops at once on any other failure, and after the wait runs out', () => {
+    const other = runScript(['error: relation "x" already exists']);
+    expect(other.status).toBe(1);
+    expect(other.runs).toBe(1);
+    const down = runScript(Array(10).fill('error: connect ECONNREFUSED 10.0.0.5:5432'));
+    expect(down.status).toBe(1);
+    expect(down.runs).toBe(3);
   });
 });

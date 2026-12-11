@@ -64,3 +64,18 @@ export function installHint(error: unknown): string | null {
     'Run `bun install` at the repository root, then run this command again.',
   ].join('\n');
 }
+
+/**
+ * The environment to start a command with. Railway's IaC SDK checks the CLI's version by running
+ * `process.env._ || "railway"` (railway/iac, `assertMinimumIacCliVersion`). A Unix shell sets `_` to
+ * the program it started; Windows sets nothing, and Node can't start a bare `railway` there, so the
+ * check fails on every Windows apply. Naming the resolved .exe in `_` lets it find the CLI.
+ */
+export function childEnv(
+  run: Command,
+  env: Record<string, string | undefined>,
+  platform: string,
+): Record<string, string | undefined> {
+  if (platform !== 'win32' || !win32.isAbsolute(run.file)) return env;
+  return { ...env, _: run.file };
+}
