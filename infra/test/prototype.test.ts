@@ -1926,21 +1926,21 @@ describe("Railway's answers about custom hosts, and the kit's app catalog", () =
       email: 'a@b.co',
       password: 'p',
     };
-    for (const [status, error] of [
+    for (const [status, code] of [
       [400, 'origin_not_allowed'],
       [409, 'audience_taken'],
     ] as const) {
       const { tools } = fakeTools({
         responses: {
           ...kitResponses(),
-          '/api/administrator/enterprise-apps': () => Response.json({ error }, { status }),
+          '/api/administrator/enterprise-apps': () => Response.json({ error: code }, { status }),
         },
       });
-      await expect(registerUiApp(tools.fetch, kit, `https://voice.${DOMAIN}`)).rejects.toThrow(
-        new RegExp(
-          `refused to register the Voice UI at https://voice\\.${DOMAIN.replace(/\./g, '\\.')}: HTTP ${status} .*${error}`,
-        ),
-      );
+      const refused = await registerUiApp(tools.fetch, kit, `https://voice.${DOMAIN}`).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(Error);
+      const message = (refused as Error).message;
+      expect(message).toContain(`The kit refused to register the Voice UI at https://voice.${DOMAIN}: HTTP ${status} `);
+      expect(message).toContain(code);
     }
   });
 });
