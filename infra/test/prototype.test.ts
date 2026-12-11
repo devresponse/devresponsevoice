@@ -37,7 +37,7 @@ import {
   stateFile,
   type Tools,
 } from '../src/prototype-deploy.ts';
-import { commandFor, installHint } from '../src/run-program.ts';
+import { childEnv, commandFor, installHint } from '../src/run-program.ts';
 import { PLATFORM_VARIABLES } from '../src/topology.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -662,6 +662,13 @@ describe('running programs on Windows (src/run-program.ts)', () => {
     expect(() => commandFor('railway', [], 'win32', env, (f) => f === 'C:\\npm\\railway.cmd')).toThrow(
       /no railway\.exe beside it/,
     );
+  });
+
+  it("names the resolved .exe in _, where Railway's IaC SDK looks for the CLI to check its version", () => {
+    const run = { file: npmExe, args: ['config', 'apply'] };
+    expect(childEnv(run, { PATH: 'x' }, 'win32')).toEqual({ PATH: 'x', _: npmExe });
+    expect(childEnv({ file: 'railway', args: [] }, { PATH: 'x' }, 'win32')).toEqual({ PATH: 'x' });
+    expect(childEnv(run, { PATH: 'x', _: '/usr/bin/bun' }, 'linux')).toEqual({ PATH: 'x', _: '/usr/bin/bun' });
   });
 
   it("leaves a program it can't find to spawnSync, which reports ENOENT", () => {

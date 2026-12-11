@@ -18,7 +18,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { commandFor, installHint } from './run-program.ts';
+import { childEnv, commandFor, installHint } from './run-program.ts';
 
 const [command, ...rest] = process.argv.slice(2);
 
@@ -76,7 +76,7 @@ async function main(): Promise<void> {
           cwd: root,
           encoding: 'utf8',
           maxBuffer: 16 * 1024 * 1024,
-          env,
+          env: childEnv(run, env, process.platform),
           ...(options.input === undefined ? {} : { input: options.input }),
         });
         if (result.error) return { status: null, stdout: '', stderr: result.error.message };
