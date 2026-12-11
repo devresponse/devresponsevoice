@@ -26,9 +26,9 @@
 // is. Without it the kit has none, and keeps each email in its outbox. The deploy command passes it on
 // every apply, because an apply removes the variables the file doesn't declare.
 //
-// With PROTOTYPE_KIT_HOST and PROTOTYPE_UI_HOST, two hosts directly under one domain of the operator's
+// With PROTOTYPE_AUTH_HOST and PROTOTYPE_UI_HOST, two hosts directly under one domain of the operator's
 // own (such as dev-auth.devresponse.com and dev-voice.devresponse.com), the kit moves to
-// https://<kit host> and the Voice UI joins as a service of its own at https://<UI host>, which Railway
+// https://<auth host> and the Voice UI joins as a service of its own at https://<UI host>, which Railway
 // builds from the UI's repository (src/prototype.ts, `UI_BUILD`). The deploy command passes the hosts
 // the project was last given on every apply, and adds them to Railway itself (`railway domain`), as it
 // does the generated domains. Without them there is no UI.
@@ -58,7 +58,7 @@ export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
 export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const email = template ? null : parseKitEmail(process.env.PROTOTYPE_EMAIL);
-  const site = template ? null : parseSite(process.env.PROTOTYPE_KIT_HOST, process.env.PROTOTYPE_UI_HOST);
+  const site = template ? null : parseSite(process.env.PROTOTYPE_AUTH_HOST, process.env.PROTOTYPE_UI_HOST);
   const services = prototypeServices(await discoverEnv(), { email, site });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
   const sourced = sourcedServices(

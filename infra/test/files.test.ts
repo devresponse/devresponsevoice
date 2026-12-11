@@ -63,23 +63,43 @@ describe('the Postgres image (4.4, NF-17)', () => {
   });
 });
 
+/** octoDNS's order for a zone's names (natsort's default): text compared as text, digit runs as numbers. */
+function naturalOrder(a: string, b: string): number {
+  const key = (name: string) => name.split(/(\d+)/).map((part, i) => (i % 2 ? Number(part) : part));
+  const [x, y] = [key(a), key(b)];
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const [p, q] = [x[i] ?? '', y[i] ?? ''];
+    if (p !== q) return p < q ? -1 : 1;
+  }
+  return x.length - y.length;
+}
+
 describe('the DNS zone', () => {
   const zone = read('dns/zones/voice.devresponse.com.yaml');
+  const names = [...zone.matchAll(/^(?:"([^"]*)"|([^\s#:-][^\s:]*)):$/gm)].map((m) => m[1] ?? m[2] ?? '');
 
-  it('names the edge of each environment', () => {
-    expect(EDGE_DOMAINS.production).toBe('voice.devresponse.com');
-    expect(zone).toMatch(/^"":\n {2}# .*\n {2}type: ALIAS$/m);
+  it('names the edge of each environment, and leaves the apex to the Voice UI', () => {
+    expect(EDGE_DOMAINS.production).toBe('api.voice.devresponse.com');
+    expect(zone).toMatch(/^api:\n {2}type: CNAME$/m);
     expect(EDGE_DOMAINS.staging).toBe('staging.voice.devresponse.com');
     expect(zone).toMatch(/^staging:\n {2}type: CNAME$/m);
+    // voice.devresponse.com is the Voice UI's production host (Yuri, 11 December 2026; QUESTIONS.md Q5).
+    expect(names).toEqual(['_railway-verify.api', '_railway-verify.staging', 'api', 'staging']);
+  });
+
+  it("keeps the names in octoDNS's natural order, as config.yaml's enforce_order makes it refuse any other", () => {
+    expect(naturalOrder('s9', 's10')).toBeLessThan(0);
+    expect(naturalOrder('_railway-verify.staging', 'staging')).toBeLessThan(0);
+    expect(names).toEqual([...names].sort(naturalOrder));
   });
 
   it('still holds the placeholders that block applying it until Railway gives the targets', () => {
     // When the first setup fills them in, this list becomes empty: change the test with the zone.
     expect(zone.match(/\S+\.invalid\.?/g)).toEqual([
-      'production-edge.railway-target.invalid.',
       'production-verification-token.invalid',
-      'staging-edge.railway-target.invalid.',
       'staging-verification-token.invalid',
+      'production-edge.railway-target.invalid.',
+      'staging-edge.railway-target.invalid.',
     ]);
   });
 });

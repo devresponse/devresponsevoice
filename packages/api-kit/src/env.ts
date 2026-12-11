@@ -41,7 +41,7 @@ export const env = defineEnv({
     ),
     /**
      * The edge's public origin, where vendors send webhooks (`/hooks/...`, 10.1) and engines reach the
-     * tools, such as https://voice.devresponse.com: no path and no trailing slash. Unset, work that
+     * tools, such as https://api.voice.devresponse.com: no path and no trailing slash. Unset, work that
      * must give a vendor a URL, such as buying a number, refuses with `unavailable` and names it.
      */
     VOICE_PUBLIC_ORIGIN: urlVar(['https:', 'http:'])
