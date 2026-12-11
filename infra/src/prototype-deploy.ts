@@ -426,7 +426,9 @@ export class Deployment {
   /** Redeploys each wave of DEPLOY_WAVES and waits for its new deployments to end well. */
   async deployInWaves(timeoutMs = 15 * 60_000): Promise<void> {
     for (const wave of DEPLOY_WAVES) {
-      const before = new Map(wave.map((service) => [service, this.latestDeployment(service)?.id]));
+      const before = new Map<string, string | undefined>(
+        wave.map((service) => [service, this.latestDeployment(service)?.id]),
+      );
       for (const service of wave) this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
       const deadline = this.tools.now().getTime() + timeoutMs;
       const waiting = new Set<string>(wave);
