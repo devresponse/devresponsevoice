@@ -362,6 +362,8 @@ function fakeTools(
     cli?: string;
     /** The status each service's new deployment ends in; SUCCESS when not named. */
     deployStatus?: Record<string, string>;
+    /** The status of each service's deployment before the test redeploys it; SUCCESS when not named. */
+    firstStatus?: Record<string, string>;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -388,7 +390,8 @@ function fakeTools(
       if (args[0] === 'deployment') {
         const service = String(args[3]);
         const n = deploys.get(service) ?? 0;
-        const status = n === 0 ? 'SUCCESS' : (options.deployStatus?.[service] ?? 'SUCCESS');
+        const status =
+          n === 0 ? (options.firstStatus?.[service] ?? 'SUCCESS') : (options.deployStatus?.[service] ?? 'SUCCESS');
         return { status: 0, stdout: JSON.stringify([{ id: `${service}-${n}`, status }]), stderr: '' };
       }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
@@ -516,7 +519,8 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
     // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
     const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
-    expect(order.slice(0, 6)).toEqual(['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser']);
+    // Postgres already has a healthy deployment (the one the apply started): it is waited on, not redeployed.
+    expect(order.slice(0, 5)).toEqual(['kit-migrate', 'kit', 'edge', 'runner', 'parser']);
     for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
@@ -606,6 +610,24 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     }
     expect(text((await definition()).get('postgres'), 'VOICE_DB_PASSWORD')).toBe('preserve');
     expect(() => givenValues('[1]')).toThrow(/JSON object/);
+  });
+
+  it('redeploys Postgres only when its last deployment failed, never beside a running one', async () => {
+    const { files } = await initialised();
+    const healthy = fakeTools({ responses: kitResponses() });
+    const deployment = new Deployment(files, healthy.tools);
+    deployment.load();
+    deployment.state.projectId = 'proj-1';
+    await deployment.deployInWaves();
+    expect(healthy.calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'postgres')).toBe(false);
+    expect(healthy.lines.join('\n')).toContain('postgres: waiting for its deployment postgres-0 (success)');
+
+    const crashed = fakeTools({ responses: kitResponses(), firstStatus: { postgres: 'CRASHED' } });
+    const again = new Deployment(files, crashed.tools);
+    again.load();
+    again.state.projectId = 'proj-1';
+    await again.deployInWaves();
+    expect(crashed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])[0]).toBe('postgres');
   });
 
   it('stops the deploy at a wave that fails, before starting the next', async () => {
