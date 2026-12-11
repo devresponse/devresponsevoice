@@ -39,7 +39,7 @@ The only shared things are the server process, its volume and the superuser, who
 ## Before you start
 
 1. **A Railway account** with a workspace where you may make projects. The Hobby plan is enough for one prototype.
-2. **The Railway CLI**, version 5.79 or later: `npm install --global @railway/cli`. Sign in with `railway login`, or set `RAILWAY_API_TOKEN` to an account token for a machine without a browser.
+2. **The Railway CLI**, version 5.70 or later: `npm install --global @railway/cli@latest` (run it again to update an older one; `doctor` checks the version). Sign in with `railway login`, or set `RAILWAY_API_TOKEN` to an account token for a machine without a browser.
 3. **This repository and Bun 1.4**, with `bun install` run at its root, and again after each `git pull`. The commands and the definition file import the workspace's packages, which only `bun install` links: without it, a command stops with "The repository's packages aren't installed", or, on older checkouts, `Cannot find module '@devresponse/voice-db'`.
 4. **Node 24** on `PATH` (`.node-version`). The Railway CLI runs the definition file with Node's type stripping, so `apply` fails without it. `doctor` checks the version.
 5. **The images.** CI publishes them from `main` after the prototype check passes. `doctor` checks that each tag exists.

@@ -20,10 +20,13 @@ import {
 } from '../src/prototype.ts';
 import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
 import {
+  cliVersion,
   Deployment,
   domainFrom,
   idFrom,
+  isAtLeast,
   kitConnect,
+  MIN_RAILWAY_CLI,
   makeSecret,
   parseEnvFile,
   prototypeCommand,
@@ -353,6 +356,7 @@ function fakeTools(
     fail?: (args: string[]) => boolean;
     responses?: Record<string, Response | (() => Response)>;
     node?: string | null;
+    cli?: string;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -374,6 +378,7 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
       if (args[0] === 'domain')
         return { status: 0, stdout: JSON.stringify({ domain: `${args[2]}-x1.up.railway.app` }), stderr: '' };
@@ -468,14 +473,14 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { tools, calls } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
     const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
-    expect(verbs.slice(0, 3)).toEqual(['init --name', 'link --project', 'config apply']);
-    expect(calls[2]?.args).toEqual([
+    // The apply links first, so it acts on this project on any CLI from 5.70 (no `config apply --project`).
+    expect(verbs.slice(0, 5)).toEqual(['init --name', 'link --project', '--version', 'link --project', 'config apply']);
+    expect(calls[3]?.args).toEqual(['link', '--project', 'proj-1', '--environment', 'production', '--json']);
+    expect(calls[4]?.args).toEqual([
       'config',
       'apply',
       '--file',
       'infra/railway/prototype.ts',
-      '--project',
-      'proj-1',
       '--environment',
       'production',
       '--yes',
@@ -534,7 +539,36 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(first.lines.join('\n')).toMatch(/Stopped: railway config apply failed/);
     const second = fakeTools({ responses: kitResponses() });
     expect(await prototypeCommand(['up', files.name], files.root, second.tools)).toBe(0);
-    expect(second.calls[0]?.args.slice(0, 2)).toEqual(['config', 'apply']);
+    expect(second.calls.map((c) => c.args[0]).slice(0, 3)).toEqual(['--version', 'link', 'config']);
+  });
+
+  it("shows the CLI's own error line, and refuses a CLI older than 5.70 with the command that updates it", async () => {
+    const { files } = await initialised();
+    const failing = fakeTools();
+    const run = failing.tools.run;
+    failing.tools.run = (command, args, opts) =>
+      args[0] === 'config'
+        ? {
+            status: 2,
+            stdout: '',
+            stderr:
+              "Error: unexpected argument '--project' found\n\nUsage: railway config apply --file <FILE>\n\nFor more information, try '--help'.\n",
+          }
+        : run(command, args, opts);
+    expect(await prototypeCommand(['up', files.name], files.root, failing.tools)).toBe(1);
+    expect(failing.lines.join('\n')).toContain("Error: unexpected argument '--project' found");
+
+    const old = fakeTools({ cli: 'railway 5.60.0' });
+    expect(await prototypeCommand(['up', files.name], files.root, old.tools)).toBe(1);
+    expect(old.lines.join('\n')).toMatch(/needs 5\.70\.0 or later.*@railway\/cli@latest/);
+    expect(old.calls.some((c) => c.args[0] === 'config')).toBe(false);
+  });
+
+  it('compares CLI versions', () => {
+    expect(cliVersion('railway 5.80.3')).toEqual([5, 80, 3]);
+    expect(isAtLeast([5, 70, 0], MIN_RAILWAY_CLI)).toBe(true);
+    expect(isAtLeast([5, 69, 9], MIN_RAILWAY_CLI)).toBe(false);
+    expect(isAtLeast([6, 0, 0], MIN_RAILWAY_CLI)).toBe(true);
   });
 
   it('fails the wait with the URL when a service never answers', async () => {
