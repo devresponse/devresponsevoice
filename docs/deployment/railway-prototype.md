@@ -76,7 +76,7 @@ You can keep several prototypes side by side under different names.
 | --- | --- |
 | `project` | `railway init`: a new project, with one environment, `production` |
 | `link` | Links the checkout to it, so the next steps act on it |
-| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, their images, the volume, the cron, the health checks and every variable. On this step `up` makes the secrets and hands them to the file in the environment (`PROTOTYPE_VALUES`), so the deployments Railway starts for new services already have their passwords. An apply without it keeps every secret as Railway holds it |
+| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, their images, the volume, the cron, the health checks and every variable. On this step `up` makes the secrets and hands them to the file in the environment (`PROTOTYPE_VALUES`), so the deployments Railway starts for new services already have their passwords. An apply without it keeps every secret as Railway holds it. Those first deployments come before the `domains` step, so `edge` and `runner` crash on them (see "The edge or the runner: `KIT_URL` … a URL" below): the `deploy` step redeploys them |
 | `secrets` | Makes the missing secrets, writes them to the secrets file, and sets each one in Railway with `railway variable set --stdin`, so no secret is ever on a command line or in a log |
 | `domains` | A Railway domain for `kit` (port 3000) and for `edge` (port 8080) |
 | `deploy` | Deploys the services in waves, each after the one before has ended well: `postgres` (only if its last deployment failed: otherwise the step waits for the one Railway already runs or starts, because two Postgres servers on one volume corrupt it), then `kit-migrate` (the kit's migrations, which the kit's health check waits for), then `kit`, `edge` and `runner`, then `parser`. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave holds more than 3. The Voice migrations also wait up to 3 minutes for a Postgres that is still starting |
@@ -144,6 +144,10 @@ The job prints every service's log. The usual causes:
 - A Voice package declared a new required variable: the edge or the runner refuses to start and names it. Give it a value in `voiceVariables` (`infra/src/prototype.ts`) or add it to the secrets the deploy makes (`PROTOTYPE_SECRETS`).
 - A new kit migration or variable: see "Moving the kit".
 - A change to `infra/postgres/`: the Postgres image no longer runs `initdb/20-kit.sh` or the role rules changed.
+
+### The edge or the runner: "`KIT_URL` (@devresponse/voice-api-kit): a URL"
+
+On a new project this is expected. Railway deploys each service as soon as the `apply` step creates it, before the `domains` step has given `kit` and `edge` their domains. In those first deployments `KIT_URL` and `VOICE_PUBLIC_ORIGIN` are a bare `https://`, so the edge and the runner refuse to start, and the kit may fail its health check. The `deploy` step redeploys them after the `domains` step, and a redeploy reads the variables again, so let `up` (or `reset`) carry on. Only if `up` stops at the `deploy` step with this error in the new deployment's log: check that `kit` and `edge` each have a domain under Settings → Networking, then run `up` again.
 
 ### Postgres won't start: "could not locate a valid checkpoint record"
 

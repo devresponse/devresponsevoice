@@ -54,6 +54,17 @@ const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
  */
 const ONE_AT_A_TIME = new Set<string>(['postgres']);
 
+/**
+ * Printed after the apply. Railway deploys each service the apply creates at once, before the domains
+ * step: the kit's and the edge's RAILWAY_PUBLIC_DOMAIN are empty then, so `KIT_URL` and
+ * `VOICE_PUBLIC_ORIGIN` are a bare `https://` and the edge and the runner refuse to start. The deploy
+ * step redeploys them once the domains exist, and a redeploy reads the variables again.
+ */
+export const FIRST_DEPLOYMENTS_NOTE =
+  '  Railway deploys each new service at once, before the domains exist, so the first deployments of edge and runner\n' +
+  '  fail ("KIT_URL: a URL", "VOICE_PUBLIC_ORIGIN: a URL") and the kit\'s may fail its health check. That is expected:\n' +
+  '  the deploy step redeploys them with their addresses.';
+
 /** The deployments in `railway deployment list --json`, newest first, whatever object holds them. */
 export function deploymentsFrom(out: string): { id: string; status: string }[] {
   let parsed: unknown;
@@ -367,9 +378,10 @@ export class Deployment {
     await this.createProject();
     // The apply carries the secrets, so the deployments Railway starts for new services already have
     // their passwords; the secrets step below then sets the same values on their own.
-    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () =>
-      this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply() }),
-    );
+    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () => {
+      this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply() });
+      this.tools.log(FIRST_DEPLOYMENTS_NOTE);
+    });
     await this.step(
       'secrets',
       'The secrets, the operator keys and the first admin, each on the service that holds it',

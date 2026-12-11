@@ -26,6 +26,7 @@ import {
   Deployment,
   deploymentsFrom,
   domainFrom,
+  FIRST_DEPLOYMENTS_NOTE,
   idFrom,
   isAtLeast,
   kitConnect,
@@ -482,13 +483,19 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(calls).toEqual([]);
     expect(existsSync(stateFile(files))).toBe(false);
     expect(lines.filter((l) => l.startsWith('~ ')).length).toBe(8);
+    expect(lines).not.toContain(FIRST_DEPLOYMENTS_NOTE);
   });
 
   it('up makes the project, applies the file, sets secrets on standard input, deploys, waits and connects', async () => {
     const { files } = await initialised();
-    const { tools, calls } = fakeTools({ responses: kitResponses() });
+    const { tools, calls, lines } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
     const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
+    // The first deployments Railway starts on the apply fail without the domains: up says that is expected.
+    expect(lines).toContain(FIRST_DEPLOYMENTS_NOTE);
+    expect(lines.indexOf(FIRST_DEPLOYMENTS_NOTE)).toBeGreaterThan(
+      lines.findIndex((l) => l.includes('The services, from')),
+    );
     // The apply links first, so it acts on this project on any CLI from 5.70 (no `config apply --project`).
     expect(verbs.slice(0, 5)).toEqual(['init --name', 'link --project', '--version', 'link --project', 'config apply']);
     expect(calls[3]?.args).toEqual(['link', '--project', 'proj-1', '--environment', 'production', '--json']);
