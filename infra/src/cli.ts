@@ -73,7 +73,6 @@ async function main(): Promise<void> {
           return { status: null, stdout: '', stderr: (error as Error).message };
         }
         const result = spawnSync(run.file, run.args, {
-          windowsVerbatimArguments: run.verbatim,
           cwd: root,
           encoding: 'utf8',
           maxBuffer: 16 * 1024 * 1024,

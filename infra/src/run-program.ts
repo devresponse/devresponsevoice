@@ -1,22 +1,20 @@
-// Runs a program found on PATH, the same way on Linux, macOS and Windows.
+// Runs a program found on PATH, the same way on Linux, macOS and Windows, never through a shell.
 //
-// On Windows a program installed by npm (`npm install --global @railway/cli`) is a `.cmd` shim, which
-// `spawnSync` can't start without a shell: Node refuses `.cmd` and `.bat` files (EINVAL) and finds no
-// `railway` without an extension (ENOENT). `windowsCommand` looks the program up through PATH and
-// PATHEXT, starts an `.exe` directly, and starts a `.cmd` or `.bat` through `cmd.exe` with each
-// argument quoted. The prototype passes only names, IDs and flags; a secret goes through stdin.
+// On Windows, `npm install --global @railway/cli` puts a `railway.cmd` shim on PATH, which `spawnSync`
+// can't start without a shell (Node refuses `.cmd` and `.bat` files), and finds no `railway` without
+// an extension. The package also downloads the CLI itself, `railway.exe`, into its `bin` folder beside
+// the shim's `node_modules`. `windowsCommand` looks the program up through PATH and PATHEXT and starts
+// an `.exe` directly, or, for npm's shim, the `.exe` the shim would start.
 
 import { win32 } from 'node:path';
 
 export interface Command {
   file: string;
   args: string[];
-  /** Pass the arguments to cmd.exe as written: they are quoted already. */
-  verbatim: boolean;
 }
 
-/** cmd.exe reads these even inside double quotes, so an argument holding one is refused. */
-const UNSAFE_FOR_CMD = /["%!\r\n]/;
+/** The npm package that installs each program the prototype runs, for finding its .exe behind a shim. */
+const NPM_PACKAGES: Record<string, string> = { railway: '@railway/cli' };
 
 export function windowsCommand(
   program: string,
@@ -30,16 +28,18 @@ export function windowsCommand(
     for (const ext of extensions) {
       const file = win32.join(dir, `${program}${ext.toLowerCase()}`);
       if (!exists(file)) continue;
-      if (!/\.(bat|cmd)$/i.test(file)) return { file, args: [...args], verbatim: false };
-      for (const arg of [file, ...args]) {
-        if (UNSAFE_FOR_CMD.test(arg)) throw new Error(`Can't pass ${JSON.stringify(arg)} to ${file} through cmd.exe.`);
-      }
-      const line = [file, ...args].map((arg) => `"${arg}"`).join(' ');
-      return { file: env.ComSpec ?? 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true };
+      if (/\.(exe|com)$/i.test(file)) return { file, args: [...args] };
+      const pkg = NPM_PACKAGES[program];
+      const native =
+        pkg === undefined ? null : win32.join(dir, 'node_modules', ...pkg.split('/'), 'bin', `${program}.exe`);
+      if (native !== null && exists(native)) return { file: native, args: [...args] };
+      throw new Error(
+        `Found ${file}, which can only run through a shell, and no ${program}.exe beside it. Reinstall the Railway CLI (npm install --global @railway/cli), or install its .exe with Scoop or from its releases page.`,
+      );
     }
   }
   // Not found: let spawnSync report ENOENT, which the deploy command turns into a hint.
-  return { file: program, args: [...args], verbatim: false };
+  return { file: program, args: [...args] };
 }
 
 /** The command to start: unchanged except on Windows. */
@@ -50,7 +50,7 @@ export function commandFor(
   env: Record<string, string | undefined>,
   exists: (path: string) => boolean,
 ): Command {
-  if (platform !== 'win32') return { file: program, args: [...args], verbatim: false };
+  if (platform !== 'win32') return { file: program, args: [...args] };
   return windowsCommand(program, args, env, exists);
 }
 

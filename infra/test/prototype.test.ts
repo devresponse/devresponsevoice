@@ -609,29 +609,25 @@ describe("the kit's side of the connection", () => {
 });
 
 describe('running programs on Windows (src/run-program.ts)', () => {
-  const env = { PATH: 'C:\\tools;C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD', ComSpec: 'C:\\Windows\\system32\\cmd.exe' };
+  const env = { PATH: 'C:\\tools;C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  const npmExe = 'C:\\npm\\node_modules\\@railway\\cli\\bin\\railway.exe';
 
   it('leaves the command as it is outside Windows', () => {
-    expect(commandFor('railway', ['up'], 'linux', env, () => true)).toEqual({
-      file: 'railway',
-      args: ['up'],
-      verbatim: false,
-    });
+    expect(commandFor('railway', ['up'], 'linux', env, () => true)).toEqual({ file: 'railway', args: ['up'] });
   });
 
   it('starts an .exe found on PATH directly', () => {
     const run = commandFor('railway', ['whoami'], 'win32', env, (f) => f === 'C:\\tools\\railway.exe');
-    expect(run).toEqual({ file: 'C:\\tools\\railway.exe', args: ['whoami'], verbatim: false });
+    expect(run).toEqual({ file: 'C:\\tools\\railway.exe', args: ['whoami'] });
   });
 
-  it("starts npm's .cmd shim through cmd.exe, each argument quoted", () => {
-    const run = commandFor('railway', ['init', '--name', 'my demo'], 'win32', env, (f) => f === 'C:\\npm\\railway.cmd');
-    expect(run).toEqual({
-      file: 'C:\\Windows\\system32\\cmd.exe',
-      args: ['/d', '/s', '/c', '""C:\\npm\\railway.cmd" "init" "--name" "my demo""'],
-      verbatim: true,
-    });
-    expect(() => commandFor('railway', ['%PATH%'], 'win32', env, (f) => f.endsWith('.cmd'))).toThrow(/cmd\.exe/);
+  it("starts the .exe behind npm's .cmd shim, never a shell", () => {
+    const found = new Set(['C:\\npm\\railway.cmd', npmExe]);
+    const run = commandFor('railway', ['init', '--name', 'my demo'], 'win32', env, (f) => found.has(f));
+    expect(run).toEqual({ file: npmExe, args: ['init', '--name', 'my demo'] });
+    expect(() => commandFor('railway', [], 'win32', env, (f) => f === 'C:\\npm\\railway.cmd')).toThrow(
+      /no railway\.exe beside it/,
+    );
   });
 
   it("leaves a program it can't find to spawnSync, which reports ENOENT", () => {
