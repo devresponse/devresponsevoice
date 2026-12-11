@@ -20,10 +20,13 @@ import {
 } from '../src/prototype.ts';
 import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
 import {
+  cliVersion,
   Deployment,
   domainFrom,
   idFrom,
+  isAtLeast,
   kitConnect,
+  MIN_RAILWAY_CLI,
   makeSecret,
   parseEnvFile,
   prototypeCommand,
@@ -34,6 +37,7 @@ import {
   stateFile,
   type Tools,
 } from '../src/prototype-deploy.ts';
+import { commandFor, installHint } from '../src/run-program.ts';
 import { PLATFORM_VARIABLES } from '../src/topology.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -348,7 +352,12 @@ interface Call {
 }
 
 function fakeTools(
-  options: { fail?: (args: string[]) => boolean; responses?: Record<string, Response | (() => Response)> } = {},
+  options: {
+    fail?: (args: string[]) => boolean;
+    responses?: Record<string, Response | (() => Response)>;
+    node?: string | null;
+    cli?: string;
+  } = {},
 ) {
   const calls: Call[] = [];
   const lines: string[] = [];
@@ -356,6 +365,12 @@ function fakeTools(
   let clock = Date.parse('2026-12-10T08:00:00Z');
   const tools: Tools = {
     run(command, args, opts = {}): RunResult {
+      if (command === 'node') {
+        const version = options.node === undefined ? 'v24.23.0' : options.node;
+        return version === null
+          ? { status: null, stdout: '', stderr: 'spawnSync node ENOENT' }
+          : { status: 0, stdout: `${version}\n`, stderr: '' };
+      }
       if (command !== 'railway') throw new Error(`unexpected ${command}`);
       calls.push({
         args: [...args],
@@ -363,6 +378,7 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
       if (args[0] === 'domain')
         return { status: 0, stdout: JSON.stringify({ domain: `${args[2]}-x1.up.railway.app` }), stderr: '' };
@@ -427,6 +443,22 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(() => new Deployment({ root: files.root, name: 'Bad Name' }, tools).init()).toThrow(/lower case/);
   });
 
+  it('doctor checks Node, which the Railway CLI runs the definition file with, and the install', async () => {
+    const { files } = await initialised();
+    for (const [node, verdict] of [
+      ['v24.23.0', 'ok   Node v24.23.0'],
+      ['v20.18.0', 'FIX  Node 24 or later'],
+      [null, 'FIX  Node 24 or later'],
+    ] as const) {
+      const { tools, lines } = fakeTools({ node });
+      const ok = await new Deployment(files, tools).doctor();
+      expect(lines.some((l) => l.startsWith(verdict))).toBe(true);
+      // The temporary root has no node_modules, so the install line asks for `bun install` either way.
+      expect(lines.some((l) => l.startsWith('FIX  bun install done at the repository root'))).toBe(true);
+      expect(ok).toBe(false);
+    }
+  });
+
   it('up --dry-run calls nothing and writes nothing', async () => {
     const { files } = await initialised();
     const { tools, calls, lines } = fakeTools();
@@ -441,14 +473,14 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { tools, calls } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
     const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
-    expect(verbs.slice(0, 3)).toEqual(['init --name', 'link --project', 'config apply']);
-    expect(calls[2]?.args).toEqual([
+    // The apply links first, so it acts on this project on any CLI from 5.70 (no `config apply --project`).
+    expect(verbs.slice(0, 5)).toEqual(['init --name', 'link --project', '--version', 'link --project', 'config apply']);
+    expect(calls[3]?.args).toEqual(['link', '--project', 'proj-1', '--environment', 'production', '--json']);
+    expect(calls[4]?.args).toEqual([
       'config',
       'apply',
       '--file',
       'infra/railway/prototype.ts',
-      '--project',
-      'proj-1',
       '--environment',
       'production',
       '--yes',
@@ -507,7 +539,36 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(first.lines.join('\n')).toMatch(/Stopped: railway config apply failed/);
     const second = fakeTools({ responses: kitResponses() });
     expect(await prototypeCommand(['up', files.name], files.root, second.tools)).toBe(0);
-    expect(second.calls[0]?.args.slice(0, 2)).toEqual(['config', 'apply']);
+    expect(second.calls.map((c) => c.args[0]).slice(0, 3)).toEqual(['--version', 'link', 'config']);
+  });
+
+  it("shows the CLI's own error line, and refuses a CLI older than 5.70 with the command that updates it", async () => {
+    const { files } = await initialised();
+    const failing = fakeTools();
+    const run = failing.tools.run;
+    failing.tools.run = (command, args, opts) =>
+      args[0] === 'config'
+        ? {
+            status: 2,
+            stdout: '',
+            stderr:
+              "Error: unexpected argument '--project' found\n\nUsage: railway config apply --file <FILE>\n\nFor more information, try '--help'.\n",
+          }
+        : run(command, args, opts);
+    expect(await prototypeCommand(['up', files.name], files.root, failing.tools)).toBe(1);
+    expect(failing.lines.join('\n')).toContain("Error: unexpected argument '--project' found");
+
+    const old = fakeTools({ cli: 'railway 5.60.0' });
+    expect(await prototypeCommand(['up', files.name], files.root, old.tools)).toBe(1);
+    expect(old.lines.join('\n')).toMatch(/needs 5\.70\.0 or later.*@railway\/cli@latest/);
+    expect(old.calls.some((c) => c.args[0] === 'config')).toBe(false);
+  });
+
+  it('compares CLI versions', () => {
+    expect(cliVersion('railway 5.80.3')).toEqual([5, 80, 3]);
+    expect(isAtLeast([5, 70, 0], MIN_RAILWAY_CLI)).toBe(true);
+    expect(isAtLeast([5, 69, 9], MIN_RAILWAY_CLI)).toBe(false);
+    expect(isAtLeast([6, 0, 0], MIN_RAILWAY_CLI)).toBe(true);
   });
 
   it('fails the wait with the URL when a service never answers', async () => {
@@ -578,5 +639,47 @@ describe("the kit's side of the connection", () => {
     expect(domainFrom('{"domain":"https://Kit-Production-1a2b.up.railway.app"}')).toBe(
       'kit-production-1a2b.up.railway.app',
     );
+  });
+});
+
+describe('running programs on Windows (src/run-program.ts)', () => {
+  const env = { PATH: 'C:\\tools;C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+  const npmExe = 'C:\\npm\\node_modules\\@railway\\cli\\bin\\railway.exe';
+
+  it('leaves the command as it is outside Windows', () => {
+    expect(commandFor('railway', ['up'], 'linux', env, () => true)).toEqual({ file: 'railway', args: ['up'] });
+  });
+
+  it('starts an .exe found on PATH directly', () => {
+    const run = commandFor('railway', ['whoami'], 'win32', env, (f) => f === 'C:\\tools\\railway.exe');
+    expect(run).toEqual({ file: 'C:\\tools\\railway.exe', args: ['whoami'] });
+  });
+
+  it("starts the .exe behind npm's .cmd shim, never a shell", () => {
+    const found = new Set(['C:\\npm\\railway.cmd', npmExe]);
+    const run = commandFor('railway', ['init', '--name', 'my demo'], 'win32', env, (f) => found.has(f));
+    expect(run).toEqual({ file: npmExe, args: ['init', '--name', 'my demo'] });
+    expect(() => commandFor('railway', [], 'win32', env, (f) => f === 'C:\\npm\\railway.cmd')).toThrow(
+      /no railway\.exe beside it/,
+    );
+  });
+
+  it("leaves a program it can't find to spawnSync, which reports ENOENT", () => {
+    expect(commandFor('railway', [], 'win32', env, () => false).file).toBe('railway');
+  });
+});
+
+describe('the hint for a missing install (infra/src/cli.ts)', () => {
+  it('names the missing package and asks for bun install', () => {
+    const bun = installHint(
+      new Error("Cannot find module '@devresponse/voice-db' from 'C:\\repo\\infra\\src\\cli.ts'"),
+    );
+    expect(bun).toContain('@devresponse/voice-db is missing');
+    expect(bun).toContain('bun install');
+    const node = Object.assign(new Error("Cannot find package '@devresponse/voice-contracts' imported from /x"), {
+      code: 'ERR_MODULE_NOT_FOUND',
+    });
+    expect(installHint(node)).toContain('@devresponse/voice-contracts');
+    expect(installHint(new Error('the deletion log copy x is not a folder'))).toBeNull();
   });
 });

@@ -59,6 +59,28 @@ export const secretsFile = (f: Files): string => `${settingsFile(f)}.secrets`;
 export const stateFile = (f: Files, template = false): string =>
   `${settingsFile(f)}${template ? '.template' : ''}.state.json`;
 
+/**
+ * The oldest Railway CLI with every flag the deploy passes (checked against each command's --help in
+ * 5.70.0, 5.79.0 and 5.80.3). `config apply` takes `--project` only from 5.80.0, so the deploy links
+ * the checkout to the project right before each apply and doesn't pass it.
+ */
+export const MIN_RAILWAY_CLI = '5.70.0';
+
+/** The version `railway --version` prints, as [major, minor, patch], or null. */
+export function cliVersion(text: string): [number, number, number] | null {
+  const match = /(\d+)\.(\d+)\.(\d+)/.exec(text);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
+}
+
+export function isAtLeast(version: [number, number, number], minimum: string): boolean {
+  const min = cliVersion(minimum) ?? [0, 0, 0];
+  for (let i = 0; i < 3; i++) if (version[i] !== min[i]) return (version[i] ?? 0) > (min[i] ?? 0);
+  return true;
+}
+
+/** The oldest Node the Railway CLI can run the definition file on; the repository runs 24. */
+export const NODE_MAJOR = 24;
+
 const NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -224,7 +246,14 @@ export class Deployment {
       env: { ...options.env, RAILWAY_CALLER: 'script:prototype' },
     });
     if (result.status !== 0) {
-      const said = (result.stderr || result.stdout).trim().split('\n').slice(-3).join('\n');
+      const lines = (result.stderr || result.stdout)
+        .trim()
+        .split(/\r?\n/)
+        .filter((l) => l.trim() !== '');
+      // Keep the CLI's own error line (clap prints it first, then the usage) and the last lines.
+      const first = lines.find((l) => /^error/i.test(l.trim()));
+      const tail = lines.slice(-3);
+      const said = [...(first && !tail.includes(first) ? [first] : []), ...tail].join('\n');
       throw new Error(
         `railway ${args.slice(0, 2).join(' ')} failed (exit ${result.status})${said ? `:\n${said}` : ''}`,
       );
@@ -286,9 +315,7 @@ export class Deployment {
     );
     this.tools.log(`Progress: ${stateFile(this.files)}\n`);
     await this.createProject();
-    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () => {
-      this.railway(['config', 'apply', '--file', DEFINITION_FILE, ...this.where(), '--yes']);
-    });
+    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () => this.applyDefinition());
     await this.step(
       'secrets',
       'The secrets, the operator keys and the first admin, each on the service that holds it',
@@ -330,6 +357,28 @@ export class Deployment {
     await this.step('link', 'Link this checkout to it', () => {
       this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
     });
+  }
+
+  /** Refuses a Railway CLI older than MIN_RAILWAY_CLI, with the command that updates it. */
+  private checkCli(): void {
+    const out = this.railway(['--version']);
+    const version = cliVersion(out);
+    if (version === null || !isAtLeast(version, MIN_RAILWAY_CLI)) {
+      throw new Error(
+        `The Railway CLI is ${out.trim() || 'of an unknown version'}; the deploy needs ${MIN_RAILWAY_CLI} or later. Update it: npm install --global @railway/cli@latest`,
+      );
+    }
+  }
+
+  /**
+   * Applies the definition file to this deployment's project. Linking first makes the apply act on
+   * this project even on a CLI without `config apply --project` (before 5.80.0), and after another
+   * project (the template's, or another prototype's) was linked in between.
+   */
+  private applyDefinition(env: Record<string, string> = {}): void {
+    this.checkCli();
+    this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
+    this.railway(['config', 'apply', '--file', DEFINITION_FILE, '--environment', ENVIRONMENT, '--yes'], { env });
   }
 
   async waitReady(timeoutMs = 20 * 60_000): Promise<void> {
@@ -439,9 +488,14 @@ export class Deployment {
       if (!good) ok = false;
     };
     const version = this.tools.run('railway', ['--version']);
+    const found = version.status === 0 ? cliVersion(version.stdout) : null;
     report(
-      version.status === 0,
-      version.status === 0 ? version.stdout.trim() : 'the Railway CLI: npm install --global @railway/cli',
+      found !== null && isAtLeast(found, MIN_RAILWAY_CLI),
+      version.status !== 0
+        ? 'the Railway CLI: npm install --global @railway/cli'
+        : found !== null && isAtLeast(found, MIN_RAILWAY_CLI)
+          ? version.stdout.trim()
+          : `${version.stdout.trim()}: the deploy needs ${MIN_RAILWAY_CLI} or later (npm install --global @railway/cli@latest)`,
     );
     if (version.status === 0) {
       const who = this.tools.run('railway', ['whoami']);
@@ -450,9 +504,18 @@ export class Deployment {
         who.status === 0 ? `signed in: ${who.stdout.trim()}` : 'railway login, or set RAILWAY_API_TOKEN',
       );
     }
+    // The Railway CLI evaluates the definition file with Node's type stripping (infra QUESTIONS.md Q11).
+    const node = this.tools.run('node', ['--version']);
+    const major = Number(/^v(\d+)\./.exec(node.stdout.trim())?.[1] ?? 0);
+    report(
+      node.status === 0 && major >= NODE_MAJOR,
+      node.status === 0 && major >= NODE_MAJOR
+        ? `Node ${node.stdout.trim()} (the Railway CLI runs the definition file with it)`
+        : `Node ${NODE_MAJOR} or later on PATH: the Railway CLI runs the definition file with it (found: ${node.status === 0 ? node.stdout.trim() : 'none'})`,
+    );
     report(
       existsSync(join(this.files.root, 'infra/node_modules/railway')),
-      'bun install done (the definition file imports the Railway SDK and every package env.ts)',
+      'bun install done at the repository root (the definition file imports the Railway SDK and every package env.ts)',
     );
     report(EMAIL.test(this.settings.ADMIN_EMAIL ?? ''), `ADMIN_EMAIL=${this.settings.ADMIN_EMAIL ?? ''}`);
     const missing = this.placeholderKeys();
@@ -478,9 +541,7 @@ export class Deployment {
     );
     await this.createProject();
     await this.step('apply', `The services, with each secret as a template function (${DEFINITION_FILE})`, () => {
-      this.railway(['config', 'apply', '--file', DEFINITION_FILE, ...this.where(), '--yes'], {
-        env: { PROTOTYPE_TEMPLATE: '1' },
-      });
+      this.applyDefinition({ PROTOTYPE_TEMPLATE: '1' });
     });
     await this.step('domains', 'Public domains for the kit and the edge', () => {
       for (const [service, port] of Object.entries(PUBLIC_SERVICES)) {
