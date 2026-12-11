@@ -12,7 +12,10 @@
 //     made by the Postgres image (infra/postgres/initdb/20-kit.sh). Voice never gets the kit's
 //     database URL, and the kit never gets Voice's (AGENTS.md, "Two databases"; design 6.4, NF-15).
 //   - Every image is one CI checked and published to GitHub's registry (ci.yml, prototype.yml), so
-//     Railway builds nothing and the project can become a Railway template as it is.
+//     Railway builds nothing and the project can become a Railway template as it is. The one exception
+//     is the Voice UI, which runs only on a domain of the operator's own (`DOMAIN`, never in a
+//     template): Railway builds it from the UI's repository with the UI's own Dockerfile, because a
+//     private image needs Railway's Pro plan.
 //   - No secret in this file: a secret is `'kept'` (set by the deploy command, kept by Railway) or a
 //     reference to the one service that holds it.
 
@@ -74,13 +77,28 @@ export const privateUrl = (service: string): string =>
 
 const lit = (value: string): VariableSpec => ({ literal: value });
 
+/** A service Railway builds from a GitHub repository, with a Dockerfile in it. */
+export interface PrototypeBuild {
+  /** owner/name on GitHub. Railway's GitHub app needs access to it. */
+  repository: string;
+  branch: string;
+  /** From the repository's root, which is also the build's context. */
+  dockerfilePath: string;
+  /** Only a push that changes one of these builds it again. */
+  watchPatterns: string[];
+}
+
 export interface PrototypeService {
   name: string;
-  image: ImageKey;
+  /** The image CI publishes for it, or null for a service Railway builds itself (`build`). */
+  image: ImageKey | null;
+  build: PrototypeBuild | null;
   /** The port it listens on, and its public port when `public`. */
   port: number | null;
   /** Reachable from the internet, on a domain Railway generates. */
   public: boolean;
+  /** Reachable on this host of the operator's own domain, a custom domain in Railway, or null. */
+  customHost: string | null;
   /** Railway's health check path; the deploy waits for it. */
   healthcheckPath: string | null;
   /** Run before each deploy, in the service's image (Railway's pre-deploy command). */
@@ -251,23 +269,125 @@ export function senderProblem(value: string): string | null {
   return null;
 }
 
+/**
+ * The Voice UI: devresponse/devresponseapps `app-voice`, the kit's Option C side app, which shares the
+ * kit's session cookie and database (kit docs/integration-satellite-apps.md §5.2; kit
+ * docs/configuration.md, "Connecting Voice, step by step"). It runs only on a domain of the
+ * operator's own: an Option C app shares the kit's cookie through a parent domain both sit under, and
+ * Railway's own domain is on the Public Suffix List, where no cookie may span two hosts.
+ */
+export const UI_SERVICE = 'voice-ui';
+/** The UI's image's standalone Next.js server (app-voice/Dockerfile). */
+export const UI_PORT = 3000;
+export const UI_BUILD: PrototypeBuild = {
+  repository: 'devresponse/devresponseapps',
+  branch: 'main',
+  dockerfilePath: 'app-voice/Dockerfile',
+  // What the image is built from: app-voice/Dockerfile copies the workspace's root files, `vendor/`
+  // (the vendored Voice API client and its pin) and `app-voice/`; `.dockerignore` decides the rest.
+  watchPatterns: [
+    'app-voice/**',
+    'vendor/**',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+    '.npmrc',
+    '.dockerignore',
+  ],
+};
+/** The UI's id in the kit's app catalog; its handoff's audience is `<prefix>:<id>` (step 4). */
+export const UI_APP_ID = 'voice';
+/** The kit's and every side app's SSO_HANDOFF_AUDIENCE_PREFIX. */
+export const SSO_AUDIENCE_PREFIX = 'devresponse-app';
+
+/** The kit's host and the UI's under the operator's domain (`DOMAIN`). */
+export const kitHost = (domain: string): string => `kit.${domain}`;
+export const uiHost = (domain: string): string => `voice.${domain}`;
+
+/** The custom hosts a domain gives, each on its service and port. */
+export function customHosts(domain: string): { host: string; service: string; port: number }[] {
+  return [
+    { host: kitHost(domain), service: 'kit', port: KIT_PORT },
+    { host: uiHost(domain), service: UI_SERVICE, port: UI_PORT },
+  ];
+}
+
+/**
+ * The key the kit signs its app switcher's handoffs with (kit `SSO_HANDOFF_PRIVATE_KEY`; an empty one
+ * is unset). Set only with a domain, where there is an app to launch. The kit refuses it equal to its
+ * API_JWT_PRIVATE_KEY, which is made apart from it.
+ */
+export const HANDOFF_SECRET: PrototypeSecret = {
+  service: 'kit',
+  name: 'SSO_HANDOFF_PRIVATE_KEY',
+  kind: 'ed25519-jwk',
+  templateValue: null,
+};
+
+// Hosting providers' shared domains: each is on the Public Suffix List, so no cookie may cover one of
+// their hosts, and none is the operator's to point DNS at.
+const SHARED_DOMAINS = [
+  'railway.app',
+  'vercel.app',
+  'netlify.app',
+  'herokuapp.com',
+  'onrender.com',
+  'fly.dev',
+  'pages.dev',
+  'workers.dev',
+  'github.io',
+];
+
+/**
+ * Why the deploy command refuses this domain for the kit and the UI, or null. It is the parent of
+ * both hosts (kit.<domain>, voice.<domain>) and of the kit's cookie, so it must be a name the operator
+ * owns and can add DNS records to.
+ */
+export function domainProblem(value: string): string | null {
+  if (!MAIL_DOMAIN_RE.test(value)) {
+    return 'must be a domain name in lower case, such as proto.example.com, with no scheme, port, path or trailing dot';
+  }
+  const tld = value.slice(value.lastIndexOf('.') + 1);
+  if (
+    RESERVED_MAIL_TLDS.has(tld) ||
+    RESERVED_MAIL_DOMAINS.some((reserved) => value === reserved || value.endsWith(`.${reserved}`))
+  ) {
+    return `${value} is reserved for local, test or documentation use: give a domain you own and can add DNS records to`;
+  }
+  const shared = SHARED_DOMAINS.find((suffix) => value === suffix || value.endsWith(`.${suffix}`));
+  if (shared) {
+    return `${value} is under ${shared}, which the host shares with all its customers (no cookie may cover it): give a domain you own`;
+  }
+  return null;
+}
+
+/** The domain as the deploy command hands it to the definition file (`PROTOTYPE_DOMAIN`), or null for none. */
+export function parseDomain(text: string | undefined): string | null {
+  const value = (text ?? '').trim();
+  if (value === '') return null;
+  const problem = domainProblem(value);
+  if (problem) throw new Error(`PROTOTYPE_DOMAIN ${problem}`);
+  return value;
+}
+
 const voiceDatabaseUrl = `postgresql://voice:${ref('postgres', 'VOICE_DB_PASSWORD')}@${ref('postgres', 'RAILWAY_PRIVATE_DOMAIN')}:5432/voice`;
 const kitDatabaseUrl = `postgresql://kit:${ref('postgres', 'KIT_DB_PASSWORD')}@${ref('postgres', 'RAILWAY_PRIVATE_DOMAIN')}:5432/kit`;
 
 /**
  * The kit's settings that its migrator needs too (its auth migrator loads the kit's configuration).
  * Each value is written out for each service rather than read from the kit's own variable, which may
- * itself hold a reference: a reference here never points at another reference.
+ * itself hold a reference: a reference here never points at another reference. The kit's origin is
+ * https://kit.<domain> with a domain, else the domain Railway generates for it.
  */
-function kitSettings(self: boolean): Record<string, VariableSpec> {
-  const origin = publicOrigin(self ? null : 'kit');
+function kitSettings(self: boolean, domain: string | null): Record<string, VariableSpec> {
+  const origin = domain ? `https://${kitHost(domain)}` : publicOrigin(self ? null : 'kit');
   return {
     DATABASE_URL: lit(kitDatabaseUrl),
     DB_SCHEMA: lit(KIT_SCHEMA),
     BETTER_AUTH_SECRET: self ? 'kept' : lit(ref('kit', 'BETTER_AUTH_SECRET')),
     BETTER_AUTH_URL: lit(origin),
     SSO_HANDOFF_ISSUER: lit(origin),
-    SSO_HANDOFF_AUDIENCE_PREFIX: lit('devresponse-app'),
+    SSO_HANDOFF_AUDIENCE_PREFIX: lit(SSO_AUDIENCE_PREFIX),
     SSO_HANDOFF_APPLICATION_ID: lit('main'),
   };
 }
@@ -275,8 +395,14 @@ function kitSettings(self: boolean): Record<string, VariableSpec> {
 /**
  * Voice's settings in the prototype, over every variable its packages declare (`'kept'`, as on
  * staging), for the edge, which holds the secrets, and the runner, which reads them from the edge.
+ * With a domain, the kit is at https://kit.<domain>, which is the `iss` of its tokens, and the UI at
+ * https://voice.<domain>, the one origin CORS allows (packages/api-kit env.ts).
  */
-function voiceVariables(role: 'edge' | 'runner', declared: readonly DiscoveredEnv[]): Record<string, VariableSpec> {
+function voiceVariables(
+  role: 'edge' | 'runner',
+  declared: readonly DiscoveredEnv[],
+  domain: string | null,
+): Record<string, VariableSpec> {
   const own: Record<string, VariableSpec> = {
     ROLE: lit(role),
     PORT: lit(String(PORT)),
@@ -288,8 +414,9 @@ function voiceVariables(role: 'edge' | 'runner', declared: readonly DiscoveredEn
     KMS_KEY_ID: lit('unused-the-prototype-uses-the-local-key-wrapper'),
     DATABASE_URL: lit(voiceDatabaseUrl),
     PARSER_URL: lit(privateUrl('parser')),
-    KIT_URL: lit(publicOrigin('kit')),
+    KIT_URL: lit(domain ? `https://${kitHost(domain)}` : publicOrigin('kit')),
     VOICE_PUBLIC_ORIGIN: lit(publicOrigin(role === 'edge' ? null : 'edge')),
+    ...(domain ? { VOICE_UI_ORIGIN: lit(`https://${uiHost(domain)}`) } : {}),
     // Nothing archives in the prototype (VOICE_BACKUPS=off on postgres), so its switches stay quiet.
     OBSERVABILITY_SWITCHES_OFF: lit('wal_archive,backups'),
   };
@@ -304,15 +431,21 @@ function voiceVariables(role: 'edge' | 'runner', declared: readonly DiscoveredEn
 
 /**
  * Every service of the prototype, in the order they start. `email` is the kit's email; without it the
- * kit keeps each email in its outbox and sends none.
+ * kit keeps each email in its outbox and sends none. `domain` is the operator's own domain: with it the
+ * kit moves to https://kit.<domain> and the Voice UI runs at https://voice.<domain>; without it there
+ * is no UI, and the kit and the API run on the domains Railway generates.
  */
 export function prototypeServices(
   declared: readonly DiscoveredEnv[],
-  options: { email?: KitEmail | null } = {},
+  options: { email?: KitEmail | null; domain?: string | null } = {},
 ): PrototypeService[] {
+  const domain = options.domain ?? null;
+  const kitOrigin = domain ? `https://${kitHost(domain)}` : null;
   const base = {
+    build: null,
     port: null,
     public: false,
+    customHost: null,
     healthcheckPath: null,
     preDeploy: null,
     startCommand: null,
@@ -330,9 +463,9 @@ export function prototypeServices(
     variables:
       role === 'parser'
         ? { ROLE: lit('parser'), PORT: lit(String(PORT)), NODE_ENV: lit('prototype') }
-        : voiceVariables(role, declared),
+        : voiceVariables(role, declared, domain),
   });
-  return [
+  const services: PrototypeService[] = [
     {
       ...base,
       name: 'postgres',
@@ -360,7 +493,7 @@ export function prototypeServices(
       preDeploy: [`node -e "${WAIT_FOR_DATABASE_SCRIPT}"`],
       startCommand: 'sh -c "pnpm db:auth:migrate && pnpm db:app:migrate && pnpm db:seed"',
       variables: {
-        ...kitSettings(false),
+        ...kitSettings(false, domain),
         [SEED_ADMIN_EMAIL_VARIABLE]: 'kept',
         SEED_ADMIN_PASSWORD: 'kept',
       },
@@ -370,14 +503,16 @@ export function prototypeServices(
       name: 'kit',
       image: 'kit',
       port: KIT_PORT,
+      // On Railway's domain too, with a domain: the deploy command reaches it there, which needs no DNS.
       public: true,
+      customHost: domain ? kitHost(domain) : null,
       // 503 until both of the kit's schemas are migrated (kit docs/docker.md §7), so a deploy waits for
       // kit-migrate.
       healthcheckPath: '/api/health/ready',
       variables: {
         PORT: lit(String(KIT_PORT)),
-        ...kitSettings(true),
-        NEXT_PUBLIC_APP_URL: lit(publicOrigin(null)),
+        ...kitSettings(true, domain),
+        NEXT_PUBLIC_APP_URL: lit(kitOrigin ?? publicOrigin(null)),
         // Railway's edge sets X-Real-IP to the client's address (kit docs/configuration.md, "Choosing
         // the client-IP source").
         CLIENT_IP_SOURCE: lit('x-real-ip'),
@@ -388,6 +523,16 @@ export function prototypeServices(
         VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
         VOICE_OPERATOR_ORG_ID: 'kept',
         ...kitEmailVariables(options.email ?? null),
+        // The Voice UI's side of the kit (kit docs/configuration.md, "Connecting Voice, step by step",
+        // steps 3 and 4): the session cookie on the parent domain, the UI's host allowed in the app
+        // catalog, and the key the app switcher signs its handoffs with.
+        ...(domain
+          ? {
+              COOKIE_DOMAIN: lit(`.${domain}`),
+              SSO_ALLOWED_ORIGIN_SUFFIXES: lit(domain),
+              [HANDOFF_SECRET.name]: 'kept' as const,
+            }
+          : {}),
       },
     },
     {
@@ -404,6 +549,44 @@ export function prototypeServices(
     voice('runner', { preDeploy: ['sh infra/railway/migrate.sh'] }),
     voice('parser', {}),
   ];
+  if (domain && kitOrigin) {
+    const uiOrigin = `https://${uiHost(domain)}`;
+    services.push({
+      ...base,
+      name: UI_SERVICE,
+      image: null,
+      build: UI_BUILD,
+      port: UI_PORT,
+      customHost: uiHost(domain),
+      // 503 until the kit's database answers (app-voice /api/health/ready).
+      healthcheckPath: '/api/health/ready',
+      // The kit's Option C settings for a side app (kit docs/integration-satellite-apps.md §5.2): the
+      // kit's database, schema and secret, its own origin, the shared cookie's domain, and the kit as
+      // the issuer of the handoffs the app switcher launches it with.
+      variables: {
+        PORT: lit(String(UI_PORT)),
+        // Railway's documented setting for a Dockerfile away from the root; the build settings say so too.
+        RAILWAY_DOCKERFILE_PATH: lit(UI_BUILD.dockerfilePath),
+        DATABASE_URL: lit(kitDatabaseUrl),
+        DB_SCHEMA: lit(KIT_SCHEMA),
+        BETTER_AUTH_SECRET: lit(ref('kit', 'BETTER_AUTH_SECRET')),
+        BETTER_AUTH_URL: lit(uiOrigin),
+        NEXT_PUBLIC_APP_URL: lit(uiOrigin),
+        NEXT_PUBLIC_PRODUCTION_HOST: lit(uiHost(domain)),
+        NEXT_PUBLIC_APP_NAME: lit('DevResponse Voice'),
+        COOKIE_DOMAIN: lit(`.${domain}`),
+        // The side app and the kit, as §5.2 lists them: the origins its sign-in and admin checks trust.
+        ADMIN_TRUSTED_ORIGINS: lit(`${uiOrigin},${kitOrigin}`),
+        SSO_HANDOFF_ISSUER: lit(kitOrigin),
+        SSO_HANDOFF_AUDIENCE_PREFIX: lit(SSO_AUDIENCE_PREFIX),
+        SSO_HANDOFF_APPLICATION_ID: lit(UI_APP_ID),
+        CLIENT_IP_SOURCE: lit('x-real-ip'),
+        // The Voice API, which the UI's server asks the kit for tokens for and its pages call.
+        VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
+      },
+    });
+  }
+  return services;
 }
 
 /**

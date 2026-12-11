@@ -15,30 +15,38 @@
 // have their passwords. Without it, every kept variable is preserved as Railway holds it.
 //
 // With PROTOTYPE_SOURCES, a comma-separated list of service names (empty for none), only the services it
-// names are given their image; every other one is declared without a source, which the apply leaves as
-// Railway holds it. A service without an image deploys nothing, so the deploy command's first apply
-// creates every service without one, and each later apply gives the next services theirs, which makes
-// Railway deploy them, in the order the deploy needs (src/prototype-deploy.ts, "The order of the
-// deploy"). Without it, every service has its image.
+// names are given their source, an image or, for the Voice UI, a repository to build; every other one is
+// declared without a source, which the apply leaves as Railway holds it. A service without a source
+// deploys nothing, so the deploy command's first apply creates every service without one, and each
+// later apply gives the next services theirs, which makes Railway deploy them, in the order the deploy
+// needs (src/prototype-deploy.ts, "The order of the deploy"). Without it, every service has its source.
 //
 // With PROTOTYPE_EMAIL, the kit's email settings as JSON (src/prototype.ts, `KitEmail`), the kit gets its
 // email variables: the provider and the sender as written, and the provider's key kept, as every secret
 // is. Without it the kit has none, and keeps each email in its outbox. The deploy command passes it on
 // every apply, because an apply removes the variables the file doesn't declare.
 //
+// With PROTOTYPE_DOMAIN, a domain of the operator's own (such as proto.example.com), the kit moves to
+// https://kit.<domain> and the Voice UI joins as a service of its own at https://voice.<domain>, which
+// Railway builds from the UI's repository (src/prototype.ts, `UI_BUILD`). The deploy command passes the
+// domain the project was last given on every apply, and adds the hosts to Railway itself (`railway
+// domain`), as it does the generated domains. Without it there is no UI.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
-// A template has no email: whoever deploys one adds it on the kit afterwards.
+// A template has no email and no domain: whoever deploys one adds them afterwards.
 //
-// Every image is one CI checked and published (src/prototype.ts), so Railway builds nothing.
+// Every image but the UI's is one CI checked and published (src/prototype.ts), which Railway follows.
 
 import { discoverEnv } from '@devresponse/voice-core';
-import { defineRailway, image, preserve, project, service, volume } from 'railway/iac';
+import { defineRailway, github, image, preserve, project, service, volume } from 'railway/iac';
 import {
+  HANDOFF_SECRET,
   HEALTHCHECK_SECONDS,
   imageRef,
   PROTOTYPE_SECRETS,
   type PrototypeService,
+  parseDomain,
   parseKitEmail,
   prototypeServices,
 } from '../src/prototype.ts';
@@ -49,13 +57,16 @@ export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
 export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const email = template ? null : parseKitEmail(process.env.PROTOTYPE_EMAIL);
-  const services = prototypeServices(await discoverEnv(), { email });
+  const domain = template ? null : parseDomain(process.env.PROTOTYPE_DOMAIN);
+  const services = prototypeServices(await discoverEnv(), { email, domain });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
   const sourced = sourcedServices(
     process.env.PROTOTYPE_SOURCES,
     services.map((s) => s.name),
   );
-  const generated = new Map(PROTOTYPE_SECRETS.map((s) => [`${s.service}.${s.name}`, s.templateValue]));
+  const generated = new Map(
+    [...PROTOTYPE_SECRETS, HANDOFF_SECRET].map((s) => [`${s.service}.${s.name}`, s.templateValue]),
+  );
 
   const value = (owner: PrototypeService, name: string, spec: PrototypeService['variables'][string]) => {
     if (spec !== 'kept') return spec.literal;
@@ -66,10 +77,9 @@ export default defineRailway(async (ctx) => {
 
   const resources = services.flatMap((s) => {
     const data = s.volumeMountPath ? volume(`${s.name}-data`) : null;
-    const hasImage = sourced === null || sourced.has(s.name);
+    const hasSource = sourced === null || sourced.has(s.name);
     const node = service(s.name, {
-      // CI moves these tags only to images it checked together (prototype.yml), and Railway follows them.
-      ...(hasImage ? { source: image(imageRef(s.image), { autoUpdates: { type: 'patch' } }) } : {}),
+      ...(hasSource ? sourceOf(s) : {}),
       deploy: {
         numReplicas: 1,
         restartPolicyType: s.restart,
@@ -78,7 +88,7 @@ export default defineRailway(async (ctx) => {
         ...(s.preDeploy ? { preDeployCommand: s.preDeploy } : {}),
         ...(s.startCommand ? { startCommand: s.startCommand } : {}),
         // Railway reads a service with a schedule and no source as a function: the schedule comes with the image.
-        ...(s.cronSchedule && hasImage ? { cronSchedule: s.cronSchedule } : {}),
+        ...(s.cronSchedule && hasSource ? { cronSchedule: s.cronSchedule } : {}),
       },
       ...(data && s.volumeMountPath ? { volumeMounts: { [s.volumeMountPath]: data } } : {}),
       env: Object.fromEntries(Object.entries(s.variables).map(([name, spec]) => [name, value(s, name, spec)])),
@@ -86,10 +96,28 @@ export default defineRailway(async (ctx) => {
     return data ? [data, node] : [node];
   });
 
-  // The public domains are Railway's generated ones, which the deploy command asks for
-  // (`railway domain`): Railway manages them itself, outside the definition.
+  // The public domains are Railway's generated ones and, with a domain, the operator's hosts, which the
+  // deploy command asks for (`railway domain`): Railway manages them itself, outside the definition.
   return project(ctx.projectName ?? DEFAULT_PROJECT_NAME, { resources });
 });
+
+/**
+ * A service's source: the image CI published for it, whose tag Railway follows (CI moves these tags
+ * only to images it checked together, prototype.yml), or the repository Railway builds it from, with
+ * the Dockerfile there.
+ */
+function sourceOf(s: PrototypeService) {
+  if (s.image !== null) return { source: image(imageRef(s.image), { autoUpdates: { type: 'patch' } }) };
+  if (s.build === null) throw new Error(`${s.name} has neither an image nor a build`);
+  return {
+    source: github(s.build.repository, { branch: s.build.branch }),
+    build: {
+      builder: 'DOCKERFILE' as const,
+      dockerfilePath: s.build.dockerfilePath,
+      watchPatterns: s.build.watchPatterns,
+    },
+  };
+}
 
 /** Reads PROTOTYPE_SOURCES: null when unset (every service has its image), else the services named. */
 export function sourcedServices(list: string | undefined, known: readonly string[]): Set<string> | null {
