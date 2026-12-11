@@ -28,20 +28,46 @@ import { IMAGE, PORT } from './topology.ts';
 /** A new Railway project has one environment, named so. */
 export const ENVIRONMENT = 'production';
 export const DEFINITION_FILE = 'infra/railway/prototype.ts';
-/** The services `up` redeploys once their secrets are set; kit-cron runs on its schedule. */
-export const DEPLOYED = ['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser'] as const;
+/** The prototype's services, as the definition file names them. */
+export const SERVICES = ['postgres', 'parser', 'kit-migrate', 'kit', 'edge', 'runner', 'kit-cron'] as const;
 
 /**
- * The order the deploy step starts services in. Railway runs at most 3 deployments at once in a Hobby
- * workspace and queues the rest, failing some once the queue is long, so no wave holds more than 3.
- * Each wave waits for the one before: the kit's readiness needs kit-migrate's migrations, and
- * kit-migrate and the Voice migrations need Postgres.
+ * One wave of the deploy: `start` get their image, which makes Railway deploy them, and `again` are
+ * deployed again. The wave ends once each of `wait` has deployed well and each of the others has a
+ * deployment under way.
  */
-export const DEPLOY_WAVES: readonly (readonly (typeof DEPLOYED)[number][])[] = [
-  ['postgres'],
-  ['kit-migrate'],
-  ['kit', 'edge', 'runner'],
-  ['parser'],
+export interface Wave {
+  start: readonly string[];
+  again?: readonly string[];
+  wait: readonly string[];
+}
+
+/*
+ * The order of the deploy. Railway deploys a service as soon as it has an image, and a new service
+ * as soon as an apply creates it. So the first apply creates every service without its image, and
+ * nothing deploys before its domains, its secrets and what it needs are there; then each wave gives
+ * the next services their image. Railway runs at most 3 deployments at once in a Hobby workspace (10
+ * on Pro) and queues the rest, so no wave starts more than 3:
+ *
+ * 1. Postgres and the parser, which need nothing else.
+ * 2. kit-migrate, the kit's migrations and seed, which wait for Postgres to accept connections.
+ * 3. The kit, whose health check needs its migrations.
+ *    Then `connect` signs in to the kit, registers Voice's platform client and reads the operator
+ *    organization, and sets them on the kit and the edge without deploying.
+ * 4. The edge and the runner, which start with all of that, and the kit again, which reads the
+ *    operator organization only when it starts.
+ * 5. kit-cron, which calls the kit once a day.
+ *
+ * Each service so deploys once (the kit twice), and each deployment has what it needs.
+ */
+export const BEFORE_CONNECT: readonly Wave[] = [
+  { start: ['postgres', 'parser'], wait: ['postgres', 'parser'] },
+  { start: ['kit-migrate'], wait: ['kit-migrate'] },
+  { start: ['kit'], wait: ['kit'] },
+];
+export const AFTER_CONNECT: readonly Wave[] = [
+  { start: ['edge', 'runner'], again: ['kit'], wait: ['edge', 'runner', 'kit'] },
+  { start: ['kit-cron'], wait: [] },
 ];
 
 /** Railway's deployment statuses that end a deployment. A run-once job that exits 0 ends as SUCCESS. */
@@ -49,10 +75,10 @@ const DEPLOY_DONE = new Set(['SUCCESS', 'COMPLETED', 'SLEEPING']);
 const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
 
 /**
- * Services the deploy step never redeploys while one of their deployments is running or starting:
- * Postgres owns its volume, and Railway starts a deployment of it as soon as the apply creates it.
+ * How long a service that has just got its image may show no deployment before `up` starts one itself
+ * (`railway redeploy --from-source`), in case Railway does not deploy on a new image.
  */
-const ONE_AT_A_TIME = new Set<string>(['postgres']);
+export const FIRST_DEPLOYMENT_GRACE_MS = 90_000;
 
 /** The deployments in `railway deployment list --json`, newest first, whatever object holds them. */
 export function deploymentsFrom(out: string): { id: string; status: string }[] {
@@ -189,14 +215,20 @@ export interface State {
   projectId?: string;
   domains: Record<string, string>;
   done: Record<string, string>;
+  /** The services an apply has given their image, so Railway deploys them. */
+  sourced: string[];
 }
 
+const emptyState = (): State => ({ domains: {}, done: {}, sourced: [] });
+
 function readState(path: string): State {
-  if (!existsSync(path)) return { domains: {}, done: {} };
+  if (!existsSync(path)) return emptyState();
   const parsed = JSON.parse(readFileSync(path, 'utf8')) as Partial<State>;
   return {
     domains: parsed.domains ?? {},
     done: parsed.done ?? {},
+    // A project applied before services were created without their image has every image.
+    sourced: parsed.sourced ?? (parsed.done?.apply ? [...SERVICES] : []),
     ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
   };
 }
@@ -230,7 +262,7 @@ export class Deployment {
   readonly template: boolean;
   settings: Record<string, string> = {};
   secrets: Record<string, string> = {};
-  state: State = { domains: {}, done: {} };
+  state: State = emptyState();
 
   constructor(files: Files, tools: Tools, options: { dryRun?: boolean; template?: boolean } = {}) {
     this.files = files;
@@ -365,11 +397,13 @@ export class Deployment {
     );
     this.tools.log(`Progress: ${stateFile(this.files)}\n`);
     await this.createProject();
-    // The apply carries the secrets, so the deployments Railway starts for new services already have
-    // their passwords; the secrets step below then sets the same values on their own.
-    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () =>
-      this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply() }),
-    );
+    // Every service is created without its image, so Railway deploys nothing until the deploy step
+    // ("The order of the deploy"). The apply carries the secrets, which the secrets step then sets
+    // again on their own.
+    await this.step('apply', `The services, from ${DEFINITION_FILE}, without their images: nothing deploys yet`, () => {
+      this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply(), PROTOTYPE_SOURCES: '' });
+      this.state.sourced = [];
+    });
     await this.step(
       'secrets',
       'The secrets, the operator keys and the first admin, each on the service that holds it',
@@ -389,11 +423,19 @@ export class Deployment {
         this.tools.log(`  ${service}: https://${domain}`);
       }
     });
-    await this.step('deploy', 'Deploy every service with its settings, in waves', () => this.deployInWaves());
-    await this.step('ready', 'Wait for the kit and the edge to answer', () => this.waitReady());
-    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', () =>
-      this.connectKit(),
+    await this.step('deploy', "Deploy Postgres and the parser, then the kit's migrations, then the kit", () =>
+      this.deployWaves(BEFORE_CONNECT),
     );
+    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', async () => {
+      await this.waitReady(['kit']);
+      await this.connectKit();
+    });
+    await this.step(
+      'voice',
+      'Deploy the edge and the runner, the kit again with the operator organization, then kit-cron',
+      () => this.deployWaves(AFTER_CONNECT),
+    );
+    await this.step('ready', 'Wait for the kit and the edge to answer', () => this.waitReady());
     if (!this.dryRun) this.summary();
   }
 
@@ -438,59 +480,107 @@ export class Deployment {
     return deploymentsFrom(out)[0];
   }
 
-  /** Redeploys each wave of DEPLOY_WAVES and waits for its new deployments to end well. */
-  async deployInWaves(timeoutMs = 15 * 60_000): Promise<void> {
-    for (const wave of DEPLOY_WAVES) {
-      // A service keeps its new deployment to wait on: one this wave starts, or, for a service that
-      // owns a volume, the one Railway is already running or starting.
-      const awaited = new Map<string, { after?: string; id?: string }>();
-      for (const service of wave) {
-        const latest = this.latestDeployment(service);
-        if (ONE_AT_A_TIME.has(service) && latest && !DEPLOY_FAILED.has(latest.status)) {
-          // Never a second Postgres on its volume: two servers initialising one data directory
-          // overwrite each other's control file, and neither starts again (Yuri's first deploy).
-          awaited.set(service, { id: latest.id });
-          this.tools.log(`  ${service}: waiting for its deployment ${latest.id} (${latest.status.toLowerCase()})`);
-          continue;
-        }
-        awaited.set(service, { ...(latest ? { after: latest.id } : {}) });
+  /**
+   * Starts a new deployment of a service from its image tag. A plain `railway redeploy` is refused
+   * while the service's latest deployment is still building or deploying, was removed, or does not
+   * exist; `--from-source` (CLI 5.70 and later) is not.
+   */
+  private deployAgain(service: string): void {
+    try {
+      this.railway(['redeploy', '--service', service, ...this.where(), '--from-source', '--yes']);
+    } catch (fromSource) {
+      try {
         this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
-      }
-      const deadline = this.tools.now().getTime() + timeoutMs;
-      const waiting = new Set<string>(wave);
-      while (waiting.size) {
-        for (const service of [...waiting]) {
-          const target = awaited.get(service) ?? {};
-          const latest = this.latestDeployment(service);
-          if (!latest) continue;
-          if (target.id === undefined && latest.id === target.after) continue;
-          if (target.id !== undefined && latest.id !== target.id) target.id = latest.id;
-          if (DEPLOY_FAILED.has(latest.status)) {
-            throw new Error(
-              `${service}'s deployment ${latest.id} ended ${latest.status}. Look at its deploy logs in Railway, then run up again.`,
-            );
-          }
-          if (DEPLOY_DONE.has(latest.status)) {
-            waiting.delete(service);
-            this.tools.log(`  ${service}: ${latest.status.toLowerCase()}`);
-          }
-        }
-        if (!waiting.size) break;
-        if (this.tools.now().getTime() > deadline) {
-          throw new Error(
-            `${[...waiting].join(', ')} did not finish deploying in time. Look at the deployments in Railway, then run up again.`,
-          );
-        }
-        await this.tools.sleep(10_000);
+      } catch (plain) {
+        throw new Error(`${(fromSource as Error).message}\n${(plain as Error).message}`);
       }
     }
   }
 
-  async waitReady(timeoutMs = 20 * 60_000): Promise<void> {
-    const checks = [
-      ['kit', `https://${this.state.domains.kit}/api/health/ready`],
-      ['edge', `https://${this.state.domains.edge}/healthz`],
-    ] as const;
+  /** Runs each wave in turn. */
+  async deployWaves(waves: readonly Wave[], timeoutMs = 15 * 60_000): Promise<void> {
+    for (const wave of waves) await this.runWave(wave, timeoutMs);
+  }
+
+  /**
+   * One wave: an apply gives `start` their image (Railway then deploys them), `again` are deployed
+   * again, and so is any other service of the wave whose deployment failed or that has none (a run
+   * that stopped and goes on). Then it waits, `timeoutMs` at most, for each of `wait` to deploy well.
+   */
+  async runWave(wave: Wave, timeoutMs = 15 * 60_000): Promise<void> {
+    const now = () => this.tools.now().getTime();
+    const watched = [...new Set([...wave.start, ...(wave.again ?? []), ...wave.wait])];
+    const before = new Map(watched.map((service) => [service, this.latestDeployment(service)] as const));
+    const fresh = wave.start.filter((service) => !this.state.sourced.includes(service));
+    if (fresh.length) {
+      const sourced = [...this.state.sourced, ...fresh];
+      this.applyDefinition({ PROTOTYPE_SOURCES: sourced.join(',') });
+      this.state.sourced = sourced;
+      this.saveState();
+    }
+    // What each wait ends on: a deployment newer than `after`, or the deployment `id` (or a newer one).
+    const targets = new Map<string, { after?: string; id?: string; kick?: number }>();
+    for (const service of watched) {
+      const latest = before.get(service);
+      if (fresh.includes(service)) {
+        targets.set(service, { ...(latest ? { after: latest.id } : {}), kick: now() + FIRST_DEPLOYMENT_GRACE_MS });
+        this.tools.log(`  ${service}: deploying`);
+      } else if (wave.again?.includes(service) || !latest || DEPLOY_FAILED.has(latest.status)) {
+        targets.set(service, latest ? { after: latest.id } : {});
+        this.deployAgain(service);
+        this.tools.log(`  ${service}: deploying again`);
+      } else {
+        targets.set(service, { id: latest.id });
+        this.tools.log(`  ${service}: waiting for its deployment ${latest.id} (${latest.status.toLowerCase()})`);
+      }
+    }
+    const deadline = now() + timeoutMs;
+    const waiting = new Set(watched);
+    while (waiting.size) {
+      for (const service of [...waiting]) {
+        const target = targets.get(service) ?? {};
+        const latest = this.latestDeployment(service);
+        if (!latest || (target.id === undefined && latest.id === target.after)) {
+          if (target.kick !== undefined && now() > target.kick) {
+            // Railway started no deployment when the service got its image: start one.
+            delete target.kick;
+            this.deployAgain(service);
+            this.tools.log(`  ${service}: no deployment yet, so one was started`);
+          }
+          continue;
+        }
+        target.id = latest.id;
+        if (!wave.wait.includes(service)) {
+          waiting.delete(service);
+          this.tools.log(`  ${service}: ${latest.status.toLowerCase()}`);
+          continue;
+        }
+        if (DEPLOY_FAILED.has(latest.status)) {
+          throw new Error(
+            `${service}'s deployment ${latest.id} ended ${latest.status}. Look at its deploy logs in Railway, then run up again.`,
+          );
+        }
+        if (DEPLOY_DONE.has(latest.status)) {
+          waiting.delete(service);
+          this.tools.log(`  ${service}: ${latest.status.toLowerCase()}`);
+        }
+      }
+      if (!waiting.size) break;
+      if (now() > deadline) {
+        throw new Error(
+          `${[...waiting].join(', ')} did not finish deploying in time. Look at the deployments in Railway, then run up again.`,
+        );
+      }
+      await this.tools.sleep(10_000);
+    }
+  }
+
+  /** Waits, `timeoutMs` at most, until each of `services` (the kit, the edge) answers on its domain. */
+  async waitReady(services: readonly ('kit' | 'edge')[] = ['kit', 'edge'], timeoutMs = 20 * 60_000): Promise<void> {
+    const paths = { kit: '/api/health/ready', edge: '/healthz' } as const;
+    const checks = services.map(
+      (service) => [service, `https://${this.state.domains[service]}${paths[service]}`] as const,
+    );
     const deadline = this.tools.now().getTime() + timeoutMs;
     for (const [service, url] of checks) {
       let last = 'no answer';
@@ -513,7 +603,10 @@ export class Deployment {
     }
   }
 
-  /** Registers Voice's platform client in the kit and gives Voice the kit's operator organization. */
+  /**
+   * Registers Voice's platform client in the kit and gives Voice the kit's operator organization, set
+   * without a deploy: `up` deploys the edge and the runner after it, and the kit again.
+   */
   async connectKit(): Promise<void> {
     const origin = `https://${this.state.domains.kit}`;
     const password = this.secrets.SEED_ADMIN_PASSWORD;
@@ -534,18 +627,17 @@ export class Deployment {
     }
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_ID', clientId);
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_SECRET', clientSecret);
-    for (const service of ['kit', 'edge', 'runner'])
-      this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
     this.tools.log(`  operator organization ${result.organizationId}; platform client ${clientId}`);
   }
 
-  /** `connect` on its own: after a kit was reset, or when the client was revoked. */
+  /** `connect` on its own, after a kit was reset or the client revoked: then the three deploy again. */
   async connect(): Promise<void> {
     this.load();
     delete this.state.done.connect;
-    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', () =>
-      this.connectKit(),
-    );
+    await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', async () => {
+      await this.connectKit();
+      await this.runWave({ start: [], again: ['kit', 'edge', 'runner'], wait: ['kit', 'edge', 'runner'] });
+    });
   }
 
   summary(): void {
@@ -563,7 +655,7 @@ export class Deployment {
   async status(): Promise<void> {
     this.load();
     this.tools.log(`Prototype "${this.projectName()}": project ${this.state.projectId ?? '(not made yet)'}`);
-    for (const id of ['project', 'link', 'apply', 'secrets', 'domains', 'deploy', 'ready', 'connect']) {
+    for (const id of ['project', 'link', 'apply', 'secrets', 'domains', 'deploy', 'connect', 'voice', 'ready']) {
       this.tools.log(
         `  ${this.state.done[id] ? 'done' : 'open'}  ${id}${this.state.done[id] ? ` ${this.state.done[id]}` : ''}`,
       );
@@ -671,7 +763,7 @@ export class Deployment {
       );
     }
     this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
-    this.state = { domains: {}, done: {} };
+    this.state = emptyState();
     this.saveState();
     this.tools.log('Railway accepted the deletion. The settings and secrets files are left as they are.');
   }
@@ -694,7 +786,7 @@ export class Deployment {
       this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
     }
     this.forgetSecrets(['KIT_PLATFORM_CLIENT_ID', 'KIT_PLATFORM_CLIENT_SECRET']);
-    this.state = { domains: {}, done: {} };
+    this.state = emptyState();
     this.saveState();
     this.tools.log('Deploying it again from scratch.\n');
     await this.up();

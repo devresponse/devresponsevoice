@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { discoverEnv, ROLES } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
-import program, { givenValues } from '../railway/prototype.ts';
+import program, { givenValues, sourcedServices } from '../railway/prototype.ts';
 import {
+  HEALTHCHECK_SECONDS,
   imageRef,
   KIT_PIN_FILE,
   KIT_REPOSITORY,
@@ -18,14 +19,17 @@ import {
   PROTOTYPE_TAGS,
   prototypeServices,
   VENDOR_KEYS,
+  WAIT_FOR_DATABASE_SCRIPT,
 } from '../src/prototype.ts';
 import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
 import {
+  AFTER_CONNECT,
+  BEFORE_CONNECT,
   cliVersion,
-  DEPLOY_WAVES,
   Deployment,
   deploymentsFrom,
   domainFrom,
+  FIRST_DEPLOYMENT_GRACE_MS,
   idFrom,
   isAtLeast,
   kitConnect,
@@ -34,6 +38,7 @@ import {
   parseEnvFile,
   prototypeCommand,
   type RunResult,
+  SERVICES,
   secretsFile,
   sessionToken,
   settingsFile,
@@ -52,9 +57,11 @@ afterAll(() => {
   else process.env.PROTOTYPE_TEMPLATE = savedTemplate;
 });
 
-async function definition(template = false): Promise<Map<string, ServiceNode>> {
+async function definition(template = false, sources?: string): Promise<Map<string, ServiceNode>> {
   if (template) process.env.PROTOTYPE_TEMPLATE = '1';
   else delete process.env.PROTOTYPE_TEMPLATE;
+  if (sources === undefined) delete process.env.PROTOTYPE_SOURCES;
+  else process.env.PROTOTYPE_SOURCES = sources;
   const def: ProjectDefinition = await program(
     createRailwayContext({ environmentName: 'production', projectName: 'voice-demo' }),
     (name, d) => ({ name, ...d }),
@@ -108,6 +115,29 @@ describe('the Railway project', () => {
     expect(all.get('kit-migrate')?.source?.image).toBe(imageRef('kitMigrate'));
   });
 
+  it('gives only the services PROTOTYPE_SOURCES names their image, so the others deploy nothing yet', async () => {
+    try {
+      const none = await definition(false, '');
+      for (const [name, node] of none) {
+        expect({ name, source: node.source ?? null }).toEqual({ name, source: null });
+        // Still everything else: the variables, the health checks, the volume.
+        expect(Object.keys(node.variables ?? {}).length).toBeGreaterThan(0);
+      }
+      // A schedule without an image reads as a function on Railway: it comes with the image.
+      expect(none.get('kit-cron')?.deploy?.cronSchedule).toBeUndefined();
+      expect(none.get('kit')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+
+      const some = await definition(false, 'postgres, kit-cron');
+      expect([...some].filter(([, node]) => node.source).map(([name]) => name)).toEqual(['postgres', 'kit-cron']);
+      expect(some.get('kit-cron')?.deploy?.cronSchedule).toBe('0 8 * * *');
+      await expect(definition(false, 'postgres,nope')).rejects.toThrow(/no service called nope/);
+    } finally {
+      delete process.env.PROTOTYPE_SOURCES;
+    }
+    expect(sourcedServices(undefined, ['a'])).toBeNull();
+    expect([...(sourcedServices('', ['a']) ?? [])]).toEqual([]);
+  });
+
   it('keeps the database on a volume, without archiving (no bucket in the prototype)', async () => {
     const pg = (await definition()).get('postgres');
     const attached = Object.values(
@@ -131,6 +161,10 @@ describe('the Railway project', () => {
       'sh -c "pnpm db:auth:migrate && pnpm db:app:migrate && pnpm db:seed"',
     );
     expect(all.get('kit-migrate')?.deploy?.restartPolicyType).toBe('ON_FAILURE');
+    expect(all.get('kit-migrate')?.deploy?.preDeployCommand).toEqual([`node -e "${WAIT_FOR_DATABASE_SCRIPT}"`]);
+    for (const node of all.values()) {
+      if (node.deploy?.healthcheckPath) expect(node.deploy.healthcheckTimeout).toBe(HEALTHCHECK_SECONDS);
+    }
     expect(all.get('kit-cron')?.deploy?.cronSchedule).toBe('0 8 * * *');
   });
 
@@ -295,6 +329,7 @@ describe('the Compose file CI boots', () => {
         string,
         {
           environment: Record<string, string>;
+          command?: unknown;
           depends_on?: Record<string, unknown>;
           profiles?: string[];
           image: string;
@@ -326,8 +361,30 @@ describe('the Compose file CI boots', () => {
       'edge-predeploy': { condition: 'service_completed_successfully' },
     });
     expect(services['edge-predeploy']?.image).toBe('voice:bun');
+    // kit-migrate waits for the database first, in its own image, as Railway runs its pre-deploy command.
+    expect(services['kit-migrate']?.depends_on).toMatchObject({
+      'kit-migrate-predeploy': { condition: 'service_completed_successfully' },
+    });
+    expect(services['kit-migrate-predeploy']?.command).toEqual([`node -e "${WAIT_FOR_DATABASE_SCRIPT}"`]);
     expect(services['kit-cron']?.profiles).toEqual(['cron']);
     expect(services.parser?.depends_on).toMatchObject({ postgres: { condition: 'service_healthy' } });
+  });
+
+  it("kit-migrate's wait for the database passes through any command line, and fails at once on a refusal", () => {
+    // Railway and Compose both read the command; neither may change the script inside its double quotes.
+    expect(WAIT_FOR_DATABASE_SCRIPT).not.toMatch(/[$`\\"]/);
+    // `pg` as the kit's image has it; packages/db depends on it too.
+    const run = (url: string) =>
+      spawnSync(process.execPath, ['-e', WAIT_FOR_DATABASE_SCRIPT], {
+        cwd: join(ROOT, 'packages/db'),
+        env: { ...process.env, DATABASE_URL: url, DATABASE_WAIT_SECONDS: '1' },
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+    const closed = run('postgres://user:pw@127.0.0.1:1/none');
+    expect(closed.status).toBe(1);
+    expect(closed.stdout).toContain('waiting for the database: ');
+    expect(closed.stderr).toContain('the database: ');
   });
 
   it('refuses a reference to a variable nobody sets', async () => {
@@ -360,14 +417,31 @@ function fakeTools(
     responses?: Record<string, Response | (() => Response)>;
     node?: string | null;
     cli?: string;
-    /** The status each service's new deployment ends in; SUCCESS when not named. */
-    deployStatus?: Record<string, string>;
-    /** The status of each service's deployment before the test redeploys it; SUCCESS when not named. */
+    /** The status of each service's first deployment; SUCCESS when not named. */
     firstStatus?: Record<string, string>;
+    /** The status of each service's later deployments; SUCCESS when not named. */
+    deployStatus?: Record<string, string>;
+    /** A CLI that has no `redeploy --from-source`. */
+    noFromSource?: boolean;
+    /** Railway starts no deployment when a service gets its image. */
+    noDeployOnSource?: boolean;
+    /** Services that have their image already (a project that exists). */
+    sourced?: readonly string[];
   } = {},
 ) {
   const calls: Call[] = [];
-  const deploys = new Map<string, number>();
+  // Railway, as the fake keeps it: the services that have their image, and each one's deployments.
+  const sourced = new Set<string>(options.sourced ?? []);
+  const deployments = new Map<string, { id: string; status: string }[]>();
+  const deploy = (service: string) => {
+    const list = deployments.get(service) ?? [];
+    const n = list.length;
+    const status =
+      n === 0 ? (options.firstStatus?.[service] ?? 'SUCCESS') : (options.deployStatus?.[service] ?? 'SUCCESS');
+    list.unshift({ id: `${service}-${n}`, status });
+    deployments.set(service, list);
+  };
+  for (const service of sourced) deploy(service);
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -386,13 +460,36 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
-      if (args[0] === 'redeploy') deploys.set(String(args[2]), (deploys.get(String(args[2])) ?? 0) + 1);
+      if (args[0] === 'config' && args[1] === 'apply') {
+        // A service with no image deploys nothing; one that gets its image deploys.
+        const list = opts.env?.PROTOTYPE_SOURCES;
+        const named = list === undefined ? [...SERVICES] : list.split(',').filter(Boolean);
+        for (const service of named) {
+          if (sourced.has(service)) continue;
+          sourced.add(service);
+          if (!options.noDeployOnSource) deploy(service);
+        }
+      }
+      if (args[0] === 'redeploy') {
+        const service = String(args[2]);
+        const latest = deployments.get(service)?.[0];
+        if (args.includes('--from-source')) {
+          if (options.noFromSource)
+            return { status: 2, stdout: '', stderr: "error: unexpected argument '--from-source' found" };
+          if (!sourced.has(service)) return { status: 1, stdout: '', stderr: `${service} has no source` };
+        } else if (!latest || !['SUCCESS', 'FAILED', 'CRASHED'].includes(latest.status)) {
+          // Railway's CLI refuses a plain redeploy without a finished latest deployment.
+          return {
+            status: 1,
+            stdout: '',
+            stderr: `The latest deployment for service ${service} cannot be redeployed.`,
+          };
+        }
+        deploy(service);
+      }
       if (args[0] === 'deployment') {
-        const service = String(args[3]);
-        const n = deploys.get(service) ?? 0;
-        const status =
-          n === 0 ? (options.firstStatus?.[service] ?? 'SUCCESS') : (options.deployStatus?.[service] ?? 'SUCCESS');
-        return { status: 0, stdout: JSON.stringify([{ id: `${service}-${n}`, status }]), stderr: '' };
+        const latest = deployments.get(String(args[3]))?.[0];
+        return { status: 0, stdout: JSON.stringify(latest ? [latest] : []), stderr: '' };
       }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
@@ -414,7 +511,7 @@ function fakeTools(
     },
     now: () => new Date(clock),
   };
-  return { tools, calls, lines, fetches };
+  return { tools, calls, lines, fetches, deployments, sourced };
 }
 
 function kitResponses(registerStatus = 201): Record<string, () => Response> {
@@ -481,12 +578,12 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     await new Deployment(files, tools, { dryRun: true }).up();
     expect(calls).toEqual([]);
     expect(existsSync(stateFile(files))).toBe(false);
-    expect(lines.filter((l) => l.startsWith('~ ')).length).toBe(8);
+    expect(lines.filter((l) => l.startsWith('~ ')).length).toBe(9);
   });
 
   it('up makes the project, applies the file, sets secrets on standard input, deploys, waits and connects', async () => {
     const { files } = await initialised();
-    const { tools, calls } = fakeTools({ responses: kitResponses() });
+    const { tools, calls, deployments } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
     const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
     // The apply links first, so it acts on this project on any CLI from 5.70 (no `config apply --project`).
@@ -516,12 +613,46 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
       ['--service', 'kit', '--port', '3000'],
       ['--service', 'edge', '--port', '8080'],
     ]);
-    expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
-    // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
-    const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
-    // Postgres already has a healthy deployment (the one the apply started): it is waited on, not redeployed.
-    expect(order.slice(0, 5)).toEqual(['kit-migrate', 'kit', 'edge', 'runner', 'parser']);
-    for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
+    // The first apply gives no service its image, so nothing deploys before its domains and secrets are
+    // set; each later apply gives the next wave theirs, without the secrets.
+    const applies = calls.filter((c) => c.args[0] === 'config');
+    expect(applies.map((c) => c.env?.PROTOTYPE_SOURCES)).toEqual([
+      '',
+      'postgres,parser',
+      'postgres,parser,kit-migrate',
+      'postgres,parser,kit-migrate,kit',
+      'postgres,parser,kit-migrate,kit,edge,runner',
+      'postgres,parser,kit-migrate,kit,edge,runner,kit-cron',
+    ]);
+    expect(applies[0]?.env?.PROTOTYPE_VALUES).toBeTruthy();
+    for (const apply of applies.slice(1)) expect(apply.env?.PROTOTYPE_VALUES).toBeUndefined();
+    const index = (match: (c: Call) => boolean) => calls.findIndex(match);
+    const lastDomain = calls.map((c) => c.args[0]).lastIndexOf('domain');
+    expect(lastDomain).toBeLessThan(index((c) => c.env?.PROTOTYPE_SOURCES === 'postgres,parser'));
+    // The edge and the runner start with the kit's platform client already set; the kit deploys again
+    // after it has the operator organization. Every other service deploys once.
+    const setVariable = (service: string, name: string) =>
+      index((c) => c.args[0] === 'variable' && c.args[2] === name && c.args.includes(service));
+    const edgeApply = index((c) => (c.env?.PROTOTYPE_SOURCES ?? '').includes('edge'));
+    expect(setVariable('edge', 'KIT_PLATFORM_CLIENT_SECRET')).toBeLessThan(edgeApply);
+    expect(setVariable('edge', 'VOICE_OPERATOR_ORG_ID')).toBeLessThan(edgeApply);
+    const redeploys = calls.filter((c) => c.args[0] === 'redeploy');
+    expect(redeploys.map((c) => c.args[2])).toEqual(['kit']);
+    expect(redeploys[0]?.args).toContain('--from-source');
+    expect(calls.indexOf(redeploys[0] as Call)).toBeGreaterThan(setVariable('kit', 'VOICE_OPERATOR_ORG_ID'));
+    expect(Object.fromEntries([...deployments].map(([service, list]) => [service, list.length]))).toEqual({
+      postgres: 1,
+      parser: 1,
+      'kit-migrate': 1,
+      kit: 2,
+      edge: 1,
+      runner: 1,
+      'kit-cron': 1,
+    });
+    for (const wave of [...BEFORE_CONNECT, ...AFTER_CONNECT]) {
+      expect(wave.start.length + (wave.again?.length ?? 0)).toBeLessThanOrEqual(3);
+    }
+    expect([...BEFORE_CONNECT, ...AFTER_CONNECT].flatMap((wave) => wave.start).sort()).toEqual([...SERVICES].sort());
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
     for (const secret of PROTOTYPE_SECRETS) expect(kept[secret.name]).toBeTruthy();
@@ -530,8 +661,10 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as {
       projectId: string;
       domains: Record<string, string>;
+      sourced: string[];
     };
     expect(state.projectId).toBe('proj-1');
+    expect(state.sourced).toEqual([...SERVICES]);
     expect(state.domains).toEqual({ kit: 'kit-x1.up.railway.app', edge: 'edge-x1.up.railway.app' });
 
     // A second run skips every finished step.
@@ -612,30 +745,80 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(() => givenValues('[1]')).toThrow(/JSON object/);
   });
 
-  it('redeploys Postgres only when its last deployment failed, never beside a running one', async () => {
+  it('starts a deployment itself when Railway starts none for a service that got its image', async () => {
     const { files } = await initialised();
-    const healthy = fakeTools({ responses: kitResponses() });
-    const deployment = new Deployment(files, healthy.tools);
+    const { tools, calls, lines } = fakeTools({ noDeployOnSource: true });
+    const deployment = new Deployment(files, tools);
     deployment.load();
     deployment.state.projectId = 'proj-1';
-    await deployment.deployInWaves();
-    expect(healthy.calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'postgres')).toBe(false);
-    expect(healthy.lines.join('\n')).toContain('postgres: waiting for its deployment postgres-0 (success)');
+    await deployment.deployWaves(BEFORE_CONNECT);
+    const redeploys = calls.filter((c) => c.args[0] === 'redeploy');
+    expect(redeploys.map((c) => c.args[2])).toEqual(['postgres', 'parser', 'kit-migrate', 'kit']);
+    for (const call of redeploys) expect(call.args).toContain('--from-source');
+    expect(lines).toContain('  kit: no deployment yet, so one was started');
+    expect(FIRST_DEPLOYMENT_GRACE_MS).toBeGreaterThanOrEqual(60_000);
+  });
 
-    const crashed = fakeTools({ responses: kitResponses(), firstStatus: { postgres: 'CRASHED' } });
-    const again = new Deployment(files, crashed.tools);
-    again.load();
-    again.state.projectId = 'proj-1';
-    await again.deployInWaves();
-    expect(crashed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])[0]).toBe('postgres');
+  it('goes on after a stop: waits for what is under way, and deploys again only what failed', async () => {
+    const { files } = await initialised();
+    const goOn = async (options: Parameters<typeof fakeTools>[0]) => {
+      const fake = fakeTools({ sourced: ['postgres', 'parser', 'kit-migrate', 'kit'], ...options });
+      const deployment = new Deployment(files, fake.tools);
+      deployment.load();
+      deployment.state.projectId = 'proj-1';
+      deployment.state.sourced = ['postgres', 'parser', 'kit-migrate', 'kit'];
+      await deployment.deployWaves(BEFORE_CONNECT);
+      return fake;
+    };
+    const failed = await goOn({ firstStatus: { 'kit-migrate': 'FAILED' } });
+    // Every service has its image already: no apply, and never a second Postgres beside a running one.
+    expect(failed.calls.some((c) => c.args[0] === 'config')).toBe(false);
+    expect(failed.lines).toContain('  postgres: waiting for its deployment postgres-0 (success)');
+    expect(failed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])).toEqual(['kit-migrate']);
+    expect(failed.deployments.get('kit-migrate')?.[0]).toEqual({ id: 'kit-migrate-1', status: 'SUCCESS' });
+
+    const crashed = await goOn({ firstStatus: { postgres: 'CRASHED' } });
+    expect(crashed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])).toEqual(['postgres']);
+  });
+
+  it('deploys again from the image, or with a plain redeploy on a CLI without --from-source', async () => {
+    const { files } = await initialised();
+    const again = async (options: Parameters<typeof fakeTools>[0]) => {
+      const fake = fakeTools({ sourced: [...SERVICES], ...options });
+      const deployment = new Deployment(files, fake.tools);
+      deployment.load();
+      deployment.state.projectId = 'proj-1';
+      await deployment.runWave({ start: [], again: ['kit'], wait: ['kit'] });
+      return fake.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args.includes('--from-source'));
+    };
+    expect(await again({})).toEqual([true]);
+    expect(await again({ noFromSource: true })).toEqual([true, false]);
+    // A plain redeploy is refused while the latest deployment is under way: both answers are shown.
+    await expect(again({ noFromSource: true, firstStatus: { kit: 'DEPLOYING' } })).rejects.toThrow(
+      /--from-source[\s\S]*cannot be redeployed/,
+    );
+  });
+
+  it('reads an earlier state file: a project applied before had every image', async () => {
+    const { files } = await initialised();
+    const loaded = (done: Record<string, string>) => {
+      writeFileSync(stateFile(files), JSON.stringify({ projectId: 'proj-1', domains: {}, done }));
+      const deployment = new Deployment(files, fakeTools().tools);
+      deployment.load();
+      return deployment.state.sourced;
+    };
+    expect(loaded({ apply: '2026-12-11T06:31:00Z' })).toEqual([...SERVICES]);
+    expect(loaded({})).toEqual([]);
   });
 
   it('stops the deploy at a wave that fails, before starting the next', async () => {
     const { files } = await initialised();
-    const { tools, calls, lines } = fakeTools({ deployStatus: { 'kit-migrate': 'CRASHED' } });
+    const { tools, calls, lines } = fakeTools({ firstStatus: { 'kit-migrate': 'CRASHED' } });
     expect(await prototypeCommand(['up', files.name], files.root, tools)).toBe(1);
-    expect(lines.join('\n')).toMatch(/kit-migrate's deployment kit-migrate-1 ended CRASHED/);
-    expect(calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'kit')).toBe(false);
+    expect(lines.join('\n')).toMatch(/kit-migrate's deployment kit-migrate-0 ended CRASHED/);
+    // The kit never got its image.
+    expect(calls.some((c) => (c.env?.PROTOTYPE_SOURCES ?? '').split(',').includes('kit'))).toBe(false);
+    expect(calls.some((c) => c.args[0] === 'redeploy')).toBe(false);
   });
 
   it("reads Railway's deployment list whatever object holds it", () => {
@@ -659,7 +842,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const deployment = new Deployment(files, tools);
     deployment.load();
     deployment.state.domains = { kit: 'kit-x1.up.railway.app', edge: 'edge-x1.up.railway.app' };
-    await expect(deployment.waitReady(60_000)).rejects.toThrow(
+    await expect(deployment.waitReady(['kit', 'edge'], 60_000)).rejects.toThrow(
       /kit did not answer https:\/\/kit-x1.up.railway.app\/api\/health\/ready in time \(HTTP 503\)/,
     );
   });

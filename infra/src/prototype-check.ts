@@ -82,7 +82,7 @@ async function main(): Promise<number> {
     }
 
     const ps = compose(file, ['ps', '--all', '--format', '{{.Service}} {{.State}} {{.ExitCode}}']);
-    for (const once of ['kit-migrate', 'edge-predeploy', 'runner-predeploy']) {
+    for (const once of ['kit-migrate-predeploy', 'kit-migrate', 'edge-predeploy', 'runner-predeploy']) {
       const line = ps.out.split('\n').find((l) => l.startsWith(`${once} `));
       if (!line?.endsWith(' 0')) failures.push(`${once} did not finish with exit 0: ${line ?? 'not found'}`);
       else ok(`${once}: finished`);

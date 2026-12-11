@@ -14,13 +14,26 @@
 // so the services Railway creates on the first apply, and the deployments it starts for them, already
 // have their passwords. Without it, every kept variable is preserved as Railway holds it.
 //
+// With PROTOTYPE_SOURCES, a comma-separated list of service names (empty for none), only the services it
+// names are given their image; every other one is declared without a source, which the apply leaves as
+// Railway holds it. A service without an image deploys nothing, so the deploy command's first apply
+// creates every service without one, and each later apply gives the next services theirs, which makes
+// Railway deploy them, in the order the deploy needs (src/prototype-deploy.ts, "The order of the
+// deploy"). Without it, every service has its image.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
 // Every image is one CI checked and published (src/prototype.ts), so Railway builds nothing.
 
 import { discoverEnv } from '@devresponse/voice-core';
 import { defineRailway, image, preserve, project, service, volume } from 'railway/iac';
-import { imageRef, PROTOTYPE_SECRETS, type PrototypeService, prototypeServices } from '../src/prototype.ts';
+import {
+  HEALTHCHECK_SECONDS,
+  imageRef,
+  PROTOTYPE_SECRETS,
+  type PrototypeService,
+  prototypeServices,
+} from '../src/prototype.ts';
 
 /** The prototype's own project name, unless the linked project names itself. */
 export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
@@ -29,6 +42,10 @@ export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const services = prototypeServices(await discoverEnv());
   const given = givenValues(process.env.PROTOTYPE_VALUES);
+  const sourced = sourcedServices(
+    process.env.PROTOTYPE_SOURCES,
+    services.map((s) => s.name),
+  );
   const generated = new Map(PROTOTYPE_SECRETS.map((s) => [`${s.service}.${s.name}`, s.templateValue]));
 
   const value = (owner: PrototypeService, name: string, spec: PrototypeService['variables'][string]) => {
@@ -40,17 +57,19 @@ export default defineRailway(async (ctx) => {
 
   const resources = services.flatMap((s) => {
     const data = s.volumeMountPath ? volume(`${s.name}-data`) : null;
+    const hasImage = sourced === null || sourced.has(s.name);
     const node = service(s.name, {
       // CI moves these tags only to images it checked together (prototype.yml), and Railway follows them.
-      source: image(imageRef(s.image), { autoUpdates: { type: 'patch' } }),
+      ...(hasImage ? { source: image(imageRef(s.image), { autoUpdates: { type: 'patch' } }) } : {}),
       deploy: {
         numReplicas: 1,
         restartPolicyType: s.restart,
         ...(s.restart === 'ON_FAILURE' ? { restartPolicyMaxRetries: 10 } : {}),
-        ...(s.healthcheckPath ? { healthcheckPath: s.healthcheckPath, healthcheckTimeout: 600 } : {}),
+        ...(s.healthcheckPath ? { healthcheckPath: s.healthcheckPath, healthcheckTimeout: HEALTHCHECK_SECONDS } : {}),
         ...(s.preDeploy ? { preDeployCommand: s.preDeploy } : {}),
         ...(s.startCommand ? { startCommand: s.startCommand } : {}),
-        ...(s.cronSchedule ? { cronSchedule: s.cronSchedule } : {}),
+        // Railway reads a service with a schedule and no source as a function: the schedule comes with the image.
+        ...(s.cronSchedule && hasImage ? { cronSchedule: s.cronSchedule } : {}),
       },
       ...(data && s.volumeMountPath ? { volumeMounts: { [s.volumeMountPath]: data } } : {}),
       env: Object.fromEntries(Object.entries(s.variables).map(([name, spec]) => [name, value(s, name, spec)])),
@@ -62,6 +81,18 @@ export default defineRailway(async (ctx) => {
   // (`railway domain`): Railway manages them itself, outside the definition.
   return project(ctx.projectName ?? DEFAULT_PROJECT_NAME, { resources });
 });
+
+/** Reads PROTOTYPE_SOURCES: null when unset (every service has its image), else the services named. */
+export function sourcedServices(list: string | undefined, known: readonly string[]): Set<string> | null {
+  if (list === undefined) return null;
+  const names = list
+    .split(',')
+    .map((name) => name.trim())
+    .filter(Boolean);
+  const unknown = names.filter((name) => !known.includes(name));
+  if (unknown.length) throw new Error(`PROTOTYPE_SOURCES names no service called ${unknown.join(', ')}`);
+  return new Set(names);
+}
 
 /** Reads PROTOTYPE_VALUES; an empty value is left out, so Railway keeps what it holds. */
 export function givenValues(json: string | undefined): Map<string, string> {

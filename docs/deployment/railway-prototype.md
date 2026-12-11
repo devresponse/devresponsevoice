@@ -76,12 +76,15 @@ You can keep several prototypes side by side under different names.
 | --- | --- |
 | `project` | `railway init`: a new project, with one environment, `production` |
 | `link` | Links the checkout to it, so the next steps act on it |
-| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, their images, the volume, the cron, the health checks and every variable. On this step `up` makes the secrets and hands them to the file in the environment (`PROTOTYPE_VALUES`), so the deployments Railway starts for new services already have their passwords. An apply without it keeps every secret as Railway holds it |
+| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, the volume, the health checks and every variable, but no service gets its image yet (`PROTOTYPE_SOURCES` empty), so Railway deploys nothing. Railway deploys a service as soon as it has an image, so this way nothing starts before its domain, its secrets and what it needs are there. On this step `up` makes the secrets and hands them to the file in the environment (`PROTOTYPE_VALUES`); an apply without it keeps every secret as Railway holds it |
 | `secrets` | Makes the missing secrets, writes them to the secrets file, and sets each one in Railway with `railway variable set --stdin`, so no secret is ever on a command line or in a log |
 | `domains` | A Railway domain for `kit` (port 3000) and for `edge` (port 8080) |
-| `deploy` | Deploys the services in waves, each after the one before has ended well: `postgres` (only if its last deployment failed: otherwise the step waits for the one Railway already runs or starts, because two Postgres servers on one volume corrupt it), then `kit-migrate` (the kit's migrations, which the kit's health check waits for), then `kit`, `edge` and `runner`, then `parser`. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave holds more than 3. The Voice migrations also wait up to 3 minutes for a Postgres that is still starting |
+| `deploy` | Gives the services their images in waves, with one more apply per wave, and waits for each wave to deploy well before the next: `postgres` and `parser`, then `kit-migrate` (the kit's migrations and seed; its pre-deploy command waits until Postgres accepts connections), then `kit` (its health check needs the migrations) |
+| `connect` | Waits until the kit answers on its domain, then connects Voice to it: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`), and sets the client's ID and secret on `edge` and `VOICE_OPERATOR_ORG_ID` on `kit` and `edge`, without a deploy |
+| `voice` | Gives `edge` and `runner` their image, so they start with all of that, and deploys `kit` again, which reads `VOICE_OPERATOR_ORG_ID` only when it starts. Then `kit-cron` gets its image |
 | `ready` | Waits, up to 20 minutes, until the kit answers `/api/health/ready` and the edge answers `/healthz` on their domains |
-| `connect` | Connects Voice to the kit: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`) and gives the edge its ID and secret, gives the kit and the edge `VOICE_OPERATOR_ORG_ID`, then redeploys `kit`, `edge` and `runner` |
+
+So each service deploys once, and the kit twice, each time with everything it needs. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave starts more than 3. If Railway starts no deployment for a service within 90 seconds of giving it its image, `up` starts one (`railway redeploy --from-source`). A wave waits up to 15 minutes; a health check that never passes fails its deployment after 5 minutes. If a step stops halfway, running `up` again waits for the deployments that are under way and deploys again only those that failed.
 
 At the end it prints the kit's URL (the admin console), the Voice API's URL and the OpenAI webhook URL.
 
@@ -102,7 +105,7 @@ With empty vendor keys the edge and the runner get placeholder values: every ser
 | Command | What it does |
 | --- | --- |
 | `status <name>` | Each step's state and what the kit and the edge answer now |
-| `connect <name>` | Runs the `connect` step again: after the kit's database was reset, or when the platform client was revoked |
+| `connect <name>` | Runs the `connect` step again, then deploys `kit`, `edge` and `runner` again and waits for them: after the kit's database was reset, or when the platform client was revoked |
 | `template <name>` | Makes a Railway template (below) |
 | `down <name> --yes` | Deletes the Railway project, its database and its volume. The local files stay. Without `--yes` it only says what it would delete |
 | `reset <name> --yes` | Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway project with every service, database and volume, then runs `up`, which makes a new project. The settings, the passwords and the operator keys are kept, so the admin signs in with the same password; the kit's platform client is registered again. Without `--yes` it only says what it would delete |
@@ -147,7 +150,7 @@ The job prints every service's log. The usual causes:
 
 ### Postgres won't start: "could not locate a valid checkpoint record"
 
-Two Postgres containers ran on the volume at once, usually while it was first being initialised, and overwrote each other's files. On a new prototype the volume holds nothing yet: open `postgres` → `postgres-data` → Settings → **Wipe volume**, run `railway redeploy --service postgres --yes`, and once it is Online run `up` again. Or start over with `reset <name> --yes`. The deploy step no longer redeploys a Postgres that is running or starting.
+Two Postgres containers ran on the volume at once, usually while it was first being initialised, and overwrote each other's files. On a new prototype the volume holds nothing yet: open `postgres` → `postgres-data` → Settings → **Wipe volume**, run `railway redeploy --service postgres --yes`, and once it is Online run `up` again. Or start over with `reset <name> --yes`. `up` never deploys a second Postgres beside one that runs or starts: Postgres gets its image once, and is deployed again only when its deployment failed.
 
 ## Limits of the prototype
 
