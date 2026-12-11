@@ -33,7 +33,7 @@ export const env = defineEnv({
     /**
      * DevResponse Kit's public origin: the `iss` of every kit token and where its JWKS is (contracts
      * QUESTIONS.md Q61), and where the runner's jobs read organizations and people (6.4). Such as
-     * https://kit.devresponse.com.
+     * https://auth.devresponse.com.
      */
     KIT_URL: urlVar(['https:', 'http:']).refine(
       secureOrLocal,
