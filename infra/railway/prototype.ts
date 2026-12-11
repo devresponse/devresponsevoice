@@ -21,8 +21,15 @@
 // Railway deploy them, in the order the deploy needs (src/prototype-deploy.ts, "The order of the
 // deploy"). Without it, every service has its image.
 //
+// With PROTOTYPE_EMAIL, the kit's email settings as JSON (src/prototype.ts, `KitEmail`), the kit gets its
+// email variables: the provider and the sender as written, and the provider's key kept, as every secret
+// is. Without it the kit has none, and keeps each email in its outbox. The deploy command passes it on
+// every apply, because an apply removes the variables the file doesn't declare.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
+// A template has no email: whoever deploys one adds it on the kit afterwards.
+//
 // Every image is one CI checked and published (src/prototype.ts), so Railway builds nothing.
 
 import { discoverEnv } from '@devresponse/voice-core';
@@ -32,6 +39,7 @@ import {
   imageRef,
   PROTOTYPE_SECRETS,
   type PrototypeService,
+  parseKitEmail,
   prototypeServices,
 } from '../src/prototype.ts';
 
@@ -40,7 +48,8 @@ export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
 
 export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
-  const services = prototypeServices(await discoverEnv());
+  const email = template ? null : parseKitEmail(process.env.PROTOTYPE_EMAIL);
+  const services = prototypeServices(await discoverEnv(), { email });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
   const sourced = sourcedServices(
     process.env.PROTOTYPE_SOURCES,
