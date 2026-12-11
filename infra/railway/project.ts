@@ -27,10 +27,13 @@ import {
   type VariableSpec,
 } from '../src/topology.ts';
 
-/** The public host names (infra/dns/zones/voice.devresponse.com.yaml). */
+/**
+ * The public host names (infra/dns/zones/voice.devresponse.com.yaml). Production's API is at
+ * api.voice.devresponse.com, as the zone's apex is the Voice UI's (Yuri, 11 December 2026; QUESTIONS.md Q5).
+ */
 export const EDGE_DOMAINS: Record<Environment, string> = {
   staging: 'staging.voice.devresponse.com',
-  production: 'voice.devresponse.com',
+  production: 'api.voice.devresponse.com',
 };
 
 function variables(specs: Record<string, VariableSpec>) {

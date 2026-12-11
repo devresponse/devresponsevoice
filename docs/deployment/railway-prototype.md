@@ -136,7 +136,7 @@ The Voice UI is `app-voice` from `devresponse/devresponseapps`, the kit's side a
 | Dev, this prototype | `dev-auth.devresponse.com` | `dev-voice.devresponse.com` |
 | Production | `auth.devresponse.com` | `voice.devresponse.com` |
 
-The prototype's own Voice API stays on its Railway domain. Production's Voice API is at `voice.devresponse.com` in the staging and production layout today (`infra/railway/project.ts`, infra QUESTIONS.md Q5), so it needs another host before the UI takes that one: a choice still open (Q15).
+The prototype's own Voice API stays on its Railway domain. Production's Voice API is at `api.voice.devresponse.com` (Yuri, 11 December 2026; `infra/railway/project.ts`, infra QUESTIONS.md Q5).
 
 What it needs:
 

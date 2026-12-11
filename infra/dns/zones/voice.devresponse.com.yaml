@@ -1,21 +1,26 @@
 ---
 # Voice's public names (infra/railway/project.ts, EDGE_DOMAINS). Only the edge has any: the runner,
-# the parser and Postgres are reachable only over Railway's private network (7.7).
+# the parser and Postgres are reachable only over Railway's private network (7.7). Production's edge
+# is api.voice.devresponse.com, staging's staging.voice.devresponse.com.
+#
+# The zone's apex, voice.devresponse.com, is the Voice UI's production host (Yuri, 11 December 2026;
+# infra/QUESTIONS.md Q5). Its records come into this file when the UI is deployed there (an ALIAS at
+# the apex, which Cloudflare flattens), never by hand: octoDNS removes what this file doesn't name.
 #
 # The targets are the values Railway shows when each custom domain is added to the edge service
 # (infra/runbook.md, "First setup"); name the TXT records as Railway names them. Until then the
 # values are placeholders ending in .invalid, infra/test/files.test.ts lists them, and octoDNS must
-# not be applied while any is left.
-"":
-  # The apex of the subzone: Cloudflare flattens the ALIAS into addresses.
-  type: ALIAS
-  value: production-edge.railway-target.invalid.
-_railway-verify:
+# not be applied while any is left. octoDNS refuses names out of its natural order (enforce_order in
+# config.yaml), which puts each `_railway-verify.<name>` before the names it verifies.
+_railway-verify.api:
   type: TXT
   value: production-verification-token.invalid
-staging:
-  type: CNAME
-  value: staging-edge.railway-target.invalid.
 _railway-verify.staging:
   type: TXT
   value: staging-verification-token.invalid
+api:
+  type: CNAME
+  value: production-edge.railway-target.invalid.
+staging:
+  type: CNAME
+  value: staging-edge.railway-target.invalid.

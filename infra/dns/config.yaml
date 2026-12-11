@@ -2,9 +2,12 @@
 # subdomain voice.devresponse.com, delegated from devresponse.com, so the kit's records in the parent
 # zone are never touched (infra/QUESTIONS.md Q5). W3-AWS adds the second provider in infra/dns-2/.
 #
-#   octodns-validate --config-file=infra/dns/config.yaml
-#   octodns-sync --config-file=infra/dns/config.yaml            (a dry run: prints the plan)
-#   octodns-sync --config-file=infra/dns/config.yaml --doit     (applies it)
+# From this folder, as octoDNS reads ./zones from where it runs:
+#
+#   cd infra/dns
+#   octodns-validate --config-file=config.yaml
+#   octodns-sync --config-file=config.yaml            (a dry run: prints the plan)
+#   octodns-sync --config-file=config.yaml --doit     (applies it)
 #
 # CLOUDFLARE_TOKEN is a zone-scoped API token on the computer that runs octoDNS, never in GitHub.
 providers:
