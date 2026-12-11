@@ -59,6 +59,9 @@ export const secretsFile = (f: Files): string => `${settingsFile(f)}.secrets`;
 export const stateFile = (f: Files, template = false): string =>
   `${settingsFile(f)}${template ? '.template' : ''}.state.json`;
 
+/** The oldest Node the Railway CLI can run the definition file on; the repository runs 24. */
+export const NODE_MAJOR = 24;
+
 const NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -450,9 +453,18 @@ export class Deployment {
         who.status === 0 ? `signed in: ${who.stdout.trim()}` : 'railway login, or set RAILWAY_API_TOKEN',
       );
     }
+    // The Railway CLI evaluates the definition file with Node's type stripping (infra QUESTIONS.md Q11).
+    const node = this.tools.run('node', ['--version']);
+    const major = Number(/^v(\d+)\./.exec(node.stdout.trim())?.[1] ?? 0);
+    report(
+      node.status === 0 && major >= NODE_MAJOR,
+      node.status === 0 && major >= NODE_MAJOR
+        ? `Node ${node.stdout.trim()} (the Railway CLI runs the definition file with it)`
+        : `Node ${NODE_MAJOR} or later on PATH: the Railway CLI runs the definition file with it (found: ${node.status === 0 ? node.stdout.trim() : 'none'})`,
+    );
     report(
       existsSync(join(this.files.root, 'infra/node_modules/railway')),
-      'bun install done (the definition file imports the Railway SDK and every package env.ts)',
+      'bun install done at the repository root (the definition file imports the Railway SDK and every package env.ts)',
     );
     report(EMAIL.test(this.settings.ADMIN_EMAIL ?? ''), `ADMIN_EMAIL=${this.settings.ADMIN_EMAIL ?? ''}`);
     const missing = this.placeholderKeys();

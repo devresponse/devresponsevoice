@@ -34,6 +34,7 @@ import {
   stateFile,
   type Tools,
 } from '../src/prototype-deploy.ts';
+import { commandFor, installHint } from '../src/run-program.ts';
 import { PLATFORM_VARIABLES } from '../src/topology.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -348,7 +349,11 @@ interface Call {
 }
 
 function fakeTools(
-  options: { fail?: (args: string[]) => boolean; responses?: Record<string, Response | (() => Response)> } = {},
+  options: {
+    fail?: (args: string[]) => boolean;
+    responses?: Record<string, Response | (() => Response)>;
+    node?: string | null;
+  } = {},
 ) {
   const calls: Call[] = [];
   const lines: string[] = [];
@@ -356,6 +361,12 @@ function fakeTools(
   let clock = Date.parse('2026-12-10T08:00:00Z');
   const tools: Tools = {
     run(command, args, opts = {}): RunResult {
+      if (command === 'node') {
+        const version = options.node === undefined ? 'v24.23.0' : options.node;
+        return version === null
+          ? { status: null, stdout: '', stderr: 'spawnSync node ENOENT' }
+          : { status: 0, stdout: `${version}\n`, stderr: '' };
+      }
       if (command !== 'railway') throw new Error(`unexpected ${command}`);
       calls.push({
         args: [...args],
@@ -425,6 +436,22 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { tools } = fakeTools();
     expect(() => new Deployment(files, tools).init()).toThrow(/exists already/);
     expect(() => new Deployment({ root: files.root, name: 'Bad Name' }, tools).init()).toThrow(/lower case/);
+  });
+
+  it('doctor checks Node, which the Railway CLI runs the definition file with, and the install', async () => {
+    const { files } = await initialised();
+    for (const [node, verdict] of [
+      ['v24.23.0', 'ok   Node v24.23.0'],
+      ['v20.18.0', 'FIX  Node 24 or later'],
+      [null, 'FIX  Node 24 or later'],
+    ] as const) {
+      const { tools, lines } = fakeTools({ node });
+      const ok = await new Deployment(files, tools).doctor();
+      expect(lines.some((l) => l.startsWith(verdict))).toBe(true);
+      // The temporary root has no node_modules, so the install line asks for `bun install` either way.
+      expect(lines.some((l) => l.startsWith('FIX  bun install done at the repository root'))).toBe(true);
+      expect(ok).toBe(false);
+    }
   });
 
   it('up --dry-run calls nothing and writes nothing', async () => {
@@ -578,5 +605,51 @@ describe("the kit's side of the connection", () => {
     expect(domainFrom('{"domain":"https://Kit-Production-1a2b.up.railway.app"}')).toBe(
       'kit-production-1a2b.up.railway.app',
     );
+  });
+});
+
+describe('running programs on Windows (src/run-program.ts)', () => {
+  const env = { PATH: 'C:\\tools;C:\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD', ComSpec: 'C:\\Windows\\system32\\cmd.exe' };
+
+  it('leaves the command as it is outside Windows', () => {
+    expect(commandFor('railway', ['up'], 'linux', env, () => true)).toEqual({
+      file: 'railway',
+      args: ['up'],
+      verbatim: false,
+    });
+  });
+
+  it('starts an .exe found on PATH directly', () => {
+    const run = commandFor('railway', ['whoami'], 'win32', env, (f) => f === 'C:\\tools\\railway.exe');
+    expect(run).toEqual({ file: 'C:\\tools\\railway.exe', args: ['whoami'], verbatim: false });
+  });
+
+  it("starts npm's .cmd shim through cmd.exe, each argument quoted", () => {
+    const run = commandFor('railway', ['init', '--name', 'my demo'], 'win32', env, (f) => f === 'C:\\npm\\railway.cmd');
+    expect(run).toEqual({
+      file: 'C:\\Windows\\system32\\cmd.exe',
+      args: ['/d', '/s', '/c', '""C:\\npm\\railway.cmd" "init" "--name" "my demo""'],
+      verbatim: true,
+    });
+    expect(() => commandFor('railway', ['%PATH%'], 'win32', env, (f) => f.endsWith('.cmd'))).toThrow(/cmd\.exe/);
+  });
+
+  it("leaves a program it can't find to spawnSync, which reports ENOENT", () => {
+    expect(commandFor('railway', [], 'win32', env, () => false).file).toBe('railway');
+  });
+});
+
+describe('the hint for a missing install (infra/src/cli.ts)', () => {
+  it('names the missing package and asks for bun install', () => {
+    const bun = installHint(
+      new Error("Cannot find module '@devresponse/voice-db' from 'C:\\repo\\infra\\src\\cli.ts'"),
+    );
+    expect(bun).toContain('@devresponse/voice-db is missing');
+    expect(bun).toContain('bun install');
+    const node = Object.assign(new Error("Cannot find package '@devresponse/voice-contracts' imported from /x"), {
+      code: 'ERR_MODULE_NOT_FOUND',
+    });
+    expect(installHint(node)).toContain('@devresponse/voice-contracts');
+    expect(installHint(new Error('the deletion log copy x is not a folder'))).toBeNull();
   });
 });

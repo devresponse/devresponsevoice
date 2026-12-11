@@ -2,9 +2,10 @@
 
 The prototype is DevResponse Kit and DevResponse Voice in **one Railway project**, with one Postgres 18 container holding both databases. It is for demos and for trying the product end to end with test data. It is not staging and not production: those stay as the design and [infra/runbook.md](../../infra/runbook.md) describe them (Railway for Voice, Vercel and Neon for the kit).
 
-One command deploys it, from a checkout of this repository:
+One command deploys it, from a checkout of this repository (the same commands work in PowerShell on Windows):
 
 ```sh
+bun install                                   # once, at the repository root, and after each pull
 bun infra/src/cli.ts prototype init demo      # writes .env.prototype-demo and its secrets file
 # set ADMIN_EMAIL in .env.prototype-demo
 bun infra/src/cli.ts prototype doctor demo    # checks the tools, the files and the images
@@ -39,10 +40,13 @@ The only shared things are the server process, its volume and the superuser, who
 
 1. **A Railway account** with a workspace where you may make projects. The Hobby plan is enough for one prototype.
 2. **The Railway CLI**, version 5.79 or later: `npm install --global @railway/cli`. Sign in with `railway login`, or set `RAILWAY_API_TOKEN` to an account token for a machine without a browser.
-3. **This repository and Bun 1.4**, with `bun install` done at its root: the definition file imports every package's `env.ts`.
-4. **The images.** CI publishes them from `main` after the prototype check passes. `doctor` checks that each tag exists.
+3. **This repository and Bun 1.4**, with `bun install` run at its root, and again after each `git pull`. The commands and the definition file import the workspace's packages, which only `bun install` links: without it, a command stops with "The repository's packages aren't installed", or, on older checkouts, `Cannot find module '@devresponse/voice-db'`.
+4. **Node 24** on `PATH` (`.node-version`). The Railway CLI runs the definition file with Node's type stripping, so `apply` fails without it. `doctor` checks the version.
+5. **The images.** CI publishes them from `main` after the prototype check passes. `doctor` checks that each tag exists.
 
 Nothing else is needed: no AWS account, no Neon, no Vercel, no GitHub token.
+
+**On Windows**, run the commands in PowerShell from the repository root. The deploy command finds the Railway CLI whether npm installed it (`railway.cmd`) or another installer did (`railway.exe`). The secrets file's owner-only mode is a Linux and macOS permission; on Windows, keep the checkout in a folder only you can read.
 
 ## Deploying
 
@@ -62,7 +66,7 @@ You can keep several prototypes side by side under different names.
 
 ### 2. `doctor`: check before making anything
 
-`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, `bun install`, `ADMIN_EMAIL`, the vendor keys and the four published images. It changes nothing. Fix each line it marks `FIX`.
+`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, Node, `bun install`, `ADMIN_EMAIL`, the vendor keys and the four published images. It changes nothing. Fix each line it marks `FIX`.
 
 ### 3. `up`: make and deploy the project
 
