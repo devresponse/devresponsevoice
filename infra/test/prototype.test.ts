@@ -11,13 +11,16 @@ import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import program, { givenValues, sourcedServices } from '../railway/prototype.ts';
 import {
+  EMAIL_KEYS,
   HEALTHCHECK_SECONDS,
   imageRef,
   KIT_PIN_FILE,
   KIT_REPOSITORY,
   PROTOTYPE_SECRETS,
   PROTOTYPE_TAGS,
+  parseKitEmail,
   prototypeServices,
+  senderProblem,
   VENDOR_KEYS,
   WAIT_FOR_DATABASE_SCRIPT,
 } from '../src/prototype.ts';
@@ -33,6 +36,7 @@ import {
   idFrom,
   isAtLeast,
   kitConnect,
+  kitEmailSettings,
   MIN_RAILWAY_CLI,
   makeSecret,
   parseEnvFile,
@@ -51,17 +55,23 @@ import { PLATFORM_VARIABLES } from '../src/topology.ts';
 const ROOT = new URL('../..', import.meta.url).pathname;
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 
-const savedTemplate = process.env.PROTOTYPE_TEMPLATE;
+const savedEnv = Object.fromEntries(
+  ['PROTOTYPE_TEMPLATE', 'PROTOTYPE_SOURCES', 'PROTOTYPE_EMAIL'].map((name) => [name, process.env[name]]),
+);
 afterAll(() => {
-  if (savedTemplate === undefined) delete process.env.PROTOTYPE_TEMPLATE;
-  else process.env.PROTOTYPE_TEMPLATE = savedTemplate;
+  for (const [name, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
 
-async function definition(template = false, sources?: string): Promise<Map<string, ServiceNode>> {
+async function definition(template = false, sources?: string, email?: string): Promise<Map<string, ServiceNode>> {
   if (template) process.env.PROTOTYPE_TEMPLATE = '1';
   else delete process.env.PROTOTYPE_TEMPLATE;
   if (sources === undefined) delete process.env.PROTOTYPE_SOURCES;
   else process.env.PROTOTYPE_SOURCES = sources;
+  if (email === undefined) delete process.env.PROTOTYPE_EMAIL;
+  else process.env.PROTOTYPE_EMAIL = email;
   const def: ProjectDefinition = await program(
     createRailwayContext({ environmentName: 'production', projectName: 'voice-demo' }),
     (name, d) => ({ name, ...d }),
@@ -189,6 +199,148 @@ describe('the Railway project', () => {
       );
       expect({ role, missing }).toEqual({ role, missing: [] });
     }
+  });
+});
+
+describe("the kit's email", () => {
+  const isEmail = (name: string) => /^(EMAIL_|RESEND_|MAILGUN_)/.test(name);
+
+  it('is off without a provider: no service has an email variable, which the kit would refuse empty', async () => {
+    for (const [name, node] of await definition()) {
+      expect({ name, email: Object.keys(node.variables ?? {}).filter(isEmail) }).toEqual({ name, email: [] });
+    }
+  });
+
+  it('gives the kit its provider and sender as written and keeps the key in Railway, on the kit only', async () => {
+    const from = 'DevResponse <no-reply@devresponse.com>';
+    const resend = await definition(false, undefined, JSON.stringify({ provider: 'resend', from }));
+    const kit = resend.get('kit');
+    expect([text(kit, 'EMAIL_PROVIDER'), text(kit, 'EMAIL_FROM'), text(kit, 'RESEND_API_KEY')]).toEqual([
+      'resend',
+      from,
+      'preserve',
+    ]);
+    expect(
+      Object.keys(kit?.variables ?? {})
+        .filter(isEmail)
+        .sort(),
+    ).toEqual(['EMAIL_FROM', 'EMAIL_PROVIDER', 'RESEND_API_KEY']);
+    for (const [name, node] of resend) {
+      if (name !== 'kit')
+        expect({ name, email: Object.keys(node.variables ?? {}).filter(isEmail) }).toEqual({ name, email: [] });
+    }
+    const mailgun = await definition(
+      false,
+      undefined,
+      JSON.stringify({
+        provider: 'mailgun',
+        from: 'no-reply@mg.devresponse.com',
+        mailgunDomain: 'mg.devresponse.com',
+        mailgunBaseUrl: 'https://api.eu.mailgun.net',
+      }),
+    );
+    const kitMailgun = mailgun.get('kit');
+    expect(
+      Object.fromEntries(
+        Object.keys(kitMailgun?.variables ?? {})
+          .filter(isEmail)
+          .sort()
+          .map((n) => [n, text(kitMailgun, n)]),
+      ),
+    ).toEqual({
+      EMAIL_FROM: 'no-reply@mg.devresponse.com',
+      EMAIL_PROVIDER: 'mailgun',
+      MAILGUN_API_KEY: 'preserve',
+      MAILGUN_BASE_URL: 'https://api.eu.mailgun.net',
+      MAILGUN_DOMAIN: 'mg.devresponse.com',
+    });
+  });
+
+  it("is left out of a template, whose deployer adds it, and refuses a provider the kit doesn't have", async () => {
+    const template = await definition(
+      true,
+      undefined,
+      JSON.stringify({ provider: 'resend', from: 'a@devresponse.com' }),
+    );
+    expect(Object.keys(template.get('kit')?.variables ?? {}).filter(isEmail)).toEqual([]);
+    expect(() => parseKitEmail('{"provider":"smtp","from":"a@devresponse.com"}')).toThrow(/smtp/);
+    expect(() => parseKitEmail('{"provider":"resend","from":""}')).toThrow(/sender/);
+    expect(parseKitEmail('')).toBeNull();
+    expect(parseKitEmail(undefined)).toBeNull();
+  });
+
+  it("refuses the senders the kit refuses, with the kit's own rule", () => {
+    for (const good of [
+      'no-reply@devresponse.com',
+      'DevResponse <no-reply@devresponse.com>',
+      '"DevResponse, Inc." <no-reply@mg.devresponse.com>',
+      'onboarding@resend.dev',
+    ]) {
+      expect({ good, problem: senderProblem(good) }).toEqual({ good, problem: null });
+    }
+    for (const [bad, why] of [
+      ['no-reply@localhost', /reserved/],
+      ['no-reply@example.com', /reserved/],
+      ['a@mail.example.org', /reserved/],
+      ['a@prototype.test', /reserved/],
+      ['a@mailhost', /public domain/],
+      ['a@10.0.0.1', /public domain/],
+      ['devresponse.com', /sender address/],
+      ['a@b@devresponse.com', /sender address/],
+    ] as const) {
+      expect(`${bad}: ${senderProblem(bad)}`).toMatch(why);
+    }
+  });
+
+  it('reads the settings: no provider is no email, and says what the kit would refuse', () => {
+    // Each problem by the words it starts with.
+    const heads = (settings: Record<string, string>, secrets: Record<string, string> = {}) =>
+      kitEmailSettings(settings, secrets).problems.map((problem) => problem.split(' ').slice(0, 3).join(' '));
+    expect(kitEmailSettings({}, {})).toEqual({ email: null, problems: [] });
+    expect(kitEmailSettings({ EMAIL_PROVIDER: '', EMAIL_FROM: 'x' }, {})).toEqual({ email: null, problems: [] });
+    expect(kitEmailSettings({ ...RESEND, EMAIL_PROVIDER: 'Resend' }, { RESEND_API_KEY: RESEND_KEY })).toEqual({
+      email: { provider: 'resend', from: RESEND.EMAIL_FROM },
+      problems: [],
+    });
+    expect(kitEmailSettings({ EMAIL_PROVIDER: 'smtp' }, {}).problems).toEqual([
+      'EMAIL_PROVIDER=smtp: resend or mailgun, or empty for no email',
+    ]);
+    expect(heads({ EMAIL_PROVIDER: 'resend', EMAIL_FROM: 'a@example.com' })).toEqual([
+      'EMAIL_FROM must be',
+      'RESEND_API_KEY is empty',
+    ]);
+    expect(kitEmailSettings({ EMAIL_PROVIDER: 'resend', EMAIL_FROM: 'a@example.com' }, {}).problems[0]).toMatch(
+      /example\.com is reserved/,
+    );
+    expect(heads({ EMAIL_PROVIDER: 'resend' }, { RESEND_API_KEY: RESEND_KEY })).toEqual(['EMAIL_FROM is empty:']);
+    const mailgun = { EMAIL_PROVIDER: 'mailgun', EMAIL_FROM: 'no-reply@mg.devresponse.com' };
+    expect(heads(mailgun, { MAILGUN_API_KEY: 'k' })).toEqual(['MAILGUN_DOMAIN is empty:']);
+    expect(
+      heads(
+        { ...mailgun, MAILGUN_DOMAIN: 'mg.devresponse.com', MAILGUN_BASE_URL: 'http://api.eu.mailgun.net' },
+        { MAILGUN_API_KEY: 'k' },
+      ),
+    ).toEqual(['MAILGUN_BASE_URL must be']);
+    expect(
+      kitEmailSettings(
+        { ...mailgun, MAILGUN_DOMAIN: 'mg.devresponse.com', MAILGUN_BASE_URL: 'https://api.eu.mailgun.net/' },
+        { MAILGUN_API_KEY: 'k' },
+      ),
+    ).toEqual({
+      email: {
+        provider: 'mailgun',
+        from: mailgun.EMAIL_FROM,
+        mailgunDomain: 'mg.devresponse.com',
+        mailgunBaseUrl: 'https://api.eu.mailgun.net',
+      },
+      problems: [],
+    });
+  });
+
+  it('reads a quoted value as dotenv files do, so a sender with a name may be written in quotes', () => {
+    expect(
+      parseEnvFile('EMAIL_FROM="DevResponse <no-reply@devresponse.com>"\nA=\'b\'\nC="d\nJ={"kty":"OKP"}\nE=""\n'),
+    ).toEqual({ EMAIL_FROM: 'DevResponse <no-reply@devresponse.com>', A: 'b', C: '"d', J: '{"kty":"OKP"}', E: '' });
   });
 });
 
@@ -427,6 +579,10 @@ function fakeTools(
     noDeployOnSource?: boolean;
     /** Services that have their image already (a project that exists). */
     sourced?: readonly string[];
+    /** The kit's email the project has now, as the last apply gave it (PROTOTYPE_EMAIL). */
+    email?: string;
+    /** Railway starts no deployment when an apply changes a service's variables. */
+    noDeployOnSettings?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -442,6 +598,7 @@ function fakeTools(
     deployments.set(service, list);
   };
   for (const service of sourced) deploy(service);
+  let kitEmail = options.email ?? '';
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -464,10 +621,18 @@ function fakeTools(
         // A service with no image deploys nothing; one that gets its image deploys.
         const list = opts.env?.PROTOTYPE_SOURCES;
         const named = list === undefined ? [...SERVICES] : list.split(',').filter(Boolean);
+        const kitHadImage = sourced.has('kit');
         for (const service of named) {
           if (sourced.has(service)) continue;
           sourced.add(service);
           if (!options.noDeployOnSource) deploy(service);
+        }
+        // A changed email changes the kit's variables, and Railway deploys a service whose variables
+        // an apply changed (unless it gets its image in the same apply, which deploys it anyway).
+        const email = opts.env?.PROTOTYPE_EMAIL ?? '';
+        if (email !== kitEmail) {
+          kitEmail = email;
+          if (kitHadImage && !options.noDeployOnSettings) deploy('kit');
         }
       }
       if (args[0] === 'redeploy') {
@@ -511,8 +676,21 @@ function fakeTools(
     },
     now: () => new Date(clock),
   };
-  return { tools, calls, lines, fetches, deployments, sourced };
+  return { tools, calls, lines, fetches, deployments, sourced, email: () => kitEmail };
 }
+
+/** Sets KEY=value lines in a settings or secrets file, replacing each one there or adding it. */
+function setLines(path: string, values: Record<string, string>): void {
+  let text = readFileSync(path, 'utf8');
+  for (const [name, value] of Object.entries(values)) {
+    const line = new RegExp(`^${name}=.*$`, 'm');
+    text = line.test(text) ? text.replace(line, `${name}=${value}`) : `${text.replace(/\n?$/, '\n')}${name}=${value}\n`;
+  }
+  writeFileSync(path, text);
+}
+
+const RESEND = { EMAIL_PROVIDER: 'resend', EMAIL_FROM: 'DevResponse <no-reply@devresponse.com>' };
+const RESEND_KEY = 'not-a-real-resend-key-for-the-tests';
 
 function kitResponses(registerStatus = 201): Record<string, () => Response> {
   return {
@@ -849,11 +1027,15 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
 
   it('makes the template from a layout-only project of its own, with template functions for the secrets', async () => {
     const { files } = await initialised();
+    // The template never carries the deployment's email: its deployer sets one up.
+    setLines(settingsFile(files), RESEND);
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
     const { tools, calls } = fakeTools();
     expect(await prototypeCommand(['template', files.name], files.root, tools)).toBe(0);
     expect(calls[0]?.args.slice(0, 3)).toEqual(['init', '--name', 'voice-demo-template']);
     const apply = calls.find((c) => c.args[0] === 'config');
     expect(apply?.env?.PROTOTYPE_TEMPLATE).toBe('1');
+    expect(apply?.env?.PROTOTYPE_EMAIL).toBe('');
     expect(calls.some((c) => c.args[0] === 'variable')).toBe(false);
     expect(calls.at(-1)?.args.slice(0, 2)).toEqual(['templates', 'create']);
     expect(existsSync(stateFile(files, true))).toBe(true);
@@ -894,6 +1076,152 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(after.KIT_PLATFORM_CLIENT_SECRET).toBe('client-secret-1');
     expect(readFileSync(secretsFile(files), 'utf8')).not.toContain('KIT_PLATFORM_CLIENT_SECRET=old');
     expect(JSON.parse(readFileSync(stateFile(files), 'utf8')).done.connect).toBeDefined();
+  });
+
+  it("init's files hold the kit's email settings and their keys, all empty: no email until set", async () => {
+    const { files } = await initialised();
+    const settings = parseEnvFile(readFileSync(settingsFile(files), 'utf8'));
+    expect([settings.EMAIL_PROVIDER, settings.EMAIL_FROM, settings.MAILGUN_DOMAIN, settings.MAILGUN_BASE_URL]).toEqual([
+      '',
+      '',
+      '',
+      '',
+    ]);
+    const secrets = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    for (const name of Object.values(EMAIL_KEYS)) expect(secrets[name]).toBe('');
+    const { tools, lines } = fakeTools();
+    await new Deployment(files, tools).doctor();
+    expect(lines).toContain(
+      "note the kit's email: off, so the kit keeps each email in its outbox and sends none (EMAIL_PROVIDER)",
+    );
+  });
+
+  it("up gives the kit its email on every apply, and sets the provider's key on standard input", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), RESEND);
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
+    const { tools, calls, lines, deployments } = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, tools).up();
+    const applies = calls.filter((c) => c.args[0] === 'config');
+    expect(applies.length).toBe(6);
+    for (const apply of applies) {
+      expect(JSON.parse(apply.env?.PROTOTYPE_EMAIL ?? 'null')).toEqual({ provider: 'resend', from: RESEND.EMAIL_FROM });
+    }
+    // The key goes to Railway with the other secrets, never in the email settings or on a command line.
+    expect(JSON.parse(applies[0]?.env?.PROTOTYPE_VALUES ?? '{}')['kit.RESEND_API_KEY']).toBe(RESEND_KEY);
+    const set = calls.find((c) => c.args[0] === 'variable' && c.args[2] === 'RESEND_API_KEY');
+    expect(set?.args).toContain('--stdin');
+    expect(set?.args[set.args.indexOf('--service') + 1]).toBe('kit');
+    expect(set?.input).toBe(RESEND_KEY);
+    for (const call of calls) {
+      expect(call.args.join(' ')).not.toContain(RESEND_KEY);
+      expect(call.env?.PROTOTYPE_EMAIL ?? '').not.toContain(RESEND_KEY);
+    }
+    expect(deployments.get('kit')?.length).toBe(2);
+    expect(lines).toContain(`  Email:       the kit sends with resend, from ${RESEND.EMAIL_FROM}`);
+    const again = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, again.tools).up();
+    expect(again.calls).toEqual([]);
+  });
+
+  it('refuses an email setting the kit would refuse before it makes or deletes anything', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { EMAIL_PROVIDER: 'resend', EMAIL_FROM: 'no-reply@localhost' });
+    const doctor = fakeTools();
+    expect(await new Deployment(files, doctor.tools).doctor()).toBe(false);
+    expect(doctor.lines).toContain(
+      "FIX  the kit's email: RESEND_API_KEY is empty in the secrets file: resend's API key",
+    );
+    expect(doctor.lines.some((l) => /^FIX {2}the kit's email: EMAIL_FROM must be on a domain verified/.test(l))).toBe(
+      true,
+    );
+    const up = fakeTools();
+    expect(await prototypeCommand(['up', files.name], files.root, up.tools)).toBe(1);
+    expect(up.calls).toEqual([]);
+    expect(up.lines.join('\n')).toMatch(/would keep the kit from starting[\s\S]*RESEND_API_KEY is empty/);
+    writeFileSync(stateFile(files), JSON.stringify({ projectId: 'proj-1', domains: {}, done: {} }));
+    const reset = fakeTools();
+    expect(await prototypeCommand(['reset', files.name, '--yes'], files.root, reset.tools)).toBe(1);
+    expect(reset.calls).toEqual([]);
+  });
+
+  it('up again after an edit sets what changed and deploys only the services that read it', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    const runAgain = async (options: Parameters<typeof fakeTools>[0] = {}) => {
+      const fake = fakeTools({ sourced: [...SERVICES], ...options });
+      await new Deployment(files, fake.tools).up();
+      const redeployed = fake.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
+      const set = fake.calls
+        .filter((c) => c.args[0] === 'variable')
+        .map((c) => `${c.args[c.args.indexOf('--service') + 1]}.${c.args[2]}`);
+      const applies = fake.calls.filter((c) => c.args[0] === 'config');
+      return { ...fake, redeployed, set, applies };
+    };
+
+    // The vendor keys: set on the edge, which holds them, and the edge and the runner deploy again.
+    setLines(secretsFile(files), { OPENAI_API_KEY: 'sk-not-a-real-key-for-the-tests' });
+    const keys = await runAgain();
+    expect(keys.set).toEqual(VENDOR_KEYS.map((name) => `edge.${name}`));
+    expect(keys.applies).toEqual([]);
+    expect(keys.redeployed).toEqual(['edge', 'runner']);
+    expect(keys.lines).toContain('+ Changed in the files: the vendor keys. Set them, and deploy edge, runner again');
+    expect((await runAgain()).calls).toEqual([]);
+
+    // The kit's email: the key is set, an apply writes the settings, and Railway deploys the kit.
+    setLines(settingsFile(files), RESEND);
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
+    const on = await runAgain();
+    expect(on.set).toEqual(['kit.RESEND_API_KEY']);
+    expect(
+      on.applies.map((c) => [c.env?.PROTOTYPE_SOURCES, JSON.parse(c.env?.PROTOTYPE_EMAIL || 'null')?.provider]),
+    ).toEqual([[SERVICES.join(','), 'resend']]);
+    expect(on.calls.findIndex((c) => c.args[0] === 'variable')).toBeLessThan(
+      on.calls.findIndex((c) => c.args[0] === 'config'),
+    );
+    expect(on.redeployed).toEqual([]);
+    expect(on.deployments.get('kit')?.length).toBe(2);
+    expect((await runAgain({ email: on.email() })).calls).toEqual([]);
+
+    // Railway may start no deployment for a change of variables: up starts one after the grace period.
+    setLines(settingsFile(files), { EMAIL_FROM: 'DevResponse <hello@devresponse.com>' });
+    const quiet = await runAgain({ email: on.email(), noDeployOnSettings: true });
+    expect(quiet.redeployed).toEqual(['kit']);
+    expect(quiet.lines).toContain('  kit: no deployment yet, so one was started');
+
+    // Turned off: the apply declares no email, which takes it off the kit.
+    setLines(settingsFile(files), { EMAIL_PROVIDER: '' });
+    const off = await runAgain({ email: quiet.email() });
+    expect(off.set).toEqual([]);
+    expect(off.applies.map((c) => c.env?.PROTOTYPE_EMAIL)).toEqual(['']);
+    expect(off.deployments.get('kit')?.length).toBe(2);
+  });
+
+  it('up again on a deployment made before it kept track sets both groups once, then nothing', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as Record<string, unknown>;
+    expect(Object.keys(state.operator as object).sort()).toEqual(['email', 'keys']);
+    delete state.operator;
+    writeFileSync(stateFile(files), JSON.stringify(state));
+    const dry = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, dry.tools, { dryRun: true }).up();
+    expect(dry.calls).toEqual([]);
+    expect(dry.lines).toContain(
+      "~ Changed in the files: the vendor keys and the kit's email. Set them, and deploy kit, edge, runner again",
+    );
+    const first = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, first.tools).up();
+    expect(first.calls.filter((c) => c.args[0] === 'config').length).toBe(1);
+    expect(
+      first.calls
+        .filter((c) => c.args[0] === 'redeploy')
+        .map((c) => c.args[2])
+        .sort(),
+    ).toEqual(['edge', 'kit', 'runner']);
+    const second = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, second.tools).up();
+    expect(second.calls).toEqual([]);
   });
 
   it('refuses an unknown option and a missing name', async () => {

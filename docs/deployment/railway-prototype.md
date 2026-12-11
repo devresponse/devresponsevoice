@@ -7,7 +7,7 @@ One command deploys it, from a checkout of this repository (the same commands wo
 ```sh
 bun install                                   # once, at the repository root, and after each pull
 bun infra/src/cli.ts prototype init demo      # writes .env.prototype-demo and its secrets file
-# set ADMIN_EMAIL in .env.prototype-demo
+# set ADMIN_EMAIL in .env.prototype-demo, and optionally the kit's email ("6. Email")
 bun infra/src/cli.ts prototype doctor demo    # checks the tools, the files and the images
 bun infra/src/cli.ts prototype up demo        # makes the project and deploys everything
 ```
@@ -58,15 +58,17 @@ Nothing else is needed: no AWS account, no Neon, no Vercel, no GitHub token.
   - `PROJECT_NAME`: the Railway project's name. Short, lower case.
   - `RAILWAY_WORKSPACE`: optional, the workspace to make it in.
   - `ADMIN_EMAIL`: the kit's first super admin. Required.
+  - `EMAIL_PROVIDER`, `EMAIL_FROM`, `MAILGUN_DOMAIN`, `MAILGUN_BASE_URL`: optional, the kit's email ("6. Email"). Empty, the kit sends no email.
 - **`.env.prototype-<name>.secrets`**, mode 600:
   - The operator's OpenAI and Twilio keys, all optional (below).
+  - `RESEND_API_KEY` or `MAILGUN_API_KEY`: the API key of the kit's email provider, if it has one.
   - Every password and key the services need. `up` makes them on its first run and writes them here, so a later run sets the same values. Keep the file: it holds the admin's password and the only copy of the platform client's secret outside Railway.
 
 You can keep several prototypes side by side under different names.
 
 ### 2. `doctor`: check before making anything
 
-`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, Node, `bun install`, `ADMIN_EMAIL`, the vendor keys and the four published images. It changes nothing. Fix each line it marks `FIX`.
+`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, Node, `bun install`, `ADMIN_EMAIL`, the vendor keys, the kit's email and the four published images. It changes nothing. Fix each line it marks `FIX`.
 
 ### 3. `up`: make and deploy the project
 
@@ -83,6 +85,7 @@ You can keep several prototypes side by side under different names.
 | `connect` | Waits until the kit answers on its domain, then connects Voice to it: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`), and sets the client's ID and secret on `edge` and `VOICE_OPERATOR_ORG_ID` on `kit` and `edge`, without a deploy |
 | `voice` | Gives `edge` and `runner` their image, so they start with all of that, and deploys `kit` again, which reads `VOICE_OPERATOR_ORG_ID` only when it starts. Then `kit-cron` gets its image |
 | `ready` | Waits, up to 20 minutes, until the kit answers `/api/health/ready` and the edge answers `/healthz` on their domains |
+| Your changes | Not a step: on every run, once the steps above are done, `up` compares the vendor keys and the kit's email in the two files with what it last set (the state file keeps a fingerprint of each, not the values). If either changed, it sets them and deploys again only the services that read them: `edge` and `runner` for the vendor keys, `kit` for the email |
 
 So each service deploys once, and the kit twice, each time with everything it needs. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave starts more than 3. If Railway starts no deployment for a service within 90 seconds of giving it its image, `up` starts one (`railway redeploy --from-source`). A wave waits up to 15 minutes; a health check that never passes fails its deployment after 5 minutes. If a step stops halfway, running `up` again waits for the deployments that are under way and deploys again only those that failed.
 
@@ -90,15 +93,35 @@ At the end it prints the kit's URL (the admin console), the Voice API's URL and 
 
 If a step fails, `up` stops and says what failed. Fix it and run `up` again: finished steps are skipped. `--dry-run` prints what each step would run and changes nothing.
 
+To change a vendor key or the kit's email later, edit the file and run `up` again. A prototype deployed before `up` kept these fingerprints counts as changed once: its next `up` sets both and deploys `kit`, `edge` and `runner` again.
+
 ### 4. Sign in
 
 Open the kit's URL and sign in as `ADMIN_EMAIL` with `SEED_ADMIN_PASSWORD` from the secrets file. You are the operator organization's super admin. Make test organizations and people there, then call Voice's API with a token the kit mints for a session (`POST /api/v1/auth/token`, grant `session`, resource `https://<edge domain>/v1`).
+
+Use **Sign in**, not **Sign up**: the admin's account exists and is verified already. Signing up with an address that has an account shows the same "verify your email" page as a new sign-up and sends nothing, by design (the kit never says which addresses have accounts). People you make in the kit as the admin (**Users → New user**, with the status **Active**) are verified, and sign in with the password you give them, with or without email. People who sign up themselves need the verification email, so they need "6. Email".
 
 The Voice UI (`app-voice` in `devresponse/devresponseapps`) isn't part of the prototype yet: that repository is private and the app has no deployment of its own. The prototype is the kit's admin console and Voice's API.
 
 ### 5. Calls (optional)
 
-With empty vendor keys the edge and the runner get placeholder values: every service starts, the API works and nothing reaches OpenAI or Twilio, so no call connects. To make calls, put the operator's test keys in the secrets file (an isolated OpenAI project and a Twilio test account, never production keys), and run `up` again; the `secrets` step sets them. Set the OpenAI project's webhook to the URL `up` printed. `infra/runbook.md`, "Before the first deploy", says what each key is.
+With empty vendor keys the edge and the runner get placeholder values: every service starts, the API works and nothing reaches OpenAI or Twilio, so no call connects. To make calls, put the operator's test keys in the secrets file (an isolated OpenAI project and a Twilio test account, never production keys), and run `up` again: it sets them on `edge` and deploys `edge` and `runner` again. Set the OpenAI project's webhook to the URL `up` printed. `infra/runbook.md`, "Before the first deploy", says what each key is.
+
+### 6. Email (optional)
+
+Without an email provider the kit runs in its outbox-only mode: every email (email verification, password reset, invitation) is written to its outbox and never sent, though its pages still say "we've sent you a link". The links aren't readable there either, because the kit stores a copy with each one-time link removed. Signing in with a password works without email ("4. Sign in").
+
+The kit sends with Resend or Mailgun. To turn it on:
+
+1. **An account and a sender.** Verify a domain you own with the provider (DNS records it gives you), and pick a sender on it, such as `DevResponse <no-reply@your-domain>`. The kit refuses a sender on `localhost`, `example.com`, a `.test` domain or any other reserved name, and then doesn't start, so `doctor` and `up` check it first with the kit's own rule. For a first test without a domain, Resend's `onboarding@resend.dev` works, but Resend delivers it only to the address of your own Resend account and refuses every other recipient.
+2. **An API key** that can send, made for the prototype alone, never a production key.
+3. **The settings file:** `EMAIL_PROVIDER=resend` (or `mailgun`) and `EMAIL_FROM=<the sender>`. For Mailgun also `MAILGUN_DOMAIN=<the sending domain>`, which the sender must be on, and `MAILGUN_BASE_URL=https://api.eu.mailgun.net` for an account in Mailgun's EU region.
+4. **The secrets file:** `RESEND_API_KEY=<key>` (or `MAILGUN_API_KEY`).
+5. **`doctor`, then `up`.** On a new prototype the email is there from the start. On one that runs, `up` sets the key on `kit` with `railway variable set --stdin`, applies the definition file, which now gives `kit` its `EMAIL_PROVIDER` and `EMAIL_FROM`, and waits for the kit to deploy again with them.
+
+The settings reach Railway only through the deploy command: the provider and the sender in the definition file's environment (`PROTOTYPE_EMAIL`), the key on standard input like every secret. Railway's apply removes a variable the file doesn't declare, so an email variable set by hand on `kit` goes at the next apply: put them in the files. To turn the email off, empty `EMAIL_PROVIDER` and run `up` again.
+
+To check it, sign in as the admin and open **Email outbox** (under Communication). **Send test email** there sends one at once. Each email in the list is Sent, Pending (tried again by the daily outbox drain), Failed, or Logged (kept only, with no provider), and its page shows the provider's error. A `403` from Resend means the sender's domain isn't verified, or `onboarding@resend.dev` was sent to someone other than you.
 
 ## Other commands
 
@@ -124,6 +147,8 @@ Deploying from the template asks for three values Railway can't make:
 - `SEED_ADMIN_EMAIL` on `kit-migrate`: the first super admin.
 - `API_JWT_PRIVATE_KEY` on `kit`: paste the output of `bun infra/src/cli.ts prototype keygen`.
 - Optionally the vendor keys on `edge`.
+
+A template has no email. To give a deployment made from it one, add `EMAIL_PROVIDER`, `EMAIL_FROM` and the provider's key (and, for Mailgun, `MAILGUN_DOMAIN`) on `kit` in Railway's dashboard, as "6. Email" describes, then redeploy `kit`. Nothing applies the definition file to a template deployment, so these stay.
 
 Railway deploys the services, but the `connect` step is the CLI's. Until it runs, the kit and Voice both work but Voice can't look up an organization in the kit, and the kit mints no Voice tokens for the operator organization. To connect a template deployment by hand: sign in to the kit as the admin; in the administrator area, create an OAuth client with the scope `platform.voice.lookup` and copy its ID and secret; set `VOICE_OPERATOR_ORG_ID` (your organization's ID, from `GET /api/v1/me`) on `kit` and on `edge`, and `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET` on `edge`; then redeploy `kit`, `edge` and `runner`.
 
@@ -158,5 +183,5 @@ Two Postgres containers ran on the volume at once, usually while it was first be
 - **Credentials are wrapped by a local key** (`CREDENTIALS_KEY_WRAPPER=local`, `NODE_ENV=prototype`), not AWS KMS. Store only test keys in it ([infra/QUESTIONS.md](../../infra/QUESTIONS.md) Q15).
 - **One copy of each service.** Deploys restart services instead of overlapping them, so a call in progress during a deploy drops.
 - **Test data only.** No real customer, phone number or production key, ever (AGENTS.md).
-- **The kit's email.** The kit runs with no email provider (its outbox-only mode): invitations and password resets are queued, not sent. Sign-in with a password works.
+- **The kit's email** is off until you give it a provider ("6. Email"): until then invitations, password resets and verification emails are kept in the kit's outbox, not sent. Sign-in with a password works.
 - **Not checked live yet.** CI boots the images exactly as Railway will, but some of Railway's own behaviour is only documented, not tested here: template functions in a deployed template, a cron service on an image, and how quickly Railway follows a moved `main-` tag (infra QUESTIONS.md Q13). The first real deploy should confirm them; record what it shows in Q15.

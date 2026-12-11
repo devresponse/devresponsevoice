@@ -41,7 +41,6 @@ export type ImageKey = keyof typeof PROTOTYPE_TAGS;
 
 export const imageRef = (key: ImageKey): string => `${IMAGE}:${PROTOTYPE_TAGS[key]}`;
 
-/** The kit's port: its image's standalone Next.js server (kit Dockerfile). */
 /**
  * How long Railway retries a service's health check before it fails the deployment (Railway's own
  * default). A deployment holds one of the workspace's deploy slots (3 on Hobby) until then, so a
@@ -50,6 +49,7 @@ export const imageRef = (key: ImageKey): string => `${IMAGE}:${PROTOTYPE_TAGS[ke
  */
 export const HEALTHCHECK_SECONDS = 300;
 
+/** The kit's port: its image's standalone Next.js server (kit Dockerfile). */
 export const KIT_PORT = 3000;
 
 /** The kit database's schema (kit `DB_SCHEMA`, its default). */
@@ -164,6 +164,93 @@ export const KIT_CONNECTION = [
 /** The seeded super admin's address, set by the deploy command (`ADMIN_EMAIL`). */
 export const SEED_ADMIN_EMAIL_VARIABLE = 'SEED_ADMIN_EMAIL';
 
+/** Each provider the kit sends email with, and the kit's variable for its API key, a secret. */
+export const EMAIL_KEYS = { resend: 'RESEND_API_KEY', mailgun: 'MAILGUN_API_KEY' } as const;
+
+/**
+ * The kit's email, from the deploy command's settings file (kit docs/configuration.md, `EMAIL_*`).
+ * Without it the kit runs in its outbox-only mode: it keeps each email in its outbox and sends none, so
+ * no verification, password-reset or invitation link ever arrives.
+ */
+export interface KitEmail {
+  provider: keyof typeof EMAIL_KEYS;
+  /** The sender, on a domain verified with the provider: `no-reply@your-domain` or `Name <no-reply@your-domain>`. */
+  from: string;
+  /** Mailgun only: its sending domain. */
+  mailgunDomain?: string;
+  /** Mailgun only, for an account in its EU region: https://api.eu.mailgun.net. */
+  mailgunBaseUrl?: string;
+}
+
+/**
+ * The kit's email variables. Without a provider there are none, because the kit refuses an
+ * EMAIL_PROVIDER that is set but empty. Railway's apply removes a variable the file no longer
+ * declares, so turning the email off takes them off the kit. The key is kept, like every secret.
+ */
+export function kitEmailVariables(email: KitEmail | null): Record<string, VariableSpec> {
+  if (email === null) return {};
+  const variables: Record<string, VariableSpec> = {
+    EMAIL_PROVIDER: lit(email.provider),
+    EMAIL_FROM: lit(email.from),
+    [EMAIL_KEYS[email.provider]]: 'kept',
+  };
+  if (email.provider === 'mailgun') {
+    variables.MAILGUN_DOMAIN = lit(email.mailgunDomain ?? '');
+    if (email.mailgunBaseUrl) variables.MAILGUN_BASE_URL = lit(email.mailgunBaseUrl);
+  }
+  return variables;
+}
+
+/** The kit's email as the deploy command hands it to the definition file (`PROTOTYPE_EMAIL`): JSON, or empty for none. */
+export function parseKitEmail(text: string | undefined): KitEmail | null {
+  if (text === undefined || text.trim() === '') return null;
+  const parsed: unknown = JSON.parse(text);
+  if (parsed === null) return null;
+  const { provider, from, mailgunDomain, mailgunBaseUrl } = parsed as Record<string, unknown>;
+  if (typeof provider !== 'string' || !Object.hasOwn(EMAIL_KEYS, provider)) {
+    throw new Error(`PROTOTYPE_EMAIL names an email provider the kit doesn't have: ${String(provider)}`);
+  }
+  if (typeof from !== 'string' || from.trim() === '') throw new Error('PROTOTYPE_EMAIL names no sender');
+  return {
+    provider: provider as KitEmail['provider'],
+    from,
+    ...(typeof mailgunDomain === 'string' && mailgunDomain !== '' ? { mailgunDomain } : {}),
+    ...(typeof mailgunBaseUrl === 'string' && mailgunBaseUrl !== '' ? { mailgunBaseUrl } : {}),
+  };
+}
+
+// The kit's own rule for a sender (kit src/lib/env-validators.ts, `emailFromProblem`).
+const RESERVED_MAIL_TLDS = new Set(['localhost', 'local', 'test', 'invalid', 'example', 'internal']);
+const RESERVED_MAIL_DOMAINS = ['example.com', 'example.net', 'example.org'];
+const MAIL_DOMAIN_RE = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+/**
+ * Why the kit would refuse this EMAIL_FROM, or null. The kit checks it when it starts with a provider
+ * in production (its image sets NODE_ENV=production), and a refused sender keeps it from starting, so
+ * the deploy command checks it first, with the kit's own rule.
+ */
+export function senderProblem(value: string): string | null {
+  const trimmed = value.trim();
+  const open = trimmed.lastIndexOf('<');
+  const address = open !== -1 && trimmed.endsWith('>') ? trimmed.slice(open + 1, -1).trim() : trimmed;
+  const at = address.indexOf('@');
+  if (at <= 0 || at !== address.lastIndexOf('@') || at === address.length - 1 || /[\s<>"]/.test(address)) {
+    return 'must be a sender address, written as no-reply@your-domain or "Name <no-reply@your-domain>"';
+  }
+  const domain = address.slice(at + 1).toLowerCase();
+  const tld = domain.slice(domain.lastIndexOf('.') + 1);
+  if (
+    RESERVED_MAIL_TLDS.has(tld) ||
+    RESERVED_MAIL_DOMAINS.some((reserved) => domain === reserved || domain.endsWith(`.${reserved}`))
+  ) {
+    return `must be on a domain verified with the email provider: ${domain} is reserved for local, test or documentation use, so no provider sends mail from it`;
+  }
+  if (!MAIL_DOMAIN_RE.test(domain)) {
+    return `must be on a public domain name verified with the email provider, not ${domain} (an IP address, a single label or a malformed name)`;
+  }
+  return null;
+}
+
 const voiceDatabaseUrl = `postgresql://voice:${ref('postgres', 'VOICE_DB_PASSWORD')}@${ref('postgres', 'RAILWAY_PRIVATE_DOMAIN')}:5432/voice`;
 const kitDatabaseUrl = `postgresql://kit:${ref('postgres', 'KIT_DB_PASSWORD')}@${ref('postgres', 'RAILWAY_PRIVATE_DOMAIN')}:5432/kit`;
 
@@ -215,8 +302,14 @@ function voiceVariables(role: 'edge' | 'runner', declared: readonly DiscoveredEn
   return serviceVariables({ role, variables: own }, declared);
 }
 
-/** Every service of the prototype, in the order they start. */
-export function prototypeServices(declared: readonly DiscoveredEnv[]): PrototypeService[] {
+/**
+ * Every service of the prototype, in the order they start. `email` is the kit's email; without it the
+ * kit keeps each email in its outbox and sends none.
+ */
+export function prototypeServices(
+  declared: readonly DiscoveredEnv[],
+  options: { email?: KitEmail | null } = {},
+): PrototypeService[] {
   const base = {
     port: null,
     public: false,
@@ -294,6 +387,7 @@ export function prototypeServices(declared: readonly DiscoveredEnv[]): Prototype
         API_JWT_PRIVATE_KEY: 'kept',
         VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
         VOICE_OPERATOR_ORG_ID: 'kept',
+        ...kitEmailVariables(options.email ?? null),
       },
     },
     {

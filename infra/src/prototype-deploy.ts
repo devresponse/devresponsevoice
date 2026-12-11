@@ -12,15 +12,18 @@
 // It drives the Railway CLI (`railway`, signed in, or RAILWAY_API_TOKEN), never Railway's API
 // directly, and never prints a secret: secrets go to Railway on the CLI's standard input.
 
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  EMAIL_KEYS,
   KIT_PORT,
+  type KitEmail,
   PROTOTYPE_SECRETS,
   PROTOTYPE_TAGS,
   type PrototypeSecret,
   SEED_ADMIN_EMAIL_VARIABLE,
+  senderProblem,
   VENDOR_KEYS,
 } from './prototype.ts';
 import { IMAGE, PORT } from './topology.ts';
@@ -40,6 +43,11 @@ export interface Wave {
   start: readonly string[];
   again?: readonly string[];
   wait: readonly string[];
+  /**
+   * Apply the file even though every service of `start` has its image: their variables changed, which
+   * makes Railway deploy them, or `up` does if Railway doesn't.
+   */
+  apply?: boolean;
 }
 
 /*
@@ -168,6 +176,16 @@ RAILWAY_WORKSPACE=
 
 # The kit's first super admin: the seed makes this account, and its password is in the secrets file.
 ADMIN_EMAIL=
+
+# Optional: the kit's email (the guide, "6. Email"). Empty, the kit sends no email: it keeps each one in
+# its outbox, so no verification, password-reset or invitation link arrives. resend or mailgun; the
+# provider's API key goes in the secrets file. Run \`up\` again after a change.
+EMAIL_PROVIDER=
+# The sender, on a domain verified with the provider, such as: DevResponse <no-reply@your-domain>
+EMAIL_FROM=
+# Mailgun only: the sending domain, and https://api.eu.mailgun.net for an account in the EU region.
+MAILGUN_DOMAIN=
+MAILGUN_BASE_URL=
 `;
 
 export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never commit this file (.gitignore keeps .env.* out).
@@ -175,20 +193,66 @@ export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never c
 
 # Optional: the operator's own OpenAI and Twilio keys (infra/runbook.md, "Before the first deploy").
 # Left empty, the edge and the runner get placeholders: everything starts and the API works, but no
-# call connects. Set them here and run \`up\` again (or \`railway variable set\` on the edge).
+# call connects. Set them here and run \`up\` again: it sets them and deploys the edge and the runner.
 ${VENDOR_KEYS.map((name) => `${name}=`).join('\n')}
+
+# Optional: the API key of the kit's email provider (EMAIL_PROVIDER in the settings file).
+${Object.values(EMAIL_KEYS)
+  .map((name) => `${name}=`)
+  .join('\n')}
 
 # Made by \`up\` on its first run, and kept here so a later run sets the same values. Leave them.
 `;
 
-/** Reads KEY=value lines; a value is the rest of the line, so a JSON value needs no quoting. */
+/**
+ * Reads KEY=value lines; a value is the rest of the line, so a JSON value needs no quoting. A value in
+ * one pair of matching quotes is read without them, as dotenv files are.
+ */
 export function parseEnvFile(text: string): Record<string, string> {
   const values: Record<string, string> = {};
   for (const line of text.split(/\r?\n/)) {
     const match = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
-    if (match?.[1] !== undefined) values[match[1]] = (match[2] ?? '').trim();
+    if (match?.[1] === undefined) continue;
+    const value = (match[2] ?? '').trim();
+    const quoted = /^(["'])(.*)\1$/.exec(value);
+    values[match[1]] = quoted ? (quoted[2] ?? '') : value;
   }
   return values;
+}
+
+/**
+ * The kit's email from the settings file and its key from the secrets file, and what the kit would
+ * refuse in them. No provider means no email, and nothing to check.
+ */
+export function kitEmailSettings(
+  settings: Record<string, string>,
+  secrets: Record<string, string>,
+): { email: KitEmail | null; problems: string[] } {
+  const provider = (settings.EMAIL_PROVIDER ?? '').toLowerCase();
+  if (provider === '') return { email: null, problems: [] };
+  if (!Object.hasOwn(EMAIL_KEYS, provider)) {
+    return { email: null, problems: [`EMAIL_PROVIDER=${provider}: resend or mailgun, or empty for no email`] };
+  }
+  const name = provider as KitEmail['provider'];
+  const email: KitEmail = { provider: name, from: settings.EMAIL_FROM ?? '' };
+  const problems: string[] = [];
+  const sender =
+    email.from === '' ? 'is empty: the sender, such as DevResponse <no-reply@your-domain>' : senderProblem(email.from);
+  if (sender) problems.push(`EMAIL_FROM ${sender}`);
+  if (!secrets[EMAIL_KEYS[name]]) problems.push(`${EMAIL_KEYS[name]} is empty in the secrets file: ${name}'s API key`);
+  if (name === 'mailgun') {
+    if (settings.MAILGUN_DOMAIN) email.mailgunDomain = settings.MAILGUN_DOMAIN;
+    else problems.push('MAILGUN_DOMAIN is empty: your Mailgun sending domain, which EMAIL_FROM must be on');
+    const base = settings.MAILGUN_BASE_URL ?? '';
+    if (/^https:\/\/[^/\s]+\/?$/.test(base)) email.mailgunBaseUrl = base.replace(/\/$/, '');
+    else if (base !== '') problems.push('MAILGUN_BASE_URL must be an https origin, such as https://api.eu.mailgun.net');
+  }
+  return { email, problems };
+}
+
+/** A short digest of values, so the state file tells a changed value from the one set, without holding either. */
+export function fingerprint(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16);
 }
 
 /** A new value for a secret, in the form the service that reads it checks. */
@@ -217,9 +281,23 @@ export interface State {
   done: Record<string, string>;
   /** The services an apply has given their image, so Railway deploys them. */
   sourced: string[];
+  /** For each group of the operator's own settings, a fingerprint of the values last set in Railway. */
+  operator?: Record<string, string>;
 }
 
 const emptyState = (): State => ({ domains: {}, done: {}, sourced: [] });
+
+/** A group of the operator's own settings, which `up` sets again when they change in the files. */
+export interface SettingsGroup {
+  id: 'keys' | 'email';
+  title: string;
+  /** The secrets `up` sets with `railway variable set`, each on the service that holds it. */
+  secrets: { service: string; name: string; value: string }[];
+  /** Everything in the group, secrets included, for its fingerprint. */
+  values: unknown;
+  /** The services that read them when they start, so deploy again after a change. */
+  deploy: string[];
+}
 
 function readState(path: string): State {
   if (!existsSync(path)) return emptyState();
@@ -230,6 +308,7 @@ function readState(path: string): State {
     // A project applied before services were created without their image has every image.
     sourced: parsed.sourced ?? (parsed.done?.apply ? [...SERVICES] : []),
     ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
+    ...(parsed.operator ? { operator: parsed.operator } : {}),
   };
 }
 
@@ -362,6 +441,43 @@ export class Deployment {
     });
   }
 
+  /** The kit's email from the files, or null for none. Throws with what the kit would refuse. */
+  kitEmail(): KitEmail | null {
+    const { email, problems } = kitEmailSettings(this.settings, this.secrets);
+    if (problems.length) {
+      throw new Error(
+        `The kit's email, in ${settingsFile(this.files)} and its secrets file, would keep the kit from starting. Fix it, or empty EMAIL_PROVIDER:\n  ${problems.join('\n  ')}`,
+      );
+    }
+    return email;
+  }
+
+  /**
+   * The operator's own settings, from the two files: the vendor keys, which the edge holds and the
+   * runner reads by reference, and the kit's email. `up` sets a group again whenever it changes there.
+   */
+  settingsGroups(): SettingsGroup[] {
+    const fallback = placeholders(this.files.root);
+    const keys = VENDOR_KEYS.map((name) => ({
+      service: 'edge',
+      name,
+      value: this.secrets[name] || fallback[name] || '',
+    }));
+    const email = this.kitEmail();
+    const key = email
+      ? [{ service: 'kit', name: EMAIL_KEYS[email.provider], value: this.secrets[EMAIL_KEYS[email.provider]] ?? '' }]
+      : [];
+    return [
+      { id: 'keys', title: 'the vendor keys', secrets: keys, values: keys, deploy: ['edge', 'runner'] },
+      { id: 'email', title: "the kit's email", secrets: key, values: { email, key }, deploy: ['kit'] },
+    ];
+  }
+
+  /** A fingerprint of each group of the operator's settings as the files hold them now. */
+  settingsFingerprints(): Record<string, string> {
+    return Object.fromEntries(this.settingsGroups().map((group) => [group.id, fingerprint(group.values)]));
+  }
+
   /** The value `up` sets for each `'kept'` variable it owns, making and keeping any secret it lacks. */
   secretValues(): { service: string; name: string; value: string }[] {
     const values = PROTOTYPE_SECRETS.map((secret) => {
@@ -372,10 +488,7 @@ export class Deployment {
       }
       return { service: secret.service, name: secret.name, value };
     });
-    const fallback = placeholders(this.files.root);
-    for (const name of VENDOR_KEYS) {
-      values.push({ service: 'edge', name, value: this.secrets[name] || fallback[name] || '' });
-    }
+    for (const group of this.settingsGroups()) values.push(...group.secrets);
     values.push({ service: 'kit-migrate', name: SEED_ADMIN_EMAIL_VARIABLE, value: this.settings.ADMIN_EMAIL ?? '' });
     return values;
   }
@@ -392,6 +505,8 @@ export class Deployment {
 
   async up(): Promise<void> {
     this.load();
+    // A kit with an email setting it refuses doesn't start: stop before anything is made.
+    this.kitEmail();
     this.tools.log(
       `${this.dryRun ? 'Dry run: nothing is called or changed.\n' : ''}Prototype "${this.projectName()}" on Railway`,
     );
@@ -409,6 +524,7 @@ export class Deployment {
       'The secrets, the operator keys and the first admin, each on the service that holds it',
       () => {
         for (const { service, name, value } of this.secretValues()) this.setVariable(service, name, value);
+        this.state.operator = this.settingsFingerprints();
         const missing = this.placeholderKeys();
         if (missing.length)
           this.tools.log(`  placeholders for ${missing.join(', ')}: no call connects until they are real`);
@@ -436,7 +552,44 @@ export class Deployment {
       () => this.deployWaves(AFTER_CONNECT),
     );
     await this.step('ready', 'Wait for the kit and the edge to answer', () => this.waitReady());
+    await this.applyChangedSettings();
     if (!this.dryRun) this.summary();
+  }
+
+  /**
+   * Sets the operator's own settings again where they changed in the files since `up` set them, and
+   * deploys the services that read them, so editing a file and running `up` again is all a change
+   * takes: the vendor keys (the edge and the runner) and the kit's email (the kit). A deployment made
+   * before `up` kept track of them counts as changed, once.
+   */
+  async applyChangedSettings(): Promise<void> {
+    if (!this.state.done.secrets) return;
+    const changed = this.settingsGroups().filter(
+      (group) => this.state.operator?.[group.id] !== fingerprint(group.values),
+    );
+    if (!changed.length) return;
+    const services = SERVICES.filter((service) => changed.some((group) => group.deploy.includes(service)));
+    this.tools.log(
+      `${this.dryRun ? '~' : '+'} Changed in the files: ${changed.map((group) => group.title).join(' and ')}. Set them, and deploy ${services.join(', ')} again`,
+    );
+    if (this.dryRun) return;
+    for (const group of changed) {
+      for (const { service, name, value } of group.secrets) this.setVariable(service, name, value);
+    }
+    // The kit's email settings are written (or removed) by an apply, after which Railway deploys the
+    // kit; the vendor keys were set without a deploy, so the edge and the runner are deployed again.
+    const email = changed.some((group) => group.id === 'email');
+    await this.runWave({
+      apply: email,
+      start: email ? ['kit'] : [],
+      again: services.filter((service) => !(email && service === 'kit')),
+      wait: services,
+    });
+    this.state.operator = {
+      ...this.state.operator,
+      ...Object.fromEntries(changed.map((group) => [group.id, fingerprint(group.values)])),
+    };
+    this.saveState();
   }
 
   private async createProject(): Promise<void> {
@@ -471,8 +624,12 @@ export class Deployment {
    */
   private applyDefinition(env: Record<string, string> = {}): void {
     this.checkCli();
+    // On every apply: an apply removes the kit's email variables when the file doesn't declare them.
+    const email = this.template ? null : this.kitEmail();
     this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
-    this.railway(['config', 'apply', '--file', DEFINITION_FILE, '--environment', ENVIRONMENT, '--yes'], { env });
+    this.railway(['config', 'apply', '--file', DEFINITION_FILE, '--environment', ENVIRONMENT, '--yes'], {
+      env: { PROTOTYPE_EMAIL: email ? JSON.stringify(email) : '', ...env },
+    });
   }
 
   private latestDeployment(service: string): { id: string; status: string } | undefined {
@@ -503,26 +660,29 @@ export class Deployment {
   }
 
   /**
-   * One wave: an apply gives `start` their image (Railway then deploys them), `again` are deployed
-   * again, and so is any other service of the wave whose deployment failed or that has none (a run
-   * that stopped and goes on). Then it waits, `timeoutMs` at most, for each of `wait` to deploy well.
+   * One wave: an apply gives `start` their image or, with `apply`, their changed settings (Railway then
+   * deploys them), `again` are deployed again, and so is any other service of the wave whose deployment
+   * failed or that has none (a run that stopped and goes on). Then it waits, `timeoutMs` at most, for
+   * each of `wait` to deploy well.
    */
   async runWave(wave: Wave, timeoutMs = 15 * 60_000): Promise<void> {
     const now = () => this.tools.now().getTime();
     const watched = [...new Set([...wave.start, ...(wave.again ?? []), ...wave.wait])];
     const before = new Map(watched.map((service) => [service, this.latestDeployment(service)] as const));
     const fresh = wave.start.filter((service) => !this.state.sourced.includes(service));
-    if (fresh.length) {
+    if (fresh.length || wave.apply) {
       const sourced = [...this.state.sourced, ...fresh];
       this.applyDefinition({ PROTOTYPE_SOURCES: sourced.join(',') });
       this.state.sourced = sourced;
       this.saveState();
     }
+    // The services this apply should make Railway deploy.
+    const applied = wave.apply ? wave.start : fresh;
     // What each wait ends on: a deployment newer than `after`, or the deployment `id` (or a newer one).
     const targets = new Map<string, { after?: string; id?: string; kick?: number }>();
     for (const service of watched) {
       const latest = before.get(service);
-      if (fresh.includes(service)) {
+      if (applied.includes(service)) {
         targets.set(service, { ...(latest ? { after: latest.id } : {}), kick: now() + FIRST_DEPLOYMENT_GRACE_MS });
         this.tools.log(`  ${service}: deploying`);
       } else if (wave.again?.includes(service) || !latest || DEPLOY_FAILED.has(latest.status)) {
@@ -542,7 +702,7 @@ export class Deployment {
         const latest = this.latestDeployment(service);
         if (!latest || (target.id === undefined && latest.id === target.after)) {
           if (target.kick !== undefined && now() > target.kick) {
-            // Railway started no deployment when the service got its image: start one.
+            // Railway started no deployment when the service got its image or its settings: start one.
             delete target.kick;
             this.deployAgain(service);
             this.tools.log(`  ${service}: no deployment yet, so one was started`);
@@ -650,6 +810,12 @@ export class Deployment {
     const missing = this.placeholderKeys();
     if (missing.length)
       this.tools.log(`  Calls: placeholders for ${missing.join(', ')}. Set them in the secrets file and run up again.`);
+    const email = this.kitEmail();
+    this.tools.log(
+      email
+        ? `  Email:       the kit sends with ${email.provider}, from ${email.from}`
+        : `  Email:       off. The kit keeps each email in its outbox and sends none: set EMAIL_PROVIDER in ${settingsFile(this.files)} and run up again.`,
+    );
   }
 
   async status(): Promise<void> {
@@ -719,6 +885,15 @@ export class Deployment {
     this.tools.log(
       `${missing.length ? 'note' : 'ok  '} operator keys: ${missing.length ? `placeholders for ${missing.join(', ')} (no call connects)` : 'all set'}`,
     );
+    const { email, problems } = kitEmailSettings(this.settings, this.secrets);
+    for (const problem of problems) report(false, `the kit's email: ${problem}`);
+    if (!problems.length) {
+      this.tools.log(
+        email
+          ? `ok   the kit's email: ${email.provider}, from ${email.from}`
+          : "note the kit's email: off, so the kit keeps each email in its outbox and sends none (EMAIL_PROVIDER)",
+      );
+    }
     for (const tag of Object.values(PROTOTYPE_TAGS)) {
       const found = await published(this.tools.fetch, tag);
       report(found, `${IMAGE}:${tag}${found ? '' : ' is not published: CI publishes it from main (prototype.yml)'}`);
@@ -776,6 +951,8 @@ export class Deployment {
    */
   async reset(confirmed: boolean): Promise<void> {
     this.load();
+    // Checked before anything is deleted: `up` stops on it, which would leave no project at all.
+    this.kitEmail();
     if (!confirmed) {
       throw new Error(
         `This deletes ${this.state.projectId ? `Railway project ${this.state.projectId} and ` : ''}every service, database and volume of "${this.projectName()}", then deploys it again from scratch. Run reset again with --yes.`,
