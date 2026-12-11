@@ -22,7 +22,9 @@ import {
 import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
 import {
   cliVersion,
+  DEPLOY_WAVES,
   Deployment,
+  deploymentsFrom,
   domainFrom,
   idFrom,
   isAtLeast,
@@ -358,9 +360,12 @@ function fakeTools(
     responses?: Record<string, Response | (() => Response)>;
     node?: string | null;
     cli?: string;
+    /** The status each service's new deployment ends in; SUCCESS when not named. */
+    deployStatus?: Record<string, string>;
   } = {},
 ) {
   const calls: Call[] = [];
+  const deploys = new Map<string, number>();
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -379,6 +384,13 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      if (args[0] === 'redeploy') deploys.set(String(args[2]), (deploys.get(String(args[2])) ?? 0) + 1);
+      if (args[0] === 'deployment') {
+        const service = String(args[3]);
+        const n = deploys.get(service) ?? 0;
+        const status = n === 0 ? 'SUCCESS' : (options.deployStatus?.[service] ?? 'SUCCESS');
+        return { status: 0, stdout: JSON.stringify([{ id: `${service}-${n}`, status }]), stderr: '' };
+      }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
       if (args[0] === 'domain')
@@ -502,6 +514,10 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
       ['--service', 'edge', '--port', '8080'],
     ]);
     expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
+    // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
+    const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
+    expect(order.slice(0, 6)).toEqual(['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser']);
+    for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
     for (const secret of PROTOTYPE_SECRETS) expect(kept[secret.name]).toBeTruthy();
@@ -563,6 +579,22 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(await prototypeCommand(['up', files.name], files.root, old.tools)).toBe(1);
     expect(old.lines.join('\n')).toMatch(/needs 5\.70\.0 or later.*@railway\/cli@latest/);
     expect(old.calls.some((c) => c.args[0] === 'config')).toBe(false);
+  });
+
+  it('stops the deploy at a wave that fails, before starting the next', async () => {
+    const { files } = await initialised();
+    const { tools, calls, lines } = fakeTools({ deployStatus: { 'kit-migrate': 'CRASHED' } });
+    expect(await prototypeCommand(['up', files.name], files.root, tools)).toBe(1);
+    expect(lines.join('\n')).toMatch(/kit-migrate's deployment kit-migrate-1 ended CRASHED/);
+    expect(calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'kit')).toBe(false);
+  });
+
+  it("reads Railway's deployment list whatever object holds it", () => {
+    expect(deploymentsFrom('[{"id":"d1","status":"Success"}]')).toEqual([{ id: 'd1', status: 'SUCCESS' }]);
+    expect(deploymentsFrom('{"deployments":[{"id":"d2","status":"QUEUED","meta":{}}]}')).toEqual([
+      { id: 'd2', status: 'QUEUED' },
+    ]);
+    expect(deploymentsFrom('not json')).toEqual([]);
   });
 
   it('compares CLI versions', () => {

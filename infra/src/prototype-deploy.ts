@@ -30,6 +30,45 @@ export const ENVIRONMENT = 'production';
 export const DEFINITION_FILE = 'infra/railway/prototype.ts';
 /** The services `up` redeploys once their secrets are set; kit-cron runs on its schedule. */
 export const DEPLOYED = ['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser'] as const;
+
+/**
+ * The order the deploy step starts services in. Railway runs at most 3 deployments at once in a Hobby
+ * workspace and queues the rest, failing some once the queue is long, so no wave holds more than 3.
+ * Each wave waits for the one before: the kit's readiness needs kit-migrate's migrations, and
+ * kit-migrate and the Voice migrations need Postgres.
+ */
+export const DEPLOY_WAVES: readonly (readonly (typeof DEPLOYED)[number][])[] = [
+  ['postgres'],
+  ['kit-migrate'],
+  ['kit', 'edge', 'runner'],
+  ['parser'],
+];
+
+/** Railway's deployment statuses that end a deployment. A run-once job that exits 0 ends as SUCCESS. */
+const DEPLOY_DONE = new Set(['SUCCESS', 'COMPLETED', 'SLEEPING']);
+const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
+
+/** The deployments in `railway deployment list --json`, newest first, whatever object holds them. */
+export function deploymentsFrom(out: string): { id: string; status: string }[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    return [];
+  }
+  const found: { id: string; status: string }[] = [];
+  const visit = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+    } else if (value !== null && typeof value === 'object') {
+      const { id, status } = value as { id?: unknown; status?: unknown };
+      if (typeof id === 'string' && typeof status === 'string') found.push({ id, status: status.toUpperCase() });
+      else for (const inner of Object.values(value)) visit(inner);
+    }
+  };
+  visit(parsed);
+  return found;
+}
 /** The two public services and their ports. */
 export const PUBLIC_SERVICES = { kit: KIT_PORT, edge: PORT } as const;
 
@@ -335,9 +374,7 @@ export class Deployment {
         this.tools.log(`  ${service}: https://${domain}`);
       }
     });
-    await this.step('deploy', 'Deploy every service with its settings', () => {
-      for (const service of DEPLOYED) this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
-    });
+    await this.step('deploy', 'Deploy every service with its settings, in waves', () => this.deployInWaves());
     await this.step('ready', 'Wait for the kit and the edge to answer', () => this.waitReady());
     await this.step('connect', 'Connect Voice to the kit: operator organization and platform client', () =>
       this.connectKit(),
@@ -379,6 +416,43 @@ export class Deployment {
     this.checkCli();
     this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
     this.railway(['config', 'apply', '--file', DEFINITION_FILE, '--environment', ENVIRONMENT, '--yes'], { env });
+  }
+
+  private latestDeployment(service: string): { id: string; status: string } | undefined {
+    const out = this.railway(['deployment', 'list', '--service', service, ...this.where(), '--limit', '1', '--json']);
+    return deploymentsFrom(out)[0];
+  }
+
+  /** Redeploys each wave of DEPLOY_WAVES and waits for its new deployments to end well. */
+  async deployInWaves(timeoutMs = 15 * 60_000): Promise<void> {
+    for (const wave of DEPLOY_WAVES) {
+      const before = new Map(wave.map((service) => [service, this.latestDeployment(service)?.id]));
+      for (const service of wave) this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+      const deadline = this.tools.now().getTime() + timeoutMs;
+      const waiting = new Set<string>(wave);
+      while (waiting.size) {
+        for (const service of [...waiting]) {
+          const latest = this.latestDeployment(service);
+          if (!latest || latest.id === before.get(service)) continue;
+          if (DEPLOY_FAILED.has(latest.status)) {
+            throw new Error(
+              `${service}'s deployment ${latest.id} ended ${latest.status}. Look at its deploy logs in Railway, then run up again.`,
+            );
+          }
+          if (DEPLOY_DONE.has(latest.status)) {
+            waiting.delete(service);
+            this.tools.log(`  ${service}: ${latest.status.toLowerCase()}`);
+          }
+        }
+        if (!waiting.size) break;
+        if (this.tools.now().getTime() > deadline) {
+          throw new Error(
+            `${[...waiting].join(', ')} did not finish deploying in time. Look at the deployments in Railway, then run up again.`,
+          );
+        }
+        await this.tools.sleep(10_000);
+      }
+    }
   }
 
   async waitReady(timeoutMs = 20 * 60_000): Promise<void> {
