@@ -105,6 +105,7 @@ With empty vendor keys the edge and the runner get placeholder values: every ser
 | `connect <name>` | Runs the `connect` step again: after the kit's database was reset, or when the platform client was revoked |
 | `template <name>` | Makes a Railway template (below) |
 | `down <name> --yes` | Deletes the Railway project, its database and its volume. The local files stay. Without `--yes` it only says what it would delete |
+| `reset <name> --yes` | Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway project with every service, database and volume, then runs `up`, which makes a new project. The settings, the passwords and the operator keys are kept, so the admin signs in with the same password; the kit's platform client is registered again. Without `--yes` it only says what it would delete |
 | `keygen` | Prints a new Ed25519 private key in the form the kit's `API_JWT_PRIVATE_KEY` takes |
 
 ## The template
@@ -146,7 +147,7 @@ The job prints every service's log. The usual causes:
 
 ### Postgres won't start: "could not locate a valid checkpoint record"
 
-Two Postgres containers ran on the volume at once, usually while it was first being initialised, and overwrote each other's files. On a new prototype the volume holds nothing yet: open `postgres` → `postgres-data` → Settings → **Wipe volume**, run `railway redeploy --service postgres --yes`, and once it is Online run `up` again. The deploy step no longer redeploys a Postgres that is running or starting.
+Two Postgres containers ran on the volume at once, usually while it was first being initialised, and overwrote each other's files. On a new prototype the volume holds nothing yet: open `postgres` → `postgres-data` → Settings → **Wipe volume**, run `railway redeploy --service postgres --yes`, and once it is Online run `up` again. Or start over with `reset <name> --yes`. The deploy step no longer redeploys a Postgres that is running or starting.
 
 ## Limits of the prototype
 

@@ -675,6 +675,41 @@ export class Deployment {
     this.saveState();
     this.tools.log('Railway accepted the deletion. The settings and secrets files are left as they are.');
   }
+
+  /**
+   * Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway
+   * project with every service, database and volume, forgets the old kit's platform client (its
+   * database is gone), and runs `up`, which makes a new project. The settings, the passwords and the
+   * operator keys in the secrets file are kept, so the admin signs in with the same password.
+   */
+  async reset(confirmed: boolean): Promise<void> {
+    this.load();
+    if (!confirmed) {
+      throw new Error(
+        `This deletes ${this.state.projectId ? `Railway project ${this.state.projectId} and ` : ''}every service, database and volume of "${this.projectName()}", then deploys it again from scratch. Run reset again with --yes.`,
+      );
+    }
+    if (this.state.projectId) {
+      this.tools.log(`Deleting Railway project ${this.state.projectId} ("${this.projectName()}")`);
+      this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
+    }
+    this.forgetSecrets(['KIT_PLATFORM_CLIENT_ID', 'KIT_PLATFORM_CLIENT_SECRET']);
+    this.state = { domains: {}, done: {} };
+    this.saveState();
+    this.tools.log('Deploying it again from scratch.\n');
+    await this.up();
+  }
+
+  /** Removes these secrets from the secrets file, so the next run makes or fetches them afresh. */
+  private forgetSecrets(names: readonly string[]): void {
+    const path = secretsFile(this.files);
+    if (!existsSync(path)) return;
+    const kept = readFileSync(path, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => !names.some((name) => line.startsWith(`${name}=`)));
+    writePrivate(path, `${kept.join('\n').replace(/\n*$/, '')}\n`);
+    for (const name of names) delete this.secrets[name];
+  }
 }
 
 /** Whether GitHub's registry has the tag, asked without credentials, as Railway pulls. */
@@ -803,7 +838,7 @@ export async function prototypeCommand(args: readonly string[], root: string, to
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const [command, name] = args.filter((a) => !a.startsWith('--'));
   const usage =
-    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|keygen> <name> [--dry-run] [--yes]\n' +
+    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|reset|keygen> <name> [--dry-run] [--yes]\n' +
     '  docs/deployment/railway-prototype.md explains each command.';
   for (const flag of flags) {
     if (!['--dry-run', '--yes'].includes(flag)) {
@@ -842,6 +877,9 @@ export async function prototypeCommand(args: readonly string[], root: string, to
         return 0;
       case 'down':
         await new Deployment(files, tools).down(flags.has('--yes'));
+        return 0;
+      case 'reset':
+        await new Deployment(files, tools).reset(flags.has('--yes'));
         return 0;
       default:
         tools.log(usage);

@@ -688,6 +688,31 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(second.calls[0]?.args).toEqual(['delete', '--project', 'proj-1', '--yes', '--json']);
   });
 
+  it('reset wipes the project and deploys a new one under the same name, keeping the passwords', async () => {
+    const { files } = await initialised();
+    const first = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, first.tools).up();
+    const before = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    writeFileSync(secretsFile(files), `${readFileSync(secretsFile(files), 'utf8')}KIT_PLATFORM_CLIENT_SECRET=old\n`);
+
+    const refused = fakeTools();
+    expect(await prototypeCommand(['reset', files.name], files.root, refused.tools)).toBe(1);
+    expect(refused.calls).toEqual([]);
+    expect(refused.lines.join('\n')).toMatch(/deletes Railway project proj-1.*Run reset again with --yes/s);
+
+    const reset = fakeTools({ responses: kitResponses() });
+    expect(await prototypeCommand(['reset', files.name, '--yes'], files.root, reset.tools)).toBe(0);
+    expect(reset.calls[0]?.args).toEqual(['delete', '--project', 'proj-1', '--yes', '--json']);
+    expect(reset.calls[1]?.args.slice(0, 3)).toEqual(['init', '--name', 'voice-demo']);
+    const after = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    expect(after.VOICE_DB_PASSWORD).toBe(before.VOICE_DB_PASSWORD);
+    expect(after.SEED_ADMIN_PASSWORD).toBe(before.SEED_ADMIN_PASSWORD);
+    // The old kit's platform client went with its database; connect registered a new one.
+    expect(after.KIT_PLATFORM_CLIENT_SECRET).toBe('client-secret-1');
+    expect(readFileSync(secretsFile(files), 'utf8')).not.toContain('KIT_PLATFORM_CLIENT_SECRET=old');
+    expect(JSON.parse(readFileSync(stateFile(files), 'utf8')).done.connect).toBeDefined();
+  });
+
   it('refuses an unknown option and a missing name', async () => {
     const { tools } = fakeTools();
     expect(await prototypeCommand(['up', 'x', '--force'], ROOT, tools)).toBe(2);
