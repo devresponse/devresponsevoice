@@ -262,6 +262,9 @@ export function prototypeServices(declared: readonly DiscoveredEnv[]): Prototype
       image: 'kitMigrate',
       // The kit's Dockerfile `builder` stage holds the migrators and the seed (kit docs/docker.md §4).
       // The seed makes the super admin and the baseline roles once, and leaves them as they are after.
+      // Railway starts it once Postgres's container runs, which can be before Postgres accepts
+      // connections (a new volume is initialised first): the pre-deploy command waits for that.
+      preDeploy: [`node -e "${WAIT_FOR_DATABASE_SCRIPT}"`],
       startCommand: 'sh -c "pnpm db:auth:migrate && pnpm db:app:migrate && pnpm db:seed"',
       variables: {
         ...kitSettings(false),
@@ -308,6 +311,26 @@ export function prototypeServices(declared: readonly DiscoveredEnv[]): Prototype
     voice('parser', {}),
   ];
 }
+
+/**
+ * Waits until the database in DATABASE_URL answers `select 1`, for up to DATABASE_WAIT_SECONDS (180),
+ * with the `pg` package of the kit's image. Only a database that can't be reached yet, or is still
+ * starting, is waited for; any other error (a refused password, say) fails at once. Written without
+ * `$`, backquotes, backslashes or double quotes, so it passes unchanged through Railway's command line
+ * and Compose's (it runs as `node -e "<script>"`).
+ */
+export const WAIT_FOR_DATABASE_SCRIPT = [
+  "const pg=require('pg');",
+  'const limit=Number(process.env.DATABASE_WAIT_SECONDS||180)*1000;const start=Date.now();',
+  'const again=/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|57P03|timeout|terminated/i;',
+  'const once=async()=>{const c=new pg.Client({connectionString:process.env.DATABASE_URL,connectionTimeoutMillis:5000});',
+  "c.on('error',()=>{});try{await c.connect();await c.query('select 1')}finally{await c.end().catch(()=>{})}};",
+  "const wait=async()=>{for(;;){try{await once();console.log('the database answers');return}catch(e){",
+  "const why=String(e.code||'')+' '+e.message;",
+  "if(!again.test(why)||Date.now()-start>limit){console.error('the database: '+e.message);process.exit(1)}",
+  "console.log('waiting for the database: '+e.message);await new Promise(r=>setTimeout(r,3000))}}};",
+  'wait();',
+].join('');
 
 /** Calls the kit's cron routes with CRON_SECRET; exits 1 if either answers anything but 2xx. */
 export const KIT_CRON_SCRIPT = [
