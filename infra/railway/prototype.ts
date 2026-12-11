@@ -20,7 +20,13 @@
 
 import { discoverEnv } from '@devresponse/voice-core';
 import { defineRailway, image, preserve, project, service, volume } from 'railway/iac';
-import { imageRef, PROTOTYPE_SECRETS, type PrototypeService, prototypeServices } from '../src/prototype.ts';
+import {
+  HEALTHCHECK_SECONDS,
+  imageRef,
+  PROTOTYPE_SECRETS,
+  type PrototypeService,
+  prototypeServices,
+} from '../src/prototype.ts';
 
 /** The prototype's own project name, unless the linked project names itself. */
 export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
@@ -47,7 +53,7 @@ export default defineRailway(async (ctx) => {
         numReplicas: 1,
         restartPolicyType: s.restart,
         ...(s.restart === 'ON_FAILURE' ? { restartPolicyMaxRetries: 10 } : {}),
-        ...(s.healthcheckPath ? { healthcheckPath: s.healthcheckPath, healthcheckTimeout: 600 } : {}),
+        ...(s.healthcheckPath ? { healthcheckPath: s.healthcheckPath, healthcheckTimeout: HEALTHCHECK_SECONDS } : {}),
         ...(s.preDeploy ? { preDeployCommand: s.preDeploy } : {}),
         ...(s.startCommand ? { startCommand: s.startCommand } : {}),
         ...(s.cronSchedule ? { cronSchedule: s.cronSchedule } : {}),

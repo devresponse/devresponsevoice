@@ -32,6 +32,7 @@ import {
   kitConnect,
   MIN_RAILWAY_CLI,
   makeSecret,
+  NEEDS_DOMAINS,
   parseEnvFile,
   prototypeCommand,
   type RunResult,
@@ -365,6 +366,8 @@ function fakeTools(
     deployStatus?: Record<string, string>;
     /** The status of each service's deployment before the test redeploys it; SUCCESS when not named. */
     firstStatus?: Record<string, string>;
+    /** A CLI that has no `redeploy --from-source`. */
+    noFromSource?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -387,7 +390,22 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
-      if (args[0] === 'redeploy') deploys.set(String(args[2]), (deploys.get(String(args[2])) ?? 0) + 1);
+      if (args[0] === 'redeploy') {
+        const service = String(args[2]);
+        const n = deploys.get(service) ?? 0;
+        const status =
+          n === 0 ? (options.firstStatus?.[service] ?? 'SUCCESS') : (options.deployStatus?.[service] ?? 'SUCCESS');
+        if (args.includes('--from-source') && options.noFromSource)
+          return { status: 2, stdout: '', stderr: "error: unexpected argument '--from-source' found" };
+        // Railway's CLI refuses a plain redeploy while the latest deployment is still under way.
+        if (!args.includes('--from-source') && !['SUCCESS', 'FAILED', 'CRASHED'].includes(status))
+          return {
+            status: 1,
+            stdout: '',
+            stderr: `The latest deployment for service ${service} cannot be redeployed.`,
+          };
+        deploys.set(service, n + 1);
+      }
       if (args[0] === 'deployment') {
         const service = String(args[3]);
         const n = deploys.get(service) ?? 0;
@@ -523,11 +541,11 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
       ['--service', 'kit', '--port', '3000'],
       ['--service', 'edge', '--port', '8080'],
     ]);
-    expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
-    // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
-    const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
-    // Postgres already has a healthy deployment (the one the apply started): it is waited on, not redeployed.
-    expect(order.slice(0, 5)).toEqual(['kit-migrate', 'kit', 'edge', 'runner', 'parser']);
+    // Postgres, kit-migrate and the parser keep the healthy deployments the apply started. The kit, the
+    // edge and the runner are deployed again from their image, in the deploy step and after connect.
+    const redeploys = calls.filter((c) => c.args[0] === 'redeploy');
+    expect(redeploys.map((c) => c.args[2])).toEqual(['kit', 'edge', 'runner', 'kit', 'edge', 'runner']);
+    for (const call of redeploys) expect(call.args).toContain('--from-source');
     for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
@@ -619,27 +637,44 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(() => givenValues('[1]')).toThrow(/JSON object/);
   });
 
-  it('redeploys Postgres only when its last deployment failed, never beside a running one', async () => {
+  it('deploys the services that need the domains again, and every other one only when its deployment failed', async () => {
     const { files } = await initialised();
-    const healthy = fakeTools({ responses: kitResponses() });
-    const deployment = new Deployment(files, healthy.tools);
-    deployment.load();
-    deployment.state.projectId = 'proj-1';
-    await deployment.deployInWaves();
-    expect(healthy.calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'postgres')).toBe(false);
-    expect(healthy.lines.join('\n')).toContain('postgres: waiting for its deployment postgres-0 (success)');
+    const deployIn = async (tools: Tools) => {
+      const deployment = new Deployment(files, tools);
+      deployment.load();
+      deployment.state.projectId = 'proj-1';
+      await deployment.deployInWaves();
+    };
+    const redeployed = (calls: Call[]) => calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
+    expect([...NEEDS_DOMAINS].sort()).toEqual(['edge', 'kit', 'runner']);
 
-    const crashed = fakeTools({ responses: kitResponses(), firstStatus: { postgres: 'CRASHED' } });
-    const again = new Deployment(files, crashed.tools);
-    again.load();
-    again.state.projectId = 'proj-1';
-    await again.deployInWaves();
-    expect(crashed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])[0]).toBe('postgres');
+    // The first deployments of the kit, the edge and the runner are still retrying their health checks:
+    // a plain redeploy is refused then, so they are deployed again from their image.
+    const first = fakeTools({ firstStatus: { kit: 'DEPLOYING', edge: 'DEPLOYING', runner: 'DEPLOYING' } });
+    await deployIn(first.tools);
+    expect(redeployed(first.calls)).toEqual(['kit', 'edge', 'runner']);
+    // Never a second Postgres on its volume, nor a second kit-migrate run beside the first.
+    expect(first.lines.join('\n')).toContain('postgres: waiting for its deployment postgres-0 (success)');
+    expect(first.lines.join('\n')).toContain('kit-migrate: waiting for its deployment kit-migrate-0 (success)');
+
+    const crashed = fakeTools({ firstStatus: { postgres: 'CRASHED', 'kit-migrate': 'FAILED' } });
+    await deployIn(crashed.tools);
+    expect(redeployed(crashed.calls).slice(0, 2)).toEqual(['postgres', 'kit-migrate']);
+
+    // A CLI without --from-source: a plain redeploy, which works once the first deployment has ended.
+    const plain = fakeTools({ noFromSource: true, firstStatus: { kit: 'FAILED' } });
+    await deployIn(plain.tools);
+    expect(plain.calls.filter((c) => c.args[0] === 'redeploy' && !c.args.includes('--from-source')).length).toBe(3);
+    const refused = fakeTools({ noFromSource: true, firstStatus: { edge: 'DEPLOYING' } });
+    await expect(deployIn(refused.tools)).rejects.toThrow(/--from-source[\s\S]*cannot be redeployed/);
   });
 
   it('stops the deploy at a wave that fails, before starting the next', async () => {
     const { files } = await initialised();
-    const { tools, calls, lines } = fakeTools({ deployStatus: { 'kit-migrate': 'CRASHED' } });
+    const { tools, calls, lines } = fakeTools({
+      firstStatus: { 'kit-migrate': 'FAILED' },
+      deployStatus: { 'kit-migrate': 'CRASHED' },
+    });
     expect(await prototypeCommand(['up', files.name], files.root, tools)).toBe(1);
     expect(lines.join('\n')).toMatch(/kit-migrate's deployment kit-migrate-1 ended CRASHED/);
     expect(calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'kit')).toBe(false);

@@ -49,21 +49,21 @@ const DEPLOY_DONE = new Set(['SUCCESS', 'COMPLETED', 'SLEEPING']);
 const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
 
 /**
- * Services the deploy step never redeploys while one of their deployments is running or starting:
- * Postgres owns its volume, and Railway starts a deployment of it as soon as the apply creates it.
+ * The deployed services whose variables name a public domain (`KIT_URL`, `VOICE_PUBLIC_ORIGIN`, the
+ * kit's own URL). Railway deploys every service as soon as the apply creates it, before the domains
+ * step, so their first deployment cannot start, and its health check holds a deploy slot until it
+ * gives up. The deploy step always deploys them again. Every other service's first deployment has all
+ * it needs, so the deploy step waits for it and deploys again only when it failed: two Postgres servers
+ * on one volume overwrite each other's control file (Yuri's first deploy), and two kit-migrate runs
+ * would race.
  */
-const ONE_AT_A_TIME = new Set<string>(['postgres']);
+export const NEEDS_DOMAINS = new Set<string>(['kit', 'edge', 'runner']);
 
-/**
- * Printed after the apply. Railway deploys each service the apply creates at once, before the domains
- * step: the kit's and the edge's RAILWAY_PUBLIC_DOMAIN are empty then, so `KIT_URL` and
- * `VOICE_PUBLIC_ORIGIN` are a bare `https://` and the edge and the runner refuse to start. The deploy
- * step redeploys them once the domains exist, and a redeploy reads the variables again.
- */
+/** Printed after the apply: the first deployments of NEEDS_DOMAINS fail, and that is expected. */
 export const FIRST_DEPLOYMENTS_NOTE =
   '  Railway deploys each new service at once, before the domains exist, so the first deployments of edge and runner\n' +
   '  fail ("KIT_URL: a URL", "VOICE_PUBLIC_ORIGIN: a URL") and the kit\'s may fail its health check. That is expected:\n' +
-  '  the deploy step redeploys them with their addresses.';
+  '  the deploy step deploys them again with their addresses.';
 
 /** The deployments in `railway deployment list --json`, newest first, whatever object holds them. */
 export function deploymentsFrom(out: string): { id: string; status: string }[] {
@@ -450,23 +450,40 @@ export class Deployment {
     return deploymentsFrom(out)[0];
   }
 
-  /** Redeploys each wave of DEPLOY_WAVES and waits for its new deployments to end well. */
+  /**
+   * Starts a new deployment of a service from its image tag. A plain `railway redeploy` is refused
+   * while the service's latest deployment is still building or deploying, or was removed, which is
+   * where the first deployments of NEEDS_DOMAINS are; `--from-source` (CLI 5.70 and later) is not.
+   */
+  private deployAgain(service: string): void {
+    try {
+      this.railway(['redeploy', '--service', service, ...this.where(), '--from-source', '--yes']);
+    } catch (fromSource) {
+      try {
+        this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+      } catch (plain) {
+        throw new Error(`${(fromSource as Error).message}\n${(plain as Error).message}`);
+      }
+    }
+  }
+
+  /**
+   * Deploys each wave of DEPLOY_WAVES and waits for it to end well: NEEDS_DOMAINS again, every other
+   * service only when its latest deployment failed or it has none.
+   */
   async deployInWaves(timeoutMs = 15 * 60_000): Promise<void> {
     for (const wave of DEPLOY_WAVES) {
-      // A service keeps its new deployment to wait on: one this wave starts, or, for a service that
-      // owns a volume, the one Railway is already running or starting.
+      // A service keeps the deployment to wait on: one this wave starts, or the one Railway already runs.
       const awaited = new Map<string, { after?: string; id?: string }>();
       for (const service of wave) {
         const latest = this.latestDeployment(service);
-        if (ONE_AT_A_TIME.has(service) && latest && !DEPLOY_FAILED.has(latest.status)) {
-          // Never a second Postgres on its volume: two servers initialising one data directory
-          // overwrite each other's control file, and neither starts again (Yuri's first deploy).
+        if (!NEEDS_DOMAINS.has(service) && latest && !DEPLOY_FAILED.has(latest.status)) {
           awaited.set(service, { id: latest.id });
           this.tools.log(`  ${service}: waiting for its deployment ${latest.id} (${latest.status.toLowerCase()})`);
           continue;
         }
         awaited.set(service, { ...(latest ? { after: latest.id } : {}) });
-        this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+        this.deployAgain(service);
       }
       const deadline = this.tools.now().getTime() + timeoutMs;
       const waiting = new Set<string>(wave);
@@ -546,8 +563,7 @@ export class Deployment {
     }
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_ID', clientId);
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_SECRET', clientSecret);
-    for (const service of ['kit', 'edge', 'runner'])
-      this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+    for (const service of ['kit', 'edge', 'runner']) this.deployAgain(service);
     this.tools.log(`  operator organization ${result.organizationId}; platform client ${clientId}`);
   }
 

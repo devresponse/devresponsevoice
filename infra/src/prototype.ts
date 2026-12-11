@@ -42,6 +42,14 @@ export type ImageKey = keyof typeof PROTOTYPE_TAGS;
 export const imageRef = (key: ImageKey): string => `${IMAGE}:${PROTOTYPE_TAGS[key]}`;
 
 /** The kit's port: its image's standalone Next.js server (kit Dockerfile). */
+/**
+ * How long Railway retries a service's health check before it fails the deployment (Railway's own
+ * default). A deployment holds one of the workspace's deploy slots (3 on Hobby) until then, so a
+ * deployment that cannot start, such as the first one of a service that needs the public domains,
+ * keeps the next wave waiting for this long at most.
+ */
+export const HEALTHCHECK_SECONDS = 300;
+
 export const KIT_PORT = 3000;
 
 /** The kit database's schema (kit `DB_SCHEMA`, its default). */
