@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 // The prototype (docs/deployment/railway-prototype.md): DevResponse Kit and Voice in one Railway
 // project on one Postgres server. These tests hold its layout to the rules that keep it deployable
 // and keep the design's two databases apart; CI's prototype job boots the same layout from its images
@@ -688,5 +689,56 @@ describe('the hint for a missing install (infra/src/cli.ts)', () => {
     });
     expect(installHint(node)).toContain('@devresponse/voice-contracts');
     expect(installHint(new Error('the deletion log copy x is not a folder'))).toBeNull();
+  });
+});
+
+describe('the migrations wait for a database that is still starting (railway/migrate.sh)', () => {
+  // A fake `bun` that fails as told for its first runs, then migrates.
+  function runScript(failures: string[]): { status: number | null; output: string; runs: number } {
+    const dir = mkdtempSync(join(tmpdir(), 'voice-migrate-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(dir, 'failures'), failures.join('\n') + (failures.length ? '\n' : ''));
+    writeFileSync(
+      join(bin, 'bun'),
+      [
+        '#!/bin/sh',
+        `n=$(cat "${dir}/runs" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "${dir}/runs"`,
+        `line=$(sed -n "\${n}p" "${dir}/failures")`,
+        'if [ -n "$line" ]; then echo "$line" >&2; exit 1; fi',
+        'echo "migrations applied"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const result = spawnSync('sh', [join(process.cwd(), 'infra/railway/migrate.sh')], {
+      encoding: 'utf8',
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        MIGRATE_APP_DIR: dir,
+        MIGRATE_WAIT_SECONDS: '2',
+        MIGRATE_RETRY_SECONDS: '1',
+      },
+    });
+    const runs = Number(readFileSync(join(dir, 'runs'), 'utf8'));
+    return { status: result.status, output: `${result.stdout}${result.stderr}`, runs };
+  }
+
+  it('tries again while Postgres refuses connections, then migrates', () => {
+    const result = runScript([
+      'error: connect ECONNREFUSED 10.0.0.5:5432',
+      'FATAL: the database system is starting up',
+    ]);
+    expect(result.status).toBe(0);
+    expect(result.runs).toBe(3);
+    expect(result.output).toContain('migrations applied');
+  });
+
+  it('stops at once on any other failure, and after the wait runs out', () => {
+    const other = runScript(['error: relation "x" already exists']);
+    expect(other.status).toBe(1);
+    expect(other.runs).toBe(1);
+    const down = runScript(Array(10).fill('error: connect ECONNREFUSED 10.0.0.5:5432'));
+    expect(down.status).toBe(1);
+    expect(down.runs).toBe(3);
   });
 });
