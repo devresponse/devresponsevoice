@@ -205,11 +205,11 @@ MAILGUN_DOMAIN=
 MAILGUN_BASE_URL=
 
 # Optional: the Voice UI (the guide, "7. The Voice UI"), on two hosts of a domain you own, directly under
-# that one domain: the kit, with its sign-in and admin console, at KIT_HOST, and the UI at UI_HOST,
+# that one domain: the kit, with its sign-in and admin console, at AUTH_HOST, and the UI at UI_HOST,
 # signed in with the kit's session. Empty, there is no UI, and the kit and the Voice API run on
 # Railway's own domains. A dev deployment: dev-auth.devresponse.com and dev-voice.devresponse.com
 # (production is auth.devresponse.com and voice.devresponse.com). \`up\` prints the DNS records to add.
-KIT_HOST=
+AUTH_HOST=
 UI_HOST=
 `;
 
@@ -300,10 +300,10 @@ export function placeholders(root: string): Record<string, string> {
   return Object.fromEntries(VENDOR_KEYS.map((name) => [name, all[name] ?? '']));
 }
 
-/** The Voice UI's side of the deployment (`KIT_HOST`, `UI_HOST`). */
+/** The Voice UI's side of the deployment (`AUTH_HOST`, `UI_HOST`). */
 export interface UiState {
   /** The kit's host the definition file was last applied with. */
-  kitHost: string;
+  authHost: string;
   /** The UI's host the definition file was last applied with. */
   uiHost: string;
   /** The custom hosts added in Railway, each with its service, so later hosts delete them. */
@@ -311,18 +311,26 @@ export interface UiState {
 }
 
 /**
- * The UI's side of a state file. One written while the settings named a domain (`DOMAIN`, before
- * KIT_HOST and UI_HOST) had the kit at kit.<domain> and the UI at voice.<domain>.
+ * The UI's side of a state file. One written while the kit's host was named KIT_HOST has it as
+ * `kitHost`; one written while the settings named a domain (`DOMAIN`, before both) had the kit at
+ * kit.<domain> and the UI at voice.<domain>.
  */
 export function uiStateFrom(raw: unknown): UiState | undefined {
   if (raw === null || typeof raw !== 'object') return undefined;
-  const ui = raw as { kitHost?: unknown; uiHost?: unknown; domain?: unknown; hosts?: Record<string, string> };
+  const ui = raw as {
+    authHost?: unknown;
+    kitHost?: unknown;
+    uiHost?: unknown;
+    domain?: unknown;
+    hosts?: Record<string, string>;
+  };
   const hosts = ui.hosts ?? {};
-  if (typeof ui.kitHost === 'string' && typeof ui.uiHost === 'string') {
-    return { kitHost: ui.kitHost, uiHost: ui.uiHost, hosts };
+  const authHost = ui.authHost ?? ui.kitHost;
+  if (typeof authHost === 'string' && typeof ui.uiHost === 'string') {
+    return { authHost, uiHost: ui.uiHost, hosts };
   }
   if (typeof ui.domain === 'string' && ui.domain !== '') {
-    return { kitHost: `kit.${ui.domain}`, uiHost: `voice.${ui.domain}`, hosts };
+    return { authHost: `kit.${ui.domain}`, uiHost: `voice.${ui.domain}`, hosts };
   }
   return undefined;
 }
@@ -605,17 +613,24 @@ export class Deployment {
   }
 
   /**
-   * The kit's and the Voice UI's hosts from the settings file (`KIT_HOST`, `UI_HOST`), or null for no
-   * UI. Throws on hosts it can't use, and on `DOMAIN`, which named them before and is no longer read.
+   * The kit's and the Voice UI's hosts from the settings file (`AUTH_HOST`, `UI_HOST`), or null for no
+   * UI. Throws on hosts it can't use, and on the names that came before and are no longer read:
+   * `DOMAIN`, and `KIT_HOST`, which is `AUTH_HOST` now.
    */
   uiSite(): Site | null {
     const legacy = (this.settings.DOMAIN ?? '').trim();
     if (legacy !== '') {
       throw new Error(
-        `DOMAIN in ${settingsFile(this.files)} is no longer read: the kit's and the Voice UI's hosts are KIT_HOST and UI_HOST now, such as KIT_HOST=dev-auth.${legacy} and UI_HOST=dev-voice.${legacy} (the guide, "7. The Voice UI"). Set them, and delete the DOMAIN line.`,
+        `DOMAIN in ${settingsFile(this.files)} is no longer read: the kit's and the Voice UI's hosts are AUTH_HOST and UI_HOST now, such as AUTH_HOST=dev-auth.${legacy} and UI_HOST=dev-voice.${legacy} (the guide, "7. The Voice UI"). Set them, and delete the DOMAIN line.`,
       );
     }
-    const { site, problems } = siteFrom(this.settings.KIT_HOST, this.settings.UI_HOST);
+    const renamed = (this.settings.KIT_HOST ?? '').trim();
+    if (renamed !== '') {
+      throw new Error(
+        `KIT_HOST in ${settingsFile(this.files)} is AUTH_HOST now: change that line to AUTH_HOST=${renamed} (the guide, "7. The Voice UI").`,
+      );
+    }
+    const { site, problems } = siteFrom(this.settings.AUTH_HOST, this.settings.UI_HOST);
     if (problems.length) throw new Error(`In ${settingsFile(this.files)}: ${problems.join('; ')}.`);
     return site;
   }
@@ -623,13 +638,13 @@ export class Deployment {
   /** The hosts the definition file was last applied with, or null: what every apply passes on. */
   appliedSite(): Site | null {
     const ui = this.template ? undefined : this.state.ui;
-    return ui ? siteFrom(ui.kitHost, ui.uiHost).site : null;
+    return ui ? siteFrom(ui.authHost, ui.uiHost).site : null;
   }
 
   /** The kit's own origin, which its sign-in and admin routes check requests against. */
   kitOrigin(): string {
     const site = this.appliedSite();
-    return site ? `https://${site.kitHost}` : this.kitBase();
+    return site ? `https://${site.authHost}` : this.kitBase();
   }
 
   /**
@@ -721,7 +736,7 @@ export class Deployment {
     // again on their own.
     await this.step('apply', `The services, from ${DEFINITION_FILE}, without their images: nothing deploys yet`, () => {
       // A new deployment starts on its hosts, if it has them: the kit's first deployment is at home there.
-      if (site) this.state.ui = { kitHost: site.kitHost, uiHost: site.uiHost, hosts: {} };
+      if (site) this.state.ui = { authHost: site.authHost, uiHost: site.uiHost, hosts: {} };
       else delete this.state.ui;
       this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply(), PROTOTYPE_SOURCES: '' });
       this.state.sourced = [];
@@ -803,9 +818,9 @@ export class Deployment {
   }
 
   /**
-   * The Voice UI on the operator's own hosts (`KIT_HOST`, `UI_HOST`; the guide, "7. The Voice UI"), once
+   * The Voice UI on the operator's own hosts (`AUTH_HOST`, `UI_HOST`; the guide, "7. The Voice UI"), once
    * the rest is up. Hosts given for the first time, or changed, are applied first: the kit moves to
-   * https://<kit host>, the edge and the runner learn it (KIT_URL, VOICE_UI_ORIGIN), and Railway deploys
+   * https://<auth host>, the edge and the runner learn it (KIT_URL, VOICE_UI_ORIGIN), and Railway deploys
    * the three; the apply also makes the UI's service. A new deployment has its hosts from its first
    * apply. Then the hosts are added to Railway, with the DNS records each needs (earlier hosts are
    * deleted), the UI gets its source, which makes Railway build and deploy it, and it is registered in
@@ -817,17 +832,17 @@ export class Deployment {
     if (want === null) {
       if (applied === null) return;
       throw new Error(
-        `KIT_HOST and UI_HOST are empty in ${settingsFile(this.files)}, but the kit and the Voice UI of "${this.projectName()}" are at ${applied.kitHost} and ${applied.uiHost}. Set KIT_HOST=${applied.kitHost} and UI_HOST=${applied.uiHost} again, or run reset to deploy the prototype again from scratch without the UI.`,
+        `AUTH_HOST and UI_HOST are empty in ${settingsFile(this.files)}, but the kit and the Voice UI of "${this.projectName()}" are at ${applied.authHost} and ${applied.uiHost}. Set AUTH_HOST=${applied.authHost} and UI_HOST=${applied.uiHost} again, or run reset to deploy the prototype again from scratch without the UI.`,
       );
     }
-    const switching = applied?.kitHost !== want.kitHost || applied.uiHost !== want.uiHost;
+    const switching = applied?.authHost !== want.authHost || applied.uiHost !== want.uiHost;
     if (!switching && this.state.done.ui) return;
     this.tools.log(
-      `${this.dryRun ? '~' : '+'} ${switching ? `The kit at https://${want.kitHost}, then ` : ''}the Voice UI at https://${want.uiHost}, which Railway builds from ${UI_BUILD.repository}`,
+      `${this.dryRun ? '~' : '+'} ${switching ? `The kit at https://${want.authHost}, then ` : ''}the Voice UI at https://${want.uiHost}, which Railway builds from ${UI_BUILD.repository}`,
     );
     if (this.dryRun) return;
     delete this.state.done.ui;
-    this.state.ui = { kitHost: want.kitHost, uiHost: want.uiHost, hosts: this.state.ui?.hosts ?? {} };
+    this.state.ui = { authHost: want.authHost, uiHost: want.uiHost, hosts: this.state.ui?.hosts ?? {} };
     const others = ['kit', 'edge', 'runner'];
     if (switching) {
       // A UI built already (the hosts changed) deploys again with its new settings too.
@@ -885,7 +900,7 @@ export class Deployment {
       if (wanted.some((w) => w.host === host)) continue;
       if (this.hostsOf(service).includes(host)) {
         this.railway(['domain', 'delete', host, '--service', service, ...this.where(), '--yes', '--json']);
-        this.tools.log(`  ${host}: deleted, as KIT_HOST or UI_HOST changed`);
+        this.tools.log(`  ${host}: deleted, as AUTH_HOST or UI_HOST changed`);
       }
       delete ui.hosts[host];
       this.saveState();
@@ -977,7 +992,7 @@ export class Deployment {
       {
         env: {
           PROTOTYPE_EMAIL: email ? JSON.stringify(email) : '',
-          PROTOTYPE_KIT_HOST: site?.kitHost ?? '',
+          PROTOTYPE_AUTH_HOST: site?.authHost ?? '',
           PROTOTYPE_UI_HOST: site?.uiHost ?? '',
           ...env,
         },
@@ -1173,7 +1188,7 @@ export class Deployment {
     this.tools.log(
       site
         ? `  Voice UI:    https://${site.uiHost}  (the kit's app switcher lists it too)`
-        : `  Voice UI:    none. Set KIT_HOST and UI_HOST in ${settingsFile(this.files)} to two hosts of a domain you own, and run up again (the guide, "7. The Voice UI").`,
+        : `  Voice UI:    none. Set AUTH_HOST and UI_HOST in ${settingsFile(this.files)} to two hosts of a domain you own, and run up again (the guide, "7. The Voice UI").`,
     );
     this.tools.log(`  Voice API:   https://${edge}/v1  (OpenAI webhook: https://${edge}/hooks/openai/env_openai)`);
     const missing = this.placeholderKeys();
@@ -1192,7 +1207,7 @@ export class Deployment {
     });
     if (!waiting.length) return;
     this.tools.log(
-      `  DNS:         waiting for these records at ${site.domain}'s DNS provider. Until they resolve, the kit and the UI don't answer at ${site.kitHost} and ${site.uiHost}, no browser can sign in to the kit on Railway's domain either (its cookie is for ${site.domain}), and Voice can't check the kit's tokens (it reads the kit's keys from https://${site.kitHost}). Run status to check.`,
+      `  DNS:         waiting for these records at ${site.domain}'s DNS provider. Until they resolve, the kit and the UI don't answer at ${site.authHost} and ${site.uiHost}, no browser can sign in to the kit on Railway's domain either (its cookie is for ${site.domain}), and Voice can't check the kit's tokens (it reads the kit's keys from https://${site.authHost}). Run status to check.`,
     );
     for (const line of waiting) this.tools.log(`    ${line}`);
   }
@@ -1297,7 +1312,7 @@ export class Deployment {
     const applied = this.appliedSite();
     if (site) {
       this.tools.log(
-        `ok   the Voice UI: https://${site.uiHost}, and the kit at https://${site.kitHost} (up prints the DNS records they need)`,
+        `ok   the Voice UI: https://${site.uiHost}, and the kit at https://${site.authHost} (up prints the DNS records they need)`,
       );
       this.tools.log(
         `note Railway builds the Voice UI from GitHub, ${UI_BUILD.repository} (${UI_BUILD.dockerfilePath} on ${UI_BUILD.branch}): Railway's GitHub app needs access to that repository (the guide, "7. The Voice UI")`,
@@ -1307,15 +1322,15 @@ export class Deployment {
       );
     } else if (readable && !applied) {
       this.tools.log(
-        "note the Voice UI: none, as KIT_HOST and UI_HOST are empty (the kit and the Voice API run on Railway's domains)",
+        "note the Voice UI: none, as AUTH_HOST and UI_HOST are empty (the kit and the Voice API run on Railway's domains)",
       );
     }
-    const moved = applied !== null && (applied.kitHost !== site?.kitHost || applied.uiHost !== site.uiHost);
+    const moved = applied !== null && (applied.authHost !== site?.authHost || applied.uiHost !== site.uiHost);
     if (readable && moved) {
       this.tools.log(
         site
-          ? `note the hosts changed from ${applied.kitHost} and ${applied.uiHost}: up moves the kit and the UI to ${site.kitHost} and ${site.uiHost}, with new DNS records`
-          : `FIX  KIT_HOST and UI_HOST are empty, but the kit and the UI are at ${applied.kitHost} and ${applied.uiHost}: set them again, or run reset to deploy without the UI`,
+          ? `note the hosts changed from ${applied.authHost} and ${applied.uiHost}: up moves the kit and the UI to ${site.authHost} and ${site.uiHost}, with new DNS records`
+          : `FIX  AUTH_HOST and UI_HOST are empty, but the kit and the UI are at ${applied.authHost} and ${applied.uiHost}: set them again, or run reset to deploy without the UI`,
       );
       if (!site) ok = false;
     }
@@ -1394,7 +1409,7 @@ export class Deployment {
     this.tools.log('Deploying it again from scratch.\n');
     if (site) {
       this.tools.log(
-        `The new project's hosts, ${site.kitHost} and ${site.uiHost}, need new DNS records (Railway gives each new host its own): up prints them, to replace the old ones.\n`,
+        `The new project's hosts, ${site.authHost} and ${site.uiHost}, need new DNS records (Railway gives each new host its own): up prints them, to replace the old ones.\n`,
       );
     }
     await this.up();

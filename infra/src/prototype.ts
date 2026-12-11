@@ -13,7 +13,7 @@
 //     database URL, and the kit never gets Voice's (AGENTS.md, "Two databases"; design 6.4, NF-15).
 //   - Every image is one CI checked and published to GitHub's registry (ci.yml, prototype.yml), so
 //     Railway builds nothing and the project can become a Railway template as it is. The one exception
-//     is the Voice UI, which runs only on hosts of the operator's own domain (`KIT_HOST` and
+//     is the Voice UI, which runs only on hosts of the operator's own domain (`AUTH_HOST` and
 //     `UI_HOST`, never in a template): Railway builds it from the UI's repository with the UI's own
 //     Dockerfile, because a private image needs Railway's Pro plan.
 //   - No secret in this file: a secret is `'kept'` (set by the deploy command, kept by Railway) or a
@@ -301,14 +301,14 @@ export const UI_APP_ID = 'voice';
 export const SSO_AUDIENCE_PREFIX = 'devresponse-app';
 
 /**
- * The operator's own hosts for the kit and the UI (`KIT_HOST`, `UI_HOST`): the kit, its sign-in and
- * its admin console at https://<kitHost>, the UI at https://<uiHost>, both directly under `domain`,
+ * The operator's own hosts for the kit and the UI (`AUTH_HOST`, `UI_HOST`): the kit, its sign-in and
+ * its admin console at https://<authHost>, the UI at https://<uiHost>, both directly under `domain`,
  * which the kit's session cookie covers. A dev deployment runs at dev-auth.devresponse.com and
  * dev-voice.devresponse.com, production at auth.devresponse.com and voice.devresponse.com (Yuri,
  * 11 December 2026).
  */
 export interface Site {
-  readonly kitHost: string;
+  readonly authHost: string;
   readonly uiHost: string;
   /** The domain both hosts are directly under: the kit's and the UI's cookie domain. */
   readonly domain: string;
@@ -317,7 +317,7 @@ export interface Site {
 /** The custom hosts a site has, each on its service and port. */
 export function customHosts(site: Site): { host: string; service: string; port: number }[] {
   return [
-    { host: site.kitHost, service: 'kit', port: KIT_PORT },
+    { host: site.authHost, service: 'kit', port: KIT_PORT },
     { host: site.uiHost, service: UI_SERVICE, port: UI_PORT },
   ];
 }
@@ -378,24 +378,24 @@ export function hostProblem(value: string): string | null {
 /**
  * The site the settings name, null for none, or why it can't be used: the kit's host and the UI's,
  * given together, each a host of the operator's own domain, and both directly under that one domain,
- * which the kit's cookie then covers. The names are the settings' own (`KIT_HOST`, `UI_HOST` in the
- * settings file, `PROTOTYPE_KIT_HOST`, `PROTOTYPE_UI_HOST` in the definition's environment).
+ * which the kit's cookie then covers. The names are the settings' own (`AUTH_HOST`, `UI_HOST` in the
+ * settings file, `PROTOTYPE_AUTH_HOST`, `PROTOTYPE_UI_HOST` in the definition's environment).
  */
 export function siteFrom(
-  kit: string | undefined,
+  auth: string | undefined,
   ui: string | undefined,
-  names: { kit: string; ui: string } = { kit: 'KIT_HOST', ui: 'UI_HOST' },
+  names: { auth: string; ui: string } = { auth: 'AUTH_HOST', ui: 'UI_HOST' },
 ): { site: Site | null; problems: string[] } {
-  const kitHost = (kit ?? '').trim();
+  const authHost = (auth ?? '').trim();
   const uiHost = (ui ?? '').trim();
-  if (kitHost === '' && uiHost === '') return { site: null, problems: [] };
-  if (kitHost === '' || uiHost === '') {
-    const [given, missing] = kitHost === '' ? [names.ui, names.kit] : [names.kit, names.ui];
+  if (authHost === '' && uiHost === '') return { site: null, problems: [] };
+  if (authHost === '' || uiHost === '') {
+    const [given, missing] = authHost === '' ? [names.ui, names.auth] : [names.auth, names.ui];
     return { site: null, problems: [`${missing} is empty, but ${given} is set: give both hosts, or neither`] };
   }
   const problems = (
     [
-      [names.kit, kitHost],
+      [names.auth, authHost],
       [names.ui, uiHost],
     ] as const
   ).flatMap(([name, host]) => {
@@ -403,21 +403,22 @@ export function siteFrom(
     return problem ? [`${name} ${host} ${problem}`] : [];
   });
   if (problems.length) return { site: null, problems };
-  if (kitHost === uiHost) return { site: null, problems: [`${names.kit} and ${names.ui} must be two hosts, not one`] };
-  if (parentOf(kitHost) !== parentOf(uiHost)) {
+  if (authHost === uiHost)
+    return { site: null, problems: [`${names.auth} and ${names.ui} must be two hosts, not one`] };
+  if (parentOf(authHost) !== parentOf(uiHost)) {
     return {
       site: null,
       problems: [
-        `${names.kit} ${kitHost} and ${names.ui} ${uiHost} must be directly under the same domain, which the kit's sign-in cookie covers, such as dev-auth.devresponse.com and dev-voice.devresponse.com`,
+        `${names.auth} ${authHost} and ${names.ui} ${uiHost} must be directly under the same domain, which the kit's sign-in cookie covers, such as dev-auth.devresponse.com and dev-voice.devresponse.com`,
       ],
     };
   }
-  return { site: { kitHost, uiHost, domain: parentOf(kitHost) }, problems: [] };
+  return { site: { authHost, uiHost, domain: parentOf(authHost) }, problems: [] };
 }
 
 /** The site as the deploy command hands it to the definition file, or null for none; throws on a bad one. */
-export function parseSite(kit: string | undefined, ui: string | undefined): Site | null {
-  const { site, problems } = siteFrom(kit, ui, { kit: 'PROTOTYPE_KIT_HOST', ui: 'PROTOTYPE_UI_HOST' });
+export function parseSite(auth: string | undefined, ui: string | undefined): Site | null {
+  const { site, problems } = siteFrom(auth, ui, { auth: 'PROTOTYPE_AUTH_HOST', ui: 'PROTOTYPE_UI_HOST' });
   if (problems.length) throw new Error(problems.join('; '));
   return site;
 }
@@ -429,10 +430,10 @@ const kitDatabaseUrl = `postgresql://kit:${ref('postgres', 'KIT_DB_PASSWORD')}@$
  * The kit's settings that its migrator needs too (its auth migrator loads the kit's configuration).
  * Each value is written out for each service rather than read from the kit's own variable, which may
  * itself hold a reference: a reference here never points at another reference. The kit's origin is
- * https://<kitHost> with a site, else the domain Railway generates for it.
+ * https://<authHost> with a site, else the domain Railway generates for it.
  */
 function kitSettings(self: boolean, site: Site | null): Record<string, VariableSpec> {
-  const origin = site ? `https://${site.kitHost}` : publicOrigin(self ? null : 'kit');
+  const origin = site ? `https://${site.authHost}` : publicOrigin(self ? null : 'kit');
   return {
     DATABASE_URL: lit(kitDatabaseUrl),
     DB_SCHEMA: lit(KIT_SCHEMA),
@@ -447,7 +448,7 @@ function kitSettings(self: boolean, site: Site | null): Record<string, VariableS
 /**
  * Voice's settings in the prototype, over every variable its packages declare (`'kept'`, as on
  * staging), for the edge, which holds the secrets, and the runner, which reads them from the edge.
- * With a site, the kit is at https://<kitHost>, which is the `iss` of its tokens, and the UI at
+ * With a site, the kit is at https://<authHost>, which is the `iss` of its tokens, and the UI at
  * https://<uiHost>, the one origin CORS allows (packages/api-kit env.ts).
  */
 function voiceVariables(
@@ -466,7 +467,7 @@ function voiceVariables(
     KMS_KEY_ID: lit('unused-the-prototype-uses-the-local-key-wrapper'),
     DATABASE_URL: lit(voiceDatabaseUrl),
     PARSER_URL: lit(privateUrl('parser')),
-    KIT_URL: lit(site ? `https://${site.kitHost}` : publicOrigin('kit')),
+    KIT_URL: lit(site ? `https://${site.authHost}` : publicOrigin('kit')),
     VOICE_PUBLIC_ORIGIN: lit(publicOrigin(role === 'edge' ? null : 'edge')),
     ...(site ? { VOICE_UI_ORIGIN: lit(`https://${site.uiHost}`) } : {}),
     // Nothing archives in the prototype (VOICE_BACKUPS=off on postgres), so its switches stay quiet.
@@ -484,7 +485,7 @@ function voiceVariables(
 /**
  * Every service of the prototype, in the order they start. `email` is the kit's email; without it the
  * kit keeps each email in its outbox and sends none. `site` is the operator's own hosts: with it the
- * kit moves to https://<kitHost> and the Voice UI runs at https://<uiHost>; without it there is no UI,
+ * kit moves to https://<authHost> and the Voice UI runs at https://<uiHost>; without it there is no UI,
  * and the kit and the API run on the domains Railway generates.
  */
 export function prototypeServices(
@@ -492,7 +493,7 @@ export function prototypeServices(
   options: { email?: KitEmail | null; site?: Site | null } = {},
 ): PrototypeService[] {
   const site = options.site ?? null;
-  const kitOrigin = site ? `https://${site.kitHost}` : null;
+  const kitOrigin = site ? `https://${site.authHost}` : null;
   const base = {
     build: null,
     port: null,
@@ -557,7 +558,7 @@ export function prototypeServices(
       port: KIT_PORT,
       // On Railway's domain too, with a site: the deploy command reaches it there, which needs no DNS.
       public: true,
-      customHost: site ? site.kitHost : null,
+      customHost: site ? site.authHost : null,
       // 503 until both of the kit's schemas are migrated (kit docs/docker.md §7), so a deploy waits for
       // kit-migrate.
       healthcheckPath: '/api/health/ready',

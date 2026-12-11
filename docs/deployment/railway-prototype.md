@@ -8,7 +8,7 @@ One command deploys it, from a checkout of this repository (the same commands wo
 bun install                                   # once, at the repository root, and after each pull
 bun infra/src/cli.ts prototype init demo      # writes .env.prototype-demo and its secrets file
 # set ADMIN_EMAIL in .env.prototype-demo, and optionally the kit's email ("6. Email")
-# and the kit's and the Voice UI's hosts, KIT_HOST and UI_HOST ("7. The Voice UI")
+# and the kit's and the Voice UI's hosts, AUTH_HOST and UI_HOST ("7. The Voice UI")
 bun infra/src/cli.ts prototype doctor demo    # checks the tools, the files and the images
 bun infra/src/cli.ts prototype up demo        # makes the project and deploys everything
 ```
@@ -26,7 +26,7 @@ Every service runs an image CI built, booted and published (`.github/workflows/p
 | `edge` | `…:main-bun` | Voice's public API, `/v1` and `/v1/ops`, and the vendors' webhooks. Its pre-deploy runs Voice's migrations. Public |
 | `runner` | `…:main-bun` | Voice's jobs and calls. Private |
 | `parser` | `…:main-bun` | Opens uploaded files. Gets no database URL and no key. Private |
-| `voice-ui` | built by Railway from `devresponse/devresponseapps`, `app-voice/Dockerfile` on `main` | Only with `KIT_HOST` and `UI_HOST` set. The Voice UI, `app-voice`: the kit's side app for Voice (Option C), on the kit's database, sign-in and session, at `https://<UI_HOST>`. Its pages call Voice's API with tokens the kit mints. Public |
+| `voice-ui` | built by Railway from `devresponse/devresponseapps`, `app-voice/Dockerfile` on `main` | Only with `AUTH_HOST` and `UI_HOST` set. The Voice UI, `app-voice`: the kit's side app for Voice (Option C), on the kit's database, sign-in and session, at `https://<UI_HOST>`. Its pages call Voice's API with tokens the kit mints. Public |
 
 ### Two databases on one server
 
@@ -61,7 +61,7 @@ Nothing else is needed: no AWS account, no Neon, no Vercel, no GitHub token. The
   - `RAILWAY_WORKSPACE`: optional, the workspace to make it in.
   - `ADMIN_EMAIL`: the kit's first super admin. Required.
   - `EMAIL_PROVIDER`, `EMAIL_FROM`, `MAILGUN_DOMAIN`, `MAILGUN_BASE_URL`: optional, the kit's email ("6. Email"). Empty, the kit sends no email.
-  - `KIT_HOST`, `UI_HOST`: optional, the hosts the kit and the Voice UI run at, such as `dev-auth.devresponse.com` and `dev-voice.devresponse.com` ("7. The Voice UI"). Empty, there is no Voice UI and the kit stays on Railway's domain.
+  - `AUTH_HOST`, `UI_HOST`: optional, the hosts the kit and the Voice UI run at, such as `dev-auth.devresponse.com` and `dev-voice.devresponse.com` ("7. The Voice UI"). Empty, there is no Voice UI and the kit stays on Railway's domain.
 - **`.env.prototype-<name>.secrets`**, mode 600:
   - The operator's OpenAI and Twilio keys, all optional (below).
   - `RESEND_API_KEY` or `MAILGUN_API_KEY`: the API key of the kit's email provider, if it has one.
@@ -71,7 +71,7 @@ You can keep several prototypes side by side under different names.
 
 ### 2. `doctor`: check before making anything
 
-`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, Node, `bun install`, `ADMIN_EMAIL`, the vendor keys, the kit's email, `KIT_HOST` and `UI_HOST`, and the four published images. It changes nothing. Fix each line it marks `FIX`.
+`bun infra/src/cli.ts prototype doctor <name>` checks the Railway CLI and your sign-in, Node, `bun install`, `ADMIN_EMAIL`, the vendor keys, the kit's email, `AUTH_HOST` and `UI_HOST`, and the four published images. It changes nothing. Fix each line it marks `FIX`.
 
 ### 3. `up`: make and deploy the project
 
@@ -88,12 +88,12 @@ You can keep several prototypes side by side under different names.
 | `connect` | Waits until the kit answers on its domain, then connects Voice to it: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`), and sets the client's ID and secret on `edge` and `VOICE_OPERATOR_ORG_ID` on `kit` and `edge`, without a deploy |
 | `voice` | Gives `edge` and `runner` their image, so they start with all of that, and deploys `kit` again, which reads `VOICE_OPERATOR_ORG_ID` only when it starts. Then `kit-cron` gets its image |
 | `ready` | Waits, up to 20 minutes, until the kit answers `/api/health/ready` and the edge answers `/healthz` on their domains |
-| `ui` | Only with `KIT_HOST` and `UI_HOST` set, and after "Your changes" below: the Voice UI ("7. The Voice UI") |
+| `ui` | Only with `AUTH_HOST` and `UI_HOST` set, and after "Your changes" below: the Voice UI ("7. The Voice UI") |
 | Your changes | Not a step: on every run, once the steps above are done, `up` compares the vendor keys and the kit's email in the two files with what it last set (the state file keeps a fingerprint of each, not the values). If either changed, it sets them and deploys again only the services that read them: `edge` and `runner` for the vendor keys, `kit` for the email |
 
 So each service deploys once, and the kit twice, each time with everything it needs. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave starts more than 3. If Railway starts no deployment for a service within 90 seconds of giving it its image, `up` starts one (`railway redeploy --from-source`). A wave waits up to 15 minutes; a health check that never passes fails its deployment after 5 minutes. If a step stops halfway, running `up` again waits for the deployments that are under way and deploys again only those that failed.
 
-At the end it prints the kit's URL (the admin console), the Voice API's URL, the OpenAI webhook URL and, with `KIT_HOST` and `UI_HOST` set, the Voice UI's URL and any DNS record still missing.
+At the end it prints the kit's URL (the admin console), the Voice API's URL, the OpenAI webhook URL and, with `AUTH_HOST` and `UI_HOST` set, the Voice UI's URL and any DNS record still missing.
 
 If a step fails, `up` stops and says what failed. Fix it and run `up` again: finished steps are skipped. `--dry-run` prints what each step would run and changes nothing.
 
@@ -101,11 +101,11 @@ To change a vendor key, the kit's email or the Voice UI's hosts later, edit the 
 
 ### 4. Sign in
 
-Open the kit's URL and sign in as `ADMIN_EMAIL` with `SEED_ADMIN_PASSWORD` from the secrets file. With `KIT_HOST` set, that is `https://<KIT_HOST>`, such as `https://dev-auth.devresponse.com`, and only there. You are the operator organization's super admin. Make test organizations and people there, then call Voice's API with a token the kit mints for a session (`POST /api/v1/auth/token`, grant `session`, resource `https://<edge domain>/v1`).
+Open the kit's URL and sign in as `ADMIN_EMAIL` with `SEED_ADMIN_PASSWORD` from the secrets file. With `AUTH_HOST` set, that is `https://<AUTH_HOST>`, such as `https://dev-auth.devresponse.com`, and only there. You are the operator organization's super admin. Make test organizations and people there, then call Voice's API with a token the kit mints for a session (`POST /api/v1/auth/token`, grant `session`, resource `https://<edge domain>/v1`).
 
 Use **Sign in**, not **Sign up**: the admin's account exists and is verified already. Signing up with an address that has an account shows the same "verify your email" page as a new sign-up and sends nothing, by design (the kit never says which addresses have accounts). People you make in the kit as the admin (**Users → New user**, with the status **Active**) are verified, and sign in with the password you give them, with or without email. People who sign up themselves need the verification email, so they need "6. Email".
 
-Without `KIT_HOST` and `UI_HOST`, the prototype is the kit's admin console and Voice's API. The Voice UI needs hosts on a domain of yours: "7. The Voice UI".
+Without `AUTH_HOST` and `UI_HOST`, the prototype is the kit's admin console and Voice's API. The Voice UI needs hosts on a domain of yours: "7. The Voice UI".
 
 ### 5. Calls (optional)
 
@@ -129,9 +129,9 @@ To check it, sign in as the admin and open **Email outbox** (under Communication
 
 ### 7. The Voice UI (optional)
 
-The Voice UI is `app-voice` from `devresponse/devresponseapps`, the kit's side app for Voice, deployed as it is: built by its own `Dockerfile`, set up with the kit's settings for an Option C side app (kit `docs/integration-satellite-apps.md` §5.2), and connected to the kit as the kit's `docs/configuration.md`, "Connecting Voice, step by step", says. It has no sign-in of its own: it reads the kit's session cookie. So the kit and the UI must be on two hosts directly under one domain of yours, which the cookie then covers, and it can't be Railway's: `up.railway.app` is a public suffix, which no browser lets a cookie cover. `KIT_HOST` is the kit's host, with its sign-in and admin console, and `UI_HOST` the UI's. The hosts are (Yuri, 11 December 2026):
+The Voice UI is `app-voice` from `devresponse/devresponseapps`, the kit's side app for Voice, deployed as it is: built by its own `Dockerfile`, set up with the kit's settings for an Option C side app (kit `docs/integration-satellite-apps.md` §5.2), and connected to the kit as the kit's `docs/configuration.md`, "Connecting Voice, step by step", says. It has no sign-in of its own: it reads the kit's session cookie. So the kit and the UI must be on two hosts directly under one domain of yours, which the cookie then covers, and it can't be Railway's: `up.railway.app` is a public suffix, which no browser lets a cookie cover. `AUTH_HOST` is the host people sign in at: the kit, with its sign-in and admin console. `UI_HOST` is the UI's. The hosts are (Yuri, 11 December 2026):
 
-| | `KIT_HOST`: the kit, sign-in and admin | `UI_HOST`: the Voice UI |
+| | `AUTH_HOST`: the kit, sign-in and admin | `UI_HOST`: the Voice UI |
 | --- | --- | --- |
 | Dev, this prototype | `dev-auth.devresponse.com` | `dev-voice.devresponse.com` |
 | Production | `auth.devresponse.com` | `voice.devresponse.com` |
@@ -149,14 +149,14 @@ Then:
 1. Set both hosts in `.env.prototype-<name>`:
 
    ```sh
-   KIT_HOST=dev-auth.devresponse.com
+   AUTH_HOST=dev-auth.devresponse.com
    UI_HOST=dev-voice.devresponse.com
    ```
 
-   Lower case, with no `https://`, port, path or trailing dot, and both directly under the same domain. `doctor` checks them, and refuses a reserved name (`example.com`, `.test`, `localhost`), a domain its host shares with all its customers (`up.railway.app`, `vercel.app` and the like), and two hosts under different domains. A settings file made before these two has a `DOMAIN` line instead: `up` refuses it while it holds a value, and says what to set. Delete the line, or leave it empty.
+   Lower case, with no `https://`, port, path or trailing dot, and both directly under the same domain. `doctor` checks them, and refuses a reserved name (`example.com`, `.test`, `localhost`), a domain its host shares with all its customers (`up.railway.app`, `vercel.app` and the like), and two hosts under different domains. A settings file made before these two has a `DOMAIN` line instead, and one set up on 11 December may say `KIT_HOST`, the first name of `AUTH_HOST`: `up` refuses either while it holds a value, and says what to set. Delete the old line, or leave it empty.
 2. Run `up`. On a prototype that runs already, its `ui` step:
-   - Applies the definition file with the hosts, and Railway deploys `kit`, `edge` and `runner` again. The kit's own URL and the issuer of its handoffs become `https://<KIT_HOST>`, and its cookie's domain the domain both hosts are under (`.devresponse.com`); `UI_HOST` becomes the only host a side app may be registered at (`SSO_ALLOWED_ORIGIN_SUFFIXES`, which the kit matches as the host itself or a host under it); and the kit gets a key that signs handoffs (`SSO_HANDOFF_PRIVATE_KEY`, made and kept in the secrets file like every secret). The edge and the runner learn the kit's new origin (`KIT_URL`, which Voice checks the kit's tokens against) and the UI's origin (`VOICE_UI_ORIGIN`, the one origin the edge's CORS allows). The apply also makes the `voice-ui` service, still without a source.
-   - Adds `KIT_HOST` to `kit` and `UI_HOST` to `voice-ui` in Railway, and prints the DNS records each needs.
+   - Applies the definition file with the hosts, and Railway deploys `kit`, `edge` and `runner` again. The kit's own URL and the issuer of its handoffs become `https://<AUTH_HOST>`, and its cookie's domain the domain both hosts are under (`.devresponse.com`); `UI_HOST` becomes the only host a side app may be registered at (`SSO_ALLOWED_ORIGIN_SUFFIXES`, which the kit matches as the host itself or a host under it); and the kit gets a key that signs handoffs (`SSO_HANDOFF_PRIVATE_KEY`, made and kept in the secrets file like every secret). The edge and the runner learn the kit's new origin (`KIT_URL`, which Voice checks the kit's tokens against) and the UI's origin (`VOICE_UI_ORIGIN`, the one origin the edge's CORS allows). The apply also makes the `voice-ui` service, still without a source.
+   - Adds `AUTH_HOST` to `kit` and `UI_HOST` to `voice-ui` in Railway, and prints the DNS records each needs.
    - Gives `voice-ui` its source, so Railway builds the UI from GitHub and deploys it. The first build takes several minutes; the step waits up to 30.
    - Registers the UI in the kit's app catalog, as "Connecting Voice" step 4 says: enterprise app `voice`, origin `https://<UI_HOST>`, audience `devresponse-app:voice`, status available. The kit's app switcher lists it.
 
@@ -166,12 +166,12 @@ Then:
 
 What changes with it:
 
-- **Sign in only at `https://<KIT_HOST>`.** The kit's cookie is now for the hosts' domain, so no browser keeps a session on the kit's Railway domain, and the kit trusts only its own origin.
-- **Add the records at once.** Until they resolve and the certificates are issued, no browser can sign in, and Voice refuses the kit's tokens, because it reads the kit's keys from `https://<KIT_HOST>` (`KIT_URL`). The deploy command goes on working: it reaches the kit on its Railway domain.
+- **Sign in only at `https://<AUTH_HOST>`.** The kit's cookie is now for the hosts' domain, so no browser keeps a session on the kit's Railway domain, and the kit trusts only its own origin.
+- **Add the records at once.** Until they resolve and the certificates are issued, no browser can sign in, and Voice refuses the kit's tokens, because it reads the kit's keys from `https://<AUTH_HOST>` (`KIT_URL`). The deploy command goes on working: it reaches the kit on its Railway domain.
 - **One session for both.** The UI is signed in whenever the kit is, as the same user, with the same permissions; signing out of either signs out of both.
 - **The cookie covers all of `devresponse.com`.** Every site under it receives the kit's session cookie: production's hosts, and any site a third party runs there (a help center or a marketing site, say), so keep those on another domain. A kit on production's hosts has the same cookie domain and sets a cookie of the same name, so one browser is signed in to only one of the two kits at a time, and signing in to one signs out of the other: use a browser profile of its own for the dev deployment. The kit's production deployment is on `devresponse.ca` today, so this starts once production moves to `auth.devresponse.com`.
 - **The UI follows devresponseapps `main`.** Railway builds and deploys it again after each merge there that changes what its image is built from (the service's watch paths: `app-voice/`, `vendor/` and the workspace's root files, such as `package.json` and `pnpm-lock.yaml`), as the other services follow their `main-` tags.
-- **Changing `KIT_HOST` or `UI_HOST`** moves both again: `up` deletes the old hosts, adds the new ones and prints their records, and updates the app's entry in the kit. Remove the old records yourself.
+- **Changing `AUTH_HOST` or `UI_HOST`** moves both again: `up` deletes the old hosts, adds the new ones and prints their records, and updates the app's entry in the kit. Remove the old records yourself.
 - **Emptying them is refused,** because the kit's moved settings and the UI can't be undone by an apply. Set them again, or `reset` to start over without the UI.
 - **`reset`** makes a new project, whose hosts need new records: `up` prints them, to replace the old ones.
 - **Each deployment needs hosts of its own.** A host's DNS records point at one Railway service, so production's hosts, or a second prototype's, can't be the dev deployment's too.
@@ -182,11 +182,11 @@ What changes with it:
 
 | Command | What it does |
 | --- | --- |
-| `status <name>` | Each step's state and what the kit and the edge answer now; with `KIT_HOST` and `UI_HOST`, what each host answers and its DNS records, with those Railway sees marked "in place" |
+| `status <name>` | Each step's state and what the kit and the edge answer now; with `AUTH_HOST` and `UI_HOST`, what each host answers and its DNS records, with those Railway sees marked "in place" |
 | `connect <name>` | Runs the `connect` step again, then deploys `kit`, `edge` and `runner` again and waits for them: after the kit's database was reset, or when the platform client was revoked |
 | `template <name>` | Makes a Railway template (below) |
 | `down <name> --yes` | Deletes the Railway project, its database and its volume. The local files stay. Without `--yes` it only says what it would delete |
-| `reset <name> --yes` | Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway project with every service, database and volume, then runs `up`, which makes a new project. The settings, the passwords and the operator keys are kept, so the admin signs in with the same password; the kit's platform client and the Voice UI's app entry are registered again. With `KIT_HOST` and `UI_HOST`, the new project's hosts need new DNS records ("7. The Voice UI"). Without `--yes` it only says what it would delete |
+| `reset <name> --yes` | Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway project with every service, database and volume, then runs `up`, which makes a new project. The settings, the passwords and the operator keys are kept, so the admin signs in with the same password; the kit's platform client and the Voice UI's app entry are registered again. With `AUTH_HOST` and `UI_HOST`, the new project's hosts need new DNS records ("7. The Voice UI"). Without `--yes` it only says what it would delete |
 | `keygen` | Prints a new Ed25519 private key in the form the kit's `API_JWT_PRIVATE_KEY` takes |
 
 ## The template
