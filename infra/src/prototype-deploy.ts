@@ -342,6 +342,11 @@ export class Deployment {
     return values;
   }
 
+  /** secretValues() as the definition file reads them from PROTOTYPE_VALUES. */
+  valuesForApply(): string {
+    return JSON.stringify(Object.fromEntries(this.secretValues().map((v) => [`${v.service}.${v.name}`, v.value])));
+  }
+
   /** The vendor keys still on placeholders. */
   placeholderKeys(): string[] {
     return VENDOR_KEYS.filter((name) => !this.secrets[name]);
@@ -354,7 +359,11 @@ export class Deployment {
     );
     this.tools.log(`Progress: ${stateFile(this.files)}\n`);
     await this.createProject();
-    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () => this.applyDefinition());
+    // The apply carries the secrets, so the deployments Railway starts for new services already have
+    // their passwords; the secrets step below then sets the same values on their own.
+    await this.step('apply', `The services, from ${DEFINITION_FILE}`, () =>
+      this.applyDefinition({ PROTOTYPE_VALUES: this.valuesForApply() }),
+    );
     await this.step(
       'secrets',
       'The secrets, the operator keys and the first admin, each on the service that holds it',

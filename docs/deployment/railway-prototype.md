@@ -76,7 +76,7 @@ You can keep several prototypes side by side under different names.
 | --- | --- |
 | `project` | `railway init`: a new project, with one environment, `production` |
 | `link` | Links the checkout to it, so the next steps act on it |
-| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, their images, the volume, the cron, the health checks and every variable that isn't a secret |
+| `apply` | `railway config apply --file infra/railway/prototype.ts`: the seven services, their images, the volume, the cron, the health checks and every variable. On this step `up` makes the secrets and hands them to the file in the environment (`PROTOTYPE_VALUES`), so the deployments Railway starts for new services already have their passwords. An apply without it keeps every secret as Railway holds it |
 | `secrets` | Makes the missing secrets, writes them to the secrets file, and sets each one in Railway with `railway variable set --stdin`, so no secret is ever on a command line or in a log |
 | `domains` | A Railway domain for `kit` (port 3000) and for `edge` (port 8080) |
 | `deploy` | Deploys the services in waves, each after the one before has ended well: `postgres`, then `kit-migrate` (the kit's migrations, which the kit's health check waits for), then `kit`, `edge` and `runner`, then `parser`. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave holds more than 3. The Voice migrations also wait up to 3 minutes for a Postgres that is still starting |
