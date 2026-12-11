@@ -26,15 +26,16 @@
 // is. Without it the kit has none, and keeps each email in its outbox. The deploy command passes it on
 // every apply, because an apply removes the variables the file doesn't declare.
 //
-// With PROTOTYPE_DOMAIN, a domain of the operator's own (such as proto.example.com), the kit moves to
-// https://kit.<domain> and the Voice UI joins as a service of its own at https://voice.<domain>, which
-// Railway builds from the UI's repository (src/prototype.ts, `UI_BUILD`). The deploy command passes the
-// domain the project was last given on every apply, and adds the hosts to Railway itself (`railway
-// domain`), as it does the generated domains. Without it there is no UI.
+// With PROTOTYPE_KIT_HOST and PROTOTYPE_UI_HOST, two hosts directly under one domain of the operator's
+// own (such as dev-auth.devresponse.com and dev-voice.devresponse.com), the kit moves to
+// https://<kit host> and the Voice UI joins as a service of its own at https://<UI host>, which Railway
+// builds from the UI's repository (src/prototype.ts, `UI_BUILD`). The deploy command passes the hosts
+// the project was last given on every apply, and adds them to Railway itself (`railway domain`), as it
+// does the generated domains. Without them there is no UI.
 //
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
-// A template has no email and no domain: whoever deploys one adds them afterwards.
+// A template has no email and no hosts of its own: whoever deploys one adds them afterwards.
 //
 // Every image but the UI's is one CI checked and published (src/prototype.ts), which Railway follows.
 
@@ -46,8 +47,8 @@ import {
   imageRef,
   PROTOTYPE_SECRETS,
   type PrototypeService,
-  parseDomain,
   parseKitEmail,
+  parseSite,
   prototypeServices,
 } from '../src/prototype.ts';
 
@@ -57,8 +58,8 @@ export const DEFAULT_PROJECT_NAME = 'devresponse-prototype';
 export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const email = template ? null : parseKitEmail(process.env.PROTOTYPE_EMAIL);
-  const domain = template ? null : parseDomain(process.env.PROTOTYPE_DOMAIN);
-  const services = prototypeServices(await discoverEnv(), { email, domain });
+  const site = template ? null : parseSite(process.env.PROTOTYPE_KIT_HOST, process.env.PROTOTYPE_UI_HOST);
+  const services = prototypeServices(await discoverEnv(), { email, site });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
   const sourced = sourcedServices(
     process.env.PROTOTYPE_SOURCES,
@@ -96,7 +97,7 @@ export default defineRailway(async (ctx) => {
     return data ? [data, node] : [node];
   });
 
-  // The public domains are Railway's generated ones and, with a domain, the operator's hosts, which the
+  // The public domains are Railway's generated ones and, with a site, the operator's hosts, which the
   // deploy command asks for (`railway domain`): Railway manages them itself, outside the definition.
   return project(ctx.projectName ?? DEFAULT_PROJECT_NAME, { resources });
 });
