@@ -362,6 +362,8 @@ function fakeTools(
     cli?: string;
     /** The status each service's new deployment ends in; SUCCESS when not named. */
     deployStatus?: Record<string, string>;
+    /** The status of each service's deployment before the test redeploys it; SUCCESS when not named. */
+    firstStatus?: Record<string, string>;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -388,7 +390,8 @@ function fakeTools(
       if (args[0] === 'deployment') {
         const service = String(args[3]);
         const n = deploys.get(service) ?? 0;
-        const status = n === 0 ? 'SUCCESS' : (options.deployStatus?.[service] ?? 'SUCCESS');
+        const status =
+          n === 0 ? (options.firstStatus?.[service] ?? 'SUCCESS') : (options.deployStatus?.[service] ?? 'SUCCESS');
         return { status: 0, stdout: JSON.stringify([{ id: `${service}-${n}`, status }]), stderr: '' };
       }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
@@ -516,7 +519,8 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(calls.filter((c) => c.args[0] === 'redeploy').length).toBeGreaterThanOrEqual(6);
     // Deployed in waves, each after the one before ended: Postgres, kit-migrate, then the rest.
     const order = calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
-    expect(order.slice(0, 6)).toEqual(['postgres', 'kit-migrate', 'kit', 'edge', 'runner', 'parser']);
+    // Postgres already has a healthy deployment (the one the apply started): it is waited on, not redeployed.
+    expect(order.slice(0, 5)).toEqual(['kit-migrate', 'kit', 'edge', 'runner', 'parser']);
     for (const wave of DEPLOY_WAVES) expect(wave.length).toBeLessThanOrEqual(3);
     // The secrets it made are kept, so the next run sets the same values.
     const kept = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
@@ -608,6 +612,24 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(() => givenValues('[1]')).toThrow(/JSON object/);
   });
 
+  it('redeploys Postgres only when its last deployment failed, never beside a running one', async () => {
+    const { files } = await initialised();
+    const healthy = fakeTools({ responses: kitResponses() });
+    const deployment = new Deployment(files, healthy.tools);
+    deployment.load();
+    deployment.state.projectId = 'proj-1';
+    await deployment.deployInWaves();
+    expect(healthy.calls.some((c) => c.args[0] === 'redeploy' && c.args[2] === 'postgres')).toBe(false);
+    expect(healthy.lines.join('\n')).toContain('postgres: waiting for its deployment postgres-0 (success)');
+
+    const crashed = fakeTools({ responses: kitResponses(), firstStatus: { postgres: 'CRASHED' } });
+    const again = new Deployment(files, crashed.tools);
+    again.load();
+    again.state.projectId = 'proj-1';
+    await again.deployInWaves();
+    expect(crashed.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])[0]).toBe('postgres');
+  });
+
   it('stops the deploy at a wave that fails, before starting the next', async () => {
     const { files } = await initialised();
     const { tools, calls, lines } = fakeTools({ deployStatus: { 'kit-migrate': 'CRASHED' } });
@@ -664,6 +686,31 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const second = fakeTools();
     expect(await prototypeCommand(['down', files.name, '--yes'], files.root, second.tools)).toBe(0);
     expect(second.calls[0]?.args).toEqual(['delete', '--project', 'proj-1', '--yes', '--json']);
+  });
+
+  it('reset wipes the project and deploys a new one under the same name, keeping the passwords', async () => {
+    const { files } = await initialised();
+    const first = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, first.tools).up();
+    const before = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    writeFileSync(secretsFile(files), `${readFileSync(secretsFile(files), 'utf8')}KIT_PLATFORM_CLIENT_SECRET=old\n`);
+
+    const refused = fakeTools();
+    expect(await prototypeCommand(['reset', files.name], files.root, refused.tools)).toBe(1);
+    expect(refused.calls).toEqual([]);
+    expect(refused.lines.join('\n')).toMatch(/deletes Railway project proj-1.*Run reset again with --yes/s);
+
+    const reset = fakeTools({ responses: kitResponses() });
+    expect(await prototypeCommand(['reset', files.name, '--yes'], files.root, reset.tools)).toBe(0);
+    expect(reset.calls[0]?.args).toEqual(['delete', '--project', 'proj-1', '--yes', '--json']);
+    expect(reset.calls[1]?.args.slice(0, 3)).toEqual(['init', '--name', 'voice-demo']);
+    const after = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    expect(after.VOICE_DB_PASSWORD).toBe(before.VOICE_DB_PASSWORD);
+    expect(after.SEED_ADMIN_PASSWORD).toBe(before.SEED_ADMIN_PASSWORD);
+    // The old kit's platform client went with its database; connect registered a new one.
+    expect(after.KIT_PLATFORM_CLIENT_SECRET).toBe('client-secret-1');
+    expect(readFileSync(secretsFile(files), 'utf8')).not.toContain('KIT_PLATFORM_CLIENT_SECRET=old');
+    expect(JSON.parse(readFileSync(stateFile(files), 'utf8')).done.connect).toBeDefined();
   });
 
   it('refuses an unknown option and a missing name', async () => {

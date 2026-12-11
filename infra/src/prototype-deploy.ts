@@ -48,6 +48,12 @@ export const DEPLOY_WAVES: readonly (readonly (typeof DEPLOYED)[number][])[] = [
 const DEPLOY_DONE = new Set(['SUCCESS', 'COMPLETED', 'SLEEPING']);
 const DEPLOY_FAILED = new Set(['FAILED', 'CRASHED', 'REMOVED', 'SKIPPED']);
 
+/**
+ * Services the deploy step never redeploys while one of their deployments is running or starting:
+ * Postgres owns its volume, and Railway starts a deployment of it as soon as the apply creates it.
+ */
+const ONE_AT_A_TIME = new Set<string>(['postgres']);
+
 /** The deployments in `railway deployment list --json`, newest first, whatever object holds them. */
 export function deploymentsFrom(out: string): { id: string; status: string }[] {
   let parsed: unknown;
@@ -435,16 +441,30 @@ export class Deployment {
   /** Redeploys each wave of DEPLOY_WAVES and waits for its new deployments to end well. */
   async deployInWaves(timeoutMs = 15 * 60_000): Promise<void> {
     for (const wave of DEPLOY_WAVES) {
-      const before = new Map<string, string | undefined>(
-        wave.map((service) => [service, this.latestDeployment(service)?.id]),
-      );
-      for (const service of wave) this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+      // A service keeps its new deployment to wait on: one this wave starts, or, for a service that
+      // owns a volume, the one Railway is already running or starting.
+      const awaited = new Map<string, { after?: string; id?: string }>();
+      for (const service of wave) {
+        const latest = this.latestDeployment(service);
+        if (ONE_AT_A_TIME.has(service) && latest && !DEPLOY_FAILED.has(latest.status)) {
+          // Never a second Postgres on its volume: two servers initialising one data directory
+          // overwrite each other's control file, and neither starts again (Yuri's first deploy).
+          awaited.set(service, { id: latest.id });
+          this.tools.log(`  ${service}: waiting for its deployment ${latest.id} (${latest.status.toLowerCase()})`);
+          continue;
+        }
+        awaited.set(service, { ...(latest ? { after: latest.id } : {}) });
+        this.railway(['redeploy', '--service', service, ...this.where(), '--yes']);
+      }
       const deadline = this.tools.now().getTime() + timeoutMs;
       const waiting = new Set<string>(wave);
       while (waiting.size) {
         for (const service of [...waiting]) {
+          const target = awaited.get(service) ?? {};
           const latest = this.latestDeployment(service);
-          if (!latest || latest.id === before.get(service)) continue;
+          if (!latest) continue;
+          if (target.id === undefined && latest.id === target.after) continue;
+          if (target.id !== undefined && latest.id !== target.id) target.id = latest.id;
           if (DEPLOY_FAILED.has(latest.status)) {
             throw new Error(
               `${service}'s deployment ${latest.id} ended ${latest.status}. Look at its deploy logs in Railway, then run up again.`,
@@ -655,6 +675,41 @@ export class Deployment {
     this.saveState();
     this.tools.log('Railway accepted the deletion. The settings and secrets files are left as they are.');
   }
+
+  /**
+   * Wipes the deployment and deploys it again from scratch under the same name: deletes the Railway
+   * project with every service, database and volume, forgets the old kit's platform client (its
+   * database is gone), and runs `up`, which makes a new project. The settings, the passwords and the
+   * operator keys in the secrets file are kept, so the admin signs in with the same password.
+   */
+  async reset(confirmed: boolean): Promise<void> {
+    this.load();
+    if (!confirmed) {
+      throw new Error(
+        `This deletes ${this.state.projectId ? `Railway project ${this.state.projectId} and ` : ''}every service, database and volume of "${this.projectName()}", then deploys it again from scratch. Run reset again with --yes.`,
+      );
+    }
+    if (this.state.projectId) {
+      this.tools.log(`Deleting Railway project ${this.state.projectId} ("${this.projectName()}")`);
+      this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
+    }
+    this.forgetSecrets(['KIT_PLATFORM_CLIENT_ID', 'KIT_PLATFORM_CLIENT_SECRET']);
+    this.state = { domains: {}, done: {} };
+    this.saveState();
+    this.tools.log('Deploying it again from scratch.\n');
+    await this.up();
+  }
+
+  /** Removes these secrets from the secrets file, so the next run makes or fetches them afresh. */
+  private forgetSecrets(names: readonly string[]): void {
+    const path = secretsFile(this.files);
+    if (!existsSync(path)) return;
+    const kept = readFileSync(path, 'utf8')
+      .split(/\r?\n/)
+      .filter((line) => !names.some((name) => line.startsWith(`${name}=`)));
+    writePrivate(path, `${kept.join('\n').replace(/\n*$/, '')}\n`);
+    for (const name of names) delete this.secrets[name];
+  }
 }
 
 /** Whether GitHub's registry has the tag, asked without credentials, as Railway pulls. */
@@ -783,7 +838,7 @@ export async function prototypeCommand(args: readonly string[], root: string, to
   const flags = new Set(args.filter((a) => a.startsWith('--')));
   const [command, name] = args.filter((a) => !a.startsWith('--'));
   const usage =
-    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|keygen> <name> [--dry-run] [--yes]\n' +
+    'usage: cli.ts prototype <init|doctor|up|connect|status|template|down|reset|keygen> <name> [--dry-run] [--yes]\n' +
     '  docs/deployment/railway-prototype.md explains each command.';
   for (const flag of flags) {
     if (!['--dry-run', '--yes'].includes(flag)) {
@@ -822,6 +877,9 @@ export async function prototypeCommand(args: readonly string[], root: string, to
         return 0;
       case 'down':
         await new Deployment(files, tools).down(flags.has('--yes'));
+        return 0;
+      case 'reset':
+        await new Deployment(files, tools).reset(flags.has('--yes'));
         return 0;
       default:
         tools.log(usage);

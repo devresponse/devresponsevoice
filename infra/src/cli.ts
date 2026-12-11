@@ -6,7 +6,7 @@
 //       it only reports (infra/runbook.md, step 6).
 //   bun infra/src/cli.ts r2
 //       Writes infra/r2/*.json from src/r2.ts.
-//   bun infra/src/cli.ts prototype <init|doctor|up|connect|status|template|down|keygen> <name>
+//   bun infra/src/cli.ts prototype <init|doctor|up|connect|status|template|down|reset|keygen> <name>
 //       Deploys the prototype, DevResponse Kit and Voice in one Railway project
 //       (src/prototype-deploy.ts; docs/deployment/railway-prototype.md).
 
