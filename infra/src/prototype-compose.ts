@@ -105,11 +105,17 @@ function healthcheck(s: PrototypeService): Json | undefined {
   return { test: ['CMD', 'bun', '-e', script], interval: '2s', timeout: '5s', retries: 60, start_period: '5s' };
 }
 
-/** The Compose file, as JSON (which Compose reads as YAML). The project name is the caller's. */
+/**
+ * The Compose file, as JSON (which Compose reads as YAML). The project name is the caller's. A service
+ * Railway builds itself (the Voice UI, which runs only on the operator's domain) has no image here and
+ * is left out: its own repository's CI builds and starts its image.
+ */
 export function composeFile(input: ComposeInput): Json {
   const variables = resolveVariables(input);
   const services: Json = {};
   for (const s of input.services) {
+    if (s.image === null) continue;
+    const image = input.images[s.image];
     const environment = variables.get(s.name) ?? {};
     const dependsOn: Json = {};
     // Postgres first; the kit after its migrator; each Voice app after its pre-deploy run.
@@ -119,7 +125,7 @@ export function composeFile(input: ComposeInput): Json {
     if (s.preDeploy) {
       const once = `${s.name}-predeploy`;
       services[once] = {
-        image: input.images[s.image],
+        image,
         network_mode: 'host',
         environment,
         working_dir: '/app',
@@ -132,7 +138,7 @@ export function composeFile(input: ComposeInput): Json {
     }
     const check = healthcheck(s);
     services[s.name] = {
-      image: input.images[s.image],
+      image,
       network_mode: 'host',
       environment,
       ...(s.startCommand ? { entrypoint: [], command: s.startCommand } : {}),

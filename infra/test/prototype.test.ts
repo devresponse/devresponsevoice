@@ -11,16 +11,20 @@ import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import program, { givenValues, sourcedServices } from '../railway/prototype.ts';
 import {
+  domainProblem,
   EMAIL_KEYS,
+  HANDOFF_SECRET,
   HEALTHCHECK_SECONDS,
   imageRef,
   KIT_PIN_FILE,
   KIT_REPOSITORY,
   PROTOTYPE_SECRETS,
   PROTOTYPE_TAGS,
+  parseDomain,
   parseKitEmail,
   prototypeServices,
   senderProblem,
+  UI_BUILD,
   VENDOR_KEYS,
   WAIT_FOR_DATABASE_SCRIPT,
 } from '../src/prototype.ts';
@@ -31,8 +35,11 @@ import {
   cliVersion,
   Deployment,
   deploymentsFrom,
+  dnsLines,
   domainFrom,
   FIRST_DEPLOYMENT_GRACE_MS,
+  hostStatusFrom,
+  hostsFrom,
   idFrom,
   isAtLeast,
   kitConnect,
@@ -42,6 +49,7 @@ import {
   parseEnvFile,
   prototypeCommand,
   type RunResult,
+  registerUiApp,
   SERVICES,
   secretsFile,
   sessionToken,
@@ -56,7 +64,10 @@ const ROOT = new URL('../..', import.meta.url).pathname;
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 
 const savedEnv = Object.fromEntries(
-  ['PROTOTYPE_TEMPLATE', 'PROTOTYPE_SOURCES', 'PROTOTYPE_EMAIL'].map((name) => [name, process.env[name]]),
+  ['PROTOTYPE_TEMPLATE', 'PROTOTYPE_SOURCES', 'PROTOTYPE_EMAIL', 'PROTOTYPE_DOMAIN'].map((name) => [
+    name,
+    process.env[name],
+  ]),
 );
 afterAll(() => {
   for (const [name, value] of Object.entries(savedEnv)) {
@@ -65,13 +76,20 @@ afterAll(() => {
   }
 });
 
-async function definition(template = false, sources?: string, email?: string): Promise<Map<string, ServiceNode>> {
+async function definition(
+  template = false,
+  sources?: string,
+  email?: string,
+  domain?: string,
+): Promise<Map<string, ServiceNode>> {
   if (template) process.env.PROTOTYPE_TEMPLATE = '1';
   else delete process.env.PROTOTYPE_TEMPLATE;
   if (sources === undefined) delete process.env.PROTOTYPE_SOURCES;
   else process.env.PROTOTYPE_SOURCES = sources;
   if (email === undefined) delete process.env.PROTOTYPE_EMAIL;
   else process.env.PROTOTYPE_EMAIL = email;
+  if (domain === undefined) delete process.env.PROTOTYPE_DOMAIN;
+  else process.env.PROTOTYPE_DOMAIN = domain;
   const def: ProjectDefinition = await program(
     createRailwayContext({ environmentName: 'production', projectName: 'voice-demo' }),
     (name, d) => ({ name, ...d }),
@@ -98,11 +116,13 @@ const allText = (node: ServiceNode | undefined): string =>
 
 const VOICE = ['edge', 'runner', 'parser'];
 const KIT = ['kit', 'kit-migrate', 'kit-cron'];
+/** The services as the definition file declares them, in order. */
+const SERVICES_IN_ORDER = ['postgres', 'kit-migrate', 'kit', 'kit-cron', 'edge', 'runner', 'parser'];
 
 describe('the Railway project', () => {
   it('runs one Postgres, the kit with its migrator and cron job, and the three Voice roles', async () => {
     const all = await definition();
-    expect([...all.keys()]).toEqual(['postgres', 'kit-migrate', 'kit', 'kit-cron', 'edge', 'runner', 'parser']);
+    expect([...all.keys()]).toEqual(SERVICES_IN_ORDER);
     for (const node of all.values()) expect(node.deploy?.numReplicas).toBe(1);
   });
 
@@ -341,6 +361,154 @@ describe("the kit's email", () => {
     expect(
       parseEnvFile('EMAIL_FROM="DevResponse <no-reply@devresponse.com>"\nA=\'b\'\nC="d\nJ={"kty":"OKP"}\nE=""\n'),
     ).toEqual({ EMAIL_FROM: 'DevResponse <no-reply@devresponse.com>', A: 'b', C: '"d', J: '{"kty":"OKP"}', E: '' });
+  });
+});
+
+const DOMAIN = 'proto.devresponse.com';
+
+describe('the Voice UI on a domain of your own (PROTOTYPE_DOMAIN)', () => {
+  it('has no UI without a domain, and leaves the kit on the domain Railway generates', async () => {
+    const all = await definition();
+    expect(all.has('voice-ui')).toBe(false);
+    for (const name of ['COOKIE_DOMAIN', 'SSO_ALLOWED_ORIGIN_SUFFIXES', HANDOFF_SECRET.name]) {
+      expect(text(all.get('kit'), name)).toBe('');
+    }
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+    expect(text(all.get('kit'), 'BETTER_AUTH_URL')).toBe('https://${{RAILWAY_PUBLIC_DOMAIN}}');
+    expect(text(all.get('edge'), 'VOICE_UI_ORIGIN')).toBe('preserve');
+  });
+
+  it("adds the UI as the kit's Option C side app, which Railway builds from the apps repository", async () => {
+    const all = await definition(false, undefined, undefined, DOMAIN);
+    expect([...all.keys()]).toEqual([...SERVICES_IN_ORDER, 'voice-ui']);
+    const ui = all.get('voice-ui');
+    expect(ui?.source).toEqual({ type: 'github', repo: 'devresponse/devresponseapps', branch: 'main' });
+    expect(ui?.build).toEqual({
+      builder: 'DOCKERFILE',
+      dockerfilePath: 'app-voice/Dockerfile',
+      watchPatterns: UI_BUILD.watchPatterns,
+    });
+    expect(ui?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    expect(ui?.deploy?.numReplicas).toBe(1);
+    // kit docs/integration-satellite-apps.md §5.2: the kit's database, schema and secret, its own
+    // origin, the cookie on the parent domain, its origin and the kit's as trusted, and the kit as the
+    // issuer of its handoffs.
+    expect(Object.fromEntries(Object.keys(ui?.variables ?? {}).map((name) => [name, text(ui, name)]))).toEqual({
+      PORT: '3000',
+      RAILWAY_DOCKERFILE_PATH: 'app-voice/Dockerfile',
+      DATABASE_URL: text(all.get('kit'), 'DATABASE_URL'),
+      DB_SCHEMA: 'auth',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+      BETTER_AUTH_SECRET: '${{kit.BETTER_AUTH_SECRET}}',
+      BETTER_AUTH_URL: `https://voice.${DOMAIN}`,
+      NEXT_PUBLIC_APP_URL: `https://voice.${DOMAIN}`,
+      NEXT_PUBLIC_PRODUCTION_HOST: `voice.${DOMAIN}`,
+      NEXT_PUBLIC_APP_NAME: 'DevResponse Voice',
+      COOKIE_DOMAIN: `.${DOMAIN}`,
+      ADMIN_TRUSTED_ORIGINS: `https://voice.${DOMAIN},https://kit.${DOMAIN}`,
+      SSO_HANDOFF_ISSUER: `https://kit.${DOMAIN}`,
+      SSO_HANDOFF_AUDIENCE_PREFIX: 'devresponse-app',
+      SSO_HANDOFF_APPLICATION_ID: 'voice',
+      CLIENT_IP_SOURCE: 'x-real-ip',
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+      VOICE_PUBLIC_ORIGIN: 'https://${{edge.RAILWAY_PUBLIC_DOMAIN}}',
+    });
+    // The UI is on the kit's side of the two databases.
+    expect(allText(ui)).not.toMatch(/VOICE_DB_PASSWORD|:5432\/voice\b|voice:\$\{\{/);
+  });
+
+  it('moves the kit to kit.<domain>, with the cookie, the app catalog and the handoff key the UI needs', async () => {
+    const all = await definition(false, undefined, undefined, DOMAIN);
+    const kit = all.get('kit');
+    for (const name of ['BETTER_AUTH_URL', 'SSO_HANDOFF_ISSUER', 'NEXT_PUBLIC_APP_URL']) {
+      expect({ name, value: text(kit, name) }).toEqual({ name, value: `https://kit.${DOMAIN}` });
+    }
+    expect(text(kit, 'COOKIE_DOMAIN')).toBe(`.${DOMAIN}`);
+    expect(text(kit, 'SSO_ALLOWED_ORIGIN_SUFFIXES')).toBe(DOMAIN);
+    expect(text(kit, HANDOFF_SECRET.name)).toBe('preserve');
+    expect(text(all.get('kit-migrate'), 'BETTER_AUTH_URL')).toBe(`https://kit.${DOMAIN}`);
+    // Voice checks the kit's tokens against KIT_URL, their `iss`, and lets the UI's origin through CORS.
+    for (const role of ['edge', 'runner']) {
+      expect(text(all.get(role), 'KIT_URL')).toBe(`https://kit.${DOMAIN}`);
+      expect(text(all.get(role), 'VOICE_UI_ORIGIN')).toBe(`https://voice.${DOMAIN}`);
+    }
+    // The kit's cron reaches it on Railway's domain, which needs no DNS.
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: Railway's reference syntax, resolved by Railway
+    expect(text(all.get('kit-cron'), 'KIT_URL')).toBe('https://${{kit.RAILWAY_PUBLIC_DOMAIN}}');
+  });
+
+  it('gives the UI its source only when PROTOTYPE_SOURCES names it, and its build settings with it', async () => {
+    const without = await definition(false, SERVICES.join(','), undefined, DOMAIN);
+    expect(without.get('voice-ui')?.source).toBeUndefined();
+    expect(without.get('voice-ui')?.build).toBeUndefined();
+    expect(without.get('voice-ui')?.deploy?.healthcheckPath).toBe('/api/health/ready');
+    const withIt = await definition(false, `${SERVICES.join(',')},voice-ui`, undefined, DOMAIN);
+    expect(withIt.get('voice-ui')?.source?.type).toBe('github');
+    // Without a domain there is no UI to name.
+    await expect(definition(false, 'postgres,voice-ui')).rejects.toThrow(/no service called voice-ui/);
+  });
+
+  it('keeps the rules on secrets and references with a domain too', async () => {
+    const all = await definition(false, undefined, undefined, DOMAIN);
+    for (const [service, node] of all) {
+      for (const [name, value] of Object.entries(node.variables ?? {})) {
+        if (!/PASSWORD|SECRET|_KEYS?$|TOKEN|PRIVATE/.test(name)) continue;
+        const ok = value.type === 'preserve' || /^\$\{\{[\w-]+\.[A-Z0-9_]+\}\}$/.test(text(node, name));
+        expect({ service, name, ok }).toEqual({ service, name, ok: true });
+      }
+    }
+    const services = prototypeServices(await discoverEnv(), { domain: DOMAIN });
+    const byName = new Map(services.map((s) => [s.name, s]));
+    for (const s of services) {
+      for (const spec of Object.values(s.variables)) {
+        if (spec === 'kept') continue;
+        for (const [, other, name] of spec.literal.matchAll(/\$\{\{([\w-]+)\.([A-Z0-9_]+)\}\}/g)) {
+          const target = byName.get(other ?? '')?.variables[name ?? ''];
+          if (target === undefined || target === 'kept') continue;
+          expect({ from: s.name, to: `${other}.${name}`, nested: target.literal.includes('${{') }).toEqual({
+            from: s.name,
+            to: `${other}.${name}`,
+            nested: false,
+          });
+        }
+      }
+    }
+    // Compose boots what CI built: the UI is its own repository's to build, so it is left out.
+    const kept = Object.fromEntries(keptNames(services).map((key) => [key, `v-${key}`]));
+    const compose = composeFile({
+      services,
+      images: { voice: 'voice:bun', postgres: 'pg', kit: 'kit', kitMigrate: 'kit-migrate' },
+      kept,
+    }) as { services: Record<string, unknown> };
+    expect(Object.keys(compose.services)).not.toContain('voice-ui');
+  });
+
+  it("is never in a template, whose deployer has no domain of the prototype's", async () => {
+    const template = await definition(true, undefined, undefined, DOMAIN);
+    expect(template.has('voice-ui')).toBe(false);
+    expect(text(template.get('kit'), 'COOKIE_DOMAIN')).toBe('');
+  });
+
+  it('refuses a domain that is not a name the operator owns and can point at Railway', () => {
+    for (const good of [DOMAIN, 'devresponse.ca', 'proto.xn--80ak6aa92e.com']) {
+      expect({ good, problem: domainProblem(good) }).toEqual({ good, problem: null });
+    }
+    for (const [bad, why] of [
+      ['https://proto.devresponse.com', /lower case/],
+      ['Proto.DevResponse.com', /lower case/],
+      ['proto.devresponse.com.', /lower case/],
+      ['localhost', /lower case/],
+      ['proto.example.com', /reserved/],
+      ['voice.test', /reserved/],
+      ['my-app.up.railway.app', /railway\.app/],
+      ['demo.vercel.app', /vercel\.app/],
+    ] as const) {
+      expect(`${bad}: ${domainProblem(bad)}`).toMatch(why);
+    }
+    expect(parseDomain('')).toBeNull();
+    expect(parseDomain(undefined)).toBeNull();
+    expect(parseDomain(` ${DOMAIN} `)).toBe(DOMAIN);
+    expect(() => parseDomain('x.up.railway.app')).toThrow(/PROTOTYPE_DOMAIN/);
   });
 });
 
@@ -583,9 +751,22 @@ function fakeTools(
     email?: string;
     /** Railway starts no deployment when an apply changes a service's variables. */
     noDeployOnSettings?: boolean;
+    /** The domain the project has now, as the last apply gave it (PROTOTYPE_DOMAIN). */
+    domain?: string;
+    /** The custom hosts Railway has, each with its service. */
+    hosts?: Record<string, string>;
+    /** Railway sees every custom host's DNS records. */
+    dnsInPlace?: boolean;
+    /** `railway domain status` fails. */
+    dnsStatusFails?: boolean;
+    /** Railway can't reach the UI's repository: its GitHub app has no access to it. */
+    noGitHubAccess?: boolean;
   } = {},
 ) {
   const calls: Call[] = [];
+  const requests: { method: string; url: string; headers: Record<string, string>; body: string }[] = [];
+  let projectDomain = options.domain ?? '';
+  const hosts: Record<string, string> = { ...options.hosts };
   // Railway, as the fake keeps it: the services that have their image, and each one's deployments.
   const sourced = new Set<string>(options.sourced ?? []);
   const deployments = new Map<string, { id: string; status: string }[]>();
@@ -617,23 +798,118 @@ function fakeTools(
         ...(opts.env ? { env: opts.env } : {}),
       });
       if (options.fail?.(args as string[])) return { status: 1, stdout: '', stderr: 'refused' };
+      const flag = (name: string) => (args.includes(name) ? String(args[args.indexOf(name) + 1]) : '');
+      // The Voice UI's service exists once an apply gave the project a domain.
+      const missing = (service: string) =>
+        service === 'voice-ui' && !projectDomain
+          ? { status: 1, stdout: '', stderr: `Service "${service}" not found in this project` }
+          : null;
       if (args[0] === 'config' && args[1] === 'apply') {
+        const email = opts.env?.PROTOTYPE_EMAIL ?? '';
+        const domain = opts.env?.PROTOTYPE_DOMAIN ?? '';
+        // Railway's CLI refuses, with --yes alone, an apply that removes variables or services.
+        const provider = (json: string) => (JSON.parse(json || 'null') as { provider?: string } | null)?.provider;
+        const removes =
+          (kitEmail !== '' && provider(email) !== provider(kitEmail)) || (projectDomain !== '' && !domain);
+        if (removes && !args.includes('--confirm-destructive')) {
+          return {
+            status: 1,
+            stdout: '',
+            stderr:
+              'Destructive Railway configuration changes require explicit confirmation. Review `railway config plan`, then re-run with `railway config apply --confirm-destructive` if the removals are expected.',
+          };
+        }
         // A service with no image deploys nothing; one that gets its image deploys.
         const list = opts.env?.PROTOTYPE_SOURCES;
-        const named = list === undefined ? [...SERVICES] : list.split(',').filter(Boolean);
-        const kitHadImage = sourced.has('kit');
+        const named =
+          list === undefined ? [...SERVICES, ...(domain ? ['voice-ui'] : [])] : list.split(',').filter(Boolean);
+        if (named.includes('voice-ui') && !domain) {
+          return { status: 1, stdout: '', stderr: 'PROTOTYPE_SOURCES names no service called voice-ui' };
+        }
+        if (named.includes('voice-ui') && options.noGitHubAccess) {
+          return { status: 1, stdout: '', stderr: 'error: Not Authorized' };
+        }
+        const hadImage = new Set(sourced);
         for (const service of named) {
           if (sourced.has(service)) continue;
           sourced.add(service);
           if (!options.noDeployOnSource) deploy(service);
         }
-        // A changed email changes the kit's variables, and Railway deploys a service whose variables
-        // an apply changed (unless it gets its image in the same apply, which deploys it anyway).
-        const email = opts.env?.PROTOTYPE_EMAIL ?? '';
+        // A changed email changes the kit's variables, and a changed domain those of every service that
+        // reads it; Railway deploys a service whose variables an apply changed (unless it gets its image
+        // in the same apply, which deploys it anyway).
+        const changed = new Set<string>();
         if (email !== kitEmail) {
           kitEmail = email;
-          if (kitHadImage && !options.noDeployOnSettings) deploy('kit');
+          changed.add('kit');
         }
+        if (domain !== projectDomain) {
+          projectDomain = domain;
+          for (const service of ['kit', 'kit-migrate', 'edge', 'runner', 'voice-ui']) changed.add(service);
+        }
+        for (const service of changed) {
+          if (hadImage.has(service) && !options.noDeployOnSettings) deploy(service);
+        }
+      }
+      if (args[0] === 'domain') {
+        const service = flag('--service');
+        const refused = missing(service);
+        if (refused) return refused;
+        const host = String(args[2]);
+        if (args[1] === 'list') {
+          const mine = Object.entries(hosts).filter(([, s]) => s === service);
+          const domains = [
+            { domain: `${service}-x1.up.railway.app`, type: 'service' },
+            ...mine.map(([h]) => ({ domain: h, type: 'custom' })),
+          ];
+          return { status: 0, stdout: JSON.stringify({ domains }), stderr: '' };
+        }
+        if (args[1] === 'status' || args[1] === 'delete') {
+          if (hosts[host] !== service) {
+            return { status: 1, stdout: '', stderr: `Domain '${host}' not found on the selected service` };
+          }
+          if (args[1] === 'delete') {
+            delete hosts[host];
+            return { status: 0, stdout: JSON.stringify({ deleted: true }), stderr: '' };
+          }
+          if (options.dnsStatusFails) return { status: 1, stdout: '', stderr: 'error: Failed to fetch' };
+          const zone = host.split('.').slice(-2).join('.');
+          const inPlace = options.dnsInPlace ?? false;
+          const status = {
+            domain: {
+              id: `cd-${host}`,
+              domain: host,
+              type: 'custom',
+              targetPort: 3000,
+              syncStatus: 'ACTIVE',
+              dnsRecords: [
+                {
+                  recordType: 'DNS_RECORD_TYPE_CNAME',
+                  name: host.slice(0, -(zone.length + 1)),
+                  fqdn: host,
+                  requiredValue: `${service}-target.up.railway.app`,
+                  currentValue: '',
+                  status: inPlace ? 'DNS_RECORD_STATUS_PROPAGATED' : 'DNS_RECORD_STATUS_REQUIRES_UPDATE',
+                  zone,
+                  purpose: 'DNS_RECORD_PURPOSE_TRAFFIC_ROUTE',
+                },
+              ],
+              verification: { verified: inPlace, dnsHost: `_railway-verify.${host}`, token: `token-${service}` },
+              certificate: {
+                status: inPlace ? 'CERTIFICATE_STATUS_TYPE_VALID' : 'CERTIFICATE_STATUS_TYPE_VALIDATING_OWNERSHIP',
+              },
+            },
+          };
+          return { status: 0, stdout: JSON.stringify(status), stderr: '' };
+        }
+        if (args[1] !== undefined && !args[1].startsWith('--')) {
+          // A custom host: Railway refuses one it has already.
+          const created = String(args[1]);
+          if (hosts[created]) return { status: 1, stdout: '', stderr: `Domain ${created} is already in use` };
+          hosts[created] = service;
+          return { status: 0, stdout: JSON.stringify({ customDomainCreate: { id: `cd-${created}` } }), stderr: '' };
+        }
+        return { status: 0, stdout: JSON.stringify({ domain: `${service}-x1.up.railway.app` }), stderr: '' };
       }
       if (args[0] === 'redeploy') {
         const service = String(args[2]);
@@ -653,18 +929,24 @@ function fakeTools(
         deploy(service);
       }
       if (args[0] === 'deployment') {
+        const refused = missing(String(args[3]));
+        if (refused) return refused;
         const latest = deployments.get(String(args[3]))?.[0];
         return { status: 0, stdout: JSON.stringify(latest ? [latest] : []), stderr: '' };
       }
       if (args[0] === '--version') return { status: 0, stdout: `${options.cli ?? 'railway 5.80.3'}\n`, stderr: '' };
       if (args[0] === 'init') return { status: 0, stdout: JSON.stringify({ id: 'proj-1', name: args[2] }), stderr: '' };
-      if (args[0] === 'domain')
-        return { status: 0, stdout: JSON.stringify({ domain: `${args[2]}-x1.up.railway.app` }), stderr: '' };
       return { status: 0, stdout: '{}', stderr: '' };
     },
-    fetch: (async (input: string | URL | Request) => {
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       fetches.push(url);
+      requests.push({
+        method: init?.method ?? 'GET',
+        url,
+        headers: Object.fromEntries(new Headers(init?.headers).entries()),
+        body: typeof init?.body === 'string' ? init.body : '',
+      });
       for (const [part, response] of Object.entries(options.responses ?? {})) {
         if (url.includes(part)) return typeof response === 'function' ? response() : response.clone();
       }
@@ -676,7 +958,18 @@ function fakeTools(
     },
     now: () => new Date(clock),
   };
-  return { tools, calls, lines, fetches, deployments, sourced, email: () => kitEmail };
+  return {
+    tools,
+    calls,
+    lines,
+    fetches,
+    requests,
+    deployments,
+    sourced,
+    hosts,
+    email: () => kitEmail,
+    domain: () => projectDomain,
+  };
 }
 
 /** Sets KEY=value lines in a settings or secrets file, replacing each one there or adding it. */
@@ -704,6 +997,18 @@ function kitResponses(registerStatus = 201): Record<string, () => Response> {
       registerStatus === 201
         ? Response.json({ clientId: 'client-1', clientSecret: 'client-secret-1' }, { status: 201 })
         : new Response('{}', { status: registerStatus }),
+  };
+}
+
+/** The kit with its app catalog: the Voice UI is registered (201), or is there already (409). */
+function uiKitResponses(app: 201 | 409 = 201): Record<string, () => Response> {
+  return {
+    ...kitResponses(),
+    '/api/administrator/enterprise-apps/voice': () => Response.json({ ok: true }),
+    '/api/administrator/enterprise-apps': () =>
+      app === 201
+        ? Response.json({ ok: true, id: 'voice' }, { status: 201 })
+        : Response.json({ error: 'id_taken', message: 'errors.id_taken', requestId: 'r-1' }, { status: 409 }),
   };
 }
 
@@ -1189,11 +1494,13 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(quiet.redeployed).toEqual(['kit']);
     expect(quiet.lines).toContain('  kit: no deployment yet, so one was started');
 
-    // Turned off: the apply declares no email, which takes it off the kit.
+    // Turned off: the apply declares no email, which takes it off the kit. Railway's CLI refuses an
+    // apply that removes variables unless it is confirmed (the fake does too).
     setLines(settingsFile(files), { EMAIL_PROVIDER: '' });
     const off = await runAgain({ email: quiet.email() });
     expect(off.set).toEqual([]);
     expect(off.applies.map((c) => c.env?.PROTOTYPE_EMAIL)).toEqual(['']);
+    expect(off.applies[0]?.args).toContain('--confirm-destructive');
     expect(off.deployments.get('kit')?.length).toBe(2);
   });
 
@@ -1229,6 +1536,412 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(await prototypeCommand(['up', 'x', '--force'], ROOT, tools)).toBe(2);
     expect(await prototypeCommand(['up'], ROOT, tools)).toBe(2);
     expect(await prototypeCommand(['keygen'], ROOT, tools)).toBe(0);
+  });
+});
+
+describe('the deploy command with a domain: the Voice UI', () => {
+  const NEXT = 'next.devresponse.com';
+  const customCreates = (calls: Call[]) =>
+    calls.filter((c) => c.args[0] === 'domain' && /\./.test(c.args[1] ?? '')).map((c) => c.args.slice(1, 6));
+
+  it('up with DOMAIN starts the kit on kit.<domain>, then builds the UI, adds the hosts and registers the UI', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const { tools, calls, lines, requests, hosts, deployments } = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, tools).up();
+    const applies = calls.filter((c) => c.args[0] === 'config');
+    // Every apply carries the domain, and none removes anything.
+    expect(applies.length).toBe(7);
+    for (const apply of applies) {
+      expect(apply.env?.PROTOTYPE_DOMAIN).toBe(DOMAIN);
+      expect(apply.args).not.toContain('--confirm-destructive');
+    }
+    // The first apply gives the kit its handoff key with the other secrets; it is kept like them.
+    const secrets = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    const key = secrets[HANDOFF_SECRET.name] ?? '';
+    expect(JSON.parse(applies[0]?.env?.PROTOTYPE_VALUES ?? '{}')[`kit.${HANDOFF_SECRET.name}`]).toBe(key);
+    expect((JSON.parse(key) as { crv?: string }).crv).toBe('Ed25519');
+    expect(key).not.toBe(secrets.API_JWT_PRIVATE_KEY);
+    const set = calls.find((c) => c.args[0] === 'variable' && c.args[2] === HANDOFF_SECRET.name);
+    expect(set?.input).toBe(key);
+    // The UI gets its source last, once everything else is up.
+    expect(applies.at(-1)?.env?.PROTOTYPE_SOURCES).toBe(`${SERVICES.join(',')},voice-ui`);
+    expect(deployments.get('voice-ui')?.length).toBe(1);
+    expect(deployments.get('kit')?.length).toBe(2);
+    expect(customCreates(calls)).toEqual([
+      [`kit.${DOMAIN}`, '--service', 'kit', '--port', '3000'],
+      [`voice.${DOMAIN}`, '--service', 'voice-ui', '--port', '3000'],
+    ]);
+    expect(hosts).toEqual({ [`kit.${DOMAIN}`]: 'kit', [`voice.${DOMAIN}`]: 'voice-ui' });
+    // The kit is reached on Railway's domain, which needs no DNS, and every call but a health check
+    // names the kit's own origin, which is all its origin checks trust.
+    const toKit = requests.filter((r) => r.url.includes('/api/'));
+    expect(toKit.length).toBeGreaterThan(0);
+    for (const r of toKit) expect(r.url.startsWith('https://kit-x1.up.railway.app/')).toBe(true);
+    const calledKit = toKit.filter((r) => !r.url.includes('/api/health/'));
+    expect(calledKit.map((r) => new URL(r.url).pathname)).toEqual([
+      '/api/auth/sign-in/email',
+      '/api/v1/me',
+      '/api/v1/admin/oauth-clients',
+      '/api/auth/sign-in/email',
+      '/api/administrator/enterprise-apps',
+    ]);
+    for (const r of calledKit) expect(r.headers.origin).toBe(`https://kit.${DOMAIN}`);
+    const app = requests.find((r) => r.method === 'POST' && r.url.endsWith('/api/administrator/enterprise-apps'));
+    expect(JSON.parse(app?.body ?? '{}')).toEqual({
+      id: 'voice',
+      label: 'DevResponse Voice',
+      origin: `https://voice.${DOMAIN}`,
+      subdomain: 'voice',
+      sso_audience: 'devresponse-app:voice',
+      status: 'available',
+    });
+    expect(app?.headers.cookie).toContain('session_token');
+    // The DNS records, as Railway names them, and where the prototype is.
+    expect(lines).toContain(`    kit.${DOMAIN}, in the DNS zone devresponse.com:`);
+    expect(lines.some((l) => /^ {6}CNAME +kit\.proto +kit-target\.up\.railway\.app$/.test(l))).toBe(true);
+    expect(lines.some((l) => /^ {6}TXT +_railway-verify\.voice\.proto +railway-verify=token-voice-ui$/.test(l))).toBe(
+      true,
+    );
+    expect(lines).toContain(
+      `  Kit (admin): https://kit.${DOMAIN}  sign in as admin@example.com, password SEED_ADMIN_PASSWORD in ${secretsFile(files)}`,
+    );
+    expect(lines).toContain(`  Voice UI:    https://voice.${DOMAIN}  (the kit's app switcher lists it too)`);
+    expect(lines).toContain("  the kit's app switcher lists the Voice UI (app voice, registered)");
+    const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as {
+      ui: unknown;
+      done: Record<string, string>;
+    };
+    expect(state.ui).toEqual({ domain: DOMAIN, hosts: { [`kit.${DOMAIN}`]: 'kit', [`voice.${DOMAIN}`]: 'voice-ui' } });
+    expect(state.done.ui).toBeDefined();
+
+    // Run again: nothing to do, and the summary only reads the hosts' DNS, now in place.
+    const again = fakeTools({
+      responses: uiKitResponses(),
+      sourced: [...SERVICES, 'voice-ui'],
+      domain: DOMAIN,
+      hosts,
+      dnsInPlace: true,
+    });
+    await new Deployment(files, again.tools).up();
+    expect(again.calls.map((c) => c.args.slice(0, 2).join(' '))).toEqual(['domain status', 'domain status']);
+    expect(again.lines.some((l) => l.startsWith('  DNS:'))).toBe(false);
+  });
+
+  it('up with DOMAIN on a deployment made without one moves the kit, the edge and the runner, then builds the UI', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    setLines(settingsFile(files), { DOMAIN });
+    const dry = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, dry.tools, { dryRun: true }).up();
+    expect(dry.calls).toEqual([]);
+    const fake = fakeTools({ responses: uiKitResponses(), sourced: [...SERVICES] });
+    await new Deployment(files, fake.tools).up();
+    const title = `+ The kit at https://kit.${DOMAIN}, then the Voice UI at https://voice.${DOMAIN}, which Railway builds from devresponse/devresponseapps`;
+    expect(dry.lines).toContain(title.replace(/^\+/, '~'));
+    expect(fake.lines).toContain(title);
+    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    expect(applies.map((c) => [c.env?.PROTOTYPE_DOMAIN, c.env?.PROTOTYPE_SOURCES])).toEqual([
+      [DOMAIN, SERVICES.join(',')],
+      [DOMAIN, `${SERVICES.join(',')},voice-ui`],
+    ]);
+    // The apply that gives the kit its domain brings its handoff key, and no other secret.
+    const values = JSON.parse(applies[0]?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
+    expect(Object.keys(values)).toEqual([`kit.${HANDOFF_SECRET.name}`]);
+    expect(parseEnvFile(readFileSync(secretsFile(files), 'utf8'))[HANDOFF_SECRET.name]).toBe(
+      values[`kit.${HANDOFF_SECRET.name}`],
+    );
+    // Railway deploys the services that read the domain once more each, and builds the UI once.
+    const count = (service: string) => fake.deployments.get(service)?.length;
+    expect(['postgres', 'kit', 'edge', 'runner', 'voice-ui', 'kit-cron'].map(count)).toEqual([1, 2, 2, 2, 1, 1]);
+    // The hosts and their records come right after that apply, while the services deploy.
+    const created = fake.calls.findIndex((c) => c.args[0] === 'domain' && c.args[1] === `kit.${DOMAIN}`);
+    expect(created).toBeGreaterThan(fake.calls.indexOf(applies[0] as Call));
+    expect(created).toBeLessThan(fake.calls.indexOf(applies[1] as Call));
+    expect(fake.hosts).toEqual({ [`kit.${DOMAIN}`]: 'kit', [`voice.${DOMAIN}`]: 'voice-ui' });
+    expect(fake.lines).toContain(
+      `  DNS:         waiting for these records at ${DOMAIN}'s DNS provider. Until they resolve, the kit and the UI don't answer on ${DOMAIN}, no browser can sign in to the kit on Railway's domain either (its cookie is for ${DOMAIN}), and Voice can't check the kit's tokens (it reads the kit's keys from https://kit.${DOMAIN}). Run status to check.`,
+    );
+  });
+
+  it('keeps the domain on every later apply, such as an email change, which may remove variables', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const first = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, first.tools).up();
+    setLines(settingsFile(files), RESEND);
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
+    const fake = fakeTools({ sourced: [...SERVICES, 'voice-ui'], domain: DOMAIN, hosts: first.hosts });
+    await new Deployment(files, fake.tools).up();
+    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    expect(applies.map((c) => [c.env?.PROTOTYPE_DOMAIN, c.env?.PROTOTYPE_SOURCES])).toEqual([
+      [DOMAIN, `${SERVICES.join(',')},voice-ui`],
+    ]);
+    expect(applies[0]?.args).toContain('--confirm-destructive');
+    expect(fake.domain()).toBe(DOMAIN);
+  });
+
+  it("moves the kit and the UI when DOMAIN changes, deletes the old hosts and points the kit's app at the new origin", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const first = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, first.tools).up();
+    setLines(settingsFile(files), { DOMAIN: NEXT });
+    const fake = fakeTools({
+      responses: uiKitResponses(409),
+      sourced: [...SERVICES, 'voice-ui'],
+      domain: DOMAIN,
+      hosts: first.hosts,
+    });
+    await new Deployment(files, fake.tools).up();
+    // One apply: the UI has its source already, and deploys again with its new settings.
+    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    expect(applies.map((c) => [c.env?.PROTOTYPE_DOMAIN, c.env?.PROTOTYPE_SOURCES])).toEqual([
+      [NEXT, `${SERVICES.join(',')},voice-ui`],
+    ]);
+    expect(['kit', 'edge', 'runner', 'voice-ui'].map((s) => fake.deployments.get(s)?.length)).toEqual([2, 2, 2, 2]);
+    expect(fake.calls.filter((c) => c.args[1] === 'delete').map((c) => c.args.slice(2, 5))).toEqual([
+      [`kit.${DOMAIN}`, '--service', 'kit'],
+      [`voice.${DOMAIN}`, '--service', 'voice-ui'],
+    ]);
+    expect(fake.hosts).toEqual({ [`kit.${NEXT}`]: 'kit', [`voice.${NEXT}`]: 'voice-ui' });
+    const patch = fake.requests.find((r) => r.method === 'PATCH');
+    expect(patch?.url).toBe('https://kit-x1.up.railway.app/api/administrator/enterprise-apps/voice');
+    expect(patch?.headers.origin).toBe(`https://kit.${NEXT}`);
+    expect(JSON.parse(patch?.body ?? '{}')).toEqual({
+      label: 'DevResponse Voice',
+      origin: `https://voice.${NEXT}`,
+      subdomain: 'voice',
+      sso_audience: 'devresponse-app:voice',
+      status: 'available',
+    });
+    expect(fake.lines).toContain("  the kit's app switcher lists the Voice UI (app voice, updated)");
+  });
+
+  it('refuses an emptied DOMAIN on a deployment with the UI, and says how to go on', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const first = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, first.tools).up();
+    setLines(settingsFile(files), { DOMAIN: '' });
+    const fake = fakeTools({ sourced: [...SERVICES, 'voice-ui'], domain: DOMAIN, hosts: first.hosts });
+    expect(await prototypeCommand(['up', files.name], files.root, fake.tools)).toBe(1);
+    expect(fake.calls).toEqual([]);
+    expect(fake.lines.join('\n')).toContain(
+      `but the kit and the Voice UI of "voice-demo" are on ${DOMAIN}. Set DOMAIN=${DOMAIN} again, or run reset`,
+    );
+    const doctor = fakeTools();
+    expect(await new Deployment(files, doctor.tools).doctor()).toBe(false);
+    expect(doctor.lines).toContain(
+      `FIX  DOMAIN is empty, but the kit and the UI are on ${DOMAIN}: set it again, or run reset to deploy without the UI`,
+    );
+  });
+
+  it("stops at a UI build that fails, names the build logs and GitHub's access, and goes on from there", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const failed = fakeTools({ responses: uiKitResponses(), firstStatus: { 'voice-ui': 'FAILED' } });
+    expect(await prototypeCommand(['up', files.name], files.root, failed.tools)).toBe(1);
+    expect(failed.lines.join('\n')).toContain(
+      "voice-ui's deployment voice-ui-0 ended FAILED. Look at its build and deploy logs in Railway (a build that can't fetch devresponse/devresponseapps needs Railway's GitHub app to have access to it), then run up again.",
+    );
+    expect(failed.requests.some((r) => r.url.includes('enterprise-apps'))).toBe(false);
+    const again = fakeTools({
+      responses: uiKitResponses(),
+      sourced: [...SERVICES, 'voice-ui'],
+      domain: DOMAIN,
+      hosts: failed.hosts,
+      firstStatus: { 'voice-ui': 'FAILED' },
+    });
+    expect(await prototypeCommand(['up', files.name], files.root, again.tools)).toBe(0);
+    expect(again.calls.filter((c) => c.args[0] === 'config')).toEqual([]);
+    expect(customCreates(again.calls)).toEqual([]);
+    expect(again.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])).toEqual(['voice-ui']);
+    expect(again.requests.some((r) => r.method === 'POST' && r.url.includes('enterprise-apps'))).toBe(true);
+  });
+
+  it("says that Railway's GitHub app needs the UI's repository when the apply giving the UI its source is refused", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const fake = fakeTools({ responses: uiKitResponses(), noGitHubAccess: true });
+    const error = await new Deployment(files, fake.tools).up().catch((e: Error) => e);
+    expect(String(error)).toContain('railway config apply failed');
+    expect(String(error)).toContain(
+      "The Voice UI's source is devresponse/devresponseapps on GitHub: Railway's GitHub app needs access to it",
+    );
+    // The hosts are made, and the next run goes on from the UI's source.
+    expect(fake.hosts).toEqual({ [`kit.${DOMAIN}`]: 'kit', [`voice.${DOMAIN}`]: 'voice-ui' });
+    const again = fakeTools({
+      responses: uiKitResponses(),
+      sourced: SERVICES,
+      domain: DOMAIN,
+      hosts: fake.hosts,
+    });
+    await new Deployment(files, again.tools).up();
+    expect(again.lines).toContain("  the kit's app switcher lists the Voice UI (app voice, registered)");
+  });
+
+  it("tries the UI's registration again while the kit still refuses its new origin (403)", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    let signIns = 0;
+    const ok = kitResponses()['/api/auth/sign-in/email'] as () => Response;
+    const responses = {
+      ...uiKitResponses(),
+      // The first sign-in is the connect step's; the next two meet the kit's previous deployment.
+      '/api/auth/sign-in/email': () => {
+        signIns += 1;
+        return signIns === 2 || signIns === 3 ? new Response('{}', { status: 403 }) : ok();
+      },
+    };
+    const fake = fakeTools({ responses });
+    await new Deployment(files, fake.tools).up();
+    expect(signIns).toBe(4);
+    expect(fake.lines).toContain("  the kit's app switcher lists the Voice UI (app voice, registered)");
+  });
+
+  it("finishes when Railway won't say a host's DNS records, and says where to see them", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const fake = fakeTools({ responses: uiKitResponses(), dnsStatusFails: true });
+    await new Deployment(files, fake.tools).up();
+    expect(fake.lines).toContain("  the kit's app switcher lists the Voice UI (app voice, registered)");
+    expect(fake.lines).toContain(
+      `    voice.${DOMAIN}: Railway gave no DNS records for it here. See them with \`railway domain status voice.${DOMAIN} --service voice-ui\`, or in Railway under voice-ui, Settings, Networking`,
+    );
+    expect(fake.lines).toContain(`  Voice UI:    https://voice.${DOMAIN}  (the kit's app switcher lists it too)`);
+    const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as { done: Record<string, string> };
+    expect(state.done.ui).toBeDefined();
+  });
+
+  it('status lists the UI step, and checks each host and its DNS', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const first = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, first.tools).up();
+    const fake = fakeTools({
+      sourced: [...SERVICES, 'voice-ui'],
+      domain: DOMAIN,
+      hosts: first.hosts,
+      dnsInPlace: true,
+    });
+    await new Deployment(files, fake.tools).status();
+    expect(fake.lines.some((l) => /^ {2}done {2}ui /.test(l))).toBe(true);
+    expect(fake.lines).toContain(`  voice-ui: https://voice.${DOMAIN}/api/health/ready -> HTTP 200`);
+    expect(fake.lines).toContain(`    voice.${DOMAIN}: DNS in place, certificate valid`);
+  });
+
+  it('doctor checks DOMAIN and says what the UI needs', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    const good = fakeTools();
+    await new Deployment(files, good.tools).doctor();
+    expect(good.lines).toContain(
+      `ok   the Voice UI: https://voice.${DOMAIN}, and the kit at https://kit.${DOMAIN} (up prints the DNS records they need)`,
+    );
+    expect(
+      good.lines.some((l) => l.startsWith('note Railway builds the Voice UI from GitHub, devresponse/devresponseapps')),
+    ).toBe(true);
+    expect(good.lines.some((l) => l.includes('is a whole domain'))).toBe(false);
+    setLines(settingsFile(files), { DOMAIN: 'devresponse.com' });
+    const whole = fakeTools();
+    await new Deployment(files, whole.tools).doctor();
+    expect(whole.lines.some((l) => l.startsWith('note DOMAIN=devresponse.com is a whole domain'))).toBe(true);
+    setLines(settingsFile(files), { DOMAIN: 'proto.up.railway.app' });
+    const bad = fakeTools();
+    expect(await new Deployment(files, bad.tools).doctor()).toBe(false);
+    expect(bad.lines.some((l) => l.startsWith('FIX  the Voice UI: DOMAIN in') && l.includes('railway.app'))).toBe(true);
+    const up = fakeTools();
+    expect(await prototypeCommand(['up', files.name], files.root, up.tools)).toBe(1);
+    expect(up.calls).toEqual([]);
+  });
+
+  it('reset deploys the UI again on the same domain, and says the hosts need new DNS records', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { DOMAIN });
+    await new Deployment(files, fakeTools({ responses: uiKitResponses() }).tools).up();
+    const reset = fakeTools({ responses: uiKitResponses() });
+    expect(await prototypeCommand(['reset', files.name, '--yes'], files.root, reset.tools)).toBe(0);
+    expect(reset.lines.some((l) => l.startsWith(`The new project's hosts on ${DOMAIN} need new DNS records`))).toBe(
+      true,
+    );
+    expect(reset.hosts).toEqual({ [`kit.${DOMAIN}`]: 'kit', [`voice.${DOMAIN}`]: 'voice-ui' });
+    expect(reset.requests.some((r) => r.method === 'POST' && r.url.includes('enterprise-apps'))).toBe(true);
+  });
+});
+
+describe("Railway's answers about custom hosts, and the kit's app catalog", () => {
+  it('reads the records a host needs, the TXT proof until Railway has it, and lists the hosts', () => {
+    const status = hostStatusFrom(
+      JSON.stringify({
+        domain: {
+          domain: 'proto.devresponse.com',
+          dnsRecords: [
+            {
+              recordType: 'DNS_RECORD_TYPE_CNAME',
+              name: 'proto',
+              requiredValue: 'x1.up.railway.app',
+              status: 'DNS_RECORD_STATUS_PROPAGATED',
+              zone: 'devresponse.com',
+            },
+          ],
+          verification: {
+            verified: false,
+            dnsHost: '_railway-verify.proto.devresponse.com',
+            token: 'railway-verify=t1',
+          },
+          certificate: { status: 'CERTIFICATE_STATUS_TYPE_VALIDATING_OWNERSHIP' },
+        },
+      }),
+    );
+    expect(status).toEqual({
+      zone: 'devresponse.com',
+      records: [
+        { type: 'CNAME', name: 'proto', value: 'x1.up.railway.app', done: true },
+        { type: 'TXT', name: '_railway-verify.proto', value: 'railway-verify=t1', done: false },
+      ],
+      verified: false,
+      certificate: 'validating ownership',
+    });
+    expect(dnsLines('proto.devresponse.com', status, 'kit')).toEqual([
+      'proto.devresponse.com, in the DNS zone devresponse.com:',
+      '  CNAME  proto                   x1.up.railway.app  (in place)',
+      '  TXT    _railway-verify.proto   railway-verify=t1',
+    ]);
+    expect(hostStatusFrom('not json')).toBeUndefined();
+    expect(hostStatusFrom('{"domain":null}')).toBeUndefined();
+    expect(dnsLines('a.devresponse.com', undefined, 'kit')).toEqual([
+      'a.devresponse.com: Railway gave no DNS records for it here. See them with `railway domain status a.devresponse.com --service kit`, or in Railway under kit, Settings, Networking',
+    ]);
+    expect(hostsFrom('{"domains":[{"domain":"Kit.Proto.DevResponse.com"},{"id":"x"}]}')).toEqual([
+      'kit.proto.devresponse.com',
+    ]);
+    expect(hostsFrom('nope')).toEqual([]);
+  });
+
+  it("says why the kit refused the UI's registration", async () => {
+    const kit = {
+      base: 'https://kit-x1.up.railway.app',
+      origin: `https://kit.${DOMAIN}`,
+      email: 'a@b.co',
+      password: 'p',
+    };
+    for (const [status, code] of [
+      [400, 'origin_not_allowed'],
+      [409, 'audience_taken'],
+    ] as const) {
+      const { tools } = fakeTools({
+        responses: {
+          ...kitResponses(),
+          '/api/administrator/enterprise-apps': () => Response.json({ error: code }, { status }),
+        },
+      });
+      const refused = await registerUiApp(tools.fetch, kit, `https://voice.${DOMAIN}`).catch((e: Error) => e);
+      expect(refused).toBeInstanceOf(Error);
+      const message = (refused as Error).message;
+      expect(message).toContain(`The kit refused to register the Voice UI at https://voice.${DOMAIN}: HTTP ${status} `);
+      expect(message).toContain(code);
+    }
   });
 });
 
