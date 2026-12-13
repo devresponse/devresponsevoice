@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 // The prototype (docs/deployment/railway-prototype.md): DevResponse Kit and Voice in one Railway
 // project on one Postgres server. These tests hold its layout to the rules that keep it deployable
 // and keep the design's two databases apart; CI's prototype job boots the same layout from its images
-// (src/prototype-check.ts).
+// (src/prototype-check.ts). Every key, password and secret in them is made up.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
