@@ -21,6 +21,7 @@ import {
   HANDOFF_SECRET,
   KIT_PORT,
   type KitEmail,
+  kitEmailVariableNames,
   PROTOTYPE_SECRETS,
   PROTOTYPE_TAGS,
   type PrototypeSecret,
@@ -28,6 +29,7 @@ import {
   SEED_ADMIN_EMAIL_VARIABLE,
   type Site,
   SSO_AUDIENCE_PREFIX,
+  STORAGE_ORIGINS_VARIABLE,
   senderProblem,
   siteFrom,
   TRUNK_NAME_VARIABLE,
@@ -38,6 +40,7 @@ import {
   VOICE_PARTS,
   VOICE_SETTINGS,
   type VoicePart,
+  type VolumeConfig,
 } from './prototype.ts';
 import { IMAGE, PORT } from './topology.ts';
 
@@ -62,11 +65,83 @@ export interface Wave {
    */
   apply?: boolean;
   /**
-   * The apply may remove variables, as turning the kit's email off or switching its provider does.
-   * Railway's CLI refuses such an apply with --yes alone (5.70 and later): it takes
-   * --confirm-destructive too, which is passed only then.
+   * The variables (`service.NAME`) the apply may delete, as turning the kit's email off, switching its
+   * provider or emptying the Voice UI's storage does. Railway's CLI refuses with --yes alone an apply
+   * whose plan has a destructive change (5.70 and later); `up` confirms one (--confirm-destructive) only
+   * when every such change in Railway's plan deletes one of these, and stops before the apply otherwise.
    */
-  destructive?: boolean;
+  removes?: readonly string[];
+}
+
+/** A change in Railway's plan for an apply, as `railway config plan --json` lists it. */
+export interface PlannedChange {
+  kind: string;
+  summary: string;
+  severity: string;
+}
+
+/**
+ * Reads `railway config plan --json`'s answer: the changes the apply would make, and each volume Railway
+ * has now, with its size and region. The answer holds the values the apply would write, secrets among
+ * them, so it is never quoted, not even when it isn't a plan.
+ */
+export function planFrom(stdout: string): { changes: PlannedChange[]; volumes: Record<string, VolumeConfig> } {
+  let parsed: unknown;
+  try {
+    const start = stdout.search(/^\{/m);
+    parsed = JSON.parse(start > 0 ? stdout.slice(start) : stdout);
+  } catch {
+    parsed = null;
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(
+      "railway config plan --json answered with something other than Railway's plan. Run doctor, which checks Railway's CLI, then up again.",
+    );
+  }
+  const plan = parsed as { changeSet?: { changes?: unknown }; currentGraph?: { resources?: unknown } };
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  const changes = (Array.isArray(plan.changeSet?.changes) ? plan.changeSet.changes : []).flatMap((change) => {
+    if (change === null || typeof change !== 'object') return [];
+    const { kind, summary, severity } = change as Record<string, unknown>;
+    return [{ kind: text(kind), summary: text(summary) || text(kind), severity: text(severity) }];
+  });
+  const volumes: Record<string, VolumeConfig> = {};
+  for (const resource of Array.isArray(plan.currentGraph?.resources) ? plan.currentGraph.resources : []) {
+    const { type, name, config } = (resource ?? {}) as { type?: unknown; name?: unknown; config?: unknown };
+    if (type !== 'volume' || typeof name !== 'string') continue;
+    const { sizeMB, region } = (config ?? {}) as { sizeMB?: unknown; region?: unknown };
+    volumes[name] = {
+      ...(typeof sizeMB === 'number' ? { sizeMB } : {}),
+      ...(typeof region === 'string' && region !== '' ? { region } : {}),
+    };
+  }
+  return { changes, volumes };
+}
+
+/** The variable (`service.NAME`) a planned change deletes, or undefined for any other change. */
+function deletedVariable(change: PlannedChange): string | undefined {
+  return change.kind === 'variable.delete' ? /^Delete variable (\S+)$/.exec(change.summary)?.[1] : undefined;
+}
+
+/** Why `up` applies none of these changes from Railway's plan, and what to do about them. */
+function refusal(changes: readonly PlannedChange[]): string {
+  const variables = changes.flatMap((change) => deletedVariable(change) ?? []);
+  const others = changes.length - variables.length;
+  return [
+    "Railway's plan for this apply has changes up never makes, so nothing was applied:",
+    ...changes.map((change) => `  ${change.summary}`),
+    ...(variables.length
+      ? [
+          `An apply deletes each variable a service has that the prototype's definition doesn't give it. Delete ${variables.join(', ')} in Railway, or have ${variables.length > 1 ? 'them' : 'it'} added to the definition (infra/src/prototype.ts).`,
+        ]
+      : []),
+    ...(others
+      ? [
+          `${variables.length ? 'The rest' : 'An apply'} would change what the prototype leaves as Railway made it: undo what was changed in Railway by hand.`,
+        ]
+      : []),
+    'Then run up again.',
+  ].join('\n');
 }
 
 /*
@@ -498,6 +573,8 @@ export interface SettingsGroup {
    * does.
    */
   applied: string[];
+  /** The variables (`service.NAME`) the definition file writes from the group, which such an apply may delete. */
+  removable: string[];
 }
 
 /**
@@ -650,6 +727,11 @@ export class Deployment {
   settings: Record<string, string> = {};
   secrets: Record<string, string> = {};
   state: State = emptyState();
+  /**
+   * Each volume Railway has, with its size and region, as this run's last plan showed them: every apply
+   * declares them so (PROTOTYPE_VOLUMES), or Railway's CLI would plan to move the volume.
+   */
+  private volumes: Record<string, VolumeConfig> = {};
 
   constructor(files: Files, tools: Tools, options: { dryRun?: boolean; template?: boolean } = {}) {
     this.files = files;
@@ -704,13 +786,22 @@ export class Deployment {
     writePrivate(path, `${text.replace(/\n?$/, '\n')}${name}=${value}\n`);
   }
 
-  private railway(args: readonly string[], options: { input?: string; env?: Record<string, string> } = {}): string {
+  /**
+   * Runs Railway's CLI and returns what it printed. A call that fails throws with the CLI's own error
+   * line and its last lines; with `quiet`, for an answer that holds secrets (Railway's plan), only from
+   * what it wrote to standard error.
+   */
+  private railway(
+    args: readonly string[],
+    options: { input?: string; env?: Record<string, string>; quiet?: boolean } = {},
+  ): string {
+    const { quiet, ...given } = options;
     const result = this.tools.run('railway', args, {
-      ...options,
-      env: { ...options.env, RAILWAY_CALLER: 'script:prototype' },
+      ...given,
+      env: { ...given.env, RAILWAY_CALLER: 'script:prototype' },
     });
     if (result.status !== 0) {
-      const lines = (result.stderr || result.stdout)
+      const lines = (quiet ? result.stderr : result.stderr || result.stdout)
         .trim()
         .split(/\r?\n/)
         .filter((l) => l.trim() !== '');
@@ -888,6 +979,7 @@ export class Deployment {
         values: keys,
         deploy: ['edge', 'runner'],
         applied: [],
+        removable: [],
       },
       {
         id: 'email',
@@ -897,6 +989,7 @@ export class Deployment {
         values: { email, key },
         deploy: [],
         applied: ['kit'],
+        removable: kitEmailVariableNames().map((name) => `kit.${name}`),
       },
       {
         id: 'voice',
@@ -906,6 +999,7 @@ export class Deployment {
         values: voice,
         deploy: ['edge', 'runner'],
         applied: [],
+        removable: [],
       },
       {
         id: 'ui-storage',
@@ -915,6 +1009,7 @@ export class Deployment {
         values: this.storageOrigins() ?? '',
         deploy: [],
         applied: [UI_SERVICE],
+        removable: [`${UI_SERVICE}.${STORAGE_ORIGINS_VARIABLE}`],
       },
     ];
   }
@@ -1080,8 +1175,8 @@ export class Deployment {
     if (services.length) {
       await this.runWave({
         apply: applied.length > 0,
-        // Turning the email or the storage off, or switching the email's provider, removes variables.
-        destructive: applied.length > 0,
+        // Turning the email or the storage off, or switching the email's provider, deletes their variables.
+        removes: changed.flatMap((group) => group.removable),
         start: applied,
         again,
         wait: services,
@@ -1248,14 +1343,37 @@ export class Deployment {
    * this project even on a CLI without `config apply --project` (before 5.80.0), and after another
    * project (the template's, or another prototype's) was linked in between.
    */
-  private applyDefinition(env: Record<string, string> = {}, destructive = false): void {
+  private applyDefinition(env: Record<string, string> = {}, removes: readonly string[] = []): void {
     this.checkCli();
     // On every apply: an apply removes the kit's email variables when the file doesn't declare them,
     // the Voice UI, with the kit's settings for it, without its hosts, and the UI's storage origin
-    // without it.
+    // without it; and it would move or shrink a volume declared other than as Railway made it.
     const email = this.template ? null : this.kitEmail();
     const site = this.appliedSite();
     this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
+    const settings = () => ({
+      PROTOTYPE_EMAIL: email ? JSON.stringify(email) : '',
+      PROTOTYPE_AUTH_HOST: site?.authHost ?? '',
+      PROTOTYPE_UI_HOST: site?.uiHost ?? '',
+      PROTOTYPE_STORAGE_ORIGINS: this.template ? '' : (this.storageOrigins() ?? ''),
+      PROTOTYPE_VOLUMES: JSON.stringify(this.volumes),
+      ...env,
+    });
+    let plan = this.plan(settings());
+    if (JSON.stringify(plan.volumes) !== JSON.stringify(this.volumes)) {
+      // A volume Railway has that this run doesn't declare as it is yet, such as the one the first apply
+      // made: declared with its size and region, the plan changes neither.
+      this.volumes = plan.volumes;
+      plan = this.plan(settings());
+    }
+    const destructive = plan.changes.filter((change) => change.severity === 'destructive');
+    const refused = destructive.filter((change) => !removes.includes(deletedVariable(change) ?? ''));
+    if (refused.length) throw new Error(refusal(refused));
+    if (destructive.length) {
+      this.tools.log(
+        `  Railway deletes ${destructive.map((change) => deletedVariable(change)).join(', ')}, which the files no longer give`,
+      );
+    }
     this.railway(
       [
         'config',
@@ -1265,18 +1383,19 @@ export class Deployment {
         '--environment',
         ENVIRONMENT,
         '--yes',
-        ...(destructive ? ['--confirm-destructive'] : []),
+        ...(destructive.length ? ['--confirm-destructive'] : []),
       ],
-      {
-        env: {
-          PROTOTYPE_EMAIL: email ? JSON.stringify(email) : '',
-          PROTOTYPE_AUTH_HOST: site?.authHost ?? '',
-          PROTOTYPE_UI_HOST: site?.uiHost ?? '',
-          PROTOTYPE_STORAGE_ORIGINS: this.template ? '' : (this.storageOrigins() ?? ''),
-          ...env,
-        },
-      },
+      { env: settings() },
     );
+  }
+
+  /** Railway's plan for an apply with these settings: what it would change, and the volumes it has. */
+  private plan(env: Record<string, string>): ReturnType<typeof planFrom> {
+    const out = this.railway(['config', 'plan', '--file', DEFINITION_FILE, '--environment', ENVIRONMENT, '--json'], {
+      env,
+      quiet: true,
+    });
+    return planFrom(out);
   }
 
   private latestDeployment(service: string): { id: string; status: string } | undefined {
@@ -1323,7 +1442,7 @@ export class Deployment {
     const fresh = wave.start.filter((service) => !this.state.sourced.includes(service));
     if (fresh.length || wave.apply) {
       const sourced = [...this.state.sourced, ...fresh];
-      this.applyDefinition({ PROTOTYPE_SOURCES: sourced.join(','), ...options.env }, wave.destructive ?? false);
+      this.applyDefinition({ PROTOTYPE_SOURCES: sourced.join(','), ...options.env }, wave.removes ?? []);
       this.state.sourced = sourced;
       this.saveState();
     }

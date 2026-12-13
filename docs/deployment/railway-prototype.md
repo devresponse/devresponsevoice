@@ -146,6 +146,8 @@ Below them, `up` writes what it makes and what the kit gives it, so a later run,
 
 So each service deploys once, and the kit twice, each time with everything it needs. Railway runs at most 3 deployments at once in a Hobby workspace (10 on Pro) and queues the rest, so no wave starts more than 3. If Railway starts no deployment for a service within 90 seconds of giving it its image, `up` starts one (`railway redeploy --from-source`). A wave waits up to 15 minutes; a health check that never passes fails its deployment after 5 minutes. If a step fails, `up` stops and says what failed: fix it and run `up` again, which skips the finished steps, waits for the deployments under way and deploys again only those that failed. `--dry-run` prints what each step would run and changes nothing.
 
+Before every apply, `up` asks Railway for its plan (`railway config plan --json`, which it never prints: the plan holds the secrets the apply writes). The plan says how big Railway made the database's volume and in which region, and every apply after the first declares the volume so: Railway's CLI reads a volume declared without them as one to move, a destructive change it won't apply without a confirmation. An apply that deletes what the files no longer give (turning the kit's email or the UI's storage off) is confirmed, and `up` lists the variables Railway deletes. Any other deletion or change in the plan stops `up` before the apply ([`up` stops before an apply](#up-stops-before-an-apply)).
+
 At the end `up` prints what runs: the kit's URL (the admin console), the Voice UI's, the Voice API's and the OpenAI webhook's, then a line for calls, the kit's email, Voice's storage, Voice's email and the alerts, each on or off, and what is left to do (step 6).
 
 ### 6. After `up`: DNS, CORS and the webhook
@@ -453,6 +455,13 @@ The job prints every service's log. The usual causes:
 ### Postgres won't start: "could not locate a valid checkpoint record"
 
 Two Postgres containers ran on the volume at once, usually while it was first being initialised, and overwrote each other's files. On a new prototype the volume holds nothing yet: open `postgres` → `postgres-data` → Settings → **Wipe volume**, run `railway redeploy --service postgres --yes`, and once it is Online run `up` again. Or start over with `reset <name> --yes`. `up` never deploys a second Postgres beside one that runs or starts: Postgres gets its image once, and is deployed again only when its deployment failed.
+
+### `up` stops before an apply
+
+`up` stops with "Railway's plan for this apply has changes up never makes, so nothing was applied", and lists them. An apply makes Railway's project match the definition, so it deletes what the definition doesn't have:
+
+- **`Delete variable <service>.<NAME>`**: a variable added to a service in Railway by hand. Delete it there, or have it added to the definition (`infra/src/prototype.ts`), then run `up` again.
+- **Anything else**, such as `Delete service <name>`: something added or changed in Railway by hand, such as a service. Undo it there, then run `up` again.
 
 ## Limits of the prototype
 

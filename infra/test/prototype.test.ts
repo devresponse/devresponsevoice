@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { discoverEnv, ROLES } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
-import program, { givenValues, sourcedServices } from '../railway/prototype.ts';
+import program, { givenValues, sourcedServices, volumeConfigs } from '../railway/prototype.ts';
 import {
   EMAIL_KEYS,
   HANDOFF_SECRET,
@@ -73,6 +73,7 @@ const savedEnv = Object.fromEntries(
     'PROTOTYPE_AUTH_HOST',
     'PROTOTYPE_UI_HOST',
     'PROTOTYPE_STORAGE_ORIGINS',
+    'PROTOTYPE_VOLUMES',
   ].map((name) => [name, process.env[name]]),
 );
 afterAll(() => {
@@ -192,6 +193,35 @@ describe('the Railway project', () => {
     for (const name of ['POSTGRES_PASSWORD', 'VOICE_DB_PASSWORD', 'KIT_DB_PASSWORD'])
       expect(text(pg, name)).toBe('preserve');
     expect(pg?.deploy?.restartPolicyType).toBe('ALWAYS');
+  });
+
+  it("declares the database's volume with the size and region Railway gave it, once the deploy passes them", async () => {
+    // Railway's CLI plans a volume declared without them as one whose region is to change: a destructive
+    // change, which it won't apply with --yes alone. The deploy reads them from Railway (PROTOTYPE_VOLUMES).
+    const volumeConfig = async () => {
+      const pg = (await definition()).get('postgres') as {
+        volumeAttachments?: Record<string, { volume?: string; volumeConfig?: unknown }>;
+      };
+      return Object.values(pg.volumeAttachments ?? {}).map((a) => [a.volume, a.volumeConfig]);
+    };
+    delete process.env.PROTOTYPE_VOLUMES;
+    // A new project: Railway makes the volume with its own size, in the region it picks.
+    expect(await volumeConfig()).toEqual([['volume.postgres-data', {}]]);
+    try {
+      process.env.PROTOTYPE_VOLUMES = JSON.stringify({ 'postgres-data': { sizeMB: 5000, region: 'us-west2' } });
+      expect(await volumeConfig()).toEqual([['volume.postgres-data', { sizeMB: 5000, region: 'us-west2' }]]);
+      // A volume Railway doesn't have yet is declared without them.
+      process.env.PROTOTYPE_VOLUMES = JSON.stringify({ 'other-data': { sizeMB: 100 } });
+      expect(await volumeConfig()).toEqual([['volume.postgres-data', {}]]);
+    } finally {
+      delete process.env.PROTOTYPE_VOLUMES;
+    }
+    expect(volumeConfigs('')).toEqual(new Map());
+    expect(volumeConfigs('{"postgres-data":{"region":"us-east4-eqdc4a"}}')).toEqual(
+      new Map([['postgres-data', { region: 'us-east4-eqdc4a' }]]),
+    );
+    expect(() => volumeConfigs('[1]')).toThrow(/JSON object/);
+    expect(() => volumeConfigs('{"postgres-data":{"sizeMB":"big"}}')).toThrow(/postgres-data/);
   });
 
   it('migrates before Voice starts, and waits for the kit to be migrated and ready', async () => {
@@ -850,6 +880,27 @@ interface Call {
   env?: Record<string, string>;
 }
 
+/** The applies among the calls (each comes after Railway's plan for it). */
+const appliesIn = (calls: readonly Call[]) => calls.filter((c) => c.args[0] === 'config' && c.args[1] === 'apply');
+
+/**
+ * The database's volume as Railway's environment holds it once it made one: Railway gives a new volume
+ * a size and a region, and adds its own usage alerts.
+ */
+const LIVE_VOLUME = {
+  sizeMB: 5000,
+  region: 'us-west2',
+  alerts: { usage: { '80': {}, '95': {}, '100': {} } },
+  allowOnlineResize: true,
+};
+
+/** A change in Railway's plan, as `railway config plan --json` lists it. */
+interface PlannedChange {
+  kind: string;
+  summary: string;
+  severity: string;
+}
+
 function fakeTools(
   options: {
     fail?: (args: string[]) => boolean;
@@ -884,6 +935,15 @@ function fakeTools(
     storage?: string;
     /** The variables set in Railway with `railway variable set`, by `service.NAME`. */
     variables?: Record<string, string>;
+    /**
+     * The database's volume Railway has: none for a new project, until its first apply makes one
+     * (LIVE_VOLUME); LIVE_VOLUME for a project whose services have their image (`sourced`).
+     */
+    volume?: typeof LIVE_VOLUME | null;
+    /** Variables someone added in Railway by hand, as `service.NAME`: the file declares none of them. */
+    handSet?: readonly string[];
+    /** Other destructive changes Railway's plan has, such as a service someone added by hand. */
+    otherChanges?: readonly { kind: string; summary: string }[];
   } = {},
 ) {
   const calls: Call[] = [];
@@ -906,6 +966,46 @@ function fakeTools(
   let kitEmail = options.email ?? '';
   let storage = options.storage ?? '';
   const variables = new Map<string, string>(Object.entries(options.variables ?? {}));
+  let volume = options.volume !== undefined ? options.volume : sourced.size ? { ...LIVE_VOLUME } : null;
+  const handSet = new Set(options.handSet ?? []);
+  // Volume changes an apply was confirmed for: Railway would move the volume or shrink it.
+  const volumeChanges: string[] = [];
+  const provider = (json: string) => (JSON.parse(json || 'null') as { provider?: string } | null)?.provider;
+  // What Railway's plan for an apply with this environment has, as its CLI rates each change.
+  const planned = (env: Record<string, string>): PlannedChange[] => {
+    const changes: PlannedChange[] = [];
+    const destructive = (kind: string, summary: string) => changes.push({ kind, summary, severity: 'destructive' });
+    const email = env.PROTOTYPE_EMAIL ?? '';
+    const site = siteKey(env.PROTOTYPE_AUTH_HOST, env.PROTOTYPE_UI_HOST);
+    const origins = env.PROTOTYPE_STORAGE_ORIGINS ?? '';
+    const was = provider(kitEmail);
+    if (kitEmail !== '' && provider(email) !== was) {
+      if (email === '') {
+        destructive('variable.delete', 'Delete variable kit.EMAIL_PROVIDER');
+        destructive('variable.delete', 'Delete variable kit.EMAIL_FROM');
+      }
+      destructive('variable.delete', `Delete variable kit.${was === 'mailgun' ? 'MAILGUN_API_KEY' : 'RESEND_API_KEY'}`);
+    }
+    if (projectSite !== '' && !site) destructive('resource.delete', 'Delete service voice-ui');
+    if (storage !== '' && origins === '' && site !== '') {
+      destructive('variable.delete', 'Delete variable voice-ui.VOICE_STORAGE_ORIGINS');
+    }
+    for (const key of handSet) destructive('variable.delete', `Delete variable ${key}`);
+    for (const change of options.otherChanges ?? []) destructive(change.kind, change.summary);
+    if (volume) {
+      // Railway's CLI drops the alerts it adds when the file leaves them out, but not the size or the
+      // region: a declared region that isn't the volume's is a move.
+      const declared =
+        (JSON.parse(env.PROTOTYPE_VOLUMES || '{}') as Record<string, { sizeMB?: number; region?: string }>)[
+          'postgres-data'
+        ] ?? {};
+      if (declared.sizeMB !== volume.sizeMB || declared.region !== volume.region) {
+        destructive('resource.update', 'Update postgres-data config.region, config.sizeMB');
+      }
+    }
+    changes.push({ kind: 'resource.update', summary: 'Update postgres source', severity: 'safe' });
+    return changes;
+  };
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -930,17 +1030,40 @@ function fakeTools(
         service === 'voice-ui' && !projectSite
           ? { status: 1, stdout: '', stderr: `Service "${service}" not found in this project` }
           : null;
+      if (args[0] === 'config' && args[1] === 'plan') {
+        const env = opts.env ?? {};
+        const changes = planned(env);
+        // As `railway config plan --json` answers: the changes, what Railway has now, and what the file
+        // declares, with the values an apply would write.
+        const answer = {
+          ok: true,
+          command: 'plan',
+          changeSet: { changes: changes.map((c) => ({ ...c, details: [] })) },
+          currentGraph: {
+            resources: volume
+              ? [{ address: 'volume.postgres-data', type: 'volume', name: 'postgres-data', config: volume }]
+              : [],
+          },
+          desiredGraph: {
+            resources: Object.entries(JSON.parse(env.PROTOTYPE_VALUES || '{}') as Record<string, string>).map(
+              ([key, value]) => ({
+                type: 'service',
+                name: key.split('.')[0],
+                variables: { [key.split('.')[1] ?? '']: { type: 'literal', value } },
+              }),
+            ),
+          },
+        };
+        return { status: 0, stdout: `${JSON.stringify(answer, null, 2)}\n`, stderr: '' };
+      }
       if (args[0] === 'config' && args[1] === 'apply') {
         const email = opts.env?.PROTOTYPE_EMAIL ?? '';
         const site = siteKey(opts.env?.PROTOTYPE_AUTH_HOST, opts.env?.PROTOTYPE_UI_HOST);
-        // Railway's CLI refuses, with --yes alone, an apply that removes variables or services.
-        const provider = (json: string) => (JSON.parse(json || 'null') as { provider?: string } | null)?.provider;
         const origins = opts.env?.PROTOTYPE_STORAGE_ORIGINS ?? '';
-        const removes =
-          (kitEmail !== '' && provider(email) !== provider(kitEmail)) ||
-          (projectSite !== '' && !site) ||
-          (storage !== '' && origins === '' && site !== '');
-        if (removes && !args.includes('--confirm-destructive')) {
+        // Railway's CLI refuses, with --yes alone, an apply whose plan has a destructive change: one that
+        // removes variables or services, or moves or shrinks a volume.
+        const destructive = planned(opts.env ?? {}).filter((c) => c.severity === 'destructive');
+        if (destructive.length && !args.includes('--confirm-destructive')) {
           return {
             status: 1,
             stdout: '',
@@ -948,6 +1071,11 @@ function fakeTools(
               'Destructive Railway configuration changes require explicit confirmation. Review `railway config plan`, then re-run with `railway config apply --confirm-destructive` if the removals are expected.',
           };
         }
+        for (const change of destructive)
+          if (change.summary.includes('postgres-data')) volumeChanges.push(change.summary);
+        // The first apply makes the volume; a confirmed one deletes the variables set by hand.
+        volume ??= { ...LIVE_VOLUME };
+        handSet.clear();
         // A service with no image deploys nothing; one that gets its image deploys.
         const list = opts.env?.PROTOTYPE_SOURCES;
         const named =
@@ -1114,6 +1242,8 @@ function fakeTools(
     site: () => projectSite,
     storage: () => storage,
     variables,
+    volume: () => volume,
+    volumeChanges,
   };
 }
 
@@ -1215,9 +1345,27 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     await new Deployment(files, tools).up();
     const verbs = calls.map((c) => c.args.slice(0, 2).join(' '));
     // The apply links first, so it acts on this project on any CLI from 5.70 (no `config apply --project`).
-    expect(verbs.slice(0, 5)).toEqual(['init --name', 'link --project', '--version', 'link --project', 'config apply']);
+    // Railway's plan for each apply comes first: it says what Railway has, and what the apply would change.
+    expect(verbs.slice(0, 6)).toEqual([
+      'init --name',
+      'link --project',
+      '--version',
+      'link --project',
+      'config plan',
+      'config apply',
+    ]);
     expect(calls[3]?.args).toEqual(['link', '--project', 'proj-1', '--environment', 'production', '--json']);
     expect(calls[4]?.args).toEqual([
+      'config',
+      'plan',
+      '--file',
+      'infra/railway/prototype.ts',
+      '--environment',
+      'production',
+      '--json',
+    ]);
+    expect(calls[4]?.env).toEqual(calls[5]?.env);
+    expect(calls[5]?.args).toEqual([
       'config',
       'apply',
       '--file',
@@ -1243,7 +1391,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     ]);
     // The first apply gives no service its image, so nothing deploys before its domains and secrets are
     // set; each later apply gives the next wave theirs, without the secrets.
-    const applies = calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(calls);
     expect(applies.map((c) => c.env?.PROTOTYPE_SOURCES)).toEqual([
       '',
       'postgres,parser',
@@ -1316,12 +1464,104 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
 
   it('stops at a failed step, says so, and goes on from there on the next run', async () => {
     const { files } = await initialised();
-    const first = fakeTools({ fail: (args) => args[0] === 'config' });
+    const first = fakeTools({ fail: (args) => args[0] === 'config' && args[1] === 'apply' });
     expect(await prototypeCommand(['up', files.name], files.root, first.tools)).toBe(1);
     expect(first.lines.join('\n')).toMatch(/Stopped: railway config apply failed/);
     const second = fakeTools({ responses: kitResponses() });
     expect(await prototypeCommand(['up', files.name], files.root, second.tools)).toBe(0);
     expect(second.calls.map((c) => c.args[0]).slice(0, 3)).toEqual(['--version', 'link', 'config']);
+  });
+
+  it("declares the database's volume as Railway made it on every apply after the first, so none plans a destructive change", async () => {
+    const { files } = await initialised();
+    const fake = fakeTools({ responses: kitResponses() });
+    await new Deployment(files, fake.tools).up();
+    const applies = appliesIn(fake.calls);
+    // The first apply makes the volume, with the size and region Railway gives it.
+    expect(applies[0]?.env?.PROTOTYPE_VOLUMES).toBe('{}');
+    expect(applies.length).toBe(6);
+    for (const apply of applies.slice(1)) {
+      expect(JSON.parse(apply.env?.PROTOTYPE_VOLUMES ?? '{}')).toEqual({
+        'postgres-data': { sizeMB: 5000, region: 'us-west2' },
+      });
+    }
+    for (const apply of applies) {
+      expect(apply.args).not.toContain('--confirm-destructive');
+      // Each apply is the one Railway planned just before, with the same settings.
+      const plan = fake.calls[fake.calls.indexOf(apply) - 1];
+      expect(plan?.args.slice(0, 2)).toEqual(['config', 'plan']);
+      expect(plan?.env).toEqual(apply.env);
+    }
+    expect(fake.volumeChanges).toEqual([]);
+    expect(fake.volume()).toEqual(LIVE_VOLUME);
+  });
+
+  it("goes on after a stop in the deploy step, on a project whose first apply made the database's volume", async () => {
+    const { files } = await initialised();
+    let applies = 0;
+    const first = fakeTools({ fail: (args) => args[1] === 'apply' && ++applies === 2 });
+    expect(await prototypeCommand(['up', files.name], files.root, first.tools)).toBe(1);
+    expect(first.lines.join('\n')).toMatch(/Stopped: railway config apply failed/);
+    // Railway as that run left it: every service, none with its image, and the volume.
+    const second = fakeTools({ responses: kitResponses(), volume: { ...LIVE_VOLUME } });
+    expect(await prototypeCommand(['up', files.name], files.root, second.tools)).toBe(0);
+    const [wave] = appliesIn(second.calls);
+    expect(wave?.env?.PROTOTYPE_SOURCES).toBe('postgres,parser');
+    expect(JSON.parse(wave?.env?.PROTOTYPE_VOLUMES ?? '{}')).toEqual({
+      'postgres-data': { sizeMB: 5000, region: 'us-west2' },
+    });
+    expect(wave?.args).not.toContain('--confirm-destructive');
+    expect(second.volumeChanges).toEqual([]);
+  });
+
+  it('stops before an apply whose plan deletes or changes what up never does, and names each change', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    // Turning the kit's email on, on a project with a variable someone added by hand: the apply would
+    // delete it, which up never confirms, though an email change may confirm the email's own deletions.
+    setLines(settingsFile(files), RESEND);
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
+    const hand = fakeTools({ sourced: [...SERVICES], handSet: ['kit.DEBUG'] });
+    expect(await prototypeCommand(['up', files.name], files.root, hand.tools)).toBe(1);
+    const said = hand.lines.join('\n');
+    expect(said).toContain("Railway's plan for this apply has changes up never makes, so nothing was applied:");
+    expect(said).toContain('  Delete variable kit.DEBUG');
+    expect(said).toMatch(/Delete kit\.DEBUG in Railway/);
+    expect(appliesIn(hand.calls)).toEqual([]);
+
+    // Anything else, such as a service added by hand, stops it the same way.
+    const other = fakeTools({
+      sourced: [...SERVICES],
+      otherChanges: [{ kind: 'resource.delete', summary: 'Delete service worker' }],
+    });
+    expect(await prototypeCommand(['up', files.name], files.root, other.tools)).toBe(1);
+    expect(other.lines.join('\n')).toContain('  Delete service worker');
+    expect(appliesIn(other.calls)).toEqual([]);
+
+    // Without them it goes through, and the email's deletions are the only ones up confirms.
+    const clean = fakeTools({ sourced: [...SERVICES] });
+    expect(await prototypeCommand(['up', files.name], files.root, clean.tools)).toBe(0);
+    expect(appliesIn(clean.calls).map((c) => c.args.includes('--confirm-destructive'))).toEqual([false]);
+  });
+
+  it("never shows Railway's plan, which holds the values an apply writes", async () => {
+    const { files } = await initialised();
+    const secret = 'plan-holds-this-secret-0000';
+    const answers = [
+      { status: 1, stdout: `{"desiredGraph":{"value":"${secret}"}}`, stderr: '' },
+      { status: 0, stdout: `not a plan ${secret}`, stderr: '' },
+    ];
+    for (const answer of answers) {
+      const fake = fakeTools();
+      const run = fake.tools.run;
+      fake.tools.run = (command, args, opts) =>
+        args[0] === 'config' && args[1] === 'plan' ? answer : run(command, args, opts);
+      expect(await prototypeCommand(['up', files.name], files.root, fake.tools)).toBe(1);
+      const said = fake.lines.join('\n');
+      expect(said).toMatch(/railway config plan/);
+      expect(said).not.toContain(secret);
+      expect(appliesIn(fake.calls)).toEqual([]);
+    }
   });
 
   it("shows the CLI's own error line, and refuses a CLI older than 5.70 with the command that updates it", async () => {
@@ -1350,7 +1590,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { files } = await initialised();
     const { tools, calls } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
-    const apply = calls.find((c) => c.args[0] === 'config');
+    const apply = appliesIn(calls)[0];
     const values = JSON.parse(apply?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
     const secrets = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
     expect(values['postgres.VOICE_DB_PASSWORD']).toBe(secrets.VOICE_DB_PASSWORD);
@@ -1483,7 +1723,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { tools, calls } = fakeTools();
     expect(await prototypeCommand(['template', files.name], files.root, tools)).toBe(0);
     expect(calls[0]?.args.slice(0, 3)).toEqual(['init', '--name', 'voice-demo-template']);
-    const apply = calls.find((c) => c.args[0] === 'config');
+    const apply = appliesIn(calls)[0];
     expect(apply?.env?.PROTOTYPE_TEMPLATE).toBe('1');
     expect(apply?.env?.PROTOTYPE_EMAIL).toBe('');
     expect(calls.some((c) => c.args[0] === 'variable')).toBe(false);
@@ -1552,7 +1792,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
     const { tools, calls, lines, deployments } = fakeTools({ responses: kitResponses() });
     await new Deployment(files, tools).up();
-    const applies = calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(calls);
     expect(applies.length).toBe(6);
     for (const apply of applies) {
       expect(JSON.parse(apply.env?.PROTOTYPE_EMAIL ?? 'null')).toEqual({ provider: 'resend', from: RESEND.EMAIL_FROM });
@@ -1605,7 +1845,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
       const set = fake.calls
         .filter((c) => c.args[0] === 'variable')
         .map((c) => `${c.args[c.args.indexOf('--service') + 1]}.${c.args[2]}`);
-      const applies = fake.calls.filter((c) => c.args[0] === 'config');
+      const applies = appliesIn(fake.calls);
       return { ...fake, redeployed, set, applies };
     };
 
@@ -1646,6 +1886,9 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     expect(off.set).toEqual([]);
     expect(off.applies.map((c) => c.env?.PROTOTYPE_EMAIL)).toEqual(['']);
     expect(off.applies[0]?.args).toContain('--confirm-destructive');
+    expect(off.lines).toContain(
+      '  Railway deletes kit.EMAIL_PROVIDER, kit.EMAIL_FROM, kit.RESEND_API_KEY, which the files no longer give',
+    );
     expect(off.deployments.get('kit')?.length).toBe(2);
   });
 
@@ -1664,7 +1907,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     );
     const first = fakeTools({ sourced: [...SERVICES] });
     await new Deployment(files, first.tools).up();
-    expect(first.calls.filter((c) => c.args[0] === 'config').length).toBe(1);
+    expect(appliesIn(first.calls).length).toBe(1);
     expect(
       first.calls
         .filter((c) => c.args[0] === 'redeploy')
@@ -1697,7 +1940,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     setLines(settingsFile(files), HOSTS);
     const { tools, calls, lines, requests, hosts, deployments } = fakeTools({ responses: uiKitResponses() });
     await new Deployment(files, tools).up();
-    const applies = calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(calls);
     // Every apply carries the hosts, and none removes anything.
     expect(applies.length).toBe(7);
     for (const apply of applies) {
@@ -1792,7 +2035,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     const title = `+ The kit at https://${AUTH_HOST}, then the Voice UI at https://${UI_HOST}, which Railway builds from devresponse/devresponseapps`;
     expect(dry.lines).toContain(title.replace(/^\+/, '~'));
     expect(fake.lines).toContain(title);
-    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(fake.calls);
     expect(applies.map(hostsAndSources)).toEqual([
       [AUTH_HOST, UI_HOST, SERVICES.join(',')],
       [AUTH_HOST, UI_HOST, `${SERVICES.join(',')},voice-ui`],
@@ -1816,7 +2059,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     );
   });
 
-  it('keeps the hosts on every later apply, such as an email change, which may remove variables', async () => {
+  it('keeps the hosts on every later apply, such as an email change', async () => {
     const { files } = await initialised();
     setLines(settingsFile(files), HOSTS);
     const first = fakeTools({ responses: uiKitResponses() });
@@ -1825,9 +2068,10 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
     const fake = fakeTools({ sourced: [...SERVICES, 'voice-ui'], site: SITE, hosts: first.hosts });
     await new Deployment(files, fake.tools).up();
-    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(fake.calls);
     expect(applies.map(hostsAndSources)).toEqual([[AUTH_HOST, UI_HOST, `${SERVICES.join(',')},voice-ui`]]);
-    expect(applies[0]?.args).toContain('--confirm-destructive');
+    // Turning the email on removes nothing, so nothing needs confirming.
+    expect(applies[0]?.args).not.toContain('--confirm-destructive');
     expect(fake.site()).toBe(`${AUTH_HOST} ${UI_HOST}`);
   });
 
@@ -1845,7 +2089,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     });
     await new Deployment(files, fake.tools).up();
     // One apply: the UI has its source already, and deploys again with its new settings.
-    const applies = fake.calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(fake.calls);
     expect(applies.map(hostsAndSources)).toEqual([[NEXT.AUTH_HOST, NEXT.UI_HOST, `${SERVICES.join(',')},voice-ui`]]);
     expect(['kit', 'edge', 'runner', 'voice-ui'].map((s) => fake.deployments.get(s)?.length)).toEqual([2, 2, 2, 2]);
     expect(fake.calls.filter((c) => c.args[1] === 'delete').map((c) => c.args.slice(2, 5))).toEqual([
@@ -2078,7 +2322,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
       `voice.${OLD}`,
     ]);
     expect(fake.hosts).toEqual({ [AUTH_HOST]: 'kit', [UI_HOST]: 'voice-ui' });
-    expect(fake.calls.filter((c) => c.args[0] === 'config').map(hostsAndSources)).toEqual([
+    expect(appliesIn(fake.calls).map(hostsAndSources)).toEqual([
       [AUTH_HOST, UI_HOST, `${SERVICES.join(',')},voice-ui`],
     ]);
   });
@@ -2182,7 +2426,7 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
     const { tools, calls, lines, deployments } = fakeTools({ responses: uiKitResponses() });
     await new Deployment(files, tools).up();
     const given: Record<string, string> = { ...STORAGE, ...STORAGE_KEYS, ...SES, ...SES_KEYS };
-    const applies = calls.filter((c) => c.args[0] === 'config');
+    const applies = appliesIn(calls);
     const values = JSON.parse(applies[0]?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
     for (const [name, value] of Object.entries(given)) {
       expect({ name, value: values[`edge.${name}`] }).toEqual({ name, value });
@@ -2288,7 +2532,7 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
       });
       await new Deployment(files, fake.tools).up();
       const redeployed = fake.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
-      const applies = fake.calls.filter((c) => c.args[0] === 'config');
+      const applies = appliesIn(fake.calls);
       return { ...fake, redeployed, applies };
     };
 
