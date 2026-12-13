@@ -33,9 +33,14 @@
 // the project was last given on every apply, and adds them to Railway itself (`railway domain`), as it
 // does the generated domains. Without them there is no UI.
 //
+// With PROTOTYPE_STORAGE_ORIGINS, the origin of Voice's storage (R2's endpoint for the operator's
+// account), the Voice UI's pages may upload to it and play from it (`VOICE_STORAGE_ORIGINS`). The deploy
+// command passes it on every apply, from R2_ACCOUNT_ID in its settings file. Without it the UI's
+// browser refuses both.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
-// A template has no email and no hosts of its own: whoever deploys one adds them afterwards.
+// A template has no email, no hosts and no storage of its own: whoever deploys one adds them afterwards.
 //
 // Every image but the UI's is one CI checked and published (src/prototype.ts), which Railway follows.
 
@@ -49,6 +54,7 @@ import {
   type PrototypeService,
   parseKitEmail,
   parseSite,
+  parseStorageOrigins,
   prototypeServices,
 } from '../src/prototype.ts';
 
@@ -59,7 +65,8 @@ export default defineRailway(async (ctx) => {
   const template = process.env.PROTOTYPE_TEMPLATE === '1';
   const email = template ? null : parseKitEmail(process.env.PROTOTYPE_EMAIL);
   const site = template ? null : parseSite(process.env.PROTOTYPE_AUTH_HOST, process.env.PROTOTYPE_UI_HOST);
-  const services = prototypeServices(await discoverEnv(), { email, site });
+  const storageOrigins = template ? null : parseStorageOrigins(process.env.PROTOTYPE_STORAGE_ORIGINS);
+  const services = prototypeServices(await discoverEnv(), { email, site, storageOrigins });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
   const sourced = sourcedServices(
     process.env.PROTOTYPE_SOURCES,

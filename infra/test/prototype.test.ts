@@ -66,9 +66,14 @@ const ROOT = new URL('../..', import.meta.url).pathname;
 const read = (path: string) => readFileSync(join(ROOT, path), 'utf8');
 
 const savedEnv = Object.fromEntries(
-  ['PROTOTYPE_TEMPLATE', 'PROTOTYPE_SOURCES', 'PROTOTYPE_EMAIL', 'PROTOTYPE_AUTH_HOST', 'PROTOTYPE_UI_HOST'].map(
-    (name) => [name, process.env[name]],
-  ),
+  [
+    'PROTOTYPE_TEMPLATE',
+    'PROTOTYPE_SOURCES',
+    'PROTOTYPE_EMAIL',
+    'PROTOTYPE_AUTH_HOST',
+    'PROTOTYPE_UI_HOST',
+    'PROTOTYPE_STORAGE_ORIGINS',
+  ].map((name) => [name, process.env[name]]),
 );
 afterAll(() => {
   for (const [name, value] of Object.entries(savedEnv)) {
@@ -82,6 +87,7 @@ async function definition(
   sources?: string,
   email?: string,
   site?: { authHost: string; uiHost: string },
+  storage?: string,
 ): Promise<Map<string, ServiceNode>> {
   if (template) process.env.PROTOTYPE_TEMPLATE = '1';
   else delete process.env.PROTOTYPE_TEMPLATE;
@@ -96,6 +102,8 @@ async function definition(
     process.env.PROTOTYPE_AUTH_HOST = site.authHost;
     process.env.PROTOTYPE_UI_HOST = site.uiHost;
   }
+  if (storage === undefined) delete process.env.PROTOTYPE_STORAGE_ORIGINS;
+  else process.env.PROTOTYPE_STORAGE_ORIGINS = storage;
   const def: ProjectDefinition = await program(
     createRailwayContext({ environmentName: 'production', projectName: 'voice-demo' }),
     (name, d) => ({ name, ...d }),
@@ -565,6 +573,64 @@ describe('the Voice UI on hosts of your own (PROTOTYPE_AUTH_HOST, PROTOTYPE_UI_H
   });
 });
 
+/** Voice's own settings the deploy command's files may give (the guide, "Voice's storage, email and alerts"). */
+const VOICE_FILE_SETTINGS = [
+  'R2_ACCOUNT_ID',
+  'R2_BUCKET',
+  'R2_ACCESS_KEY_ID',
+  'R2_SECRET_ACCESS_KEY',
+  'R2_DELETION_LOG_BUCKET',
+  'R2_DELETION_LOG_ACCESS_KEY_ID',
+  'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+  'SES_FROM',
+  'SES_REGION',
+  'SES_CONFIGURATION_SET',
+  'SES_ACCESS_KEY_ID',
+  'SES_SECRET_ACCESS_KEY',
+  'POSTMARK_FROM',
+  'POSTMARK_MESSAGE_STREAM',
+  'POSTMARK_SERVER_TOKEN',
+  'ANTHROPIC_TEXT_MODEL',
+  'ANTHROPIC_API_KEY',
+  'OBSERVABILITY_PAGE_EMAILS',
+  'OBSERVABILITY_DIGEST_EMAILS',
+];
+/** An R2 account ID in the form Cloudflare gives one (32 hexadecimal characters): made up. */
+const R2_ACCOUNT = '0123456789abcdef0123456789abcdef';
+const R2_ORIGIN = `https://${R2_ACCOUNT}.r2.cloudflarestorage.com`;
+
+describe("Voice's own settings in the Railway project: storage, email, alerts and the trunk", () => {
+  it('keeps each one on the edge, as the vendor keys are, and has the runner read it from there', async () => {
+    const all = await definition();
+    for (const name of [...VOICE_FILE_SETTINGS, 'VOICE_PLATFORM_TRUNK_NAME']) {
+      expect({ name, edge: text(all.get('edge'), name), runner: text(all.get('runner'), name) }).toEqual({
+        name,
+        edge: 'preserve',
+        runner: `\${{edge.${name}}}`,
+      });
+    }
+    // The parser holds no storage, email or model key (7.7).
+    for (const name of VOICE_FILE_SETTINGS) expect(text(all.get('parser'), name)).toBe('');
+  });
+
+  it("gives the Voice UI the storage's origin, which its pages upload to and play from, only with storage", async () => {
+    const withStorage = await definition(false, undefined, undefined, SITE, R2_ORIGIN);
+    expect(text(withStorage.get('voice-ui'), 'VOICE_STORAGE_ORIGINS')).toBe(R2_ORIGIN);
+    const without = await definition(false, undefined, undefined, SITE);
+    expect(text(without.get('voice-ui'), 'VOICE_STORAGE_ORIGINS')).toBe('');
+    // A template has no UI, and so no storage origin.
+    expect((await definition(true, undefined, undefined, SITE, R2_ORIGIN)).has('voice-ui')).toBe(false);
+    // The UI takes exact https origins only (app-voice env.ts): no path, wildcard or plain http.
+    for (const bad of [
+      `${R2_ORIGIN}/voice-files`,
+      'https://*.r2.cloudflarestorage.com',
+      `http://${R2_ACCOUNT}.r2.dev`,
+    ]) {
+      await expect(definition(false, undefined, undefined, SITE, bad)).rejects.toThrow(/PROTOTYPE_STORAGE_ORIGINS/);
+    }
+  });
+});
+
 describe('two databases on one server (AGENTS.md "Two databases"; design 6.4, NF-15)', () => {
   it("never gives Voice the kit's database, nor the kit Voice's", async () => {
     const all = await definition();
@@ -814,6 +880,10 @@ function fakeTools(
     dnsStatusFails?: boolean;
     /** Railway can't reach the UI's repository: its GitHub app has no access to it. */
     noGitHubAccess?: boolean;
+    /** The Voice UI's storage origins the project has now, as the last apply gave them (PROTOTYPE_STORAGE_ORIGINS). */
+    storage?: string;
+    /** The variables set in Railway with `railway variable set`, by `service.NAME`. */
+    variables?: Record<string, string>;
   } = {},
 ) {
   const calls: Call[] = [];
@@ -834,6 +904,8 @@ function fakeTools(
   };
   for (const service of sourced) deploy(service);
   let kitEmail = options.email ?? '';
+  let storage = options.storage ?? '';
+  const variables = new Map<string, string>(Object.entries(options.variables ?? {}));
   const lines: string[] = [];
   const fetches: string[] = [];
   let clock = Date.parse('2026-12-10T08:00:00Z');
@@ -863,7 +935,11 @@ function fakeTools(
         const site = siteKey(opts.env?.PROTOTYPE_AUTH_HOST, opts.env?.PROTOTYPE_UI_HOST);
         // Railway's CLI refuses, with --yes alone, an apply that removes variables or services.
         const provider = (json: string) => (JSON.parse(json || 'null') as { provider?: string } | null)?.provider;
-        const removes = (kitEmail !== '' && provider(email) !== provider(kitEmail)) || (projectSite !== '' && !site);
+        const origins = opts.env?.PROTOTYPE_STORAGE_ORIGINS ?? '';
+        const removes =
+          (kitEmail !== '' && provider(email) !== provider(kitEmail)) ||
+          (projectSite !== '' && !site) ||
+          (storage !== '' && origins === '' && site !== '');
         if (removes && !args.includes('--confirm-destructive')) {
           return {
             status: 1,
@@ -899,6 +975,11 @@ function fakeTools(
         if (site !== projectSite) {
           projectSite = site;
           for (const service of ['kit', 'kit-migrate', 'edge', 'runner', 'voice-ui']) changed.add(service);
+        }
+        // The storage origins are the Voice UI's alone.
+        if (origins !== storage) {
+          storage = origins;
+          if (site) changed.add('voice-ui');
         }
         for (const service of changed) {
           if (hadImage.has(service) && !options.noDeployOnSettings) deploy(service);
@@ -964,6 +1045,15 @@ function fakeTools(
         }
         return { status: 0, stdout: JSON.stringify({ domain: `${service}-x1.up.railway.app` }), stderr: '' };
       }
+      if (args[0] === 'variable') {
+        const key = `${flag('--service')}.${args[2]}`;
+        if (args[1] === 'set') variables.set(key, opts.input ?? '');
+        if (args[1] === 'delete') {
+          if (!variables.has(key)) return { status: 1, stdout: '', stderr: `Variable '${args[2]}' not found` };
+          variables.delete(key);
+          return { status: 0, stdout: JSON.stringify({ key: args[2], deleted: true }), stderr: '' };
+        }
+      }
       if (args[0] === 'redeploy') {
         const service = String(args[2]);
         const latest = deployments.get(service)?.[0];
@@ -1022,6 +1112,8 @@ function fakeTools(
     hosts,
     email: () => kitEmail,
     site: () => projectSite,
+    storage: () => storage,
+    variables,
   };
 }
 
@@ -1561,7 +1653,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const { files } = await initialised();
     await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
     const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as Record<string, unknown>;
-    expect(Object.keys(state.operator as object).sort()).toEqual(['email', 'keys']);
+    expect(Object.keys(state.operator as object).sort()).toEqual(['email', 'keys', 'ui-storage', 'voice']);
     delete state.operator;
     writeFileSync(stateFile(files), JSON.stringify(state));
     const dry = fakeTools({ sourced: [...SERVICES] });
@@ -1900,7 +1992,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
       good.lines.some((l) => l.startsWith('note Railway builds the Voice UI from GitHub, devresponse/devresponseapps')),
     ).toBe(true);
     expect(good.lines).toContain(
-      `note the kit's sign-in cookie is for .${DOMAIN}, so every site under ${DOMAIN} gets it, and a browser is signed in to one kit under ${DOMAIN} at a time: use a browser profile of its own for each (the guide, "7. The Voice UI")`,
+      `note the kit's sign-in cookie is for .${DOMAIN}, so every site under ${DOMAIN} gets it, and a browser is signed in to one kit under ${DOMAIN} at a time: use a browser profile of its own for each (the guide, "The Voice UI")`,
     );
     expect(good.lines.some((l) => l.startsWith('FIX  the Voice UI'))).toBe(false);
     setLines(settingsFile(files), { AUTH_HOST: 'dev-auth.up.railway.app' });
@@ -2027,6 +2119,261 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     ).toBe(true);
     expect(reset.hosts).toEqual({ [AUTH_HOST]: 'kit', [UI_HOST]: 'voice-ui' });
     expect(reset.requests.some((r) => r.method === 'POST' && r.url.includes('enterprise-apps'))).toBe(true);
+  });
+});
+
+describe("the deploy command with Voice's own settings: storage, email, alerts and the trunk", () => {
+  const STORAGE = {
+    R2_ACCOUNT_ID: R2_ACCOUNT,
+    R2_BUCKET: 'voice-files-demo',
+    R2_DELETION_LOG_BUCKET: 'voice-deletion-log-demo',
+  };
+  // Made up, in no real key's form.
+  const STORAGE_KEYS = {
+    R2_ACCESS_KEY_ID: 'made-up-files-key-id',
+    R2_SECRET_ACCESS_KEY: 'made-up-files-secret',
+    R2_DELETION_LOG_ACCESS_KEY_ID: 'made-up-log-key-id',
+    R2_DELETION_LOG_SECRET_ACCESS_KEY: 'made-up-log-secret',
+  };
+  const SES = { SES_FROM: 'DevResponse <alerts@devresponse.com>' };
+  const SES_KEYS = { SES_ACCESS_KEY_ID: 'made-up-ses-key-id', SES_SECRET_ACCESS_KEY: 'made-up-ses-secret' };
+  const SECRET_SETTINGS = [
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+    'R2_DELETION_LOG_ACCESS_KEY_ID',
+    'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+    'SES_ACCESS_KEY_ID',
+    'SES_SECRET_ACCESS_KEY',
+    'POSTMARK_SERVER_TOKEN',
+    'ANTHROPIC_API_KEY',
+  ];
+  const STORAGE_NAMES = [
+    'R2_ACCOUNT_ID',
+    'R2_BUCKET',
+    'R2_ACCESS_KEY_ID',
+    'R2_SECRET_ACCESS_KEY',
+    'R2_DELETION_LOG_BUCKET',
+    'R2_DELETION_LOG_ACCESS_KEY_ID',
+    'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+  ];
+  const setOn = (calls: Call[], verb: 'set' | 'delete') =>
+    calls
+      .filter((c) => c.args[0] === 'variable' && c.args[1] === verb)
+      .map((c) => `${c.args[c.args.indexOf('--service') + 1]}.${c.args[2]}`);
+
+  it("init's files list each of Voice's settings, empty, and the secret ones only in the secrets file", async () => {
+    const { files } = await initialised();
+    const settings = parseEnvFile(readFileSync(settingsFile(files), 'utf8'));
+    const secrets = parseEnvFile(readFileSync(secretsFile(files), 'utf8'));
+    for (const name of VOICE_FILE_SETTINGS) {
+      const secret = SECRET_SETTINGS.includes(name);
+      expect({ name, settings: settings[name], secrets: secrets[name] }).toEqual({
+        name,
+        settings: secret ? undefined : '',
+        secrets: secret ? '' : undefined,
+      });
+    }
+  });
+
+  it('gives a new deployment its storage and email from the first apply, each on the edge on standard input', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { ...HOSTS, ...STORAGE, ...SES });
+    setLines(secretsFile(files), { ...STORAGE_KEYS, ...SES_KEYS });
+    const { tools, calls, lines, deployments } = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, tools).up();
+    const given: Record<string, string> = { ...STORAGE, ...STORAGE_KEYS, ...SES, ...SES_KEYS };
+    const applies = calls.filter((c) => c.args[0] === 'config');
+    const values = JSON.parse(applies[0]?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
+    for (const [name, value] of Object.entries(given)) {
+      expect({ name, value: values[`edge.${name}`] }).toEqual({ name, value });
+      const set = calls.find((c) => c.args[0] === 'variable' && c.args[2] === name);
+      expect({ name, service: set?.args[set.args.indexOf('--service') + 1], input: set?.input }).toEqual({
+        name,
+        service: 'edge',
+        input: value,
+      });
+    }
+    // Nothing that isn't in the files: the parts left empty stay unset.
+    expect(Object.keys(values).filter((key) => /^edge\.(POSTMARK|ANTHROPIC|OBSERVABILITY)_/.test(key))).toEqual([]);
+    // No secret is ever on a command line.
+    for (const call of calls) {
+      for (const name of SECRET_SETTINGS.filter((n) => given[n])) {
+        expect(call.args.join(' ')).not.toContain(given[name] ?? '');
+      }
+    }
+    // Every apply gives the UI the storage's origin, and it starts with it.
+    for (const apply of applies) expect(apply.env?.PROTOTYPE_STORAGE_ORIGINS).toBe(R2_ORIGIN);
+    expect(deployments.get('voice-ui')?.length).toBe(1);
+    // The files bucket's CORS rules, which let the UI's pages upload from its origin.
+    const cors = JSON.parse(readFileSync(`${settingsFile(files)}.cors.json`, 'utf8'));
+    expect(cors).toEqual({
+      rules: [
+        {
+          allowed: { origins: [`https://${UI_HOST}`], methods: ['GET', 'PUT'], headers: ['content-type'] },
+          maxAgeSeconds: 3600,
+        },
+      ],
+    });
+    expect(lines).toContain(
+      `    npx wrangler r2 bucket cors set voice-files-demo --file ${settingsFile(files)}.cors.json`,
+    );
+  });
+
+  it('refuses settings Voice would refuse, or a part given only in part, before it makes anything', async () => {
+    const cases: [Record<string, string>, Record<string, string>, RegExp][] = [
+      [
+        { R2_BUCKET: 'voice-files-demo' },
+        {},
+        /R2_BUCKET is set, but R2_ACCOUNT_ID, .*R2_DELETION_LOG_SECRET_ACCESS_KEY (are|is) empty/,
+      ],
+      [
+        { ...STORAGE, R2_ACCOUNT_ID: 'not-an-account-id' },
+        STORAGE_KEYS,
+        /R2_ACCOUNT_ID: a Cloudflare account ID: 32 hexadecimal characters/,
+      ],
+      [
+        { ...STORAGE, R2_DELETION_LOG_BUCKET: 'voice-files-demo' },
+        STORAGE_KEYS,
+        /R2_BUCKET and R2_DELETION_LOG_BUCKET must be two buckets/,
+      ],
+      [
+        { ...STORAGE, R2_SECRET_ACCESS_KEY: 'made-up' },
+        STORAGE_KEYS,
+        /R2_SECRET_ACCESS_KEY is a secret: move it to the secrets file/,
+      ],
+      [{ SES_FROM: 'alerts@example.com' }, SES_KEYS, /SES_FROM must be on a domain verified/],
+      [{ ...SES, SES_REGION: 'Canada' }, SES_KEYS, /SES_REGION: an AWS region/],
+      [{ OBSERVABILITY_PAGE_EMAILS: 'not an address' }, {}, /OBSERVABILITY_PAGE_EMAILS: item 1 is not valid/],
+      [{ ANTHROPIC_TEXT_MODEL: 'claude-haiku-5-5' }, {}, /ANTHROPIC_TEXT_MODEL is set, but ANTHROPIC_API_KEY is empty/],
+    ];
+    for (const [settings, secrets, why] of cases) {
+      const { files } = await initialised();
+      setLines(settingsFile(files), settings);
+      setLines(secretsFile(files), secrets);
+      const fake = fakeTools();
+      await expect(new Deployment(files, fake.tools).up()).rejects.toThrow(why);
+      expect({ why: String(why), calls: fake.calls }).toEqual({ why: String(why), calls: [] });
+    }
+  });
+
+  it("doctor names what to fix in them, and says which of Voice's parts are off", async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), { ...HOSTS, R2_BUCKET: 'voice-files-demo', ...SES });
+    setLines(secretsFile(files), SES_KEYS);
+    const fake = fakeTools({ responses: { 'ghcr.io': new Response('{}', { status: 200 }) } });
+    expect(await new Deployment(files, fake.tools).doctor()).toBe(false);
+    expect(
+      fake.lines.some((l) =>
+        /^FIX +Voice's file storage and deletion log \(Cloudflare R2\): R2_BUCKET is set, but /.test(l),
+      ),
+    ).toBe(true);
+    expect(fake.lines).toContain("ok   Voice's email (Amazon SES): from DevResponse <alerts@devresponse.com>");
+    expect(fake.lines.some((l) => /^note +Voice's fallback email \(Postmark\): off/.test(l))).toBe(true);
+    expect(fake.lines.some((l) => /^note +Voice's pages and daily digest: off/.test(l))).toBe(true);
+  });
+
+  it('up again after an edit sets them on the edge, deletes what was emptied, and deploys only what reads them', async () => {
+    const { files } = await initialised();
+    setLines(settingsFile(files), HOSTS);
+    const first = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, first.tools).up();
+    const runAgain = async (options: Parameters<typeof fakeTools>[0] = {}) => {
+      const fake = fakeTools({
+        responses: uiKitResponses(),
+        sourced: [...SERVICES, 'voice-ui'],
+        site: SITE,
+        hosts: first.hosts,
+        dnsInPlace: true,
+        ...options,
+      });
+      await new Deployment(files, fake.tools).up();
+      const redeployed = fake.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2]);
+      const applies = fake.calls.filter((c) => c.args[0] === 'config');
+      return { ...fake, redeployed, applies };
+    };
+
+    // Storage: set on the edge, and the UI gets the storage's origin from an apply, which deploys it.
+    setLines(settingsFile(files), STORAGE);
+    setLines(secretsFile(files), STORAGE_KEYS);
+    const on = await runAgain();
+    expect(setOn(on.calls, 'set')).toEqual(STORAGE_NAMES.map((name) => `edge.${name}`));
+    expect(on.applies.map((c) => c.env?.PROTOTYPE_STORAGE_ORIGINS)).toEqual([R2_ORIGIN]);
+    expect(on.redeployed).toEqual(['edge', 'runner']);
+    // Its deployment from before, and the one the apply made.
+    expect(on.deployments.get('voice-ui')?.length).toBe(2);
+    expect(on.lines).toContain(
+      "+ Changed in the files: Voice's settings and the Voice UI's storage origin. Set them, and deploy edge, runner, voice-ui again",
+    );
+    expect((await runAgain({ storage: R2_ORIGIN })).calls.filter((c) => c.args[0] !== 'domain')).toEqual([]);
+
+    // Voice's email alone: the edge and the runner only, no apply.
+    setLines(settingsFile(files), SES);
+    setLines(secretsFile(files), SES_KEYS);
+    const email = await runAgain({ storage: R2_ORIGIN });
+    expect(setOn(email.calls, 'set')).toEqual([
+      ...STORAGE_NAMES.map((name) => `edge.${name}`),
+      'edge.SES_FROM',
+      'edge.SES_ACCESS_KEY_ID',
+      'edge.SES_SECRET_ACCESS_KEY',
+    ]);
+    expect(email.applies).toEqual([]);
+    expect(email.redeployed).toEqual(['edge', 'runner']);
+
+    // Emptied: what up set is deleted from the edge, and the UI's origin goes with an apply that removes it.
+    setLines(settingsFile(files), { R2_ACCOUNT_ID: '', R2_BUCKET: '', R2_DELETION_LOG_BUCKET: '' });
+    setLines(secretsFile(files), Object.fromEntries(Object.keys(STORAGE_KEYS).map((name) => [name, ''])));
+    const off = await runAgain({ storage: R2_ORIGIN });
+    expect(setOn(off.calls, 'delete')).toEqual(STORAGE_NAMES.map((name) => `edge.${name}`));
+    expect(off.applies.map((c) => c.env?.PROTOTYPE_STORAGE_ORIGINS)).toEqual(['']);
+    expect(off.applies[0]?.args).toContain('--confirm-destructive');
+    expect(off.redeployed).toEqual(['edge', 'runner']);
+    // Deleted once: the next run has nothing to delete.
+    expect((await runAgain()).calls.filter((c) => c.args[0] !== 'domain')).toEqual([]);
+  });
+
+  it('names the trunk once the vendor keys are real, so the runner makes it, and takes it away with them', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    const runAgain = async () => {
+      const fake = fakeTools({ sourced: [...SERVICES] });
+      await new Deployment(files, fake.tools).up();
+      return fake;
+    };
+    // Made up, in the forms the checks take.
+    const real = {
+      OPENAI_API_KEY: 'sk-not-a-real-key-for-the-tests',
+      OPENAI_PROJECT_ID: 'proj_notreal',
+      OPENAI_WEBHOOK_SECRET: 'whsec_notarealsecretforthetests',
+      TWILIO_ACCOUNT_SID: 'AC11111111111111111111111111111111',
+      TWILIO_API_KEY_SID: 'SK11111111111111111111111111111111',
+      TWILIO_API_KEY_SECRET: 'not-a-real-secret-for-the-tests',
+      TWILIO_AUTH_TOKEN: 'not-a-real-token-for-the-tests',
+    };
+    setLines(secretsFile(files), { ...real, TWILIO_AUTH_TOKEN: '' });
+    const some = await runAgain();
+    expect(setOn(some.calls, 'set')).not.toContain('edge.VOICE_PLATFORM_TRUNK_NAME');
+    setLines(secretsFile(files), real);
+    const all = await runAgain();
+    const trunk = all.calls.find((c) => c.args[2] === 'VOICE_PLATFORM_TRUNK_NAME');
+    expect([trunk?.args[1], trunk?.input]).toEqual(['set', 'voice-voice-demo']);
+    expect(all.lines.some((l) => l.includes('trunk voice-voice-demo'))).toBe(true);
+    setLines(secretsFile(files), { TWILIO_AUTH_TOKEN: '' });
+    const back = await runAgain();
+    expect(setOn(back.calls, 'delete')).toEqual(['edge.VOICE_PLATFORM_TRUNK_NAME']);
+    expect(back.calls.filter((c) => c.args[0] === 'redeploy').map((c) => c.args[2])).toEqual(['edge', 'runner']);
+  });
+
+  it('changes nothing on a deployment made before these settings, while the files give none', async () => {
+    const { files } = await initialised();
+    await new Deployment(files, fakeTools({ responses: kitResponses() }).tools).up();
+    const state = JSON.parse(readFileSync(stateFile(files), 'utf8')) as { operator: Record<string, string> };
+    writeFileSync(
+      stateFile(files),
+      JSON.stringify({ ...state, operator: { keys: state.operator.keys, email: state.operator.email } }),
+    );
+    const again = fakeTools({ sourced: [...SERVICES] });
+    await new Deployment(files, again.tools).up();
+    expect(again.calls).toEqual([]);
   });
 });
 
