@@ -179,6 +179,103 @@ export const KIT_CONNECTION = [
   'KIT_PLATFORM_CLIENT_SECRET',
 ] as const;
 
+/** The parts of Voice the operator may turn on in a prototype, each by its own settings. */
+export const VOICE_PARTS = {
+  storage: "Voice's file storage and deletion log (Cloudflare R2)",
+  email: "Voice's email (Amazon SES)",
+  'email-fallback': "Voice's fallback email (Postmark)",
+  'llm-fallback': "the LLM jobs' fallback (Anthropic)",
+  alerts: "Voice's pages and daily digest",
+} as const;
+export type VoicePart = keyof typeof VOICE_PARTS;
+
+/** One of Voice's own settings that the deploy command's files may give a prototype. */
+export interface VoiceSetting {
+  name: string;
+  part: VoicePart;
+  /** Kept in the secrets file; every other one is in the settings file. */
+  secret: boolean;
+  /** Needed whenever any setting of its part is given: a part is set as a whole, or not at all. */
+  needed: boolean;
+}
+
+/**
+ * Voice's own settings that a prototype takes from the deploy command's two files, each optional, as
+ * infra/runbook.md ("The app services' variables") describes them. Unset, that part of Voice is off,
+ * or fails as `auth`: without storage, uploads, documents, greetings and recordings fail, and so does
+ * every deletion, which Voice logs first in the deletion log's bucket (apps/server deletion-log.ts).
+ * The edge holds each one, as it holds the vendor keys, and the runner reads it from the edge by
+ * reference. Every other variable Voice declares stays unset, at the default its package gives it.
+ */
+export const VOICE_SETTINGS: readonly VoiceSetting[] = [
+  { name: 'R2_ACCOUNT_ID', part: 'storage', secret: false, needed: true },
+  { name: 'R2_BUCKET', part: 'storage', secret: false, needed: true },
+  { name: 'R2_ACCESS_KEY_ID', part: 'storage', secret: true, needed: true },
+  { name: 'R2_SECRET_ACCESS_KEY', part: 'storage', secret: true, needed: true },
+  { name: 'R2_DELETION_LOG_BUCKET', part: 'storage', secret: false, needed: true },
+  { name: 'R2_DELETION_LOG_ACCESS_KEY_ID', part: 'storage', secret: true, needed: true },
+  { name: 'R2_DELETION_LOG_SECRET_ACCESS_KEY', part: 'storage', secret: true, needed: true },
+  { name: 'SES_FROM', part: 'email', secret: false, needed: true },
+  { name: 'SES_REGION', part: 'email', secret: false, needed: false },
+  { name: 'SES_CONFIGURATION_SET', part: 'email', secret: false, needed: false },
+  { name: 'SES_ACCESS_KEY_ID', part: 'email', secret: true, needed: true },
+  { name: 'SES_SECRET_ACCESS_KEY', part: 'email', secret: true, needed: true },
+  { name: 'POSTMARK_FROM', part: 'email-fallback', secret: false, needed: true },
+  { name: 'POSTMARK_MESSAGE_STREAM', part: 'email-fallback', secret: false, needed: false },
+  { name: 'POSTMARK_SERVER_TOKEN', part: 'email-fallback', secret: true, needed: true },
+  { name: 'ANTHROPIC_TEXT_MODEL', part: 'llm-fallback', secret: false, needed: false },
+  { name: 'ANTHROPIC_API_KEY', part: 'llm-fallback', secret: true, needed: true },
+  { name: 'OBSERVABILITY_PAGE_EMAILS', part: 'alerts', secret: false, needed: false },
+  { name: 'OBSERVABILITY_DIGEST_EMAILS', part: 'alerts', secret: false, needed: false },
+];
+
+/**
+ * The name of the operator's own trunk at the carrier (apps/server env.ts), which buying a number
+ * needs. The deploy command sets it once the operator's vendor keys are real, `voice-<project>`, so the
+ * runner makes the trunk within a minute; with placeholder keys it is unset, and the runner makes none.
+ */
+export const TRUNK_NAME_VARIABLE = 'VOICE_PLATFORM_TRUNK_NAME';
+
+/**
+ * What the edge holds and the runner reads from it by reference: the edge's secrets, the operator's
+ * vendor keys, the kit connection, Voice's own settings from the files and the trunk's name. The
+ * deploy command sets each on the edge alone.
+ */
+export const EDGE_HELD: readonly string[] = [
+  ...PROTOTYPE_SECRETS.filter((s) => s.service === 'edge').map((s) => s.name),
+  ...VENDOR_KEYS,
+  ...KIT_CONNECTION,
+  ...VOICE_SETTINGS.map((s) => s.name),
+  TRUNK_NAME_VARIABLE,
+];
+
+/**
+ * The origin of Voice's storage that the browser talks to, for the signed upload and download links
+ * Voice gives: R2's S3 endpoint for the account, where the links name the bucket in their path
+ * (packages/adapters/storage-r2).
+ */
+export const r2Origin = (accountId: string): string => `https://${accountId}.r2.cloudflarestorage.com`;
+
+/**
+ * The Voice UI's storage origins as the deploy command hands them to the definition file
+ * (`PROTOTYPE_STORAGE_ORIGINS`), or null for none: exact https origins, comma separated, as the UI
+ * takes them (app-voice `VOICE_STORAGE_ORIGINS`: no path, no wildcard).
+ */
+export function parseStorageOrigins(text: string | undefined): string | null {
+  const origins = (text ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (!origins.length) return null;
+  const bad = origins.filter((origin) => !/^https:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/.test(origin));
+  if (bad.length) {
+    throw new Error(
+      `PROTOTYPE_STORAGE_ORIGINS takes exact https origins only, with no path or wildcard: ${bad.join(', ')}`,
+    );
+  }
+  return origins.join(',');
+}
+
 /** The seeded super admin's address, set by the deploy command (`ADMIN_EMAIL`). */
 export const SEED_ADMIN_EMAIL_VARIABLE = 'SEED_ADMIN_EMAIL';
 
@@ -473,12 +570,7 @@ function voiceVariables(
     // Nothing archives in the prototype (VOICE_BACKUPS=off on postgres), so its switches stay quiet.
     OBSERVABILITY_SWITCHES_OFF: lit('wal_archive,backups'),
   };
-  const shared = [
-    ...PROTOTYPE_SECRETS.filter((s) => s.service === 'edge').map((s) => s.name),
-    ...VENDOR_KEYS,
-    ...KIT_CONNECTION,
-  ];
-  for (const name of shared) own[name] = role === 'edge' ? 'kept' : lit(ref('edge', name));
+  for (const name of EDGE_HELD) own[name] = role === 'edge' ? 'kept' : lit(ref('edge', name));
   return serviceVariables({ role, variables: own }, declared);
 }
 
@@ -486,11 +578,12 @@ function voiceVariables(
  * Every service of the prototype, in the order they start. `email` is the kit's email; without it the
  * kit keeps each email in its outbox and sends none. `site` is the operator's own hosts: with it the
  * kit moves to https://<authHost> and the Voice UI runs at https://<uiHost>; without it there is no UI,
- * and the kit and the API run on the domains Railway generates.
+ * and the kit and the API run on the domains Railway generates. `storageOrigins` is where the UI's
+ * pages upload to and play from, Voice's storage (`r2Origin`); without it the UI's browser refuses both.
  */
 export function prototypeServices(
   declared: readonly DiscoveredEnv[],
-  options: { email?: KitEmail | null; site?: Site | null } = {},
+  options: { email?: KitEmail | null; site?: Site | null; storageOrigins?: string | null } = {},
 ): PrototypeService[] {
   const site = options.site ?? null;
   const kitOrigin = site ? `https://${site.authHost}` : null;
@@ -594,8 +687,8 @@ export function prototypeServices(
       ...base,
       name: 'kit-cron',
       image: 'kit',
-      // The kit's two daily jobs, which Vercel's cron runs in production (kit vercel.json): the email
-      // outbox with the retention prune, then the agent registrations' reaper.
+      // The kit's two daily jobs, one after the other at 08:00 UTC: the email outbox with the retention
+      // prune, then the agent registrations' reaper.
       cronSchedule: '0 8 * * *',
       startCommand: `node -e "${KIT_CRON_SCRIPT}"`,
       variables: { KIT_URL: lit(publicOrigin('kit')), CRON_SECRET: lit(ref('kit', 'CRON_SECRET')) },
@@ -638,6 +731,9 @@ export function prototypeServices(
         CLIENT_IP_SOURCE: lit('x-real-ip'),
         // The Voice API, which the UI's server asks the kit for tokens for and its pages call.
         VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
+        // Voice's storage, which the UI's pages upload to and play from with the links the API signs:
+        // its Content-Security-Policy lets the browser reach exactly these (app-voice src/proxy.ts).
+        ...(options.storageOrigins ? { VOICE_STORAGE_ORIGINS: lit(options.storageOrigins) } : {}),
       },
     });
   }

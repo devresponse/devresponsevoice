@@ -24,15 +24,20 @@ import {
   PROTOTYPE_SECRETS,
   PROTOTYPE_TAGS,
   type PrototypeSecret,
+  r2Origin,
   SEED_ADMIN_EMAIL_VARIABLE,
   type Site,
   SSO_AUDIENCE_PREFIX,
   senderProblem,
   siteFrom,
+  TRUNK_NAME_VARIABLE,
   UI_APP_ID,
   UI_BUILD,
   UI_SERVICE,
   VENDOR_KEYS,
+  VOICE_PARTS,
+  VOICE_SETTINGS,
+  type VoicePart,
 } from './prototype.ts';
 import { IMAGE, PORT } from './topology.ts';
 
@@ -180,10 +185,17 @@ export const NODE_MAJOR = 24;
 const NAME = /^[a-z0-9][a-z0-9-]{1,40}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+/** Voice's settings in the settings file (`secret: false`) or the secrets file, as `NAME=` lines. */
+const voiceLines = (part: VoicePart, secret: boolean): string =>
+  VOICE_SETTINGS.filter((s) => s.part === part && s.secret === secret)
+    .map((s) => `${s.name}=`)
+    .join('\n');
+
 export const SETTINGS_TEMPLATE = (
   name: string,
 ): string => `# Settings for the prototype deployment "${name}" (docs/deployment/railway-prototype.md).
-# Read by: bun infra/src/cli.ts prototype <command> ${name}. This file holds no secret.
+# Read by: bun infra/src/cli.ts prototype <command> ${name}. This file holds no secret: keys and
+# passwords go in the secrets file beside it. After a change, run \`up\` again.
 
 # The Railway project's name. Railway makes a new project with it.
 PROJECT_NAME=${name}
@@ -194,9 +206,17 @@ RAILWAY_WORKSPACE=
 # The kit's first super admin: the seed makes this account, and its password is in the secrets file.
 ADMIN_EMAIL=
 
-# Optional: the kit's email (the guide, "6. Email"). Empty, the kit sends no email: it keeps each one in
-# its outbox, so no verification, password-reset or invitation link arrives. resend or mailgun; the
-# provider's API key goes in the secrets file. Run \`up\` again after a change.
+# Optional: the kit and the Voice UI on two hosts of a domain you own, directly under that one domain
+# (the guide, "The Voice UI"): the kit, with its sign-in and admin console, at AUTH_HOST, and the UI at
+# UI_HOST, signed in with the kit's session. A dev deployment: dev-auth.devresponse.com and
+# dev-voice.devresponse.com. Empty, there is no UI, and the kit and the Voice API run on Railway's own
+# domains. \`up\` prints the DNS records to add.
+AUTH_HOST=
+UI_HOST=
+
+# Optional: the kit's email (the guide, "The kit's email"). Empty, the kit sends no email: it keeps each
+# one in its outbox, so no verification, password-reset or invitation link arrives. resend or mailgun;
+# the provider's API key goes in the secrets file.
 EMAIL_PROVIDER=
 # The sender, on a domain verified with the provider, such as: DevResponse <no-reply@your-domain>
 EMAIL_FROM=
@@ -204,27 +224,45 @@ EMAIL_FROM=
 MAILGUN_DOMAIN=
 MAILGUN_BASE_URL=
 
-# Optional: the Voice UI (the guide, "7. The Voice UI"), on two hosts of a domain you own, directly under
-# that one domain: the kit, with its sign-in and admin console, at AUTH_HOST, and the UI at UI_HOST,
-# signed in with the kit's session. Empty, there is no UI, and the kit and the Voice API run on
-# Railway's own domains. A dev deployment: dev-auth.devresponse.com and dev-voice.devresponse.com
-# (production is auth.devresponse.com and voice.devresponse.com). \`up\` prints the DNS records to add.
-AUTH_HOST=
-UI_HOST=
+# Optional: Voice's storage, two Cloudflare R2 buckets (the guide, "Voice's storage"): the account's ID,
+# the files bucket and the deletion log's bucket. Their tokens go in the secrets file. Empty, uploads,
+# documents, greetings and recordings fail, and so does every deletion, which Voice logs first.
+${voiceLines('storage', false)}
+
+# Optional: Voice's own email, Amazon SES, and Postmark as its fallback (the guide, "Voice's email,
+# alerts and fallbacks"). Their keys go in the secrets file.
+${voiceLines('email', false)}
+${voiceLines('email-fallback', false)}
+
+# Optional: where Voice's pages and its daily digest go, comma separated. They are sent by Voice's email.
+${voiceLines('alerts', false)}
+
+# Optional: the model of the LLM jobs' fallback, Anthropic (its key goes in the secrets file).
+${voiceLines('llm-fallback', false)}
 `;
 
 export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never commit this file (.gitignore keeps .env.* out).
-# Read by: bun infra/src/cli.ts prototype <command> <name>.
+# Read by: bun infra/src/cli.ts prototype <command> <name>. After a change, run \`up\` again.
 
-# Optional: the operator's own OpenAI and Twilio keys (infra/runbook.md, "Before the first deploy").
-# Left empty, the edge and the runner get placeholders: everything starts and the API works, but no
-# call connects. Set them here and run \`up\` again: it sets them and deploys the edge and the runner.
+# Optional: the operator's own OpenAI and Twilio keys (the guide, "Calls"). Left empty, the edge and the
+# runner get placeholders: everything starts and the API works, but no call connects.
 ${VENDOR_KEYS.map((name) => `${name}=`).join('\n')}
 
 # Optional: the API key of the kit's email provider (EMAIL_PROVIDER in the settings file).
 ${Object.values(EMAIL_KEYS)
   .map((name) => `${name}=`)
   .join('\n')}
+
+# Optional: Voice's storage, two R2 API tokens, each with Object Read & Write on its own bucket only:
+# the files bucket's, then the deletion log's.
+${voiceLines('storage', true)}
+
+# Optional: Voice's email: an IAM user's access key for SES, and a Postmark server token.
+${voiceLines('email', true)}
+${voiceLines('email-fallback', true)}
+
+# Optional: the LLM jobs' fallback, an Anthropic API key.
+${voiceLines('llm-fallback', true)}
 
 # Made by \`up\` on its first run, and kept here so a later run sets the same values. Leave them.
 `;
@@ -273,6 +311,95 @@ export function kitEmailSettings(
     else if (base !== '') problems.push('MAILGUN_BASE_URL must be an https origin, such as https://api.eu.mailgun.net');
   }
   return { email, problems };
+}
+
+/** Voice's own settings as the two files give them, which parts of Voice they turn on, and what is wrong in them. */
+export interface VoiceSettings {
+  /** Each setting given, by name: the secret ones from the secrets file, the others from the settings file. */
+  values: Record<string, string>;
+  /** The parts every needed setting is given for. */
+  on: VoicePart[];
+  problems: string[];
+}
+
+/**
+ * Voice's own settings from the settings file and the secrets file (src/prototype.ts, `VOICE_SETTINGS`),
+ * checked as a whole: a part is given with every setting it needs or not at all, a secret is never in the
+ * settings file, the deletion log has a bucket of its own, and each sender is one a provider can send
+ * from (the kit's rule). Each value's form is Voice's own check (`voiceSchemaProblems`).
+ */
+export function voiceSettingsFrom(settings: Record<string, string>, secrets: Record<string, string>): VoiceSettings {
+  const values: Record<string, string> = {};
+  const problems: string[] = [];
+  for (const setting of VOICE_SETTINGS) {
+    const value = (setting.secret ? secrets[setting.name] : settings[setting.name] || secrets[setting.name]) ?? '';
+    if (value.trim() !== '') values[setting.name] = value.trim();
+    if (setting.secret && (settings[setting.name] ?? '').trim() !== '') {
+      problems.push(`${setting.name} is a secret: move it to the secrets file, and empty it in the settings file`);
+    }
+  }
+  const on: VoicePart[] = [];
+  for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {
+    const ofPart = VOICE_SETTINGS.filter((s) => s.part === part);
+    const given = ofPart.filter((s) => values[s.name] !== undefined).map((s) => s.name);
+    const missing = ofPart.filter((s) => s.needed && values[s.name] === undefined).map((s) => s.name);
+    if (!given.length) continue;
+    if (missing.length) {
+      problems.push(
+        `${VOICE_PARTS[part]}: ${given.join(', ')} ${given.length === 1 ? 'is' : 'are'} set, but ${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} empty: give all of them, or none`,
+      );
+    } else {
+      on.push(part);
+    }
+  }
+  if (values.R2_BUCKET !== undefined && values.R2_BUCKET === values.R2_DELETION_LOG_BUCKET) {
+    problems.push(
+      'R2_BUCKET and R2_DELETION_LOG_BUCKET must be two buckets: the deletion log is kept apart from the files it records the deletion of',
+    );
+  }
+  for (const name of ['SES_FROM', 'POSTMARK_FROM']) {
+    const sender = values[name];
+    const problem = sender === undefined ? null : senderProblem(sender);
+    if (problem) problems.push(`${name} ${problem}`);
+  }
+  return { values, on, problems };
+}
+
+/**
+ * What Voice would refuse in these values when the edge or the runner starts, by the schema of the
+ * package that declares each one: the same check the server makes, so a value it would refuse stops
+ * the deploy command before anything is made. Zod's messages describe the expected form and never
+ * repeat the value.
+ */
+export async function voiceSchemaProblems(values: Record<string, string>): Promise<string[]> {
+  const { discoverEnv } = await import('@devresponse/voice-core');
+  const schemas = new Map(
+    (await discoverEnv())
+      .filter((d) => d.declaration.roles.includes('edge'))
+      .flatMap((d) => Object.entries(d.declaration.vars)),
+  );
+  return Object.entries(values).flatMap(([name, value]) => {
+    const result = schemas.get(name)?.safeParse(value);
+    return result && !result.success
+      ? [`${name}: ${result.error.issues.map((issue) => issue.message).join('; ')}`]
+      : [];
+  });
+}
+
+/**
+ * The CORS rules the files bucket needs for the Voice UI, in the form `wrangler r2 bucket cors set`
+ * takes: its pages upload with a signed PUT carrying only Content-Type, and read files with a GET
+ * (packages/adapters/storage-r2 runbook). Only the UI's own origin is allowed.
+ */
+export function storageCors(uiHost: string): unknown {
+  return {
+    rules: [
+      {
+        allowed: { origins: [`https://${uiHost}`], methods: ['GET', 'PUT'], headers: ['content-type'] },
+        maxAgeSeconds: 3600,
+      },
+    ],
+  };
 }
 
 /** A short digest of values, so the state file tells a changed value from the one set, without holding either. */
@@ -343,6 +470,11 @@ export interface State {
   sourced: string[];
   /** For each group of the operator's own settings, a fingerprint of the values last set in Railway. */
   operator?: Record<string, string>;
+  /**
+   * The optional settings `up` has set in Railway, as `service.NAME`, so it deletes each one there once
+   * the files leave it empty (`railway variable set` takes no empty value).
+   */
+  optional?: string[];
   ui?: UiState;
 }
 
@@ -350,15 +482,30 @@ const emptyState = (): State => ({ domains: {}, done: {}, sourced: [] });
 
 /** A group of the operator's own settings, which `up` sets again when they change in the files. */
 export interface SettingsGroup {
-  id: 'keys' | 'email';
+  id: 'keys' | 'email' | 'voice' | 'ui-storage';
   title: string;
-  /** The secrets `up` sets with `railway variable set`, each on the service that holds it. */
-  secrets: { service: string; name: string; value: string }[];
+  /** The variables `up` sets with `railway variable set`, each on the service that holds it. */
+  variables: { service: string; name: string; value: string }[];
+  /** The group's variables that may be unset: each one `up` set before and that is unset now is deleted. */
+  optional: { service: string; name: string }[];
   /** Everything in the group, secrets included, for its fingerprint. */
   values: unknown;
-  /** The services that read them when they start, so deploy again after a change. */
+  /** The services that read the variables when they start, so deploy again after a change. */
   deploy: string[];
+  /**
+   * The services whose variables the definition file writes from the group: an apply gives them their
+   * new settings, and Railway deploys them. Such an apply may remove a variable, as turning a part off
+   * does.
+   */
+  applied: string[];
 }
+
+/**
+ * The groups that came after `up` began to keep fingerprints, with what a deployment made before had of
+ * each: nothing. A state file without their fingerprint so compares the files with nothing, and a
+ * deployment whose files give none of them changes nothing.
+ */
+const LATER_GROUPS: Partial<Record<SettingsGroup['id'], unknown>> = { voice: [], 'ui-storage': '' };
 
 function readState(path: string): State {
   if (!existsSync(path)) return emptyState();
@@ -370,6 +517,7 @@ function readState(path: string): State {
     sourced: parsed.sourced ?? (parsed.done?.apply ? [...SERVICES] : []),
     ...(parsed.projectId ? { projectId: parsed.projectId } : {}),
     ...(parsed.operator ? { operator: parsed.operator } : {}),
+    ...(parsed.optional ? { optional: parsed.optional } : {}),
   };
   const ui = uiStateFrom(parsed.ui);
   return ui ? { ...state, ui } : state;
@@ -621,13 +769,13 @@ export class Deployment {
     const legacy = (this.settings.DOMAIN ?? '').trim();
     if (legacy !== '') {
       throw new Error(
-        `DOMAIN in ${settingsFile(this.files)} is no longer read: the kit's and the Voice UI's hosts are AUTH_HOST and UI_HOST now, such as AUTH_HOST=dev-auth.${legacy} and UI_HOST=dev-voice.${legacy} (the guide, "7. The Voice UI"). Set them, and delete the DOMAIN line.`,
+        `DOMAIN in ${settingsFile(this.files)} is no longer read: the kit's and the Voice UI's hosts are AUTH_HOST and UI_HOST now, such as AUTH_HOST=dev-auth.${legacy} and UI_HOST=dev-voice.${legacy} (the guide, "The Voice UI"). Set them, and delete the DOMAIN line.`,
       );
     }
     const renamed = (this.settings.KIT_HOST ?? '').trim();
     if (renamed !== '') {
       throw new Error(
-        `KIT_HOST in ${settingsFile(this.files)} is AUTH_HOST now: change that line to AUTH_HOST=${renamed} (the guide, "7. The Voice UI").`,
+        `KIT_HOST in ${settingsFile(this.files)} is AUTH_HOST now: change that line to AUTH_HOST=${renamed} (the guide, "The Voice UI").`,
       );
     }
     const { site, problems } = siteFrom(this.settings.AUTH_HOST, this.settings.UI_HOST);
@@ -666,23 +814,108 @@ export class Deployment {
   }
 
   /**
-   * The operator's own settings, from the two files: the vendor keys, which the edge holds and the
-   * runner reads by reference, and the kit's email. `up` sets a group again whenever it changes there.
+   * Voice's own settings from the two files (storage, email, alerts, fallbacks). Throws with what is
+   * wrong in them as a whole; `checkVoiceSettings` also checks each value as Voice does.
+   */
+  voiceSettings(): VoiceSettings {
+    const found = voiceSettingsFrom(this.settings, this.secrets);
+    if (found.problems.length) {
+      throw new Error(
+        `Voice's settings in ${settingsFile(this.files)} and its secrets file would fail. Fix them, or empty the part:\n  ${found.problems.join('\n  ')}`,
+      );
+    }
+    return found;
+  }
+
+  /** voiceSettings(), and each value checked as the edge checks it when it starts: throws on any problem. */
+  async checkVoiceSettings(): Promise<VoiceSettings> {
+    const found = this.voiceSettings();
+    const problems = await voiceSchemaProblems(found.values);
+    if (problems.length) {
+      throw new Error(
+        `Voice would refuse to start with these settings in ${settingsFile(this.files)} and its secrets file:\n  ${problems.join('\n  ')}`,
+      );
+    }
+    return found;
+  }
+
+  /** The origin of Voice's storage, which the Voice UI's pages upload to and play from, or null without storage. */
+  storageOrigins(): string | null {
+    const voice = voiceSettingsFrom(this.settings, this.secrets);
+    return voice.on.includes('storage') && voice.values.R2_ACCOUNT_ID ? r2Origin(voice.values.R2_ACCOUNT_ID) : null;
+  }
+
+  /**
+   * The name of the operator's trunk at the carrier once every vendor key is real, so the runner makes
+   * it and numbers can be bought; null on placeholders, where the runner would fail at the carrier each
+   * minute.
+   */
+  trunkName(): string | null {
+    return this.placeholderKeys().length ? null : `voice-${this.projectName()}`;
+  }
+
+  /**
+   * The operator's own settings, from the two files: the vendor keys and the trunk's name, which the
+   * edge holds and the runner reads by reference, the kit's email, Voice's own settings, which the edge
+   * holds too, and the Voice UI's storage origin, which the definition file writes. `up` sets a group
+   * again whenever it changes there.
    */
   settingsGroups(): SettingsGroup[] {
     const fallback = placeholders(this.files.root);
-    const keys = VENDOR_KEYS.map((name) => ({
+    const keys: SettingsGroup['variables'] = VENDOR_KEYS.map((name) => ({
       service: 'edge',
       name,
       value: this.secrets[name] || fallback[name] || '',
     }));
+    const trunk = this.trunkName();
+    if (trunk) keys.push({ service: 'edge', name: TRUNK_NAME_VARIABLE, value: trunk });
     const email = this.kitEmail();
     const key = email
       ? [{ service: 'kit', name: EMAIL_KEYS[email.provider], value: this.secrets[EMAIL_KEYS[email.provider]] ?? '' }]
       : [];
+    const { values } = this.voiceSettings();
+    const voice = VOICE_SETTINGS.filter((setting) => values[setting.name] !== undefined).map((setting) => ({
+      service: 'edge',
+      name: setting.name,
+      value: values[setting.name] ?? '',
+    }));
     return [
-      { id: 'keys', title: 'the vendor keys', secrets: keys, values: keys, deploy: ['edge', 'runner'] },
-      { id: 'email', title: "the kit's email", secrets: key, values: { email, key }, deploy: ['kit'] },
+      {
+        id: 'keys',
+        title: 'the vendor keys',
+        variables: keys,
+        optional: [{ service: 'edge', name: TRUNK_NAME_VARIABLE }],
+        values: keys,
+        deploy: ['edge', 'runner'],
+        applied: [],
+      },
+      {
+        id: 'email',
+        title: "the kit's email",
+        variables: key,
+        optional: [],
+        values: { email, key },
+        deploy: [],
+        applied: ['kit'],
+      },
+      {
+        id: 'voice',
+        title: "Voice's settings",
+        variables: voice,
+        optional: VOICE_SETTINGS.map((setting) => ({ service: 'edge', name: setting.name })),
+        values: voice,
+        deploy: ['edge', 'runner'],
+        applied: [],
+      },
+      {
+        id: 'ui-storage',
+        title: "the Voice UI's storage origin",
+        variables: [],
+        optional: [],
+        values: this.storageOrigins() ?? '',
+        deploy: [],
+        applied: [UI_SERVICE],
+      },
     ];
   }
 
@@ -705,7 +938,7 @@ export class Deployment {
     if (this.uiSite() ?? this.appliedSite()) {
       values.push({ service: HANDOFF_SECRET.service, name: HANDOFF_SECRET.name, value: this.handoffKey() });
     }
-    for (const group of this.settingsGroups()) values.push(...group.secrets);
+    for (const group of this.settingsGroups()) values.push(...group.variables);
     values.push({ service: 'kit-migrate', name: SEED_ADMIN_EMAIL_VARIABLE, value: this.settings.ADMIN_EMAIL ?? '' });
     return values;
   }
@@ -722,9 +955,10 @@ export class Deployment {
 
   async up(): Promise<void> {
     this.load();
-    // A kit with an email setting it refuses doesn't start, and hosts the kit can't use break its
-    // sign-in: stop before anything is made.
+    // A kit with an email setting it refuses doesn't start, nor Voice with a setting it refuses, and
+    // hosts the kit can't use break its sign-in: stop before anything is made.
     this.kitEmail();
+    await this.checkVoiceSettings();
     const site = this.uiSite();
     this.tools.log(
       `${this.dryRun ? 'Dry run: nothing is called or changed.\n' : ''}Prototype "${this.projectName()}" on Railway`,
@@ -747,6 +981,7 @@ export class Deployment {
       () => {
         for (const { service, name, value } of this.secretValues()) this.setVariable(service, name, value);
         this.state.operator = this.settingsFingerprints();
+        this.state.optional = this.optionalSet(this.settingsGroups());
         const missing = this.placeholderKeys();
         if (missing.length)
           this.tools.log(`  placeholders for ${missing.join(', ')}: no call connects until they are real`);
@@ -779,37 +1014,79 @@ export class Deployment {
     if (!this.dryRun) await this.summary();
   }
 
+  /** The optional settings these groups set now, as `service.NAME`. */
+  private optionalSet(groups: readonly SettingsGroup[]): string[] {
+    return groups.flatMap((group) =>
+      group.variables
+        .filter((v) => group.optional.some((o) => o.service === v.service && o.name === v.name))
+        .map((v) => `${v.service}.${v.name}`),
+    );
+  }
+
+  /** Deletes a variable `up` set before, which the files now leave empty. One Railway no longer has is no error. */
+  private deleteVariable(service: string, name: string): void {
+    try {
+      this.railway(['variable', 'delete', name, '--service', service, ...this.where(), '--json']);
+    } catch (error) {
+      if (!/not found/i.test((error as Error).message)) throw error;
+    }
+  }
+
   /**
    * Sets the operator's own settings again where they changed in the files since `up` set them, and
    * deploys the services that read them, so editing a file and running `up` again is all a change
-   * takes: the vendor keys (the edge and the runner) and the kit's email (the kit). A deployment made
-   * before `up` kept track of them counts as changed, once.
+   * takes: the vendor keys and Voice's own settings (the edge and the runner), the kit's email (the
+   * kit) and the Voice UI's storage origin (the UI). An optional setting emptied in the files is deleted
+   * from Railway. A deployment made before `up` kept track of the keys and the email counts as changed
+   * for them, once.
    */
   async applyChangedSettings(): Promise<void> {
     if (!this.state.done.secrets) return;
-    const changed = this.settingsGroups().filter(
-      (group) => this.state.operator?.[group.id] !== fingerprint(group.values),
-    );
+    const last = (id: SettingsGroup['id']) =>
+      this.state.operator?.[id] ?? (id in LATER_GROUPS ? fingerprint(LATER_GROUPS[id]) : undefined);
+    const changed = this.settingsGroups().filter((group) => last(group.id) !== fingerprint(group.values));
     if (!changed.length) return;
-    const services = SERVICES.filter((service) => changed.some((group) => group.deploy.includes(service)));
+    // Only a service that has its source deploys with new settings; one without has them when it gets it.
+    const applied = [...new Set(changed.flatMap((group) => group.applied))].filter((service) =>
+      this.state.sourced.includes(service),
+    );
+    const again = [...new Set(changed.flatMap((group) => group.deploy))].filter(
+      (service) => !applied.includes(service),
+    );
+    const services = [...SERVICES, UI_SERVICE].filter(
+      (service) => applied.includes(service) || again.includes(service),
+    );
     this.tools.log(
-      `${this.dryRun ? '~' : '+'} Changed in the files: ${changed.map((group) => group.title).join(' and ')}. Set them, and deploy ${services.join(', ')} again`,
+      `${this.dryRun ? '~' : '+'} Changed in the files: ${changed.map((group) => group.title).join(' and ')}. Set them${services.length ? `, and deploy ${services.join(', ')} again` : ''}`,
     );
     if (this.dryRun) return;
+    const before = new Set(this.state.optional ?? []);
+    const now = new Set(this.optionalSet(changed));
     for (const group of changed) {
-      for (const { service, name, value } of group.secrets) this.setVariable(service, name, value);
+      for (const { service, name, value } of group.variables) this.setVariable(service, name, value);
+      for (const { service, name } of group.optional) {
+        const key = `${service}.${name}`;
+        if (before.has(key) && !now.has(key)) this.deleteVariable(service, name);
+      }
     }
-    // The kit's email settings are written (or removed) by an apply, after which Railway deploys the
-    // kit; the vendor keys were set without a deploy, so the edge and the runner are deployed again.
-    const email = changed.some((group) => group.id === 'email');
-    await this.runWave({
-      apply: email,
-      // Turning the email off, or switching its provider, takes the old variables off the kit.
-      destructive: email,
-      start: email ? ['kit'] : [],
-      again: services.filter((service) => !(email && service === 'kit')),
-      wait: services,
-    });
+    const untouched = (this.state.optional ?? []).filter(
+      (key) => !changed.some((group) => group.optional.some((o) => `${o.service}.${o.name}` === key)),
+    );
+    this.state.optional = [...untouched, ...now];
+    this.saveState();
+    // The kit's email and the UI's storage origin are written (or removed) by an apply, after which
+    // Railway deploys the services whose variables changed; the rest were set without a deploy, so their
+    // readers are deployed again.
+    if (services.length) {
+      await this.runWave({
+        apply: applied.length > 0,
+        // Turning the email or the storage off, or switching the email's provider, removes variables.
+        destructive: applied.length > 0,
+        start: applied,
+        again,
+        wait: services,
+      });
+    }
     this.state.operator = {
       ...this.state.operator,
       ...Object.fromEntries(changed.map((group) => [group.id, fingerprint(group.values)])),
@@ -818,7 +1095,7 @@ export class Deployment {
   }
 
   /**
-   * The Voice UI on the operator's own hosts (`AUTH_HOST`, `UI_HOST`; the guide, "7. The Voice UI"), once
+   * The Voice UI on the operator's own hosts (`AUTH_HOST`, `UI_HOST`; the guide, "The Voice UI"), once
    * the rest is up. Hosts given for the first time, or changed, are applied first: the kit moves to
    * https://<auth host>, the edge and the runner learn it (KIT_URL, VOICE_UI_ORIGIN), and Railway deploys
    * the three; the apply also makes the UI's service. A new deployment has its hosts from its first
@@ -863,7 +1140,7 @@ export class Deployment {
       const message = (error as Error).message;
       if (!message.startsWith('railway config apply failed')) throw error;
       throw new Error(
-        `${message}\nThe Voice UI's source is ${UI_BUILD.repository} on GitHub: Railway's GitHub app needs access to it (the guide, "7. The Voice UI"). Then run up again.`,
+        `${message}\nThe Voice UI's source is ${UI_BUILD.repository} on GitHub: Railway's GitHub app needs access to it (the guide, "The Voice UI"). Then run up again.`,
       );
     }
     await this.registerUi(want);
@@ -974,7 +1251,8 @@ export class Deployment {
   private applyDefinition(env: Record<string, string> = {}, destructive = false): void {
     this.checkCli();
     // On every apply: an apply removes the kit's email variables when the file doesn't declare them,
-    // and the Voice UI, with the kit's settings for it, without its hosts.
+    // the Voice UI, with the kit's settings for it, without its hosts, and the UI's storage origin
+    // without it.
     const email = this.template ? null : this.kitEmail();
     const site = this.appliedSite();
     this.railway(['link', '--project', this.state.projectId ?? '', '--environment', ENVIRONMENT, '--json']);
@@ -994,6 +1272,7 @@ export class Deployment {
           PROTOTYPE_EMAIL: email ? JSON.stringify(email) : '',
           PROTOTYPE_AUTH_HOST: site?.authHost ?? '',
           PROTOTYPE_UI_HOST: site?.uiHost ?? '',
+          PROTOTYPE_STORAGE_ORIGINS: this.template ? '' : (this.storageOrigins() ?? ''),
           ...env,
         },
       },
@@ -1188,17 +1467,54 @@ export class Deployment {
     this.tools.log(
       site
         ? `  Voice UI:    https://${site.uiHost}  (the kit's app switcher lists it too)`
-        : `  Voice UI:    none. Set AUTH_HOST and UI_HOST in ${settingsFile(this.files)} to two hosts of a domain you own, and run up again (the guide, "7. The Voice UI").`,
+        : `  Voice UI:    none. Set AUTH_HOST and UI_HOST in ${settingsFile(this.files)} to two hosts of a domain you own, and run up again (the guide, "The Voice UI").`,
     );
     this.tools.log(`  Voice API:   https://${edge}/v1  (OpenAI webhook: https://${edge}/hooks/openai/env_openai)`);
     const missing = this.placeholderKeys();
-    if (missing.length)
-      this.tools.log(`  Calls: placeholders for ${missing.join(', ')}. Set them in the secrets file and run up again.`);
+    const trunk = this.trunkName();
+    this.tools.log(
+      missing.length
+        ? `  Calls:       placeholders for ${missing.join(', ')}. Set them in the secrets file and run up again.`
+        : `  Calls:       the operator's keys are set, and the runner keeps the trunk ${trunk} at the carrier, which buying a number needs`,
+    );
     const email = this.kitEmail();
     this.tools.log(
       email
         ? `  Email:       the kit sends with ${email.provider}, from ${email.from}`
         : `  Email:       off. The kit keeps each email in its outbox and sends none: set EMAIL_PROVIDER in ${settingsFile(this.files)} and run up again.`,
+    );
+    const voice = this.voiceSettings();
+    this.tools.log(
+      voice.on.includes('storage')
+        ? `  Storage:     Cloudflare R2, files in ${voice.values.R2_BUCKET}, the deletion log in ${voice.values.R2_DELETION_LOG_BUCKET}`
+        : `  Storage:     off. Uploads, documents, greetings and recordings fail, and so does every deletion: set R2_* in the two files and run up again (the guide, "Voice's storage").`,
+    );
+    if (voice.on.includes('storage') && site) {
+      // The files bucket's CORS rules, for the UI's pages: written beside the settings, for wrangler.
+      const cors = `${settingsFile(this.files)}.cors.json`;
+      writeFileSync(cors, `${JSON.stringify(storageCors(site.uiHost), null, 2)}\n`);
+      this.tools.log(
+        `               Its CORS rules must let the Voice UI upload from https://${site.uiHost}. Once, with Cloudflare's CLI:`,
+      );
+      this.tools.log(`    npx wrangler r2 bucket cors set ${voice.values.R2_BUCKET} --file ${cors}`);
+    }
+    const senders = [
+      ...(voice.on.includes('email') ? [`SES, from ${voice.values.SES_FROM}`] : []),
+      ...(voice.on.includes('email-fallback') ? [`Postmark, from ${voice.values.POSTMARK_FROM}, as the fallback`] : []),
+    ];
+    this.tools.log(
+      senders.length
+        ? `  Voice email: ${senders.join('; ')}`
+        : `  Voice email: off. Voice's own emails (staff messages, alerts) fail: set SES_* in the two files and run up again.`,
+    );
+    const alerts = [
+      ...(voice.values.OBSERVABILITY_PAGE_EMAILS ? [`pages to ${voice.values.OBSERVABILITY_PAGE_EMAILS}`] : []),
+      ...(voice.values.OBSERVABILITY_DIGEST_EMAILS
+        ? [`the digest to ${voice.values.OBSERVABILITY_DIGEST_EMAILS}`]
+        : []),
+    ];
+    this.tools.log(
+      `  Alerts:      ${alerts.length ? alerts.join(', ') : 'off (OBSERVABILITY_PAGE_EMAILS, OBSERVABILITY_DIGEST_EMAILS)'}`,
     );
     if (!site || !this.state.ui) return;
     const waiting = Object.entries(this.state.ui.hosts).flatMap(([host, service]) => {
@@ -1290,7 +1606,7 @@ export class Deployment {
     report(EMAIL.test(this.settings.ADMIN_EMAIL ?? ''), `ADMIN_EMAIL=${this.settings.ADMIN_EMAIL ?? ''}`);
     const missing = this.placeholderKeys();
     this.tools.log(
-      `${missing.length ? 'note' : 'ok  '} operator keys: ${missing.length ? `placeholders for ${missing.join(', ')} (no call connects)` : 'all set'}`,
+      `${missing.length ? 'note' : 'ok  '} operator keys: ${missing.length ? `placeholders for ${missing.join(', ')} (no call connects)` : `all set, so the runner keeps the trunk ${this.trunkName()} at the carrier`}`,
     );
     const { email, problems } = kitEmailSettings(this.settings, this.secrets);
     for (const problem of problems) report(false, `the kit's email: ${problem}`);
@@ -1301,6 +1617,7 @@ export class Deployment {
           : "note the kit's email: off, so the kit keeps each email in its outbox and sends none (EMAIL_PROVIDER)",
       );
     }
+    await this.doctorVoice(report);
     let site: Site | null = null;
     let readable = true;
     try {
@@ -1315,10 +1632,10 @@ export class Deployment {
         `ok   the Voice UI: https://${site.uiHost}, and the kit at https://${site.authHost} (up prints the DNS records they need)`,
       );
       this.tools.log(
-        `note Railway builds the Voice UI from GitHub, ${UI_BUILD.repository} (${UI_BUILD.dockerfilePath} on ${UI_BUILD.branch}): Railway's GitHub app needs access to that repository (the guide, "7. The Voice UI")`,
+        `note Railway builds the Voice UI from GitHub, ${UI_BUILD.repository} (${UI_BUILD.dockerfilePath} on ${UI_BUILD.branch}): Railway's GitHub app needs access to that repository (the guide, "The Voice UI")`,
       );
       this.tools.log(
-        `note the kit's sign-in cookie is for .${site.domain}, so every site under ${site.domain} gets it, and a browser is signed in to one kit under ${site.domain} at a time: use a browser profile of its own for each (the guide, "7. The Voice UI")`,
+        `note the kit's sign-in cookie is for .${site.domain}, so every site under ${site.domain} gets it, and a browser is signed in to one kit under ${site.domain} at a time: use a browser profile of its own for each (the guide, "The Voice UI")`,
       );
     } else if (readable && !applied) {
       this.tools.log(
@@ -1339,6 +1656,56 @@ export class Deployment {
       report(found, `${IMAGE}:${tag}${found ? '' : ' is not published: CI publishes it from main (prototype.yml)'}`);
     }
     return ok;
+  }
+
+  /** doctor's lines on Voice's own settings: what to fix, and each part on or off. */
+  private async doctorVoice(report: (good: boolean, line: string) => void): Promise<void> {
+    const voice = voiceSettingsFrom(this.settings, this.secrets);
+    for (const problem of voice.problems) report(false, problem);
+    try {
+      for (const problem of await voiceSchemaProblems(voice.values)) {
+        report(false, `Voice would refuse to start with ${problem}`);
+      }
+    } catch {
+      // Without the install, Voice's checks can't be read: the install's own line says to run bun install.
+    }
+    const v = voice.values;
+    const on: Record<VoicePart, string> = {
+      storage: `files in ${v.R2_BUCKET}, the deletion log in ${v.R2_DELETION_LOG_BUCKET}`,
+      email: `from ${v.SES_FROM}`,
+      'email-fallback': `from ${v.POSTMARK_FROM}`,
+      'llm-fallback': `on${v.ANTHROPIC_TEXT_MODEL ? `, ${v.ANTHROPIC_TEXT_MODEL}` : ''}`,
+      alerts: [
+        ...(v.OBSERVABILITY_PAGE_EMAILS ? [`pages to ${v.OBSERVABILITY_PAGE_EMAILS}`] : []),
+        ...(v.OBSERVABILITY_DIGEST_EMAILS ? [`the digest to ${v.OBSERVABILITY_DIGEST_EMAILS}`] : []),
+      ].join('; '),
+    };
+    const off: Record<VoicePart, string> = {
+      storage: 'off, so uploads, documents, greetings and recordings fail, and so does every deletion (R2_*)',
+      email: "off, so Voice's own emails fail (SES_*)",
+      'email-fallback': 'off (POSTMARK_*)',
+      'llm-fallback': 'off (ANTHROPIC_API_KEY)',
+      alerts: 'off (OBSERVABILITY_PAGE_EMAILS, OBSERVABILITY_DIGEST_EMAILS)',
+    };
+    for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {
+      const given = VOICE_SETTINGS.some((s) => s.part === part && v[s.name] !== undefined);
+      if (voice.on.includes(part)) this.tools.log(`ok   ${VOICE_PARTS[part]}: ${on[part]}`);
+      else if (!given) this.tools.log(`note ${VOICE_PARTS[part]}: ${off[part]}`);
+    }
+    if (voice.on.includes('alerts') && !voice.on.includes('email') && !voice.on.includes('email-fallback')) {
+      this.tools.log(`note ${VOICE_PARTS.alerts} are sent by Voice's email: until SES_* or POSTMARK_* is set, none is`);
+    }
+    let site: Site | null = null;
+    try {
+      site = this.uiSite();
+    } catch {
+      // The hosts' own line says what is wrong with them.
+    }
+    if (voice.on.includes('storage') && site) {
+      this.tools.log(
+        `note the files bucket ${v.R2_BUCKET} needs CORS rules that let the Voice UI upload from https://${site.uiHost}: up writes them and prints the command`,
+      );
+    }
   }
 
   /**
@@ -1393,6 +1760,7 @@ export class Deployment {
     this.load();
     // Checked before anything is deleted: `up` stops on them, which would leave no project at all.
     this.kitEmail();
+    await this.checkVoiceSettings();
     const site = this.uiSite();
     if (!confirmed) {
       throw new Error(
