@@ -38,6 +38,13 @@
 // command passes it on every apply, from R2_ACCOUNT_ID in its settings file. Without it the UI's
 // browser refuses both.
 //
+// With PROTOTYPE_VOLUMES, a JSON object of volume name to `{ "sizeMB": <n>, "region": "<region>" }`, each
+// volume it names is declared with that size and region: the ones Railway gave it when an apply made it.
+// Railway's CLI plans a volume declared without them as one whose region is to change, a destructive
+// change, which it refuses to apply with --yes alone; so the deploy command reads them from Railway's
+// plan before every apply and passes them. A volume it doesn't name is declared without them, which is
+// how a new one is made: Railway gives it its default size, in the region it picks.
+//
 // With PROTOTYPE_TEMPLATE=1 each secret is written as the Railway template function that makes it
 // at deploy time, for the layout-only project a template is generated from (`prototype template`).
 // A template has no email, no hosts and no storage of its own: whoever deploys one adds them afterwards.
@@ -56,6 +63,7 @@ import {
   parseSite,
   parseStorageOrigins,
   prototypeServices,
+  type VolumeConfig,
 } from '../src/prototype.ts';
 
 /** The prototype's own project name, unless the linked project names itself. */
@@ -68,6 +76,7 @@ export default defineRailway(async (ctx) => {
   const storageOrigins = template ? null : parseStorageOrigins(process.env.PROTOTYPE_STORAGE_ORIGINS);
   const services = prototypeServices(await discoverEnv(), { email, site, storageOrigins });
   const given = givenValues(process.env.PROTOTYPE_VALUES);
+  const volumes = volumeConfigs(process.env.PROTOTYPE_VOLUMES);
   const sourced = sourcedServices(
     process.env.PROTOTYPE_SOURCES,
     services.map((s) => s.name),
@@ -84,7 +93,7 @@ export default defineRailway(async (ctx) => {
   };
 
   const resources = services.flatMap((s) => {
-    const data = s.volumeMountPath ? volume(`${s.name}-data`) : null;
+    const data = s.volumeMountPath ? volume(`${s.name}-data`, volumes.get(`${s.name}-data`) ?? {}) : null;
     const hasSource = sourced === null || sourced.has(s.name);
     const node = service(s.name, {
       ...(hasSource ? sourceOf(s) : {}),
@@ -150,5 +159,28 @@ export function givenValues(json: string | undefined): Map<string, string> {
     Object.entries(parsed).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1] !== '',
     ),
+  );
+}
+
+/** Reads PROTOTYPE_VOLUMES: each volume's size and region, by its name. */
+export function volumeConfigs(json: string | undefined): Map<string, VolumeConfig> {
+  if (!json) return new Map();
+  const parsed: unknown = JSON.parse(json);
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(
+      'PROTOTYPE_VOLUMES must be a JSON object of volume name to { "sizeMB": <n>, "region": "<region>" }',
+    );
+  }
+  return new Map(
+    Object.entries(parsed).map(([name, config]) => {
+      const { sizeMB, region } = (config ?? {}) as { sizeMB?: unknown; region?: unknown };
+      if (
+        (sizeMB !== undefined && typeof sizeMB !== 'number') ||
+        (region !== undefined && typeof region !== 'string')
+      ) {
+        throw new Error(`PROTOTYPE_VOLUMES gives ${name} a size that isn't a number or a region that isn't a string`);
+      }
+      return [name, { ...(sizeMB === undefined ? {} : { sizeMB }), ...(region === undefined ? {} : { region }) }];
+    }),
   );
 }

@@ -138,6 +138,13 @@ paths = ['''(^|/)phase0/test/openai-live\.test\.ts$''']
 regexes = ['''^Live-Test-Trunk-Passw0rd$''']
 
 [[allowlists]]
+description = "Prototype deploy test: a made-up value Railway's plan would write, which the deploy never shows"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''(^|/)infra/test/prototype\.test\.ts$''']
+regexes = ['''^plan-holds-this-secret-0000$''']
+
+[[allowlists]]
 description = "Token contract test: an unsigned JWT whose payload is {\"sub\":\"usr_test_1\"} and signature fake-signature"
 # Both bundled rules flag it: jwt by its shape, generic-api-key by the access_token name before it.
 targetRules = ["jwt", "generic-api-key"]

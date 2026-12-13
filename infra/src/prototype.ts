@@ -316,6 +316,23 @@ export function kitEmailVariables(email: KitEmail | null): Record<string, Variab
   return variables;
 }
 
+/** Every variable kitEmailVariables gives the kit, with either provider: what turning the email off may delete. */
+export function kitEmailVariableNames(): string[] {
+  const all = (Object.keys(EMAIL_KEYS) as KitEmail['provider'][]).flatMap((provider) =>
+    Object.keys(kitEmailVariables({ provider, from: 'x', mailgunDomain: 'x', mailgunBaseUrl: 'x' })),
+  );
+  return [...new Set(all)];
+}
+
+/** The Voice UI's variable for the origin of Voice's storage, which its pages may upload to and play from. */
+export const STORAGE_ORIGINS_VARIABLE = 'VOICE_STORAGE_ORIGINS';
+
+/** A volume's size and region, as Railway holds them (the definition file's `PROTOTYPE_VOLUMES`). */
+export interface VolumeConfig {
+  sizeMB?: number;
+  region?: string;
+}
+
 /** The kit's email as the deploy command hands it to the definition file (`PROTOTYPE_EMAIL`): JSON, or empty for none. */
 export function parseKitEmail(text: string | undefined): KitEmail | null {
   if (text === undefined || text.trim() === '') return null;
@@ -733,7 +750,7 @@ export function prototypeServices(
         VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
         // Voice's storage, which the UI's pages upload to and play from with the links the API signs:
         // its Content-Security-Policy lets the browser reach exactly these (app-voice src/proxy.ts).
-        ...(options.storageOrigins ? { VOICE_STORAGE_ORIGINS: lit(options.storageOrigins) } : {}),
+        ...(options.storageOrigins ? { [STORAGE_ORIGINS_VARIABLE]: lit(options.storageOrigins) } : {}),
       },
     });
   }
