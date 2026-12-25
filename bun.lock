@@ -31,6 +31,7 @@
         "@devresponse/voice-appointments": "workspace:*",
         "@devresponse/voice-billing-limits": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
+        "@devresponse/voice-chat": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
         "@devresponse/voice-credentials": "workspace:*",
@@ -339,6 +340,24 @@
         "kysely": "0.29.9",
       },
       "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/chat": {
+      "name": "@devresponse/voice-chat",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@ag-ui/core": "1.0.7",
         "@devresponse/voice-testing": "workspace:*",
       },
     },
@@ -655,6 +674,8 @@
     },
   },
   "packages": {
+    "@ag-ui/core": ["@ag-ui/core@1.0.7", "", { "peerDependencies": { "zod": "^3.25.18 || ^4.0.0" }, "optionalPeers": ["zod"] }, "sha512-yN4ArEmnS+Asm9WTOuKIi1XXakaciKa71DlRoYo4PamtrbaEnwfCzqo2lAwcQxl6fxrxGZ2jSWqdMLTMjbh4Xw=="],
+
     "@asteasolutions/zod-to-openapi": ["@asteasolutions/zod-to-openapi@9.1.0", "", { "dependencies": { "openapi3-ts": "^4.6.0" }, "peerDependencies": { "zod": "^4.0.0" } }, "sha512-pLMeRgRYS7/vZIgAAkOe2P6+XGTifR1MT9pqDoxZ11EmcJJ+DPmdPqLN8ZZF4U8R9KHCCQCS9c2wtuE8wSrfkw=="],
 
     "@aws-sdk/client-kms": ["@aws-sdk/client-kms@3.1186.0", "", { "dependencies": { "@aws-sdk/core": "^3.981.3", "@aws-sdk/credential-provider-node": "^3.972.101", "@aws-sdk/types": "^3.975.2", "@smithy/core": "^3.42.0", "@smithy/fetch-http-handler": "^5.8.1", "@smithy/node-http-handler": "^4.14.2", "@smithy/types": "^4.21.0", "tslib": "^2.6.2" } }, "sha512-K5HbcDkD2smQjFNYsYlHdtMihC4pLxoHeQtVqNnTiBiEEQNEg0PSkC496smBEqgec4piYIZs/m3SwpWC8r9sQg=="],
@@ -758,6 +779,8 @@
     "@devresponse/voice-calls-runner": ["@devresponse/voice-calls-runner@workspace:packages/calls/runner"],
 
     "@devresponse/voice-calls-setup": ["@devresponse/voice-calls-setup@workspace:packages/calls/setup"],
+
+    "@devresponse/voice-chat": ["@devresponse/voice-chat@workspace:packages/chat"],
 
     "@devresponse/voice-ci": ["@devresponse/voice-ci@workspace:toolchain/ci"],
 
