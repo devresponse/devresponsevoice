@@ -1,4 +1,4 @@
-// W2-CHAT's jobs (AGENTS.md rule 4): `chat.staff_email` (team.ts), and `chat.retention`, nightly at
+// W2-CHAT's jobs (AGENTS.md rule 4): `chat.staff_email` (team.ts), `chat.app` (app-chats.ts), and `chat.retention`, nightly at
 // 04:07 UTC (design 21.6 "Retention"). It deletes conversations 90 days after their last message, those nobody wrote in after a day, and
 // deleted widgets once none of their conversations is left. As the platform, in batches.
 
@@ -9,6 +9,7 @@ import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice
 import { defineJob } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
+import { appChatJob } from './app-chats.ts';
 import type { ChatTables } from './tables.ts';
 import { staffEmailJob } from './team.ts';
 
@@ -81,4 +82,4 @@ export const retentionJob = defineJob({
   },
 });
 
-export const jobs = [retentionJob, staffEmailJob];
+export const jobs = [retentionJob, staffEmailJob, appChatJob];

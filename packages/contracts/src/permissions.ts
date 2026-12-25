@@ -182,6 +182,7 @@ export const ROUTE_GROUPS = [
   'appointments',
   'messages',
   'chat.widgets',
+  'chat.channels',
   'chat.conversations',
   'chat.usage',
   'usage',
@@ -352,6 +353,14 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
   /** 21.4 "Chat widgets": how an agent answers on a website, so the key that configures agents. */
   'chat.widgets': { api: 'v1', paths: ['/v1/chat/widgets'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
+  /** 21.7 step 4: an organization's accounts in messaging apps, whose keys are secrets as credentials are (QUESTIONS.md Q277). */
+  'chat.channels': {
+    api: 'v1',
+    paths: ['/v1/chat/channels'],
+    read: anyOf('voice.agents.manage', 'voice.credentials.manage'),
+    write: CREDENTIALS,
+    actAs: 'read_only',
+  },
   /** 21.4 "Chat conversations": what chats leave behind, with the rules of calls (review item 54). */
   'chat.conversations': {
     api: 'v1',

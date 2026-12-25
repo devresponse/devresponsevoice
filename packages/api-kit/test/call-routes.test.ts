@@ -167,6 +167,7 @@ describe('declaring a call route', () => {
 
   it('catalogs every webhook and tool route of 10.1 and 10.3, each POST', () => {
     expect(CALL_ROUTE_CATALOG.map((route) => `${route.method.toUpperCase()} ${route.path}`).sort()).toEqual([
+      'POST /hooks/chat/{routeToken}',
       'POST /hooks/elevenlabs/{routeToken}/{kind}',
       'POST /hooks/openai/{routeToken}',
       'POST /hooks/telnyx/{routeToken}/{kind}',

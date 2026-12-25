@@ -60,6 +60,7 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, 
 | [`observability_probes`](#observability_probes) | W1-OPS | platform |
 | [`call_tasks`](#call_tasks) | W2-TASK | org |
 | [`chat_widgets`](#chat_widgets) | W2-CHAT | org |
+| [`chat_channels`](#chat_channels) | W2-CHAT | org |
 | [`chat_conversations`](#chat_conversations) | W2-CHAT | org |
 | [`chat_messages`](#chat_messages) | W2-CHAT | org |
 | [`chat_usage`](#chat_usage) | W2-CHAT | org |
@@ -1509,6 +1510,40 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id) ON DELETE SET NULL (agent_id)`
 - `CHECK (answer_level IN ('instant', 'ai'))`
 
+### `chat_channels`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.5, 21.7. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+An organization's account in a messaging app, whose people a widget's chat answers there (contracts Q277). Deleting it keeps its conversations.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `cha_…` (core `newId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `widget_id` | `text` | no |  | The widget whose agent, words and answer level it answers with. |
+| `kind` | `text` | no |  | The app: `ChatChannelKindSchema`. |
+| `account_id` | `text` | no |  | The app's own ID of the account. |
+| `name` | `text` | no |  | As the app shows it, such as `@maple_dental_bot`. |
+| `url` | `text` | no |  | Opens a chat with the account. |
+| `secrets_ciphertext` | `bytea` | no |  | The account's key and the webhook's secret as JSON, sealed for this row (api-kit `sealRowSecret`; 7.5). |
+| `key_last4` | `text` | no |  | What the API shows of the key. |
+| `route_token` | `text` | no |  | In the address the app sends messages to: `/hooks/chat/{route_token}`. |
+| `secret_hash` | `bytea` | no |  | SHA-256 of the webhook's secret, which each request is checked against. |
+| `failed_at` | `timestamptz` | yes |  | Since when the app refuses the key; null while it works. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `UNIQUE (route_token)`
+- `UNIQUE (kind, account_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)`
+- `CHECK (kind IN ('telegram'))`
+- `INDEX (org_id, widget_id)`
+
 ### `chat_conversations`
 
 Owner: **W2-CHAT** (`packages/chat`). Design: 21.5, 21.6. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
@@ -1520,9 +1555,9 @@ A visitor's conversation. Deleted with its messages 90 days after its last messa
 | `id` | `text` | no |  | Primary key: `chc_…` (core `newId`). AG-UI's `threadId`. |
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `widget_id` | `text` | no |  |  |
-| `channel` | `text` | no | `'web'` | `web`; messaging apps come in step 4 (21.7). |
-| `session_hash` | `bytea` | no |  | SHA-256 of the visitor's session token; the token itself is never stored. |
-| `session_expires_at` | `timestamptz` | no |  |  |
+| `channel` | `text` | no | `'web'` | `web`, or the messaging app it takes place in (21.7). |
+| `session_hash` | `bytea` | yes |  | SHA-256 of the visitor's session token; the token itself is never stored. Null in a messaging app. |
+| `session_expires_at` | `timestamptz` | no |  | After it the visitor can't read an answer: the token's end, or the last moment the app delivers one. |
 | `language` | `text` | no |  | `en` or `fr`. |
 | `page_url` | `text` | yes |  | The website's page it was opened on, without query or fragment. |
 | `message_count` | `int` | no | `0` | The last message's `seq`; 0 before the first. |
@@ -1536,6 +1571,9 @@ A visitor's conversation. Deleted with its messages 90 days after its last messa
 | `visitor_email` | `text` | yes |  |  |
 | `request_count` | `int` | no | `0` | The visitor's requests so far. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `channel_id` | `text` | yes |  | Messaging apps only: the account; null once it is disconnected. |
+| `channel_conversation` | `text` | yes |  | Messaging apps only: the app's ID of the conversation, to answer to. |
+| `answered_seq` | `int` | no | `0` | Messaging apps only: the visitor's messages up to this `seq` need no automated answer any more. |
 
 Keys and constraints:
 
@@ -1544,7 +1582,10 @@ Keys and constraints:
 - `UNIQUE (session_hash)`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)`
-- `CHECK (channel IN ('web'))`
+- `CHECK (channel IN ('web', 'telegram'))`
+- `CHECK ((channel = 'web') = (session_hash IS NOT NULL))`
+- `FOREIGN KEY (org_id, channel_id) REFERENCES chat_channels (org_id, id) ON DELETE SET NULL (channel_id)`
+- `INDEX (org_id, channel_id, channel_conversation, created_at DESC) WHERE channel_id IS NOT NULL`
 - `CHECK (language IN ('en', 'fr'))`
 - `CHECK (answering IN ('agent', 'staff'))`
 - `INDEX (org_id, last_message_at DESC, id DESC)`
@@ -1577,6 +1618,7 @@ One message of a conversation. Its tokens are the record of what an AI answer co
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `author_id` | `text` | yes |  | The team's messages only: the kit user, or key, that wrote it. |
 | `helpful` | `bool` | yes |  | The agent's messages only: what the visitor said of it. |
+| `delivery` | `text` | yes |  | Our messages in a messaging app only: `waiting` until the app took it, then `sent`; `failed` when it never will. |
 
 Keys and constraints:
 
@@ -1591,6 +1633,8 @@ Keys and constraints:
 - `CHECK (paid_by IN ('deployment', 'org'))`
 - `INDEX (org_id, conversation_id) WHERE answered_by = 'none'`
 - `INDEX (org_id, conversation_id) WHERE helpful = false`
+- `CHECK (delivery IN ('waiting', 'sent', 'failed'))`
+- `INDEX (org_id, conversation_id, seq) WHERE delivery = 'waiting'`
 
 ### `chat_usage`
 

@@ -20,6 +20,7 @@
 | `src/call-routes.ts` | `defineCallRoute(options, config)` for the routes a call reaches outside /v1 (below), `callTokenAuth`, which checks the call token on `/mcp` and `/tools/*`, and `callToken(c)`, its claims in a tool handler. |
 | `src/public-routes.ts` | `definePublicRoute(options, config)` for the public chat's routes under `/chat/v1` (`catalog/chat.ts`; design 21.3), and their CORS (QUESTIONS.md Q18). |
 | `src/call-token.ts` | `createCallTokens({ keys })`: signs and checks the call token (6.3), HS256 with WebCrypto, with one or two keys from `CALL_TOKEN_KEYS` (`parseCallTokenKeys`). The server wires the instance as `domain(services, 'callTokens')` (contracts QUESTIONS.md Q259). |
+| `src/sealed-secret.ts` | `sealRowSecret` and `openRowSecret`: a secret kept in one table row, encrypted with a data key of its own that the `keys` service wraps, so a copy in another row doesn't open. |
 | `src/signed-url.ts` | `answerSignedUrl(c, url, expiresAt)`: how a route serves a stored file (10.4 "Files"), a 302 to the signed URL, or `200 { url, expires_at }` when the request's `Accept` names `application/json` (`acceptsJson`), both `no-store`; `signedUrlExpiry` (QUESTIONS.md Q17). |
 | `src/services.ts` | `Services`, what a route or a job reaches beyond its own package: `services(c)` for a route handler, `jobServices(job)` for a job, and `domain(services, key)` for another package's service (below). |
 | `src/env.ts` | The variables this package reads, on the edge and the runner (`env = defineEnv(...)` from core, discovered by the server): the API's limits, the kit's and Voice's own origins, which domain packages read with `env.read()` (QUESTIONS.md Q14), and the call token's keys (Q16). |
@@ -44,7 +45,7 @@ routes.openapi(org.getAgent, async (c) => {
 
 ## Webhooks and tools
 
-The routes a call reaches outside /v1 are declared in `src/catalog/calls.ts` with `defineCallRoute` and exported by name (`openAiHook`, `twilioHook`, `ultravoxHook`, `elevenLabsHook`, `telnyxHook`, `mcpTools`, `runTool`). A package implements one as it does a /v1 route, with the catalog's own route object (QUESTIONS.md Q15):
+The routes a call reaches outside /v1 are declared in `src/catalog/calls.ts` with `defineCallRoute` and exported by name (`openAiHook`, `twilioHook`, `ultravoxHook`, `elevenLabsHook`, `telnyxHook`, `chatChannelHook`, `mcpTools`, `runTool`). A package implements one as it does a /v1 route, with the catalog's own route object (QUESTIONS.md Q15):
 
 | Route | Auth | Body limit | Implemented by |
 | --- | --- | --- | --- |

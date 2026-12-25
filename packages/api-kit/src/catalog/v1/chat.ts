@@ -5,7 +5,10 @@ import {
   ChatAnsweredBySchema,
   ChatAnsweringSchema,
   ChatAnswerLevelSchema,
+  ChatChannelKindSchema,
   ChatColorSchema,
+  ChatConversationChannelSchema,
+  ChatDeliverySchema,
   ChatLanguageSchema,
   ChatSenderSchema,
   ChatSourceSchema,
@@ -153,15 +156,125 @@ export const deleteChatWidget = defineRoute(
     operationId: 'deleteChatWidget',
     tags,
     summary: 'Delete a chat widget',
-    description: 'It stops answering at once. Its conversations stay until their retention ends.',
+    description:
+      'It stops answering at once. Its conversations stay until their retention ends. Answers 409 while a messaging app is connected to it: disconnect that first, or connect it to another widget.',
     request: { params: IdParams },
     responses: { 204: emptyResponse('Deleted.') },
+  },
+);
+
+const ChannelKey = z.string().trim().min(1).max(512).meta({
+  description: "The account's key in the app, such as a Telegram bot's token. Never shown again.",
+  writeOnly: true,
+});
+
+export const ChatChannelSchema = z
+  .object({
+    id: Id,
+    kind: ChatChannelKindSchema,
+    widget_id: Id.meta({ description: 'The widget whose agent, words and answer level it answers with.' }),
+    name: z.string().meta({ description: "The account's name in the app, such as `@maple_dental_bot`." }),
+    url: z.string().meta({ description: 'Opens a chat with the account: a link for a website, or a QR code.' }),
+    key_last4: z.string(),
+    failed_at: Timestamp.nullable().meta({
+      description: 'Since when the app refuses the key, so nobody is answered there; null while it works.',
+    }),
+    ...Stamps,
+  })
+  .meta({ id: 'ChatChannel' });
+
+export const ChatChannelCreateSchema = z
+  .object({ kind: ChatChannelKindSchema, widget_id: Id, key: ChannelKey })
+  .meta({ id: 'ChatChannelCreate' });
+
+export const ChatChannelPatchSchema = z
+  .object({
+    widget_id: Id.optional(),
+    key: ChannelKey.optional().meta({
+      description:
+        "A new key of the same account. It also has the app send the account's messages here again, so saving the same key repairs a connection another service took.",
+    }),
+  })
+  .meta({ id: 'ChatChannelPatch' });
+
+export const listChatChannels = defineRoute(
+  { group: 'chat.channels' },
+  {
+    method: 'get',
+    path: '/v1/chat/channels',
+    operationId: 'listChatChannels',
+    tags,
+    summary: 'Messaging apps connected to the chat',
+    request: { query: PageQuerySchema },
+    responses: { 200: jsonResponse(pageSchema(ChatChannelSchema, 'ChatChannel'), 'A page of connections.') },
+  },
+);
+
+export const createChatChannel = defineRoute(
+  { group: 'chat.channels' },
+  {
+    method: 'post',
+    path: '/v1/chat/channels',
+    operationId: 'createChatChannel',
+    tags,
+    summary: 'Connect an account of a messaging app',
+    description:
+      "Checks the key with the app and has it send the account's messages here. Answers 409 for an account that is connected already.",
+    request: { body: { content: { 'application/json': { schema: ChatChannelCreateSchema } }, required: true } },
+    responses: { 201: jsonResponse(ChatChannelSchema, 'The connection.') },
+  },
+);
+
+export const getChatChannel = defineRoute(
+  { group: 'chat.channels' },
+  {
+    method: 'get',
+    path: '/v1/chat/channels/{id}',
+    operationId: 'getChatChannel',
+    tags,
+    summary: 'One connection to a messaging app',
+    request: { params: IdParams },
+    responses: { 200: jsonResponse(ChatChannelSchema, 'The connection.') },
+  },
+);
+
+export const patchChatChannel = defineRoute(
+  { group: 'chat.channels', ifMatch: true },
+  {
+    method: 'patch',
+    path: '/v1/chat/channels/{id}',
+    operationId: 'patchChatChannel',
+    tags,
+    summary: 'Change the key or the widget of a connection',
+    request: {
+      params: IdParams,
+      body: { content: { 'application/json': { schema: ChatChannelPatchSchema } }, required: true },
+    },
+    responses: { 200: jsonResponse(ChatChannelSchema, 'The connection as changed.') },
+  },
+);
+
+export const deleteChatChannel = defineRoute(
+  { group: 'chat.channels', ifMatch: true },
+  {
+    method: 'delete',
+    path: '/v1/chat/channels/{id}',
+    operationId: 'deleteChatChannel',
+    tags,
+    summary: 'Disconnect an account of a messaging app',
+    description:
+      'Nobody is answered there any more, and the key is deleted. The conversations stay until their retention ends.',
+    request: { params: IdParams },
+    responses: { 204: emptyResponse('Disconnected.') },
   },
 );
 
 const conversationFields = {
   id: Id,
   widget_id: Id,
+  channel: ChatConversationChannelSchema.meta({
+    description: "`web` for a website's chat, or the messaging app it takes place in.",
+  }),
   language: ChatLanguageSchema,
   page_url: z.string().nullable().meta({ description: "The website's page it was opened on, without its query." }),
   message_count: z.number().int().nonnegative(),
@@ -172,7 +285,9 @@ const conversationFields = {
   waiting_since: Timestamp.nullable().meta({
     description: 'Since when the visitor waits for the team: after a request, or a message while staff answers.',
   }),
-  visitor_name: z.string().nullable().meta({ description: 'As the visitor gave it. Not verified, like the next two.' }),
+  visitor_name: z.string().nullable().meta({
+    description: 'As the visitor gave it, or their name in the messaging app. Not verified, like the next two.',
+  }),
   visitor_phone: z.string().nullable(),
   visitor_email: z.string().nullable(),
   session_expires_at: Timestamp.meta({ description: "After it, the visitor can't read a reply any more." }),
@@ -194,6 +309,10 @@ export const ChatMessageSchema = z
     sources: z.array(ChatSourceSchema),
     model: z.string().nullable().meta({ description: 'The model of an AI answer.' }),
     helpful: z.boolean().nullable().meta({ description: 'What the visitor said of an answer; null until they do.' }),
+    delivery: ChatDeliverySchema.nullable().meta({
+      description:
+        'Our messages in a messaging app: `waiting` until the app took it, `failed` when it never will, such as for a person who blocked the account. Null on other messages.',
+    }),
     author_id: z
       .string()
       .nullable()
@@ -339,6 +458,11 @@ export const getChatUsage = defineRoute(
 );
 
 export const CHAT_ROUTES = [
+  listChatChannels,
+  createChatChannel,
+  getChatChannel,
+  patchChatChannel,
+  deleteChatChannel,
   listChatWidgets,
   createChatWidget,
   getChatWidget,

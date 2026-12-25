@@ -7,6 +7,7 @@ import {
   assertIfMatch,
   chat,
   chatAsset,
+  chatChannelHook,
   chatFrame,
   chatLoader,
   chatWidget,
@@ -28,7 +29,9 @@ import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { orgAllowance, platformSettings, setOrgAllowance, setPlatformSettings } from './allowance.ts';
 import { answerEvents, noAnswer } from './answer.ts';
+import { queueAppChat, takeWebhook } from './app-chats.ts';
 import { fileResponse, frameResponse, type WidgetFiles } from './assets.ts';
+import { changeChannel, channelJson, connectChannel, disconnectChannel, getChannel, listChannels } from './channels.ts';
 import {
   conversationJson,
   eraseConversation,
@@ -271,6 +274,56 @@ routes.openapi(chat.deleteChatWidget, async (c) => {
   return c.body(null, 204);
 });
 
+// Messaging apps (21.7) -------------------------------------------------------------------------------
+
+routes.openapi(chatChannelHook, async (c) => {
+  await takeWebhook(services(c), c.req.valid('param').routeToken, {
+    headers: c.req.header(),
+    body: new Uint8Array(await c.req.arrayBuffer()),
+  });
+  return c.body(null, 200);
+});
+
+routes.openapi(chat.listChatChannels, async (c) => {
+  const query = c.req.valid('query');
+  const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listChannels(tx, { limit: query.limit, ...(typeof after === 'string' ? { after } : {}) }),
+  );
+  return c.json(
+    {
+      items: page.items.map(channelJson),
+      next_cursor: page.nextAfter === null ? null : encodeCursor({ id: page.nextAfter }),
+    },
+    200,
+  );
+});
+
+routes.openapi(chat.createChatChannel, async (c) => {
+  return c.json(channelJson(await connectChannel(services(c), c.get('orgId'), c.req.valid('json'))), 201);
+});
+
+routes.openapi(chat.getChatChannel, async (c) => {
+  const { id } = c.req.valid('param');
+  return c.json(channelJson(await withOrg(services(c).db, c.get('orgId'), (tx) => getChannel(tx, id))), 200);
+});
+
+routes.openapi(chat.patchChatChannel, async (c) => {
+  const { id } = c.req.valid('param');
+  const row = await changeChannel(services(c), c.get('orgId'), id, c.req.valid('json'), (current) =>
+    assertIfMatch(c, etagOf(channelJson(current))),
+  );
+  return c.json(channelJson(row), 200);
+});
+
+routes.openapi(chat.deleteChatChannel, async (c) => {
+  const { id } = c.req.valid('param');
+  await disconnectChannel(services(c), c.get('orgId'), id, (current) => assertIfMatch(c, etagOf(channelJson(current))));
+  return c.body(null, 204);
+});
+
+// The organization's conversations ---------------------------------------------------------------------
+
 function positionOf(cursor: string): { at: Date; id: string } {
   const { at, id } = decodeCursor(cursor);
   if (typeof at !== 'string' || Number.isNaN(Date.parse(at)) || typeof id !== 'string') {
@@ -320,7 +373,12 @@ routes.openapi(chat.replyToChatConversation, async (c) => {
   const s = services(c);
   const { source, userId } = c.get('caller');
   const author = source.kind === 'session' ? userId : `${source.kind}:${source.id}`;
-  return c.json(await withOrg(s.db, c.get('orgId'), (tx) => reply(tx, id, { text, author }, s.now())), 201);
+  const message = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const stored = await reply(tx, id, { text, author }, s.now());
+    if (stored.delivery === 'waiting') await queueAppChat(s, tx, id);
+    return stored;
+  });
+  return c.json(message, 201);
 });
 
 routes.openapi(chat.deleteChatConversation, async (c) => {

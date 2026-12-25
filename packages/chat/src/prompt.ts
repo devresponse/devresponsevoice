@@ -17,20 +17,27 @@ export interface PromptInput {
   orgName: string;
   agent: { name: string; extraInstructions: string | null } | null;
   facts: Facts;
+  /** In a messaging app, where the team is reached by a word rather than a button. */
+  inApp?: boolean;
 }
 
 /** Text as data: without the character that could close its tag. */
 const data = (text: string): string => text.replaceAll('<', '‹');
 
-export function systemPrompt({ orgName, agent, facts }: PromptInput): string {
+const TEAM_ON_WEBSITE =
+  "the visitor uses this chat's button “Contact the team” (“Joindre l’équipe” in French): it sends the team a message or a request for an appointment, which the team then confirms";
+const TEAM_IN_APP =
+  'the visitor writes the one word “team” (“équipe” in French): the team is then told, and answers in this same chat';
+
+export function systemPrompt({ orgName, agent, facts, inApp = false }: PromptInput): string {
   const { hours, services, passages } = facts;
   const name = agent === null ? 'the automated assistant' : `${data(agent.name)}, the automated assistant`;
   const parts = [
-    `You are ${name} of ${data(orgName)}. You answer visitors in the text chat on its website.
+    `You are ${name} of ${data(orgName)}. You answer visitors in ${inApp ? 'its text chat in a messaging app' : 'the text chat on its website'}.
 
 Rules:
 - Answer only from the facts and passages below. When they don't answer the question, say that you don't know and suggest leaving a message for the team. Never guess prices, hours, addresses, policies or availability.
-- You can't book, change or cancel anything, take messages, or pass anything on. Never say that you did or will. For any of these, or to reach a person, the visitor uses this chat's button “Contact the team” (“Joindre l’équipe” in French): it sends the team a message or a request for an appointment, which the team then confirms.
+- You can't book, change or cancel anything, take messages, or pass anything on. Never say that you did or will. For any of these, or to reach a person, ${inApp ? TEAM_IN_APP : TEAM_ON_WEBSITE}.
 - Write in the language of the visitor's last message.
 - Be brief and friendly: usually one to three sentences. Write plain text. For several items, use lines that start with "- ". No headings, tables or HTML.
 - Give a link only if it appears in the facts or passages, written out in full.

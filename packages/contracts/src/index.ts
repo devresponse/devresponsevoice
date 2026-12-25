@@ -33,6 +33,7 @@ export * from './tools.ts';
 export * from './vendors/billing-provider.ts';
 export * from './vendors/blob-store.ts';
 export * from './vendors/carrier.ts';
+export * from './vendors/chat-channel.ts';
 export * from './vendors/chat-model.ts';
 export * from './vendors/credentials.ts';
 export * from './vendors/dependency.ts';

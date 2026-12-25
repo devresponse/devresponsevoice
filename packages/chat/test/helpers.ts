@@ -14,8 +14,10 @@ import {
 } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
+  FakeChatChannel,
   FakeChatModel,
   FakeFailover,
+  FakeKeyWrapper,
   FakeKnowledgeService,
   FakeMailer,
   FakeMessageService,
@@ -47,6 +49,8 @@ export class ManualClock {
 
 export interface Harness {
   clock: ManualClock;
+  /** The one messaging app. */
+  app: FakeChatChannel;
   model: FakeChatModel;
   knowledge: FakeKnowledgeService;
   messageService: FakeMessageService;
@@ -56,6 +60,8 @@ export interface Harness {
   jobs: Array<{ name: string; data: unknown; startAfter: Date | undefined }>;
   services: Services;
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
+  /** A webhook: a body as it is. */
+  send(path: string, headers: Record<string, string>, body: string): Promise<Response>;
   /** A request as an organization's member (or staff, for the operator's organization) with every permission here. */
   as(
     orgId: string,
@@ -84,6 +90,7 @@ const PERMISSIONS: VoicePermission[] = [
   'voice.agents.manage',
   'voice.calls.read',
   'voice.calls.manage',
+  'voice.credentials.manage',
   'voice.ops.read',
   'voice.ops.manage',
   'voice.billing.manage',
@@ -93,6 +100,7 @@ let sent = 0;
 
 export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRuntime> = {}): Harness {
   const clock = new ManualClock();
+  const app = new FakeChatChannel();
   const model = new FakeChatModel({ id: 'openai' });
   const knowledge = new FakeKnowledgeService({ now: clock.now, defaultTimeZone: 'America/Toronto' });
   // A chat's message asks for no callback, so its TaskService is never reached.
@@ -144,9 +152,15 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
     },
     now: clock.now,
     logger: silentLogger,
-    domains: { knowledge, messages: messageService, people, failover: new FakeFailover({ lookup, now: clock.now }) },
+    domains: {
+      keys: new FakeKeyWrapper(),
+      knowledge,
+      messages: messageService,
+      people,
+      failover: new FakeFailover({ lookup, now: clock.now }),
+    },
   };
-  setChatRuntime(services, runtime);
+  setChatRuntime(services, { channels: { telegram: app }, publicOrigin: 'https://voice.example.test', ...runtime });
   const verifier: KitTokenVerifier = {
     verify: async (token): Promise<KitCaller> => ({
       userId: `usr_${token}`,
@@ -158,7 +172,7 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
       expiresAt: new Date(clock.now().getTime() + 600_000),
     }),
   };
-  const { app } = createApiApp({
+  const { app: api } = createApiApp({
     verifier,
     routers: [routes],
     logger: silentLogger,
@@ -168,6 +182,7 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
 
   const self: Harness = {
     clock,
+    app,
     model,
     knowledge,
     messageService,
@@ -176,7 +191,7 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
     jobs,
     services,
     async request(method, path, options = {}) {
-      return app.request(
+      return api.request(
         new Request(`http://voice.test${path}`, {
           method,
           headers: {
@@ -188,6 +203,9 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         }),
       );
+    },
+    async send(path, headers, body) {
+      return api.request(new Request(`http://voice.test${path}`, { method: 'POST', headers, body }));
     },
     async as(orgId, method, path, body, headers = {}) {
       sent += 1;
@@ -278,6 +296,7 @@ export async function clearChats(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     const db = platformDb<Db>(tx);
     await db.deleteFrom('chat_conversations').execute();
+    await db.deleteFrom('chat_channels').execute();
     await db.deleteFrom('chat_widgets').execute();
     await db.deleteFrom('chat_usage').execute();
     await db.deleteFrom('chat_org_settings').execute();

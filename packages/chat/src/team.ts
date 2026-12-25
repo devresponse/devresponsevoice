@@ -6,6 +6,7 @@ import { ApiProblem, env as apiKitEnv, domain, jobServices, type Services } from
 import {
   CHAT_LIMITS,
   type ChatAnswering,
+  type ChatConversationChannel,
   type ChatRequestInput,
   type ChatRequestKind,
   chatPhone,
@@ -48,6 +49,15 @@ export function wantedRequest(question: string): ChatRequestKind | null {
   const text = plain(question);
   if (APPOINTMENT.test(text)) return 'appointment';
   return TEAM.test(text) ? 'message' : null;
+}
+
+/** The one word a messaging app's visitor is told to write for the team, and what else people write for it. */
+const TEAM_WORD =
+  /^(?:(?:the|your|a|l'|votre|une?) ?)?(?:team|staff|human|person|agent|representative|equipe|humain|personne|conseiller|conseillere)(?: please| s'il vous plait| svp)?[\s!.?]*$/;
+
+/** As `wantedRequest`, in a messaging app, which has no form. */
+export function wantedInApp(text: string): ChatRequestKind | null {
+  return TEAM_WORD.test(plain(text).trim()) ? 'message' : wantedRequest(text);
 }
 
 // Requests -----------------------------------------------------------------------------------------
@@ -158,9 +168,17 @@ async function lockConversation(tx: OrgTransaction, id: string): Promise<Convers
   return row;
 }
 
+/** Stores the team's message. In a messaging app it then waits for the app (`queueAppChat`). */
 export async function reply(tx: OrgTransaction, id: string, message: { text: string; author: string }, now: Date) {
   const db = orgDb<Db>(tx);
   const row = await lockConversation(tx, id);
+  const inApp = row.channel !== 'web';
+  if (inApp && row.channel_id === null) {
+    throw new DomainError(
+      'conflict',
+      "The app this chat is in is no longer connected, so the visitor can't get a reply.",
+    );
+  }
   if (row.session_expires_at <= now) {
     throw new DomainError('conflict', "The visitor's chat has ended, so they can't read a reply.");
   }
@@ -174,6 +192,7 @@ export async function reply(tx: OrgTransaction, id: string, message: { text: str
       sender: 'staff',
       text: message.text,
       author_id: message.author,
+      delivery: inApp ? 'waiting' : null,
       created_at: now,
     })
     .execute();
@@ -185,6 +204,7 @@ export async function reply(tx: OrgTransaction, id: string, message: { text: str
       answering: 'staff',
       staff_at: now,
       waiting_since: null,
+      answered_seq: row.message_count,
     })
     .where('id', '=', id)
     .execute();
@@ -254,6 +274,7 @@ export function staffMail(
   why: Why,
   conversationId: string,
   origin: string | undefined,
+  channel: ChatConversationChannel = 'web',
 ): Pick<Mail, 'subject' | 'text'> {
   const where =
     origin === undefined
@@ -261,7 +282,7 @@ export function staffMail(
       : `See it and answer: ${origin}/chats/${encodeURIComponent(conversationId)}`;
   return {
     subject: SUBJECTS[why],
-    text: `${SUBJECTS[why]} on your website.\n${where}\n\nThe details are in DevResponse Voice, never in this email.\n`,
+    text: `${SUBJECTS[why]} ${channel === 'web' ? 'on your website' : 'in a messaging app'}.\n${where}\n\nThe details are in DevResponse Voice, never in this email.\n`,
   };
 }
 
@@ -275,7 +296,7 @@ export async function sendStaffEmail(
   const row = await withOrg(s.db, orgId, (tx) =>
     orgDb<Db>(tx)
       .selectFrom('chat_conversations')
-      .select('waiting_since')
+      .select(['waiting_since', 'channel'])
       .where('id', '=', input.conversationId)
       .executeTakeFirst(),
   );
@@ -292,7 +313,7 @@ export async function sendStaffEmail(
     return 'no_recipients';
   }
   if (origin === undefined) s.logger.warn('VOICE_UI_ORIGIN is not set, so the staff email has no link', {});
-  const mail = staffMail(input.why, input.conversationId, origin);
+  const mail = staffMail(input.why, input.conversationId, origin, row.channel);
   for (const person of readers) {
     await domain(s, 'failover').withFailover('email', (mailer) =>
       mailer.send({
