@@ -3834,7 +3834,7 @@ export type components = {
                 level: "coded" | "ready" | "live";
             }[];
             /** @enum {string} */
-            dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
+            dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "llm.chat" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
             /** @enum {string} */
             mode: "auto" | "manual";
         };
@@ -14036,7 +14036,7 @@ export interface operations {
                 "idempotency-key": string;
             };
             path: {
-                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
+                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "llm.chat" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
             };
             cookie?: never;
         };
@@ -14119,7 +14119,7 @@ export interface operations {
                 "idempotency-key": string;
             };
             path: {
-                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
+                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "llm.chat" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
             };
             cookie?: never;
         };
@@ -14202,7 +14202,7 @@ export interface operations {
                 "idempotency-key": string;
             };
             path: {
-                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
+                dependency: "voice.inbound" | "voice.outbound" | "carrier" | "carrier.numbers" | "outbound.routes" | "email" | "llm.jobs" | "llm.chat" | "embeddings" | "search.index" | "storage" | "payments" | "document.extraction";
             };
             cookie?: never;
         };
