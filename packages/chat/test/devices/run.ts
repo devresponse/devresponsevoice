@@ -289,6 +289,8 @@ try {
       const wrong: string[] = [];
       page.on('pageerror', (error) => wrong.push(`the page threw ${error.message}`));
       page.on('console', (message) => {
+        // Android's setting for the chat's own page, which WebKit says it passes over.
+        if (message.text().includes('"interactive-widget" not recognized')) return;
         if (message.type() === 'error') wrong.push(`the console says ${message.text()}`);
       });
       if (context.hasTouch) await page.addInitScript(FAKE_KEYBOARD);
@@ -296,7 +298,8 @@ try {
         if (values.shots === undefined) return;
         const folder = join(values.shots, engine, device.name.replaceAll(/[^\w]+/g, '-'));
         mkdirSync(folder, { recursive: true });
-        await page.screenshot({ path: join(folder, `${name}.png`), scale: 'css' });
+        // `caret`: hiding it adds a style to every page, which their policies refuse.
+        await page.screenshot({ path: join(folder, `${name}.png`), scale: 'css', caret: 'initial' });
       };
       try {
         wrong.push(...(await check(page, site.url, device, shot)));
