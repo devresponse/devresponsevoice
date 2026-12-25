@@ -64,6 +64,12 @@
       "vendorSdks": false,
       "database": "none"
     },
+    "widget": {
+      "description": "Code that runs in a visitor's browser and reaches Voice only through the public chat API (design 21.2, 21.3). Its build script runs on Bun and Node.",
+      "internal": ["@devresponse/voice-contracts", "@devresponse/voice-testing"],
+      "vendorSdks": false,
+      "database": "none"
+    },
     "scripts": {
       "description": "Phase 0 scripts: real vendor calls and the traffic recorder that writes fixtures for the fakes (design 19, 20.5 P0-1). The section 19 list includes the jobs library on Bun, which needs a database driver, so these scripts may use one against a throwaway database.",
       "internal": ["@devresponse/voice-contracts", "@devresponse/voice-testing"],
@@ -294,6 +300,19 @@
       "name": "@devresponse/voice-outbound-caller-id",
       "owner": "W2-CID",
       "kind": "domain"
+    },
+    {
+      "path": "packages/chat",
+      "name": "@devresponse/voice-chat",
+      "owner": "W2-CHAT",
+      "kind": "domain"
+    },
+    {
+      "path": "packages/chat-widget",
+      "name": "@devresponse/voice-chat-widget",
+      "owner": "W2-CHAT",
+      "kind": "widget",
+      "note": "Browser code: the loader and the panel (design 21.2). Bundled when the image is built."
     },
     {
       "path": "packages/campaigns",

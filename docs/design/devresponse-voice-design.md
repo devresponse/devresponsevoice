@@ -46,6 +46,7 @@ Items marked *(verify)* are vendor behaviour taken from vendor documentation. Ph
 18. [Decisions](#18-decisions)
 19. [To verify in phase 0](#19-to-verify-in-phase-0)
 20. [Build plan for parallel agents](#20-build-plan-for-parallel-agents)
+21. [Text chat](#21-text-chat)
 
 Appendices: [A. Bun check](#appendix-a-bun-check) · [B. Facts carried over from the current product](#appendix-b-facts-carried-over-from-the-current-product) · [C. Architecture review record](#appendix-c-architecture-review-record)
 
@@ -460,6 +461,7 @@ Enforcement: the Voice backend's environment holds no kit database URL. A CI che
 | Search index | Postgres (full-text + pgvector) | turbopuffer, Kosha | To an external index: backfill it from Postgres (no re-embedding), verify counts, then switch. Back to Postgres needs nothing, because Postgres always holds every chunk and vector | Back to Postgres: yes. To an external index: operator | Seconds back to Postgres; minutes of backfill to an external index |
 | Document text extraction | Our parser service (`local`) | Azure AI Document Intelligence Layout in Canada Central (`azure_di`), coded only if the labelled questions show losses on real files; it then gets only the flagged documents or pages | `local` handles every document and takes over when Azure fails | Yes, once coded | Per document |
 | LLM jobs | OpenAI | Anthropic | Switch; jobs retry | Yes, from day one | Seconds |
+| Text chat answers (`llm.chat`, [21](#21-text-chat)) | OpenAI | Anthropic | Switch; the answer in progress falls back to an instant one | Yes | Seconds |
 | Email | Amazon SES | Postmark | Switch | Yes, from day one | Seconds |
 | DNS | One provider | A second, with the zone as code | Apply the zone; change NS records | Operator | Hours |
 | Monitoring | One provider | OpenTelemetry export to another | Configuration | Operator | Minutes |
@@ -1111,7 +1113,7 @@ The backend is Bun + Hono and exposes HTTP only. All present and future UIs, inc
 - There are no UI-only, internal or undocumented endpoints. Every route is declared through `@hono/zod-openapi` and appears in `/v1/openapi.json`.
 - Rules (caps, consent, roles, validation) run behind the API. A UI may hide a button, but the API decides.
 - Anything a UI can do, a scoped API key can do through the same endpoint. That keeps integrations and future UIs equal to ours.
-- The edge serves no HTML. Only `/v1`, `/hooks`, `/mcp`, `/tools` and `/healthz` are routed. Push to UIs goes through the API's own events stream, never a side channel.
+- The edge serves no HTML but the chat panel's one page (21.3). Only `/v1`, `/hooks`, `/mcp`, `/tools`, `/chat/v1` ([21.3](#213-public-chat-api)) and `/healthz` are routed. Push to UIs goes through the API's own events stream, never a side channel.
 
 **How it is enforced**
 
@@ -1706,6 +1708,7 @@ Estimates are in weeks of one developer, including docs and tests.
 | Erasing a person | Before production, a step that erases a contact with their call tasks, and their name and number from their appointments (12; Dec 9, 2026) |
 | Staging's kit | Staging gets a kit deployment of its own before production takes calls (6.4; Dec 9, 2026) |
 | Operator access | Only super admins and people a super admin names one by one in DevResponse's own organization; no Voice sign-in from an impersonated kit session; acting for a customer, staff only stop or restrict outbound calling and only read webhooks (10.4, 12; Dec 8, 2026) |
+| Text chat | Built inside Voice ([21](#21-text-chat)): instant answers from Postgres, AI answers on OpenAI Sol at first, 300 free AI replies per organization a month as a stored setting, AG-UI as the protocol. Voice and the kit are parts of allopages.com, and Voice's APIs are front-facing for it (Dec 25, 2026) |
 | Privacy defaults | `store: false` on GPT-Live; default retention per data type (12) |
 | Embeddings | 1024 dimensions on every provider |
 | Knowledge search | **`SearchIndex` interface (7.6).** Postgres live (full-text + pgvector, RRF); turbopuffer Ready by phase 3; Kosha Coded. Postgres holds every chunk and vector, so it is always the automatic fallback and any index can be rebuilt without re-embedding. Our own chunking and embeddings, never the services' |
@@ -1819,6 +1822,8 @@ devresponsevoice/
     outbound/dialer/             W2-DIAL
     outbound/voicemail/          W2-VM
     outbound/caller-id/          W2-CID
+    chat/                        W2-CHAT  text chat: widgets, conversations, answers, the public chat API (21)
+    chat-widget/                 W2-CHAT  the loader and the panel a website shows
     campaigns/                   W5-CAMP
     billing/                     W4-*     catalog, rating, ledger, API (each W4 package owns a subfolder)
     adapters/<name>/             one package per adapter, owned by the package that builds it; code several adapters share is a package there too (20.5 W1-SUPB)
@@ -1988,6 +1993,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | **W2-DIAL** | Dialer and routes | 4.2, 9.2, 11.2 (caps) | `outbound/dialer/` | Claims due tasks; runs `mayCall`; leaves an organization's tasks waiting while its own carrier account can't be used (7.5); reserves minutes; route list; Out-A and Out-B routes; failover only before ringing; per-trunk pacing; outcomes | ~600 | Each failure class injected at each leg; no phone rung twice |
 | **W2-VM** | Opening and voicemail | 9.2 (opening), 11.3 | `outbound/voicemail/` | Our voicemail detector for Out-A (speech length, greeting phrases, beep); the recorded opening clip; the generic voicemail message | ~300 | Precision and recall on the labelled greeting set |
 | **W2-CID** | Caller ID and reputation | 11.3 | `outbound/caller-id/` | Caller ID rules and warnings; Trust Hub registration calls; answer rate per number with an alert | ~200 | A number at another carrier is refused or warned, as specified |
+| **W2-CHAT** | Text chat (Dec 25, 2026; needs no other Wave 2 package) | 7.6, 10.4, 12, 21 | `chat/`, `chat-widget/` | Section 21, step by step: instant answers, AI answers, actions and team replies, messaging apps | ~4,900 | A visitor on an allowed website gets an instant answer and a streamed AI answer from the organization's own facts; an organization over its allowance still gets instant answers; one organization can't read another's conversations |
 | **W2-UI** | Outbound screens | 10.4 (outbound), 11 | `app-voice` outbound screens | Callbacks, tasks, consents, do-not-call, outbound settings | ~800 | End-to-end on staging |
 
 #### Wave 3: Fallbacks (release 3)
@@ -2100,6 +2106,89 @@ The briefs for Wave 0 (F1 to F5) and for the phase 0 scripts (P0-1) are already 
 - the pilot
 
 Plan each wave around those.
+
+---
+
+## 21. Text chat
+
+Approved by Yuri on 25 December 2026. A chat an organization puts on its website, and later in messaging apps, that answers visitors from the same facts and knowledge base as its phone agent. It places no call and costs no per-minute charge.
+
+DevResponse Voice and DevResponse Kit are parts of one product offering, allopages.com, while they stay in separate repositories. Voice's APIs become front-facing for it: the public chat API below serves visitors with no kit account, and `/v1`, with the kit's tokens, serves the organizations.
+
+### 21.1 Answer levels
+
+| Level | What answers | Cost per answer |
+| --- | --- | --- |
+| 1. Instant | Hours, services and passages found by keyword, written from Postgres with no model and no embedding call | None beyond our own servers |
+| 2. AI | Search first, then one streamed model call given the passages, the core facts and the last few messages | OpenAI Sol at first: about US$0.008 for 2,500 tokens in and 300 out |
+| 3. Actions | Taking a message, asking for an appointment, handing over to the team; at most 3 model steps | As level 2, per step |
+
+- An organization chooses `instant` or `ai` for each widget. A widget on `ai` answers at level 1 whenever AI can't be used: the month's allowance is spent, the platform's daily limit is reached, or the model fails before its first word. The chat never switches off for cost.
+- **Allowance.** 300 free AI replies for each organization in a calendar month (its own time zone). The number is a stored setting, not code: operators change the default for everybody, or set one organization's own number, through `/v1/ops/chat`, and it applies from the next reply. A reply is counted before the model is called and given back when the model fails before its first word.
+- **Daily limit.** A platform-wide number of AI replies a day bounds the bill if the chat is abused. It is a setting of the same kind.
+- **Model.** A dependency of its own, `llm.chat`, so chat and LLM jobs move separately. OpenAI live, with `gpt-6.2-sol` as the starting model (a setting, `OPENAI_CHAT_MODEL`); Anthropic the coded fallback. An organization with its own OpenAI key runs on that key (7.5).
+
+### 21.2 Where it runs
+
+- **A role of its own.** The one image gets a fourth role, `chat`, which serves only the public chat routes and `/healthz`, with its own small database pool, so a busy chat can't take connections from call webhooks. The edge serves the same routes while `CHAT_ON_EDGE` is `true` (the default), for a computer, the prototype and the pilot; staging and production set it to `false` once their `chat` service runs.
+- **The widget.** A loader of at most 4 KB (compressed) adds a button to the site; the panel, at most 40 KB, opens in an iframe on our own origin, so the site's code can't read the chat and the chat's styles can't break the site. It is written with Preact and bundled when the image is built.
+
+### 21.3 Public chat API
+
+Public: no kit token. A visitor's session token is the bearer; it is random, stored only as a hash, and names one conversation. CORS allows every origin, with no cookies, because the allowed websites are enforced where a browser can't lie about them: the iframe's page sends `frame-ancestors` with exactly the widget's websites. Every route is in the OpenAPI document (10.8).
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /chat/v1/loader.js` | The script a website adds: `<script async src="…/chat/v1/loader.js" data-widget="…">` |
+| `GET /chat/v1/frame/{key}` | The panel's page, framed only by the widget's own websites |
+| `GET /chat/v1/assets/{file}` | The panel's script and style |
+| `GET /chat/v1/widgets/{key}` | What the panel shows before a chat starts: title, greeting, colour, languages, suggested questions |
+| `POST /chat/v1/sessions` | Starts a conversation and returns its session token |
+| `POST /chat/v1/messages` | Sends a message; the answer is a stream of server-sent events |
+| `GET /chat/v1/messages` | The conversation so far, or what came after a message |
+
+**Protocol.** The message request is AG-UI's `RunAgentInput` and the stream is AG-UI events (run started, finished and failed, and text start, content and end), so any AG-UI client can use it. Sources are a custom event. The server keeps the history: it reads only the last user message of the request. MCP and NLWeb come later.
+
+### 21.4 Admin API
+
+In `/v1`, with kit tokens, as in 10.4.
+
+| Resource | Endpoints |
+| --- | --- |
+| Chat widgets | `GET/POST /v1/chat/widgets`; `GET/PATCH/DELETE /v1/chat/widgets/{id}`: agent, websites, look, greeting, suggested questions, answer level. Needs `voice.agents.manage` |
+| Chat conversations | `GET /v1/chat/conversations`; `GET /v1/chat/conversations/{id}` (with its messages); `DELETE` erases one. Same permissions as calls |
+| Chat allowance | `GET /v1/chat/usage`: this month's AI replies and the limit |
+| Operators | `GET/PATCH /v1/ops/chat/settings` (the default monthly allowance and the daily limit); `GET/PUT /v1/ops/chat/orgs/{id}` (one organization's own allowance) |
+
+### 21.5 Data
+
+| Table | Key columns |
+| --- | --- |
+| `chat_widgets` | public key, agent_id, name, websites, look, greeting, suggested questions, languages, answer level, enabled |
+| `chat_conversations` | widget_id, channel, session token hash and expiry, language, page, who answers, last activity |
+| `chat_messages` | conversation_id, order, sender (visitor, agent, staff), text, sources, how it was answered (instant or AI), model, tokens |
+| `chat_usage` | org_id, month, AI replies |
+| `chat_org_settings` | org_id, monthly AI replies (null: the default) |
+| `chat_platform_settings`, `chat_platform_usage` | The operators' defaults, and AI replies per day |
+| `chat_channels` | Step 4: kind, encrypted key, route token, status |
+
+Every organization table has forced row-level security. A public key and a session token are looked up as the platform, to find the organization; everything else runs as the organization.
+
+### 21.6 Safety and privacy
+
+- **Abuse.** Limits per visitor, per address and per conversation; an optional human check before a session starts (Cloudflare Turnstile, or any service with the same `siteverify` request); the monthly allowance and the daily limit above.
+- **Untrusted words.** A visitor's message and the organization's passages reach the model as data, and the model has no tool at level 2. Answers are shown as text with safe links, never as HTML.
+- **AI notice.** The panel says that the assistant is automated before the first message.
+- **Retention.** Conversations are deleted 90 days after their last message. No network address is stored. An organization can erase one conversation at once.
+
+### 21.7 Steps
+
+| Step | What |
+| --- | --- |
+| 1 | Instant answers: tables, the public API, the widget, the admin and operator endpoints, limits |
+| 2 | AI answers over `llm.chat`, streamed, with the allowance and the daily limit |
+| 3 | Messages, appointment requests, team replies and handover; the chat screens in the Voice UI |
+| 4 | Messaging apps behind one channel adapter: Telegram first, then Messenger and Instagram, WhatsApp, SMS |
 
 ---
 
