@@ -6,7 +6,6 @@ import { ApiProblem, env as apiKitEnv, domain, jobServices, type Services } from
 import {
   CHAT_LIMITS,
   type ChatAnswering,
-  type ChatPublicMessage,
   type ChatRequestInput,
   type ChatRequestKind,
   chatPhone,
@@ -26,7 +25,6 @@ import {
   getListed,
   messageJson,
   messagesAfter,
-  publicMessages,
   type Session,
 } from './conversations.ts';
 import type { ChatTables } from './tables.ts';
@@ -70,13 +68,16 @@ export function requestBody(input: ChatRequestInput): string {
   return visitorText(input, WORDS.en);
 }
 
-/** Keeps what the visitor left, for the messages list and the conversation, and emails the team. */
+/**
+ * Keeps what the visitor left, for the messages list and the conversation, and emails the team. Answers
+ * how many messages the conversation had before.
+ */
 export async function takeRequest(
   s: Services,
   tx: OrgTransaction,
   session: Session,
   input: ChatRequestInput,
-): Promise<ChatPublicMessage[]> {
+): Promise<number> {
   const db = orgDb<Db>(tx);
   const { id } = session.conversation;
   const now = s.now();
@@ -141,7 +142,7 @@ export async function takeRequest(
     .where('id', '=', id)
     .execute();
   await queueStaffEmail(s, tx, id, { why: input.kind, at: now });
-  return publicMessages(tx, id, row.message_count);
+  return row.message_count;
 }
 
 // The team's side ----------------------------------------------------------------------------------

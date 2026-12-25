@@ -16,6 +16,7 @@ import {
   etagOf,
   listChatMessages,
   opsChat,
+  rateChatMessage,
   requestChatTeam,
   type Services,
   sendChatMessage,
@@ -34,11 +35,11 @@ import {
   findSession,
   getConversation,
   listConversations,
-  publicMessages,
+  publicConversation,
+  rateAnswer,
   type Session,
   startConversation,
   takeQuestion,
-  whoAnswers,
 } from './conversations.ts';
 import { limitAddress, limitConversation } from './limits.ts';
 import { chatRuntime } from './runtime.ts';
@@ -187,14 +188,12 @@ routes.openapi(sendChatMessage, async (c) => {
 
 routes.openapi(listChatMessages, async (c) => {
   const s = services(c);
-  await limitAddress(s, c, 'reads');
+  await limitAddress(s, c, 'polls');
   const session = await requireSession(s, c);
   const { after } = c.req.valid('query');
-  const { id } = session.conversation;
-  const body = await withOrg(s.db, session.orgId, async (tx) => ({
-    items: await publicMessages(tx, id, after),
-    answering: await whoAnswers(tx, id, s.now()),
-  }));
+  const body = await withOrg(s.db, session.orgId, (tx) =>
+    publicConversation(tx, session.conversation.id, after, s.now()),
+  );
   c.header('cache-control', 'no-store');
   return c.json(body, 200);
 });
@@ -204,12 +203,21 @@ routes.openapi(requestChatTeam, async (c) => {
   const input = c.req.valid('json');
   await limitAddress(s, c, 'requests');
   const session = await requireSession(s, c);
-  const body = await withOrg(s.db, session.orgId, async (tx) => ({
-    items: await takeRequest(s, tx, session, input),
-    answering: await whoAnswers(tx, session.conversation.id, s.now()),
-  }));
+  const body = await withOrg(s.db, session.orgId, async (tx) => {
+    const before = await takeRequest(s, tx, session, input);
+    return publicConversation(tx, session.conversation.id, before, s.now());
+  });
   c.header('cache-control', 'no-store');
   return c.json(body, 201);
+});
+
+routes.openapi(rateChatMessage, async (c) => {
+  const s = services(c);
+  const { helpful } = c.req.valid('json');
+  await limitAddress(s, c, 'messages');
+  const session = await requireSession(s, c);
+  await withOrg(s.db, session.orgId, (tx) => rateAnswer(tx, session.conversation.id, c.req.valid('param').id, helpful));
+  return c.body(null, 204);
 });
 
 // The organization's endpoints (21.4) ---------------------------------------------------------------
@@ -278,6 +286,7 @@ routes.openapi(chat.listChatConversations, async (c) => {
     listConversations(tx, {
       limit: query.limit,
       unanswered: query.unanswered !== undefined,
+      unhelpful: query.unhelpful !== undefined,
       waiting: query.waiting !== undefined,
       ...(query.widget_id === undefined ? {} : { widgetId: query.widget_id }),
       ...(query.cursor === undefined ? {} : { after: positionOf(query.cursor) }),

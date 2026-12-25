@@ -6,6 +6,7 @@ import {
   CHAT_LIMITS,
   ChatPublicMessageSchema,
   ChatPublicMessagesSchema,
+  ChatRatingSchema,
   ChatRequestInputSchema,
   ChatRunInputSchema,
   ChatSessionInputSchema,
@@ -14,7 +15,8 @@ import {
 } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { definePublicRoute } from '../public-routes.ts';
-import { jsonResponse } from '../route.ts';
+import { emptyResponse, jsonResponse } from '../route.ts';
+import { IdParams } from './shared.ts';
 
 const tags = ['Public chat'];
 
@@ -188,6 +190,25 @@ export const requestChatTeam = definePublicRoute(
   },
 );
 
+export const rateChatMessage = definePublicRoute(
+  { auth: 'session' },
+  {
+    method: 'post',
+    path: '/chat/v1/messages/{id}/rating',
+    operationId: 'rateChatMessage',
+    tags,
+    summary: 'Say whether an answer helped',
+    request: {
+      params: IdParams,
+      body: {
+        content: { 'application/json': { schema: ChatRatingSchema.meta({ id: 'ChatRating' }) } },
+        required: true,
+      },
+    },
+    responses: { 204: emptyResponse('Kept.') },
+  },
+);
+
 /** Every public chat route, for the app (app.ts). */
 export const CHAT_ROUTE_CATALOG = [
   chatLoader,
@@ -198,4 +219,5 @@ export const CHAT_ROUTE_CATALOG = [
   sendChatMessage,
   listChatMessages,
   requestChatTeam,
+  rateChatMessage,
 ] as const;

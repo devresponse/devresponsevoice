@@ -79,6 +79,7 @@ export interface ChatMessagesTable {
   output_tokens: number | null;
   created_at: DefaultTimestamp;
   author_id: string | null;
+  helpful: boolean | null;
 }
 
 export interface ChatUsageTable {

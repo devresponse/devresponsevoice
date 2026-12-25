@@ -1,45 +1,44 @@
 // The chat panel, on its page at /chat/v1/frame/{key}: in the website's iframe, or opened by itself as
 // the organization's chat page.
 
-import type { ChatLanguage, ChatSession, ChatSource } from '@devresponse/voice-contracts';
+import type {
+  ChatAnswering,
+  ChatLanguage,
+  ChatPublicMessages,
+  ChatRequestKind,
+  ChatSession,
+  ChatSource,
+} from '@devresponse/voice-contracts';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, ChatApi, type FrameData } from './api.ts';
 import { asText, inkOn } from './color.ts';
+import { answered, asked, isStored, type Line, lastSeq, merge, unread } from './lines.ts';
+import { Memory } from './memory.ts';
+import { RequestForm, type TeamRequest } from './request-form.tsx';
 import { piecesOf } from './text.ts';
 import { pickLanguage, WORDS } from './words.ts';
 
-interface Line {
-  id: string;
-  sender: 'visitor' | 'agent' | 'staff';
-  text: string;
-  sources: ChatSource[];
-}
+/** How often the panel looks for the team's reply, while it is in view and while it isn't. */
+const LOOK_EVERY_MS = 5_000;
+const LOOK_HIDDEN_EVERY_MS = 30_000;
+/** How often, and how many times, it looks for an answer that another tab or a broken connection left behind. */
+const ANSWER_EVERY_MS = 2_000;
+const ANSWER_LOOKS = 10;
 
 const data = JSON.parse(document.getElementById('data')?.textContent ?? '') as FrameData;
 const { widget } = data;
 const about = new URLSearchParams(location.hash.slice(1));
 const api = new ChatApi(new URL('../', location.href).href);
 const framed = window.parent !== window;
-const MEMORY = `voice-chat:${widget.key}`;
+const memory = new Memory(widget.key);
 
-/** The browser can refuse storage inside another site's page; the chat then lasts as long as the page. */
-const memory = {
-  read(): ChatSession | null {
-    try {
-      const saved = JSON.parse(localStorage.getItem(MEMORY) ?? 'null') as ChatSession | null;
-      return saved !== null && new Date(saved.expires_at) > new Date() ? saved : null;
-    } catch {
-      return null;
-    }
-  },
-  write(session: ChatSession | null): void {
-    try {
-      if (session === null) localStorage.removeItem(MEMORY);
-      else localStorage.setItem(MEMORY, JSON.stringify(session));
-    } catch {}
-  },
+/** To the loader, on whichever of the widget's websites it is; nothing in it is private. */
+const tell = (what: string): void => {
+  if (framed) window.parent.postMessage(`voice-chat:${what}`, '*');
 };
+const statusOf = (error: unknown): number => (error instanceof ApiError ? error.status : 0);
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** randomUUID exists only on https pages and localhost. */
 const newId = (): string =>
@@ -49,7 +48,7 @@ interface HumanCheck {
   render(element: HTMLElement, options: Record<string, unknown>): unknown;
 }
 
-function Check({ onToken }: { onToken: (token: string) => void }) {
+function Check({ onToken }: { onToken: (token: string | null) => void }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const check = data.human_check;
@@ -57,7 +56,11 @@ function Check({ onToken }: { onToken: (token: string) => void }) {
     const show = (): void => {
       const service = (window as unknown as Record<string, HumanCheck | undefined>)[check.object];
       if (box.current !== null)
-        service?.render(box.current, { sitekey: widget.human_check_site_key, callback: onToken });
+        service?.render(box.current, {
+          sitekey: widget.human_check_site_key,
+          callback: onToken,
+          'expired-callback': () => onToken(null),
+        });
     };
     // The page holds the check's script (packages/chat, `checkScript`), which may have loaded already.
     if (check.object in window) return show();
@@ -83,6 +86,21 @@ function Text({ text }: { text: string }) {
   );
 }
 
+function Icon({ d }: { d: string }) {
+  return (
+    <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
+      <path d={d} fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  );
+}
+const CROSS = 'M5 5l10 10M15 5L5 15';
+const THUMB = 'M7 9l3-6c1.5 0 2 1 2 2v3h4c1 0 1.5.8 1.3 1.7l-1.2 5.5c-.2.8-.7 1.3-1.5 1.3H7M7 9v7.5H3.5V9H7';
+
+interface Problem {
+  text: string;
+  retry: { key: string; text: string } | null;
+}
+
 function Panel() {
   const [language, setLanguage] = useState<ChatLanguage>(() =>
     pickLanguage(
@@ -90,12 +108,25 @@ function Panel() {
       [about.get('language'), ...navigator.languages],
     ),
   );
-  const [lines, setLines] = useState<Line[]>([]);
+  const [lines, setShown] = useState<Line[]>([]);
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<{ text: string; retry: string | null } | null>(null);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [form, setForm] = useState<ChatRequestKind | null>(null);
+  const [team, setTeam] = useState<{ answering: ChatAnswering; waiting: boolean }>({
+    answering: 'agent',
+    waiting: false,
+  });
+  /** Whether the visitor can see the panel: by itself always, in a website once the loader says so. */
+  const [open, setOpen] = useState(!framed);
   const [checkToken, setCheckToken] = useState<string | null>(null);
-  const session = useRef<ChatSession | null>(memory.read());
+  const session = useRef(memory.session());
+  /** The lines as they are now, for work that goes on between two renders. */
+  const current = useRef<Line[]>([]);
+  const working = useRef(false);
+  const stop = useRef<AbortController | null>(null);
+  /** The ID of the request to the team under way, so that sending it again is not a second one. */
+  const requestId = useRef<string | null>(null);
   const log = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   /** Whether the end of the log was in view, so an answer being written keeps it there. */
@@ -105,103 +136,246 @@ function Panel() {
   const texts = widget.texts.find((one) => one.language === language) ?? widget.texts[0];
   const mustCheck = data.human_check !== null && session.current === null && checkToken === null;
 
+  const setLines = (change: (lines: Line[]) => Line[]): void => {
+    current.current = change(current.current);
+    setShown(current.current);
+  };
+  const take = ({ items, answering, waiting }: ChatPublicMessages): void => {
+    setLines((all) => merge(all, items));
+    setTeam({ answering, waiting });
+  };
+  const keep = (chat: ChatSession | null): void => {
+    session.current = chat;
+    memory.keep(chat);
+    tell(`kept=${chat === null ? 0 : 1}`);
+  };
+  const forget = (): void => {
+    keep(null);
+    requestId.current = null;
+    setTeam({ answering: 'agent', waiting: false });
+  };
+  const work = async (job: () => Promise<void>): Promise<void> => {
+    working.current = true;
+    setBusy(true);
+    try {
+      await job();
+    } finally {
+      working.current = false;
+      setBusy(false);
+    }
+  };
+
+  /** Gets what the server has and the panel doesn't. */
+  const sync = async (): Promise<void> => {
+    const asking = session.current;
+    if (asking === null) return;
+    const found = await api.messages(asking.session_token, lastSeq(current.current));
+    // A new chat may have begun meanwhile.
+    if (session.current === asking) take(found);
+  };
+
   useEffect(() => {
     document.documentElement.lang = language;
     document.title = texts?.title ?? '';
   }, [language]);
 
-  const load = async (): Promise<void> => {
-    if (session.current === null) return;
-    const messages = await api.messages(session.current.session_token);
-    setLines(messages.map(({ id, sender, text, sources }) => ({ id, sender, text, sources })));
-  };
-  const forget = (): void => {
-    session.current = null;
-    memory.write(null);
-  };
-
   useEffect(() => {
-    void load().catch((error) => {
-      if (error instanceof ApiError && error.status === 401) forget();
+    void sync().catch((error) => {
+      if (statusOf(error) === 401) forget();
     });
-    input.current?.focus();
+    if (!framed) input.current?.focus();
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && framed) close();
+      if (event.key === 'Escape' && !event.isComposing) tell('close');
+    };
+    const onMessage = (event: MessageEvent): void => {
+      if (event.source !== window.parent) return;
+      if (event.data === 'voice-chat:closed') setOpen(false);
+      if (event.data === 'voice-chat:open' || event.data === 'voice-chat:focus') setOpen(true);
+      if (event.data === 'voice-chat:focus') input.current?.focus();
     };
     addEventListener('keydown', onKey);
-    return () => removeEventListener('keydown', onKey);
+    addEventListener('message', onMessage);
+    tell('ready');
+    tell(`kept=${session.current === null ? 0 : 1}`);
+    return () => {
+      removeEventListener('keydown', onKey);
+      removeEventListener('message', onMessage);
+    };
   }, []);
+
+  // The team's replies come when they come: look for them while one is expected.
+  const expecting = team.answering === 'staff' || team.waiting;
+  useEffect(() => {
+    if (!expecting) return;
+    const look = (): void => {
+      if (document.hidden || working.current) return;
+      void sync().catch((error) => {
+        if (statusOf(error) === 401) forget();
+      });
+    };
+    if (open) look();
+    const timer = setInterval(look, open ? LOOK_EVERY_MS : LOOK_HIDDEN_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [expecting, open]);
+
+  useEffect(() => {
+    if (open && lines.length > 0) memory.see(lastSeq(lines));
+    tell(`unread=${open ? 0 : unread(lines, memory.seen())}`);
+  }, [lines, open]);
 
   useEffect(() => {
     if (atEnd.current) log.current?.scrollTo(0, log.current.scrollHeight);
-  }, [lines, busy, problem]);
+  }, [lines, busy, problem, form, open]);
 
-  const close = (): void => window.parent.postMessage('voice-chat:close', '*');
+  const begin = async () => {
+    if (session.current !== null) return session.current;
+    // A check's token works once, whatever comes of it.
+    const token = checkToken;
+    setCheckToken(null);
+    const chat = await api.start({
+      widget_key: widget.key,
+      language,
+      ...(about.get('page') ? { page_url: about.get('page') as string } : {}),
+      ...(token === null ? {} : { human_check_token: token }),
+    });
+    keep(chat);
+    return chat;
+  };
 
-  const answer = async (id: string, text: string, again = false): Promise<void> => {
-    if (session.current === null) {
-      session.current = await api.start({
-        widget_key: widget.key,
-        language,
-        ...(about.get('page') ? { page_url: about.get('page') as string } : {}),
-        ...(checkToken === null ? {} : { human_check_token: checkToken }),
-      });
-      setCheckToken(null);
-      memory.write(session.current);
-    }
+  /** Runs `job` in the chat, or in a new one when the old one has ended or was erased. */
+  const inChat = async <T,>(job: (chat: Awaited<ReturnType<typeof begin>>) => Promise<T>): Promise<T> => {
+    const known = session.current !== null;
     try {
-      for await (const event of api.send(session.current, { id, text })) {
+      return await job(await begin());
+    } catch (error) {
+      if (statusOf(error) !== 401 || !known) throw error;
+      forget();
+      setLines((all) => all.filter((line) => line.seq === null));
+      if (data.human_check !== null) throw error;
+      return job(await begin());
+    }
+  };
+
+  /** Sends the visitor's line `key` and shows the answer as it is written. */
+  const converse = async (key: string, text: string, signal: AbortSignal): Promise<void> => {
+    await inChat(async (chat) => {
+      let ended = false;
+      for await (const event of api.send(chat, { id: key, text }, signal)) {
         if (event.type === 'TEXT_MESSAGE_START') {
-          setLines((all) => [...all, { id: event.messageId, sender: 'agent', text: '', sources: [] }]);
+          setLines((all) => [...all, answered(event.messageId)]);
         } else if (event.type === 'TEXT_MESSAGE_CONTENT') {
           setLines((all) =>
             all.map((line) => (line.id === event.messageId ? { ...line, text: line.text + event.delta } : line)),
           );
         } else if (event.type === 'CUSTOM') {
-          setLines((all) =>
-            all.map((line, at) => (at === all.length - 1 ? { ...line, sources: event.value.sources } : line)),
-          );
+          const { sources, offer } = event.value;
+          setLines((all) => all.map((line, at) => (at === all.length - 1 ? { ...line, sources, offer } : line)));
         } else if (event.type === 'RUN_ERROR') {
-          setProblem({ text: event.message, retry: null });
+          ended = true;
+          setProblem({ text: event.message, retry: { key: newId(), text } });
+        } else if (event.type === 'RUN_FINISHED') {
+          ended = true;
         }
       }
-    } catch (error) {
-      const status = error instanceof ApiError ? error.status : 0;
-      // The chat has ended or was erased: go on in a new one, once.
-      if (status === 401 && !again) {
-        forget();
-        if (data.human_check === null) {
-          setLines((all) => all.slice(-1));
-          return answer(id, text, true);
-        }
-      }
-      // Already sent, or being answered in another tab: show what there is.
-      if (status === 409) return load();
-      throw error;
-    }
+      if (!ended) throw new ApiError(0);
+    });
   };
 
-  const ask = async (text: string): Promise<void> => {
+  /** The answer to a line the server already has: another tab, or a connection that broke, asked for it. */
+  const waitForAnswer = async (): Promise<boolean> => {
+    for (let looks = 0; looks < ANSWER_LOOKS; looks += 1) {
+      await sync();
+      if (current.current.at(-1)?.sender !== 'visitor') return true;
+      await pause(ANSWER_EVERY_MS);
+    }
+    return false;
+  };
+
+  const ask = async (text: string, key = newId()): Promise<void> => {
     const question = text.trim();
-    if (question === '' || busy) return;
+    if (question === '' || working.current) return;
     if (mustCheck) return setProblem({ text: words.check, retry: null });
+    const failed = problem?.retry?.key;
     atEnd.current = true;
-    const id = newId();
     setProblem(null);
     setDraft('');
-    setBusy(true);
-    setLines((all) => [...all, { id, sender: 'visitor', text: question, sources: [] }]);
-    try {
-      await answer(id, question);
-    } catch (error) {
-      const limited = error instanceof ApiError && error.status === 429;
-      setLines((all) => all.filter((line) => line.id !== id));
-      setProblem({ text: limited ? words.busy : words.failed, retry: question });
-    } finally {
-      setBusy(false);
-      input.current?.focus();
-    }
+    setLines((all) => {
+      const kept = all.filter((line) => line.key !== failed || line.key === key || line.seq !== null);
+      return kept.some((line) => line.key === key) ? kept : [...kept, asked(key, question)];
+    });
+    const control = new AbortController();
+    stop.current = control;
+    await work(async () => {
+      try {
+        // Twice: an answer the visitor stopped may still be ending on the server.
+        for (let again = false; ; again = true) {
+          try {
+            await converse(key, question, control.signal);
+            break;
+          } catch (error) {
+            if (statusOf(error) !== 409) throw error;
+            await sync();
+            if (isStored(current.current, key)) {
+              if (await waitForAnswer()) break;
+              throw error;
+            }
+            if (again) throw error;
+            await pause(ANSWER_EVERY_MS);
+          }
+        }
+        await sync().catch(() => {});
+      } catch (error) {
+        if (control.signal.aborted) return;
+        if (error instanceof ApiError && error.full) return setProblem({ text: words.full, retry: null });
+        // The server has the question but never answered it: only a new one gets an answer.
+        const retry = { key: isStored(current.current, key) ? newId() : key, text: question };
+        setProblem({ text: statusOf(error) === 429 ? words.busy : words.failed, retry });
+      }
+    });
+    stop.current = null;
+    input.current?.focus();
   };
+
+  const contact = async (request: TeamRequest): Promise<void> => {
+    if (working.current) return;
+    if (mustCheck) return setProblem({ text: words.check, retry: null });
+    setProblem(null);
+    requestId.current ??= newId();
+    const id = requestId.current;
+    await work(async () => {
+      try {
+        await inChat(async (chat) => take(await api.request(chat.session_token, { id, ...request })));
+      } catch (error) {
+        const status = statusOf(error);
+        const full = error instanceof ApiError && error.full;
+        if (status === 409) await sync().catch(() => {});
+        else {
+          const text = status === 422 ? words.invalid : full ? words.many : status === 429 ? words.busy : words.notSent;
+          return setProblem({ text, retry: null });
+        }
+      }
+      requestId.current = null;
+      atEnd.current = true;
+      setForm(null);
+    });
+  };
+
+  const rate = async (line: Line, helpful: boolean): Promise<void> => {
+    if (session.current === null || line.id === null) return;
+    const next = line.helpful === helpful ? null : helpful;
+    const mark = (value: boolean | null): void =>
+      setLines((all) => all.map((one) => (one.key === line.key ? { ...one, helpful: value } : one)));
+    mark(next);
+    await api.rate(session.current.session_token, line.id, next).catch(() => mark(line.helpful));
+  };
+
+  const openForm = (kind: ChatRequestKind | null): void => {
+    setProblem(null);
+    setForm(kind);
+  };
+  useEffect(() => {
+    if (form === null && open) input.current?.focus();
+  }, [form]);
 
   // Documents only: a FAQ's title is the question just asked, and hours and services speak for themselves.
   const sourceText = (sources: readonly ChatSource[]): string =>
@@ -222,13 +396,13 @@ function Panel() {
             {words.other}
           </button>
         )}
-        {lines.length > 0 && !busy && (
+        {lines.length > 0 && !busy && form === null && (
           <button
             type="button"
             class="tool"
             onClick={() => {
               forget();
-              setLines([]);
+              setLines(() => []);
               setProblem(null);
               input.current?.focus();
             }}
@@ -237,100 +411,165 @@ function Panel() {
           </button>
         )}
         {framed && (
-          <button type="button" class="tool" aria-label={words.close} onClick={close}>
-            <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true">
-              <path d="M5 5l10 10M15 5L5 15" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-            </svg>
+          <button type="button" class="tool" aria-label={words.close} onClick={() => tell('close')}>
+            <Icon d={CROSS} />
           </button>
         )}
       </header>
-      <div
-        class="log"
-        ref={log}
-        role="log"
-        aria-busy={busy}
-        // Scrolled with the keyboard too.
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes the focus (WCAG 2.1.1)
-        tabIndex={0}
-        onScroll={(event) => {
-          const box = event.currentTarget;
-          atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-        }}
-      >
-        <p>{texts?.greeting}</p>
-        <p class="notice">{words.notice}</p>
-        {lines.length === 0 && (texts?.suggestions.length ?? 0) > 0 && (
-          <ul class="suggestions">
-            {texts?.suggestions.map((suggestion) => (
-              <li>
-                <button type="button" class="chip" onClick={() => void ask(suggestion)}>
-                  {suggestion}
-                </button>
-              </li>
+      {form !== null ? (
+        <RequestForm
+          kind={form}
+          words={words}
+          messageMaxChars={data.message_max_chars}
+          busy={busy}
+          problem={problem?.text ?? null}
+          onKind={setForm}
+          onSend={(request) => void contact(request)}
+          onBack={() => openForm(null)}
+        >
+          {mustCheck && <Check onToken={setCheckToken} />}
+        </RequestForm>
+      ) : (
+        <>
+          <div
+            class="log"
+            ref={log}
+            role="log"
+            aria-busy={busy}
+            // Scrolled with the keyboard too.
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region takes the focus (WCAG 2.1.1)
+            tabIndex={0}
+            onScroll={(event) => {
+              const box = event.currentTarget;
+              atEnd.current = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+            }}
+          >
+            <p>{texts?.greeting}</p>
+            <p class="notice">{words.notice}</p>
+            {lines.length === 0 && (texts?.suggestions.length ?? 0) > 0 && (
+              <ul class="suggestions">
+                {texts?.suggestions.map((suggestion) => (
+                  <li>
+                    <button type="button" class="chip" onClick={() => void ask(suggestion)}>
+                      {suggestion}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {lines.map((line) => (
+              <div key={line.key}>
+                {line.sender === 'staff' && (
+                  <p class="who" aria-hidden="true">
+                    {words.team}
+                  </p>
+                )}
+                <p class={line.sender === 'visitor' ? 'asked' : 'answered'}>
+                  <span class="unseen">
+                    {line.sender === 'visitor' ? words.you : line.sender === 'staff' ? words.team : words.answer}:{' '}
+                  </span>
+                  <Text text={line.text} />
+                </p>
+                {sourceText(line.sources) !== '' && (
+                  <p class="source">
+                    {words.from} {sourceText(line.sources)}
+                  </p>
+                )}
+                {line.sender === 'agent' &&
+                  line.seq !== null &&
+                  (line.answeredBy === 'ai' || line.sources.length > 0) && (
+                    <p class="rate">
+                      <button
+                        type="button"
+                        aria-label={words.helpful}
+                        aria-pressed={line.helpful === true}
+                        onClick={() => void rate(line, true)}
+                      >
+                        <Icon d={THUMB} />
+                      </button>
+                      <button
+                        type="button"
+                        class="down"
+                        aria-label={words.unhelpful}
+                        aria-pressed={line.helpful === false}
+                        onClick={() => void rate(line, false)}
+                      >
+                        <Icon d={THUMB} />
+                      </button>
+                    </p>
+                  )}
+                {line === last && line.offer !== null && !busy && (
+                  <button type="button" class="chip offer" onClick={() => openForm(line.offer)}>
+                    {words[line.offer]}
+                  </button>
+                )}
+              </div>
             ))}
-          </ul>
-        )}
-        {lines.map((line) => (
-          <div key={line.id}>
-            <p class={line.sender === 'visitor' ? 'asked' : 'answered'}>
-              <span class="unseen">
-                {line.sender === 'visitor' ? words.you : line.sender === 'staff' ? words.team : words.answer}:{' '}
-              </span>
-              <Text text={line.text} />
-            </p>
-            {sourceText(line.sources) !== '' && (
-              <p class="source">
-                {words.from} {sourceText(line.sources)}
+            {busy && last?.sender === 'visitor' && team.answering === 'agent' && (
+              <p class="waiting">
+                <span class="unseen">{words.writing}</span>
+                <i />
+                <i />
+                <i />
               </p>
             )}
-          </div>
-        ))}
-        {busy && last?.sender === 'visitor' && (
-          <p class="waiting">
-            <span class="unseen">{words.writing}</span>
-            <i />
-            <i />
-            <i />
-          </p>
-        )}
-        {mustCheck && <Check onToken={(token) => setCheckToken(token)} />}
-        {problem !== null && (
-          <div class="problem" role="alert">
-            {problem.text}
-            {problem.retry !== null && (
-              <button type="button" class="chip" onClick={() => void ask(problem.retry ?? '')}>
-                {words.retry}
-              </button>
+            {team.answering === 'staff' && <p class="notice">{words.teamHere}</p>}
+            {mustCheck && <Check onToken={setCheckToken} />}
+            {problem !== null && (
+              <div class="problem" role="alert">
+                {problem.text}
+                {problem.retry !== null && (
+                  <button
+                    type="button"
+                    class="chip"
+                    onClick={() => problem.retry !== null && void ask(problem.retry.text, problem.retry.key)}
+                  >
+                    {words.retry}
+                  </button>
+                )}
+              </div>
             )}
           </div>
-        )}
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          void ask(draft);
-        }}
-      >
-        <textarea
-          ref={input}
-          rows={1}
-          value={draft}
-          maxLength={data.message_max_chars}
-          placeholder={words.ask}
-          aria-label={words.ask}
-          onInput={(event) => setDraft(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            // An Enter that ends an input method's word is not a send.
-            if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          <form
+            class="ask"
+            onSubmit={(event) => {
               event.preventDefault();
               void ask(draft);
-            }
-          }}
-        />
-        <button type="submit" class="send" disabled={busy || draft.trim() === ''}>
-          {words.send}
-        </button>
-      </form>
+            }}
+          >
+            <textarea
+              ref={input}
+              rows={1}
+              value={draft}
+              maxLength={data.message_max_chars}
+              placeholder={words.ask}
+              aria-label={words.ask}
+              onInput={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                // An Enter that ends an input method's word is not a send.
+                if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+                  event.preventDefault();
+                  void ask(draft);
+                }
+              }}
+            />
+            {busy && team.answering === 'agent' ? (
+              <button type="button" class="send" onClick={() => stop.current?.abort()}>
+                {words.stop}
+              </button>
+            ) : (
+              <button type="submit" class="send" disabled={busy || draft.trim() === ''}>
+                {words.send}
+              </button>
+            )}
+          </form>
+          <p class="more">
+            <button type="button" class="link" disabled={busy} onClick={() => openForm('message')}>
+              {words.contact}
+            </button>
+          </p>
+        </>
+      )}
     </div>
   );
 }

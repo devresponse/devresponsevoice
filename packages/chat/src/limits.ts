@@ -16,8 +16,10 @@ export const ADDRESS_LIMITS = {
   messages: { limit: 120, windowMs: 10 * MINUTE },
   /** Messages for the team and appointment requests, each of which emails staff. */
   requests: { limit: 10, windowMs: 60 * MINUTE },
-  /** Reads: the widget's look, and conversations. */
+  /** The widget's look and the panel's page. */
   reads: { limit: 600, windowMs: 10 * MINUTE },
+  /** Looks for new messages: one open chat that waits for the team makes 120 in this time. */
+  polls: { limit: 3_000, windowMs: 10 * MINUTE },
 } as const;
 
 /** Messages of one conversation. */

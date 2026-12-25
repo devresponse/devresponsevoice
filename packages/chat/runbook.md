@@ -53,6 +53,10 @@ Each request for the team, and each visitor's message that waits 5 minutes for i
 
 The team answers it: `answering` is `staff`. `PATCH /v1/chat/conversations/{id}` with `{ "answering": "agent" }` hands it back; it also goes back by itself 24 hours after the team last wrote.
 
+## Find what the knowledge base lacks
+
+`GET /v1/chat/conversations?unanswered=true` lists the chats with a question nothing was found for, and `?unhelpful=true` those with an answer the visitor marked as not helpful.
+
 ## Someone asks for their chat to be erased
 
 `DELETE /v1/chat/conversations/{id}` deletes it at once, with its messages and what the visitor left for the team. Otherwise `chat.retention` deletes a conversation 90 days after its last message.
