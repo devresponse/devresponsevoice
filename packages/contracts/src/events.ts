@@ -191,7 +191,7 @@ const CampaignTallyData = z.strictObject({
 
 const MessageCreatedData = z.strictObject({
   message_id: IdSchema,
-  /** The call it was taken on; null for a voicemail the safety net recorded while Voice was down (IN-10, 9.1). */
+  /** The call it was taken on; null for a voicemail the safety net recorded while Voice was down (IN-10, 9.1), and for a text chat's message (21.1). */
   call_id: IdSchema.nullable(),
   urgent: z.boolean(),
   /**
@@ -530,7 +530,8 @@ export const EVENT_CATALOG = {
     operatorStream: false,
     webhook: true,
     section: '10.5, 10.9',
-    description: 'A message was taken on a call, or imported from a safety-net voicemail (IN-3, IN-10).',
+    description:
+      'A message was taken on a call, imported from a safety-net voicemail, or left in a text chat (IN-3, IN-10, 21.1).',
     payload: MessageCreatedData,
   }),
   'appointment.created': defineEvent({

@@ -175,6 +175,7 @@ describe('the OpenAPI document', () => {
       'GET /chat/v1/messages',
       'GET /chat/v1/widgets/{key}',
       'POST /chat/v1/messages',
+      'POST /chat/v1/requests',
       'POST /chat/v1/sessions',
     ]);
   });
@@ -266,7 +267,7 @@ describe('scopes over all routes', () => {
 describe('the public chat (21.3)', () => {
   it('declares each route with its own auth, never a kit token or a scope', () => {
     for (const { method, path, operation } of chatOperations) {
-      const session = path === '/chat/v1/messages';
+      const session = path === '/chat/v1/messages' || path === '/chat/v1/requests';
       expect(operation['x-voice-scope']).toBeUndefined();
       expect([method, path, operation['x-voice-auth'], operation.security]).toEqual([
         method,

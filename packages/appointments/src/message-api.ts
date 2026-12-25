@@ -22,9 +22,11 @@ export interface MessageJson {
   id: string;
   source: MessageSource;
   call_id: string | null;
+  chat_conversation_id: string | null;
   from: string | null;
   name: string | null;
   callback_number: string | null;
+  email: string | null;
   body: string;
   urgent: boolean;
   callback: MessageCallback;
@@ -39,9 +41,11 @@ export function messageJson(row: Selectable<MessagesTable>): MessageJson {
     id: row.id,
     source: row.source as MessageSource,
     call_id: row.call_id,
+    chat_conversation_id: row.chat_conversation_id,
     from: row.from_number,
     name: row.name,
     callback_number: row.callback_number,
+    email: row.email,
     body: row.body,
     urgent: row.urgent,
     callback: row.callback as MessageCallback,

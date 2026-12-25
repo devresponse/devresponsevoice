@@ -3,6 +3,7 @@
 import type { Buffer } from 'node:buffer';
 import type {
   ChatAnsweredBy,
+  ChatAnswering,
   ChatAnswerLevel,
   ChatLanguage,
   ChatSender,
@@ -52,6 +53,13 @@ export interface ChatConversationsTable {
   answering_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
   last_message_at: Timestamp;
   created_at: DefaultTimestamp;
+  answering: Defaulted<ChatAnswering>;
+  staff_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  waiting_since: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  visitor_name: string | null;
+  visitor_phone: string | null;
+  visitor_email: string | null;
+  request_count: Defaulted<number>;
 }
 
 export interface ChatMessagesTable {
@@ -70,6 +78,7 @@ export interface ChatMessagesTable {
   cached_input_tokens: number | null;
   output_tokens: number | null;
   created_at: DefaultTimestamp;
+  author_id: string | null;
 }
 
 export interface ChatUsageTable {

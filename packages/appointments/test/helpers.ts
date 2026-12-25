@@ -649,6 +649,21 @@ export async function verifyOnCall(
   h.verification.markVerified(orgId, callId, contact, method);
 }
 
+/** A text chat's conversation, which packages/chat owns: only what a message needs to name it. */
+export async function startConversation(database: TestDatabaseHandle, orgId: OrgId, id: string): Promise<void> {
+  await ensureOrg(database, orgId);
+  await withPlatform(database.db, async (tx) => {
+    const db = platformDb(tx);
+    await sql`insert into chat_widgets (id, org_id, public_key, name, websites, color, texts, answer_level)
+      values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '[]', 'instant')
+      on conflict do nothing`.execute(db);
+    await sql`insert into chat_conversations (id, org_id, widget_id, session_hash, session_expires_at, language, last_message_at)
+      values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(
+      db,
+    );
+  });
+}
+
 /** The MessageService contract's driver over the harness (contracts suites/messages.ts). */
 export function messageDriver(database: TestDatabaseHandle, h: Harness): MessageServiceDriver {
   return {
@@ -664,6 +679,7 @@ export function messageDriver(database: TestDatabaseHandle, h: Harness): Message
     reportedCallbackFailures: async (orgId) =>
       h.callbackFailures.flatMap((failure) => (failure.orgId === orgId ? [failure.error] : [])),
     startCall: (ctx) => startCall(database, ctx),
+    startConversation: (orgId, id) => startConversation(database, orgId, id),
   };
 }
 

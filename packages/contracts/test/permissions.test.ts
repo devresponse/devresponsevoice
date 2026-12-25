@@ -209,6 +209,8 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['DELETE', '/v1/chat/widgets/{id}', 'chat.widgets'],
   ['GET', '/v1/chat/conversations', 'chat.conversations'],
   ['GET', '/v1/chat/conversations/{id}', 'chat.conversations'],
+  ['PATCH', '/v1/chat/conversations/{id}', 'chat.conversations'],
+  ['POST', '/v1/chat/conversations/{id}/messages', 'chat.conversations'],
   ['DELETE', '/v1/chat/conversations/{id}', 'chat.conversations'],
   ['GET', '/v1/chat/usage', 'chat.usage'],
   ['GET', '/v1/ops/chat/settings', 'ops.chat'],

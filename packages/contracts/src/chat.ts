@@ -4,7 +4,7 @@
 // packages/chat tests them against AG-UI's own schemas. JSON here follows AG-UI, so it is camelCase.
 
 import { z } from 'zod';
-import { IdSchema, TimestampSchema } from './common.ts';
+import { type E164, IdSchema, TimestampSchema } from './common.ts';
 
 /** Every number of the public chat (21). */
 export const CHAT_LIMITS = {
@@ -25,6 +25,12 @@ export const CHAT_LIMITS = {
   SUGGESTION_MAX_CHARS: 100,
   /** 21.3: how long a session token works after its conversation started. */
   SESSION_DAYS: 30,
+  /** Messages for the team and appointment requests a visitor may send in one conversation: each emails staff. */
+  REQUESTS_PER_CONVERSATION: 5,
+  /** A visitor's name, email address and short answers in a request, in characters. */
+  REQUEST_FIELD_MAX_CHARS: 200,
+  /** How long the assistant stays silent after the team's last message in a conversation (QUESTIONS.md Q276). */
+  STAFF_HOURS: 24,
   /** 21.6: conversations are deleted this long after their last message. */
   RETENTION_DAYS: 90,
 } as const;
@@ -58,6 +64,14 @@ export const ChatWebsiteSchema = z
  */
 export const ChatAnsweredBySchema = z.enum(['instant', 'ai', 'none']);
 export type ChatAnsweredBy = z.infer<typeof ChatAnsweredBySchema>;
+
+/** Who answers a conversation (21.5): the assistant, or the team once one of them has written in it. */
+export const ChatAnsweringSchema = z.enum(['agent', 'staff']);
+export type ChatAnswering = z.infer<typeof ChatAnsweringSchema>;
+
+/** What a visitor can ask of the team (21.1 level 3): a message passed on, or an appointment. */
+export const ChatRequestKindSchema = z.enum(['message', 'appointment']);
+export type ChatRequestKind = z.infer<typeof ChatRequestKindSchema>;
 
 /** Where an answer comes from, as the visitor may see it: never an internal ID. */
 export const ChatSourceSchema = z.strictObject({
@@ -108,10 +122,15 @@ export const CHAT_ANSWER_EVENT = 'voice.answer';
 export const ChatAnswerInfoSchema = z.strictObject({
   answeredBy: ChatAnsweredBySchema,
   sources: z.array(ChatSourceSchema),
+  /** The form the client should offer with the answer, for a visitor who wants the team; null for none. */
+  offer: ChatRequestKindSchema.nullable(),
 });
 export type ChatAnswerInfo = z.infer<typeof ChatAnswerInfoSchema>;
 
-/** The AG-UI events Voice sends, in the order of an answer. */
+/**
+ * The AG-UI events Voice sends, in the order of an answer. While the team answers the conversation, a
+ * run finishes without a text message: the visitor's words wait for the team.
+ */
 export const ChatStreamEventSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('RUN_STARTED'), threadId: IdSchema, runId: z.string() }),
   z.strictObject({ type: z.literal('TEXT_MESSAGE_START'), messageId: IdSchema, role: z.literal('assistant') }),
@@ -185,3 +204,51 @@ export const ChatSessionSchema = z.strictObject({
   expires_at: TimestampSchema,
 });
 export type ChatSession = z.infer<typeof ChatSessionSchema>;
+
+/** `GET /chat/v1/messages`. */
+export const ChatPublicMessagesSchema = z.strictObject({
+  items: z.array(ChatPublicMessageSchema),
+  answering: ChatAnsweringSchema,
+});
+export type ChatPublicMessages = z.infer<typeof ChatPublicMessagesSchema>;
+
+const Field = z.string().trim().min(1).max(CHAT_LIMITS.REQUEST_FIELD_MAX_CHARS);
+
+/**
+ * A phone number as a person writes it, as E.164: with its country code after a `+`, or a Canadian or
+ * US number without one. Null when it is neither.
+ */
+export function chatPhone(written: string): E164 | null {
+  const digits = written.replace(/[\s().-]/g, '');
+  if (!/^\+?[0-9]+$/.test(digits)) return null;
+  let number = digits;
+  if (/^[2-9][0-9]{9}$/.test(digits)) number = `+1${digits}`;
+  else if (/^1[2-9][0-9]{9}$/.test(digits)) number = `+${digits}`;
+  return /^\+[1-9][0-9]{7,14}$/.test(number) ? number : null;
+}
+
+/** `POST /chat/v1/requests`: a message for the team, or a request for an appointment. */
+export const ChatRequestInputSchema = z
+  .strictObject({
+    /** The client's own ID for it: one sent twice is taken once. */
+    id: z.string().min(1).max(128),
+    kind: ChatRequestKindSchema,
+    name: Field,
+    /** A phone number, an email address, or both: how the team reaches a visitor who has left. */
+    phone: Field.refine((written) => chatPhone(written) !== null, 'a phone number, such as 416 555 0100').optional(),
+    email: z.email().max(CHAT_LIMITS.REQUEST_FIELD_MAX_CHARS).optional(),
+    /** Appointments only: what for, and which days and times suit, in the visitor's own words. */
+    service: Field.optional(),
+    preferred_time: Field.optional(),
+    text: z.string().trim().max(CHAT_LIMITS.MESSAGE_MAX_CHARS).default(''),
+  })
+  .refine((input) => input.phone !== undefined || input.email !== undefined, {
+    path: ['phone'],
+    message: 'a phone number or an email address',
+  })
+  .refine((input) => input.kind === 'appointment' || input.text !== '', { path: ['text'], message: 'the message' })
+  .refine((input) => input.kind === 'message' || input.preferred_time !== undefined, {
+    path: ['preferred_time'],
+    message: 'when the appointment should be',
+  });
+export type ChatRequestInput = z.infer<typeof ChatRequestInputSchema>;

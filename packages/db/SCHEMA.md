@@ -1097,7 +1097,7 @@ Keys and constraints:
 
 Owner: **W1-APPT** (`packages/appointments`). Design: 8, IN-2; contracts messages.ts. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
 
-A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).
+A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266), or left in a text chat through `MessageService.recordChatMessage` (`source` `chat`; 21.1; contracts Q276), whose erasure takes it along. A call's message stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
@@ -1115,7 +1115,9 @@ A message taken on a call (`source` `call`), or imported from a safety-net voice
 | `handled_at` | `timestamptz` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
-| `source` | `text` | no | `'call'` | `call` or `voicemail` (contracts `MessageSource`, Q266). A voicemail has no call. |
+| `source` | `text` | no | `'call'` | `call`, `voicemail` or `chat` (contracts `MessageSource`, Q266, Q276). Only `call` has a call. |
+| `chat_conversation_id` | `text` | yes |  | The text chat it was left in. |
+| `email` | `text` | yes |  | A chat visitor's. |
 
 Keys and constraints:
 
@@ -1124,11 +1126,14 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
 - `CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))`
 - `CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))`
-- `CHECK (source IN ('call', 'voicemail'))`
+- `CHECK (source IN ('call', 'voicemail', 'chat'))`
 - `CHECK (source = 'call' OR call_id IS NULL)`
 - `INDEX (org_id, created_at DESC, id DESC)`
 - `INDEX (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL`
+- `CHECK ((source = 'chat') = (chat_conversation_id IS NOT NULL))`
+- `FOREIGN KEY (org_id, chat_conversation_id) REFERENCES chat_conversations (org_id, id) ON DELETE CASCADE`
 - `INDEX (org_id, call_id) WHERE call_id IS NOT NULL`
+- `INDEX (org_id, chat_conversation_id) WHERE chat_conversation_id IS NOT NULL`
 
 ### `contact_pins`
 
@@ -1523,6 +1528,13 @@ A visitor's conversation. Deleted with its messages 90 days after its last messa
 | `message_count` | `int` | no | `0` | The last message's `seq`; 0 before the first. |
 | `answering_until` | `timestamptz` | yes |  | Set while an answer is being written, so a conversation has one at a time; past, it no longer counts. |
 | `last_message_at` | `timestamptz` | no |  | When the last message was stored; at first, when it started. |
+| `answering` | `text` | no | `'agent'` | Who answers: `agent`, or `staff` once one of the team has written. |
+| `staff_at` | `timestamptz` | yes |  | The last time the team wrote or took over; 24 hours later the agent answers again. |
+| `waiting_since` | `timestamptz` | yes |  | Set while a visitor waits for the team: since a request, or a message staff has to answer. |
+| `visitor_name` | `text` | yes |  | As the visitor gave it in a request; never verified, like the next two. |
+| `visitor_phone` | `text` | yes |  |  |
+| `visitor_email` | `text` | yes |  |  |
+| `request_count` | `int` | no | `0` | The visitor's requests so far. |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 
 Keys and constraints:
@@ -1534,7 +1546,9 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)`
 - `CHECK (channel IN ('web'))`
 - `CHECK (language IN ('en', 'fr'))`
+- `CHECK (answering IN ('agent', 'staff'))`
 - `INDEX (org_id, last_message_at DESC, id DESC)`
+- `INDEX (org_id, last_message_at DESC, id DESC) WHERE waiting_since IS NOT NULL`
 - `INDEX (last_message_at)`
 - `INDEX (org_id, widget_id)`
 
@@ -1561,6 +1575,7 @@ One message of a conversation. Its tokens are the record of what an AI answer co
 | `cached_input_tokens` | `int` | yes |  |  |
 | `output_tokens` | `int` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `author_id` | `text` | yes |  | The team's messages only: the kit user, or key, that wrote it. |
 
 Keys and constraints:
 

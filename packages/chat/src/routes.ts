@@ -16,6 +16,7 @@ import {
   etagOf,
   listChatMessages,
   opsChat,
+  requestChatTeam,
   type Services,
   sendChatMessage,
   services,
@@ -25,7 +26,7 @@ import { CHAT_LIMITS, chatRunMessage, DomainError, encodeChatEvent } from '@devr
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { orgAllowance, platformSettings, setOrgAllowance, setPlatformSettings } from './allowance.ts';
-import { answerEvents } from './answer.ts';
+import { answerEvents, noAnswer } from './answer.ts';
 import { fileResponse, frameResponse, type WidgetFiles } from './assets.ts';
 import {
   conversationJson,
@@ -37,9 +38,11 @@ import {
   type Session,
   startConversation,
   takeQuestion,
+  whoAnswers,
 } from './conversations.ts';
 import { limitAddress, limitConversation } from './limits.ts';
 import { chatRuntime } from './runtime.ts';
+import { queueStaffEmail, reply, setAnswering, takeRequest } from './team.ts';
 import {
   allowsWebsite,
   createWidget,
@@ -145,11 +148,20 @@ routes.openapi(sendChatMessage, async (c) => {
     });
   }
   await limitConversation(s, session.conversation.id);
-  const { history } = await withOrg(s.db, session.orgId, (tx) => takeQuestion(tx, session, message, s.now()));
+  const { history, answering } = await withOrg(s.db, session.orgId, async (tx) => {
+    const taken = await takeQuestion(tx, session, message, s.now());
+    if (taken.waitingSince !== null) {
+      await queueStaffEmail(s, tx, session.conversation.id, { why: 'waiting', at: taken.waitingSince });
+    }
+    return taken;
+  });
 
   // Ends when the visitor's connection does, so the model stops writing for nobody.
   const gone = new AbortController();
-  const events = answerEvents(s, session, { runId: input.runId, text: message.text, history }, gone.signal);
+  const events =
+    answering === 'staff'
+      ? noAnswer(session, input.runId)
+      : answerEvents(s, session, { runId: input.runId, text: message.text, history }, gone.signal);
   const encoder = new TextEncoder();
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
@@ -178,9 +190,26 @@ routes.openapi(listChatMessages, async (c) => {
   await limitAddress(s, c, 'reads');
   const session = await requireSession(s, c);
   const { after } = c.req.valid('query');
-  const items = await withOrg(s.db, session.orgId, (tx) => publicMessages(tx, session.conversation.id, after));
+  const { id } = session.conversation;
+  const body = await withOrg(s.db, session.orgId, async (tx) => ({
+    items: await publicMessages(tx, id, after),
+    answering: await whoAnswers(tx, id, s.now()),
+  }));
   c.header('cache-control', 'no-store');
-  return c.json({ items }, 200);
+  return c.json(body, 200);
+});
+
+routes.openapi(requestChatTeam, async (c) => {
+  const s = services(c);
+  const input = c.req.valid('json');
+  await limitAddress(s, c, 'requests');
+  const session = await requireSession(s, c);
+  const body = await withOrg(s.db, session.orgId, async (tx) => ({
+    items: await takeRequest(s, tx, session, input),
+    answering: await whoAnswers(tx, session.conversation.id, s.now()),
+  }));
+  c.header('cache-control', 'no-store');
+  return c.json(body, 201);
 });
 
 // The organization's endpoints (21.4) ---------------------------------------------------------------
@@ -244,17 +273,19 @@ function positionOf(cursor: string): { at: Date; id: string } {
 
 routes.openapi(chat.listChatConversations, async (c) => {
   const query = c.req.valid('query');
-  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+  const s = services(c);
+  const page = await withOrg(s.db, c.get('orgId'), (tx) =>
     listConversations(tx, {
       limit: query.limit,
       unanswered: query.unanswered !== undefined,
+      waiting: query.waiting !== undefined,
       ...(query.widget_id === undefined ? {} : { widgetId: query.widget_id }),
       ...(query.cursor === undefined ? {} : { after: positionOf(query.cursor) }),
     }),
   );
   return c.json(
     {
-      items: page.items.map(conversationJson),
+      items: page.items.map((row) => conversationJson(row, s.now())),
       next_cursor: page.next === null ? null : encodeCursor({ at: page.next.at.toISOString(), id: page.next.id }),
     },
     200,
@@ -263,7 +294,24 @@ routes.openapi(chat.listChatConversations, async (c) => {
 
 routes.openapi(chat.getChatConversation, async (c) => {
   const { id } = c.req.valid('param');
-  return c.json(await withOrg(services(c).db, c.get('orgId'), (tx) => getConversation(tx, id)), 200);
+  const s = services(c);
+  return c.json(await withOrg(s.db, c.get('orgId'), (tx) => getConversation(tx, id, s.now())), 200);
+});
+
+routes.openapi(chat.patchChatConversation, async (c) => {
+  const { id } = c.req.valid('param');
+  const { answering } = c.req.valid('json');
+  const s = services(c);
+  return c.json(await withOrg(s.db, c.get('orgId'), (tx) => setAnswering(tx, id, answering, s.now())), 200);
+});
+
+routes.openapi(chat.replyToChatConversation, async (c) => {
+  const { id } = c.req.valid('param');
+  const { text } = c.req.valid('json');
+  const s = services(c);
+  const { source, userId } = c.get('caller');
+  const author = source.kind === 'session' ? userId : `${source.kind}:${source.id}`;
+  return c.json(await withOrg(s.db, c.get('orgId'), (tx) => reply(tx, id, { text, author }, s.now())), 201);
 });
 
 routes.openapi(chat.deleteChatConversation, async (c) => {
