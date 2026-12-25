@@ -1399,11 +1399,15 @@
               "agent",
               "staff"
             ]
+          },
+          "waiting": {
+            "type": "boolean"
           }
         },
         "required": [
           "items",
-          "answering"
+          "answering",
+          "waiting"
         ],
         "additionalProperties": false
       },
@@ -1471,6 +1475,12 @@
               "additionalProperties": false
             }
           },
+          "helpful": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -1483,6 +1493,7 @@
           "text",
           "answered_by",
           "sources",
+          "helpful",
           "created_at"
         ],
         "additionalProperties": false
@@ -1537,6 +1548,21 @@
           "id",
           "kind",
           "name"
+        ],
+        "additionalProperties": false
+      },
+      "ChatRating": {
+        "type": "object",
+        "properties": {
+          "helpful": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "helpful"
         ],
         "additionalProperties": false
       },
@@ -2117,6 +2143,13 @@
             ],
             "description": "The model of an AI answer."
           },
+          "helpful": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "What the visitor said of an answer; null until they do."
+          },
           "author_id": {
             "type": [
               "string",
@@ -2137,6 +2170,7 @@
           "answered_by",
           "sources",
           "model",
+          "helpful",
           "author_id",
           "created_at"
         ]
@@ -12542,6 +12576,100 @@
         }
       }
     },
+    "/chat/v1/messages/{id}/rating": {
+      "post": {
+        "operationId": "rateChatMessage",
+        "tags": [
+          "Public chat"
+        ],
+        "summary": "Say whether an answer helped",
+        "security": [
+          {
+            "chatSession": []
+          }
+        ],
+        "x-voice-auth": {
+          "kind": "chat_session"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatRating"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Kept."
+          },
+          "401": {
+            "description": "No session token, or an unknown or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this endpoint takes.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this visitor; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/chat/widgets": {
       "get": {
         "operationId": "listChatWidgets",
@@ -13275,6 +13403,19 @@
             "required": false,
             "description": "Only conversations with a question nothing was found for.",
             "name": "unanswered",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true"
+              ],
+              "description": "Only conversations with an answer the visitor said did not help."
+            },
+            "required": false,
+            "description": "Only conversations with an answer the visitor said did not help.",
+            "name": "unhelpful",
             "in": "query"
           },
           {

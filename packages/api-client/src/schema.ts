@@ -80,6 +80,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/chat/v1/messages/{id}/rating": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Say whether an answer helped */
+        post: operations["rateChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/chat/v1/requests": {
         parameters: {
             query?: never;
@@ -3169,6 +3186,8 @@ export type components = {
             author_id: string | null;
             /** Format: date-time */
             created_at: string;
+            /** @description What the visitor said of an answer; null until they do. */
+            helpful: boolean | null;
             id: string;
             /** @description The model of an AI answer. */
             model: string | null;
@@ -3187,6 +3206,7 @@ export type components = {
             answered_by: "instant" | "ai" | "none" | null;
             /** Format: date-time */
             created_at: string;
+            helpful: boolean | null;
             id: string;
             /** @enum {string} */
             sender: "visitor" | "agent" | "staff";
@@ -3202,6 +3222,10 @@ export type components = {
             /** @enum {string} */
             answering: "agent" | "staff";
             items: components["schemas"]["ChatPublicMessage"][];
+            waiting: boolean;
+        };
+        ChatRating: {
+            helpful: boolean | null;
         };
         ChatReply: {
             text: string;
@@ -4743,6 +4767,75 @@ export interface operations {
                 content: {
                     "text/event-stream": string;
                 };
+            };
+            /** @description No session token, or an unknown or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is larger than this endpoint takes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this visitor; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rateChatMessage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRating"];
+            };
+        };
+        responses: {
+            /** @description Kept. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description No session token, or an unknown or expired one. */
             401: {
@@ -8659,6 +8752,8 @@ export interface operations {
                 limit?: number;
                 /** @description Only conversations with a question nothing was found for. */
                 unanswered?: "true";
+                /** @description Only conversations with an answer the visitor said did not help. */
+                unhelpful?: "true";
                 /** @description Only conversations whose visitor waits for the team. */
                 waiting?: "true";
                 widget_id?: string;
