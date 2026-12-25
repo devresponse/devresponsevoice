@@ -81,13 +81,25 @@ export class PostgresSearchIndex implements SearchIndex {
         tx,
       );
       const rows = await sql<{ chunk_id: string; score: number; by_keyword: boolean; by_vector: boolean }>`
-        WITH q AS (
+        WITH every AS (
           SELECT websearch_to_tsquery('english', ${query.text})
             || websearch_to_tsquery('french', ${query.text})
             || websearch_to_tsquery('simple', ${query.text}) AS query
         ),
+        -- By keyword alone, any of the question's words finds a chunk, or a question asked in a whole
+        -- sentence finds nothing (QUESTIONS.md Q4). A chunk that holds every word still comes first.
+        q AS (
+          SELECT every.query AS every,
+            CASE WHEN ${vector}::vector IS NOT NULL THEN every.query ELSE
+              replace(plainto_tsquery('english', ${query.text})::text, '&', '|')::tsquery
+              || replace(plainto_tsquery('french', ${query.text})::text, '&', '|')::tsquery
+              || replace(plainto_tsquery('simple', ${query.text})::text, '&', '|')::tsquery
+            END AS query
+          FROM every
+        ),
         kw AS (
-          SELECT c.id, row_number() OVER (ORDER BY ts_rank_cd(c.tsv, q.query) DESC, c.id) AS r
+          SELECT c.id,
+            row_number() OVER (ORDER BY (c.tsv @@ q.every) DESC, ts_rank_cd(c.tsv, q.query) DESC, c.id) AS r
           FROM kb_vectors v
           JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
           CROSS JOIN q
