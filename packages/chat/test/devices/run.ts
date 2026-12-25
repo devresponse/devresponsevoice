@@ -287,10 +287,13 @@ try {
       const page = await visitor.newPage();
       page.setDefaultTimeout(10_000);
       const wrong: string[] = [];
+      let shooting = false;
       page.on('pageerror', (error) => wrong.push(`the page threw ${error.message}`));
       page.on('console', (message) => {
         // Android's setting for the chat's own page, which WebKit says it passes over.
         if (message.text().includes('"interactive-widget" not recognized')) return;
+        // For a screenshot in WebKit, Playwright adds an empty style to the page, and the page's policy refuses it.
+        if (shooting && engine === 'webkit' && message.text().startsWith('Refused to apply a stylesheet')) return;
         if (message.type() === 'error') wrong.push(`the console says ${message.text()}`);
       });
       if (context.hasTouch) await page.addInitScript(FAKE_KEYBOARD);
@@ -298,8 +301,10 @@ try {
         if (values.shots === undefined) return;
         const folder = join(values.shots, engine, device.name.replaceAll(/[^\w]+/g, '-'));
         mkdirSync(folder, { recursive: true });
-        // `caret`: hiding it adds a style to every page, which their policies refuse.
-        await page.screenshot({ path: join(folder, `${name}.png`), scale: 'css', caret: 'initial' });
+        shooting = true;
+        await page.screenshot({ path: join(folder, `${name}.png`), scale: 'css' });
+        await page.waitForTimeout(50);
+        shooting = false;
       };
       try {
         wrong.push(...(await check(page, site.url, device, shot)));
