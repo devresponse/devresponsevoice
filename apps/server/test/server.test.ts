@@ -1,11 +1,12 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
+import { limitToServed } from '../src/app.ts';
 import { currentRuntime, isRole, parseRole, ROLES } from '../src/role.ts';
 import { startServer } from '../src/server.ts';
 import { assertPinnedTz, readTz, TZ_CANARY, TZ_VERSION, tzProblem } from '../src/tz.ts';
 
 describe('roles', () => {
-  it('accepts the three roles and nothing else', () => {
-    expect([...ROLES]).toEqual(['edge', 'runner', 'parser']);
+  it('accepts the four roles and nothing else', () => {
+    expect([...ROLES]).toEqual(['edge', 'runner', 'parser', 'chat']);
     for (const role of ROLES) expect(parseRole(role)).toBe(role);
     expect(() => parseRole(undefined)).toThrow('ROLE must be one of');
     expect(() => parseRole('web')).toThrow('"web"');
@@ -30,6 +31,20 @@ describe('the empty service', () => {
       }
     });
   }
+});
+
+describe('the public text chat (21.2)', () => {
+  const statuses = async (chat: 'with' | 'only' | 'without') => {
+    const fetch = limitToServed(() => new Response('served'), chat);
+    const paths = ['/healthz', '/chat/v1/loader.js', '/v1/calls', '/hooks/openai/x', '/mcp', '/chat/v1/../../v1/calls'];
+    return Promise.all(paths.map(async (path) => (await fetch(new Request(`http://voice.test${path}`))).status));
+  };
+
+  it('is all the chat role serves, and nothing the edge serves once CHAT_ON_EDGE is off', async () => {
+    expect(await statuses('with')).toEqual([200, 200, 200, 200, 200, 200]);
+    expect(await statuses('only')).toEqual([200, 200, 404, 404, 404, 404]);
+    expect(await statuses('without')).toEqual([200, 404, 200, 200, 200, 200]);
+  });
 });
 
 describe('the time zone check at start', () => {

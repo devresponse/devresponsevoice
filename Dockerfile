@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 #
 # One image for every role (design 4.4, 7.7, 20.5 F1). The role is chosen at run time:
-#   docker run -e ROLE=edge|runner|parser -p 8080:8080 <image>
+#   docker run -e ROLE=edge|runner|parser|chat -p 8080:8080 <image>
 # The runtime is chosen at build time: Bun by default, Node 24 as the coded fallback (design 5, 7.1):
 #   docker build .                          (Bun)
 #   docker build --build-arg RUNTIME=node . (Node 24, same code, no build step)

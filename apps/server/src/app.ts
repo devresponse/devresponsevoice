@@ -1,6 +1,6 @@
 // The composition root's app (design 20.2): the API app from @devresponse/voice-api-kit with the
 // discovered routers, the kit token verifier from the configuration, the process's services
-// (compose.ts) and /healthz. The edge serves it; the runner serves /healthz only, and the parser its
+// (compose.ts) and /healthz. The edge serves it, and the chat its public text chat only; the runner serves /healthz only, and the parser its
 // own private endpoints besides (main.ts).
 
 import {
@@ -13,6 +13,7 @@ import {
   createKitTokenVerifier,
   type JwksFetcher,
   type KitTokenVerifier,
+  PUBLIC_PATHS,
   parseCallTokenKeys,
   type RequestAudit,
   type Services,
@@ -42,6 +43,32 @@ export interface EdgeAppOptions {
   /** W1-API's audit log. Left out, the API kit logs a line per audited request. */
   audit?: RequestAudit;
   now?: () => Date;
+  /** The role `/healthz` names. Default `edge`. */
+  role?: 'edge' | 'chat';
+}
+
+/**
+ * Whether a copy serves the public text chat (`/chat/v1`; 21.2): `with` the API, on the edge while
+ * CHAT_ON_EDGE is on; `only` it, on the chat role; or `without` it.
+ */
+export type ChatServing = 'with' | 'only' | 'without';
+
+const PROBLEM_NOT_FOUND = JSON.stringify({ type: 'about:blank', title: 'Not Found', status: 404 });
+const notFound = (): Response =>
+  new Response(PROBLEM_NOT_FOUND, { status: 404, headers: { 'content-type': 'application/problem+json' } });
+
+/** Answers 404 for what this copy doesn't serve, before the API sees the request. */
+export function limitToServed(
+  fetch: (request: Request) => Response | Promise<Response>,
+  chat: ChatServing,
+): (request: Request) => Response | Promise<Response> {
+  if (chat === 'with') return fetch;
+  const prefix = PUBLIC_PATHS.slice(0, -1);
+  return (request) => {
+    const { pathname } = new URL(request.url);
+    const served = pathname === '/healthz' || pathname.startsWith(prefix) === (chat === 'only');
+    return served ? fetch(request) : notFound();
+  };
 }
 
 /** The call tokens of this process (6.3), from CALL_TOKEN_KEYS: one instance signs and checks. */
@@ -79,7 +106,7 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     ...(options.audit === undefined ? {} : { audit: options.audit }),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
-  addHealthz(api.app as unknown as Hono, 'edge');
+  addHealthz(api.app as unknown as Hono, options.role ?? 'edge');
   const undeclared = undeclaredRoutes(api.app.routes, api.document());
   if (undeclared.length > 0) {
     throw new Error(
@@ -93,10 +120,6 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
 export function buildHealthOnlyApp(role: Role): Hono {
   const app = new Hono();
   addHealthz(app, role);
-  app.notFound((c) =>
-    c.body(JSON.stringify({ type: 'about:blank', title: 'Not Found', status: 404 }), 404, {
-      'content-type': 'application/problem+json',
-    }),
-  );
+  app.notFound(() => notFound());
   return app;
 }

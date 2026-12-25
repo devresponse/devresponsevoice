@@ -1,4 +1,4 @@
-// Starts one role: ROLE=edge|runner|parser, PORT (default 8080). Runs unchanged on Bun 1.4 and
+// Starts one role: ROLE=edge|runner|parser|chat, PORT (default 8080). Runs unchanged on Bun 1.4 and
 // Node 24 (design 5): `bun apps/server/src/main.ts` or `node apps/server/src/main.ts`.
 // Refuses to start unless the runtime reads the pinned time zone data (./tz.ts), and unless the
 // environment holds every variable the role's packages declare (core `checkEnv`; the parser is asked
@@ -6,9 +6,11 @@
 //
 //   edge    the API, over the services of compose.ts; the jobs are sent, not worked
 //   runner  the same services, the call runner (W1-RUN) and the jobs' workers; /healthz only
+//   chat    the edge's app, serving only the public text chat (21.2) and /healthz; the edge leaves that
+//           to it once CHAT_ON_EDGE is off
 //   parser  the parser's private endpoints (W1-PARSE) and /healthz, with no database and no secret
 //
-// The edge and the runner need a migrated database to start (Railway's pre-deploy command,
+// The edge, the runner and the chat need a migrated database to start (Railway's pre-deploy command,
 // infra/railway/migrate.sh). On SIGTERM the edge stops taking requests, the runner drains its calls
 // (9.3) and the parser its files, then each closes what it opened and exits.
 //
@@ -18,7 +20,7 @@
 
 import { env as apiEnv } from '@devresponse/voice-api-kit';
 import { checkEnv, coreEnv, createLogger, discoverEnv } from '@devresponse/voice-core';
-import { buildEdgeApp, buildHealthOnlyApp } from './app.ts';
+import { buildEdgeApp, buildHealthOnlyApp, limitToServed } from './app.ts';
 import { discoverRouters, servicePackages } from './discovery.ts';
 import { env as serverEnv } from './env.ts';
 import { currentRuntime, parseRole } from './role.ts';
@@ -52,12 +54,12 @@ interface RoleParts {
   close?: () => Promise<void>;
 }
 
-async function edgeOrRunner(which: 'edge' | 'runner'): Promise<RoleParts> {
+async function withServices(which: 'edge' | 'runner' | 'chat'): Promise<RoleParts> {
   // Imported here, so the parser never loads the services' packages.
   const { composeServices } = await import('./compose.ts');
   const composed = composeServices({ role: which, logger, version: core.VOICE_VERSION });
   await composed.start();
-  if (which === 'edge') {
+  if (which !== 'runner') {
     const config = { ...serverEnv.read(), ...apiEnv.read() };
     const routers = (await discoverRouters(servicePackages())).map((found) => found.router);
     const api = buildEdgeApp({
@@ -67,8 +69,10 @@ async function edgeOrRunner(which: 'edge' | 'runner'): Promise<RoleParts> {
       services: composed.services,
       audit: composed.audit,
       callTokens: composed.callTokens,
+      role: which,
     });
-    return { fetch: api.app.fetch, close: () => composed.stop() };
+    const chat = which === 'chat' ? 'only' : config.CHAT_ON_EDGE ? 'with' : 'without';
+    return { fetch: limitToServed((request) => api.app.fetch(request), chat), close: () => composed.stop() };
   }
   const { createCallRunner } = await import('@devresponse/voice-calls-runner');
   const runner = createCallRunner({ services: composed.services });
@@ -94,7 +98,7 @@ async function parser(): Promise<RoleParts> {
   };
 }
 
-const parts = role === 'parser' ? await parser() : await edgeOrRunner(role);
+const parts = role === 'parser' ? await parser() : await withServices(role);
 const server: RunningServer = await startServer({
   role,
   port,

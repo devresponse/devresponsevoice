@@ -15,8 +15,8 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 import { findRepoRoot, listPackages } from './workspace.ts';
 
-/** The three roles of the one image (design 4.4, 7.7, 20.2). */
-export const ROLES = ['edge', 'runner', 'parser'] as const;
+/** The roles of the one image (design 4.4, 7.7, 20.2, 21.2). */
+export const ROLES = ['edge', 'runner', 'parser', 'chat'] as const;
 export type Role = (typeof ROLES)[number];
 export const RoleSchema = z.enum(ROLES);
 
@@ -132,7 +132,15 @@ export async function discoverEnv(root: string = findRepoRoot()): Promise<Discov
 }
 
 /**
- * Checks every variable the role needs, from every declaration that names the role, and returns
+ * Whether a role reads a declaration's variables: when the declaration names it, and for `chat`, which
+ * is the edge serving only the public chat (21.2), also when it names the edge.
+ */
+export function readsEnv(declaration: { roles: readonly Role[] }, role: Role): boolean {
+  return declaration.roles.includes(role) || (role === 'chat' && declaration.roles.includes('edge'));
+}
+
+/**
+ * Checks every variable the role needs, from every declaration the role reads, and returns
  * their parsed values by name. Throws a ConfigError naming every problem, and a TypeError when two
  * packages declare the same variable: one package owns each variable, and another that needs it
  * imports the owner's `env`.
@@ -141,7 +149,7 @@ export function checkEnv(declared: readonly DiscoveredEnv[], role: Role, source:
   const vars: EnvShape = {};
   const owners = new Map<string, string>();
   for (const { package: pkg, declaration } of declared) {
-    if (!declaration.roles.includes(role)) continue;
+    if (!readsEnv(declaration, role)) continue;
     for (const [name, schema] of Object.entries(declaration.vars)) {
       const owner = owners.get(name);
       if (owner !== undefined && owner !== pkg) {

@@ -820,10 +820,10 @@ export const TABLES: readonly TableSpec[] = [
     package: 'packages/org-api',
     design: '10.4 "Health", 13.4; briefs QUESTIONS.md Q11',
     access: 'platform',
-    note: 'The running copies of the server, for `GET /v1/ops/health`. Each edge and runner copy writes its row when it starts and refreshes `last_seen_at` on a short interval; the route lists the copies seen lately. The parser has no database, so its copies are never here.',
+    note: 'The running copies of the server, for `GET /v1/ops/health`. Each edge, runner and chat copy writes its row when it starts and refreshes `last_seen_at` on a short interval; the route lists the copies seen lately. The parser has no database, so its copies are never here.',
     columns: [
       col('id', 'text', 'Primary key: `copy_` and a random UUID, unless the server names the copy.'),
-      col('role', 'text', '`edge`, `runner` or `parser`.'),
+      col('role', 'text', '`edge`, `runner`, `parser` or `chat`.'),
       col('runtime', 'text', '`bun` or `node`.'),
       col('version', 'text', 'The build it runs, 1 to 128 characters.'),
       col('started_at', 'timestamptz', ''),
@@ -832,7 +832,7 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: [
       'PRIMARY KEY (id)',
-      "CHECK (role IN ('edge', 'runner', 'parser'))",
+      "CHECK (role IN ('edge', 'runner', 'parser', 'chat'))",
       "CHECK (runtime IN ('bun', 'node'))",
       'CHECK (length(version) BETWEEN 1 AND 128)',
       'INDEX (last_seen_at)',

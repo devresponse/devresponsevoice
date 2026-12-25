@@ -1,7 +1,7 @@
-// The three roles of the one image (design 4.4, 7.7, 20.2): edge serves HTTP, runner runs calls
-// and jobs, parser opens uploaded files and holds no secrets.
+// The roles of the one image (design 4.4, 7.7, 20.2, 21.2): edge serves HTTP, runner runs calls and
+// jobs, parser opens uploaded files and holds no secrets, chat serves only the public text chat.
 
-export const ROLES = ['edge', 'runner', 'parser'] as const;
+export const ROLES = ['edge', 'runner', 'parser', 'chat'] as const;
 export type Role = (typeof ROLES)[number];
 
 export function isRole(value: unknown): value is Role {

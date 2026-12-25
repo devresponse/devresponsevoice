@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { DEAD_MANS_SWITCHES, DELETION_AND_BACKUPS, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { EDGE_DOMAINS } from '../railway/project.ts';
+import { CHAT_DOMAINS, EDGE_DOMAINS } from '../railway/project.ts';
 import { DELETION_LOG_KEPT_DAYS, R2_FILES, renderR2, STAGING_BACKSTOP_DAYS } from '../src/r2.ts';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -78,13 +78,16 @@ describe('the DNS zone', () => {
   const zone = read('dns/zones/voice.devresponse.com.yaml');
   const names = [...zone.matchAll(/^(?:"([^"]*)"|([^\s#:-][^\s:]*)):$/gm)].map((m) => m[1] ?? m[2] ?? '');
 
-  it('names the edge of each environment, and leaves the apex to the Voice UI', () => {
+  it('names the edge and the text chat of each environment, and leaves the apex to the Voice UI', () => {
     expect(EDGE_DOMAINS.production).toBe('api.voice.devresponse.com');
     expect(zone).toMatch(/^api:\n {2}type: CNAME$/m);
     expect(EDGE_DOMAINS.staging).toBe('staging.voice.devresponse.com');
     expect(zone).toMatch(/^staging:\n {2}type: CNAME$/m);
     // voice.devresponse.com is the Voice UI's production host (Yuri, 11 December 2026; QUESTIONS.md Q5).
-    expect(names).toEqual(['_railway-verify.api', '_railway-verify.staging', 'api', 'staging']);
+    expect(CHAT_DOMAINS.production).toBe('chat.voice.devresponse.com');
+    expect(CHAT_DOMAINS.staging).toBe('chat.staging.voice.devresponse.com');
+    const hosts = ['api', 'chat', 'chat.staging', 'staging'];
+    expect(names).toEqual([...hosts.map((name) => `_railway-verify.${name}`), ...hosts]);
   });
 
   it("keeps the names in octoDNS's natural order, as config.yaml's enforce_order makes it refuse any other", () => {
@@ -97,8 +100,12 @@ describe('the DNS zone', () => {
     // When the first setup fills them in, this list becomes empty: change the test with the zone.
     expect(zone.match(/\S+\.invalid\.?/g)).toEqual([
       'production-verification-token.invalid',
+      'production-chat-verification-token.invalid',
+      'staging-chat-verification-token.invalid',
       'staging-verification-token.invalid',
       'production-edge.railway-target.invalid.',
+      'production-chat.railway-target.invalid.',
+      'staging-chat.railway-target.invalid.',
       'staging-edge.railway-target.invalid.',
     ]);
   });
