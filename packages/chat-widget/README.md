@@ -12,7 +12,7 @@
 | `src/api.ts`, `src/sse.ts` | The public chat API and its stream of AG-UI events |
 | `src/text.ts` | An answer as text, bold and links, never HTML |
 | `src/color.ts` | The ink on the organization's colour, and that colour dark enough for text |
-| `src/words.ts` | The panel's words in English and French |
+| `src/words.ts`, `src/language.ts` | The panel's words in English and French; and the loader's two, with the choice of the language |
 | `tools/build.ts` | `bun run build`: bundles into `dist/`, which git ignores and the image's build makes. Fails above 4 KB for the loader or 40 KB for the panel, compressed |
 
 ## Rules

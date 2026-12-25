@@ -8,7 +8,7 @@
 
 import type { ChatWidgetPublic } from '@devresponse/voice-contracts';
 import { inkOn } from './color.ts';
-import { pickLanguage, WORDS } from './words.ts';
+import { BUTTON_WORDS, pickLanguage } from './language.ts';
 
 /** Where the panel covers the whole screen: a phone, either way up. */
 const SMALL = '(max-width:480px),(max-height:480px)';
@@ -17,7 +17,7 @@ const SMALL = '(max-width:480px),(max-height:480px)';
 const CSS = `
 :host{all:initial}
 *{box-sizing:border-box}
-button{position:fixed;bottom:max(20px,env(safe-area-inset-bottom));right:max(20px,env(safe-area-inset-right));max-width:calc(100vw - 40px);z-index:2147483000;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 18px 0 14px;border:0;border-radius:24px 24px 6px 24px;background:var(--c);color:var(--i);font:600 15px/1.2 system-ui,sans-serif;text-align:left;-webkit-text-size-adjust:100%;text-size-adjust:100%;cursor:pointer;box-shadow:0 2px 6px #0003,0 0 0 1px #ffffff40}
+button{position:fixed;bottom:max(20px,env(safe-area-inset-bottom));right:max(20px,env(safe-area-inset-right));max-width:calc(100vw - 40px);z-index:2147483000;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 18px 0 14px;border:0;border-radius:24px 24px 6px 24px;background:var(--c);color:var(--i);font:600 15px/1.2 system-ui,sans-serif;text-align:left;cursor:pointer;box-shadow:0 2px 6px #0003,0 0 0 1px #ffffff40}
 button:focus-visible{outline:3px solid var(--c);outline-offset:3px}
 iframe{position:fixed;bottom:80px;right:20px;z-index:2147483000;width:384px;height:min(620px,calc(100dvh - 100px));border:0;border-radius:16px 16px 6px 16px;background:#fff;box-shadow:0 8px 32px #00000038,0 0 0 1px #0000001a;color-scheme:light}
 b{position:absolute;top:-6px;right:-2px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#b3261e;color:#fff;font:600 13px/22px system-ui,sans-serif;text-align:center}
@@ -128,20 +128,18 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
     }
   };
   const small = matchMedia(SMALL);
+  // Every browser that has the style sheets above has it.
+  const view = visualViewport as VisualViewport;
   const site = document.documentElement;
   let scrolling: string | null = null;
   /** Keeps the open panel above an on-screen keyboard, and the site still behind a panel that covers it. */
   const fit = (): void => {
     const open = box.classList.contains('open');
-    const view = visualViewport;
     // Smaller by zooming in is no keyboard.
-    const covered = open && view && view.scale < 1.1 ? screen.clientHeight - view.height : 0;
+    const covered = open && view.scale < 1.1 ? screen.clientHeight - view.height : 0;
     box.classList.toggle('typing', covered > 100);
-    if (view) {
-      box.style.setProperty('--h', `${view.height}px`);
-      box.style.setProperty('--t', `${view.offsetTop}px`);
-      box.style.setProperty('--k', `${covered - view.offsetTop}px`);
-    }
+    const sizes = { h: view.height, t: view.offsetTop, k: covered - view.offsetTop };
+    for (const [name, size] of Object.entries(sizes)) box.style.setProperty(`--${name}`, `${size}px`);
     if (open && small.matches) {
       scrolling ??= site.style.overflow;
       site.style.overflow = 'hidden';
@@ -151,18 +149,18 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
     }
   };
   small.addEventListener('change', fit);
-  for (const what of ['resize', 'scroll']) visualViewport?.addEventListener(what, fit);
+  for (const what of ['resize', 'scroll']) view.addEventListener(what, fit);
   let typing = false;
   const show = (open: boolean, focus = true): void => {
     if (open) load();
     if (frame === null || frame.hidden === !open) return;
     frame.hidden = !open;
-    typing = focus;
+    typing = open && focus;
     kept('sessionStorage', name, open ? 'open' : 'closed');
     box.classList.toggle('open', open);
     fit();
     button.setAttribute('aria-expanded', String(open));
-    label.textContent = open ? WORDS[language].close : title;
+    label.textContent = open ? BUTTON_WORDS[language].close : title;
     tell(open ? (focus ? 'focus' : 'open') : 'closed');
     if (open && focus) frame.focus();
     else if (!open) button.focus();
@@ -175,16 +173,18 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
     // Until the panel is there, a phone keeps the button, so a page that never loads can be closed.
     if (what === 'voice-chat:ready') {
       box.classList.add('ready');
-      // Safari may take the focus off a frame whose page is loading. A visitor who is elsewhere by now stays there.
+      // The focus a frame got before its page was there is lost in Safari, which lets only the site give it.
       const at = document.activeElement;
-      if (!frame.hidden) tell(typing && (at === host || at === document.body) ? 'focus' : 'open');
+      const here = typing && (at === host || at === document.body);
+      if (here) frame.focus();
+      if (!frame.hidden) tell(here ? 'focus' : 'open');
     }
     // Only a visitor with a chat gets the panel loaded on the next page, to see the team's replies.
     if (what === 'voice-chat:kept') kept('localStorage', name, value === '1' ? 'used' : '');
     if (what === 'voice-chat:unread') {
       count.textContent = value ?? '';
       count.hidden = !(Number(value) > 0);
-      count.setAttribute('aria-label', `${value} ${WORDS[language].new}`);
+      count.setAttribute('aria-label', `${value} ${BUTTON_WORDS[language].new}`);
     }
   });
   document.addEventListener('click', (event) => {

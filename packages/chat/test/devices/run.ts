@@ -152,10 +152,16 @@ async function check(
   must((await panel().evaluate(`document.querySelector('.log').scrollTop`)) === 0, 'the greeting is scrolled away');
   // Long enough for a keyboard nobody asked for to come up, too.
   await page.waitForTimeout(300);
-  const typing = await panel().evaluate(
-    `document.hasFocus() && document.activeElement === document.querySelector('form.ask textarea')`,
-  );
-  must(typing === !touch, touch ? 'opening it brings up the keyboard' : 'the input is not ready to type in');
+  const draft = panel().locator('form.ask textarea');
+  if (touch) {
+    const typing = await draft.evaluate('(input) => document.activeElement === input');
+    must(!typing, 'opening it brings up the keyboard');
+  } else {
+    await page.keyboard.type('Hello');
+    const typed = await draft.inputValue();
+    must(typed === 'Hello', `typing "Hello" once it is open gives "${typed}"`);
+    await draft.fill('');
+  }
   await shot('2-open');
 
   // Answers: a list and a long address, a long text, and one endless word.

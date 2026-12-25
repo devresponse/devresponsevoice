@@ -40,7 +40,6 @@ export const WORDS = {
     many: 'The team already has your messages. They will get back to you.',
     notSent: 'It could not be sent. Check your connection and try again.',
     teamHere: 'Our team is answering. You can close the chat and come back.',
-    new: 'new',
   },
   fr: {
     notice: 'Les réponses sont automatisées et peuvent contenir des erreurs.',
@@ -79,15 +78,5 @@ export const WORDS = {
     many: 'L’équipe a déjà vos messages. Elle vous répondra.',
     notSent: 'L’envoi n’a pas fonctionné. Vérifiez votre connexion et réessayez.',
     teamHere: 'Notre équipe vous répond. Vous pouvez fermer le clavardage et revenir.',
-    new: 'nouveaux',
   },
 } as const satisfies Record<ChatLanguage, Record<string, string>>;
-
-/** The first language wanted that the widget offers, or the widget's default. */
-export function pickLanguage(offered: readonly ChatLanguage[], wanted: ReadonlyArray<string | null>): ChatLanguage {
-  for (const one of wanted) {
-    const found = offered.find((language) => one?.toLowerCase().split('-')[0] === language);
-    if (found !== undefined) return found;
-  }
-  return offered[0] ?? 'en';
-}

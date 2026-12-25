@@ -13,11 +13,12 @@ import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { ApiError, ChatApi, type FrameData } from './api.ts';
 import { asText, inkOn } from './color.ts';
+import { pickLanguage } from './language.ts';
 import { answered, asked, isStored, type Line, lastSeq, merge, unread } from './lines.ts';
 import { Memory } from './memory.ts';
 import { RequestForm, type TeamRequest } from './request-form.tsx';
 import { piecesOf } from './text.ts';
-import { pickLanguage, WORDS } from './words.ts';
+import { WORDS } from './words.ts';
 
 /** How often the panel looks for the team's reply, while it is in view and while it isn't. */
 const LOOK_EVERY_MS = 5_000;
@@ -197,6 +198,10 @@ function Panel() {
     });
     if (!framed) rest();
     const onKey = (event: KeyboardEvent): void => {
+      // Safari lets no script in another site's frame move the focus before the visitor does something in it:
+      // the first key they type is that, and lands in the input.
+      const types = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (types && document.activeElement === document.body) input.current?.focus();
       if (event.key === 'Escape' && !event.isComposing) tell('close');
     };
     const onMessage = (event: MessageEvent): void => {

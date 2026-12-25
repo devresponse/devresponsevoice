@@ -5,10 +5,10 @@ import type { ChatPublicMessage, ChatSession, ChatStreamEvent } from '@devrespon
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { ApiError, ChatApi } from '../src/api.ts';
 import { asText, contrast, inkOn } from '../src/color.ts';
+import { pickLanguage } from '../src/language.ts';
 import { answered, asked, isStored, lastSeq, merge, unread } from '../src/lines.ts';
 import { readEvents } from '../src/sse.ts';
 import { piecesOf } from '../src/text.ts';
-import { pickLanguage } from '../src/words.ts';
 import { build, LOADER_MAX_BYTES, PANEL_MAX_BYTES } from '../tools/build.ts';
 
 const streamOf = (...parts: string[]): ReadableStream<Uint8Array> => {
