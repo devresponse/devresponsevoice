@@ -150,7 +150,11 @@ async function check(
   must((await sideways()) === 0, 'the page scrolls sideways under the panel');
   await inPanel('open');
   must((await panel().evaluate(`document.querySelector('.log').scrollTop`)) === 0, 'the greeting is scrolled away');
-  const typing = await panel().evaluate(`document.activeElement === document.querySelector('form.ask textarea')`);
+  // Long enough for a keyboard nobody asked for to come up, too.
+  await page.waitForTimeout(300);
+  const typing = await panel().evaluate(
+    `document.hasFocus() && document.activeElement === document.querySelector('form.ask textarea')`,
+  );
   must(typing === !touch, touch ? 'opening it brings up the keyboard' : 'the input is not ready to type in');
   await shot('2-open');
 

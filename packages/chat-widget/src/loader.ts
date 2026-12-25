@@ -152,10 +152,12 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
   };
   small.addEventListener('change', fit);
   for (const what of ['resize', 'scroll']) visualViewport?.addEventListener(what, fit);
+  let typing = false;
   const show = (open: boolean, focus = true): void => {
     if (open) load();
     if (frame === null || frame.hidden === !open) return;
     frame.hidden = !open;
+    typing = focus;
     kept('sessionStorage', name, open ? 'open' : 'closed');
     box.classList.toggle('open', open);
     fit();
@@ -173,7 +175,9 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
     // Until the panel is there, a phone keeps the button, so a page that never loads can be closed.
     if (what === 'voice-chat:ready') {
       box.classList.add('ready');
-      if (!frame.hidden) tell(document.activeElement === host ? 'focus' : 'open');
+      // Safari may take the focus off a frame whose page is loading. A visitor who is elsewhere by now stays there.
+      const at = document.activeElement;
+      if (!frame.hidden) tell(typing && (at === host || at === document.body) ? 'focus' : 'open');
     }
     // Only a visitor with a chat gets the panel loaded on the next page, to see the team's replies.
     if (what === 'voice-chat:kept') kept('localStorage', name, value === '1' ? 'used' : '');
