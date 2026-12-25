@@ -179,7 +179,11 @@ describe('answers', () => {
     const events = await h.say(session, 'Is there parking?');
     expect(types(events)).toEqual(ANSWERED);
     expect(textOf(events)).toBe('Yes, free parking is behind the building.');
-    expect(infoOf(events)).toEqual({ answeredBy: 'instant', sources: [{ kind: 'faq', title: 'Is there parking?' }] });
+    expect(infoOf(events)).toEqual({
+      answeredBy: 'instant',
+      sources: [{ kind: 'faq', title: 'Is there parking?' }],
+      offer: null,
+    });
     expect(h.model.requests).toHaveLength(0);
     expect(await used()).toEqual([]);
   });
@@ -197,7 +201,11 @@ describe('answers', () => {
     const events = await h.say(session, 'Is there parking?');
     expect(types(events)).toEqual(ANSWERED);
     expect(events.filter((event) => event.type === 'TEXT_MESSAGE_CONTENT').length).toBeGreaterThan(1);
-    expect(infoOf(events)).toEqual({ answeredBy: 'ai', sources: [{ kind: 'faq', title: 'Is there parking?' }] });
+    expect(infoOf(events)).toEqual({
+      answeredBy: 'ai',
+      sources: [{ kind: 'faq', title: 'Is there parking?' }],
+      offer: null,
+    });
     await h.say(session, 'And on Wednesday evening?');
 
     const [first, second] = h.model.requests.map(({ request }) => request);
@@ -274,7 +282,7 @@ describe('answers', () => {
     expect(textOf(await h.say(session, 'Êtes-vous ouvert aujourd’hui ?'))).toContain(WORDS.fr.openNow);
     h.knowledge.failNextSearch(ORG_A);
     const nothing = await h.say(session, 'Avez-vous un stationnement ?');
-    expect(infoOf(nothing)).toEqual({ answeredBy: 'none', sources: [] });
+    expect(infoOf(nothing)).toEqual({ answeredBy: 'none', sources: [], offer: 'message' });
     expect(textOf(nothing)).toBe(WORDS.fr.nothing);
   });
 

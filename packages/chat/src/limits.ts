@@ -14,6 +14,8 @@ export const ADDRESS_LIMITS = {
   sessions: { limit: 30, windowMs: 60 * MINUTE },
   /** Messages sent. */
   messages: { limit: 120, windowMs: 10 * MINUTE },
+  /** Messages for the team and appointment requests, each of which emails staff. */
+  requests: { limit: 10, windowMs: 60 * MINUTE },
   /** Reads: the widget's look, and conversations. */
   reads: { limit: 600, windowMs: 10 * MINUTE },
 } as const;

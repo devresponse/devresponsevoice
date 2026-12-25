@@ -37,3 +37,7 @@ Reading: the passages given to the model whose words the answer has. The model i
 ## Q8. What happens to a deleted widget's conversations?
 
 Reading: the widget stops at once, sessions included, and its conversations stay for the organization to read until their 90 days end. The nightly job then deletes the widget's row.
+
+## Q9. How many requests may a visitor send the team?
+
+Each one emails staff. Reading: 5 in a conversation (contracts `CHAT_LIMITS.REQUESTS_PER_CONVERSATION`) and 10 an hour per address. How the team takes part in a chat is the contracts' Q276.

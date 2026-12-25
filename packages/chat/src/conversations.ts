@@ -6,6 +6,7 @@ import { ApiProblem } from '@devresponse/voice-api-kit';
 import {
   CHAT_LIMITS,
   type ChatAnsweredBy,
+  type ChatAnswering,
   type ChatLanguage,
   type ChatModelUsage,
   type ChatPublicMessage,
@@ -112,9 +113,22 @@ export async function findSession(db: Kysely<VoiceDatabase>, token: string, now:
   });
 }
 
+export interface TakenQuestion {
+  history: Array<Pick<MessageRow, 'sender' | 'text'>>;
+  answering: ChatAnswering;
+  /** Set when this message is the first the team has to answer. */
+  waitingSince: Date | null;
+}
+
+/** Who answers now: the team until a day after it last wrote (contracts Q276), then the agent again. */
+export function answeringNow(row: Pick<ConversationRow, 'answering' | 'staff_at'>, now: Date): ChatAnswering {
+  const until = (row.staff_at?.getTime() ?? 0) + CHAT_LIMITS.STAFF_HOURS * 3_600_000;
+  return row.answering === 'staff' && now.getTime() < until ? 'staff' : 'agent';
+}
+
 /**
- * Stores the visitor's message and marks the conversation as being answered, in one transaction under
- * the conversation's lock: one answer at a time, whichever copy serves it, and a message sent twice
+ * Stores the visitor's message and, unless the team answers, marks the conversation as being
+ * answered, in one transaction under the conversation's lock: one answer at a time, whichever copy serves it, and a message sent twice
  * (the same client ID) is refused rather than answered twice.
  */
 export async function takeQuestion(
@@ -122,11 +136,11 @@ export async function takeQuestion(
   session: Session,
   message: { id: string; text: string },
   now: Date,
-): Promise<{ history: Array<Pick<MessageRow, 'sender' | 'text'>> }> {
+): Promise<TakenQuestion> {
   const db = orgDb<Db>(tx);
   const row = await db
     .selectFrom('chat_conversations')
-    .select(['message_count', 'answering_until'])
+    .select(['message_count', 'answering_until', 'answering', 'staff_at', 'waiting_since'])
     .where('id', '=', session.conversation.id)
     .forUpdate()
     .executeTakeFirst();
@@ -146,6 +160,8 @@ export async function takeQuestion(
   if (Number(sent.visitor) >= CHAT_LIMITS.MESSAGES_PER_CONVERSATION) {
     throw new ApiProblem('rate_limited', { detail: 'This chat is full. Start a new one.' });
   }
+  const answering = answeringNow(row, now);
+  const waitingSince = answering === 'staff' && row.waiting_since === null ? now : null;
   const history = await db
     .selectFrom('chat_messages')
     .select(['sender', 'text'])
@@ -171,11 +187,12 @@ export async function takeQuestion(
     .set({
       message_count: row.message_count + 1,
       last_message_at: now,
-      answering_until: new Date(now.getTime() + ANSWERING_MS),
+      ...(answering === 'agent' ? { answering, answering_until: new Date(now.getTime() + ANSWERING_MS) } : {}),
+      ...(waitingSince === null ? {} : { waiting_since: waitingSince }),
     })
     .where('id', '=', session.conversation.id)
     .execute();
-  return { history: history.reverse() };
+  return { history: history.reverse(), answering, waitingSince };
 }
 
 export interface StoredAnswer {
@@ -226,7 +243,7 @@ export async function finishAnswer(
     .execute();
 }
 
-function messagesAfter(tx: OrgTransaction, conversationId: string, after: number): Promise<MessageRow[]> {
+export function messagesAfter(tx: OrgTransaction, conversationId: string, after: number): Promise<MessageRow[]> {
   return orgDb<Db>(tx)
     .selectFrom('chat_messages')
     .selectAll()
@@ -234,6 +251,15 @@ function messagesAfter(tx: OrgTransaction, conversationId: string, after: number
     .where('seq', '>', after)
     .orderBy('seq')
     .execute();
+}
+
+export async function whoAnswers(tx: OrgTransaction, id: string, now: Date): Promise<ChatAnswering> {
+  const row = await orgDb<Db>(tx)
+    .selectFrom('chat_conversations')
+    .select(['answering', 'staff_at'])
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return row === undefined ? 'agent' : answeringNow(row, now);
 }
 
 /** The conversation as its visitor sees it: no model, no tokens. */
@@ -267,7 +293,7 @@ const listed = (tx: OrgTransaction) =>
         .as('first_message'),
     );
 
-export function conversationJson(row: Listed) {
+export function conversationJson(row: Listed, now: Date) {
   return {
     id: row.id,
     widget_id: row.widget_id,
@@ -275,6 +301,12 @@ export function conversationJson(row: Listed) {
     page_url: row.page_url,
     message_count: row.message_count,
     first_message: row.first_message,
+    answering: answeringNow(row, now),
+    waiting_since: row.waiting_since?.toISOString() ?? null,
+    visitor_name: row.visitor_name,
+    visitor_phone: row.visitor_phone,
+    visitor_email: row.visitor_email,
+    session_expires_at: row.session_expires_at.toISOString(),
     created_at: row.created_at.toISOString(),
     last_message_at: row.last_message_at.toISOString(),
   };
@@ -283,7 +315,13 @@ export function conversationJson(row: Listed) {
 /** Conversations with at least one message, the latest first. */
 export async function listConversations(
   tx: OrgTransaction,
-  options: { limit: number; widgetId?: string; unanswered?: boolean; after?: { at: Date; id: string } },
+  options: {
+    limit: number;
+    widgetId?: string;
+    unanswered?: boolean;
+    waiting?: boolean;
+    after?: { at: Date; id: string };
+  },
 ): Promise<{ items: Listed[]; next: { at: Date; id: string } | null }> {
   let query = listed(tx)
     .where('c.message_count', '>', 0)
@@ -291,6 +329,7 @@ export async function listConversations(
     .orderBy('c.id', 'desc')
     .limit(options.limit + 1);
   if (options.widgetId !== undefined) query = query.where('c.widget_id', '=', options.widgetId);
+  if (options.waiting) query = query.where('c.waiting_since', 'is not', null);
   if (options.unanswered) {
     query = query.where((eb) =>
       eb.exists(
@@ -320,26 +359,32 @@ export async function listConversations(
 
 const notFound = () => new DomainError('not_found', 'No chat conversation with that ID in this organization.');
 
-export async function getConversation(tx: OrgTransaction, id: string) {
+export async function getListed(tx: OrgTransaction, id: string): Promise<Listed> {
   const row = await listed(tx).where('c.id', '=', id).executeTakeFirst();
   if (row === undefined) throw notFound();
-  const messages = await messagesAfter(tx, id, 0);
+  return row;
+}
+
+export function messageJson(message: MessageRow) {
   return {
-    ...conversationJson(row),
-    messages: messages.map((message) => ({
-      id: message.id,
-      seq: message.seq,
-      sender: message.sender,
-      text: message.text,
-      answered_by: message.answered_by,
-      sources: message.sources,
-      model: message.model,
-      created_at: message.created_at.toISOString(),
-    })),
+    id: message.id,
+    seq: message.seq,
+    sender: message.sender,
+    text: message.text,
+    answered_by: message.answered_by,
+    sources: message.sources,
+    model: message.model,
+    author_id: message.author_id,
+    created_at: message.created_at.toISOString(),
   };
 }
 
-/** Erases a conversation for good; its messages go with it. */
+export async function getConversation(tx: OrgTransaction, id: string, now: Date) {
+  const row = await getListed(tx, id);
+  return { ...conversationJson(row, now), messages: (await messagesAfter(tx, id, 0)).map(messageJson) };
+}
+
+/** Erases a conversation for good; its messages go with it, and so does what the visitor left for the team. */
 export async function eraseConversation(tx: OrgTransaction, id: string): Promise<void> {
   const gone = await orgDb<Db>(tx).deleteFrom('chat_conversations').where('id', '=', id).executeTakeFirst();
   if (gone.numDeletedRows === 0n) throw notFound();

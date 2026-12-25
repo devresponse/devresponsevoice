@@ -5,6 +5,8 @@
 import {
   CHAT_LIMITS,
   ChatPublicMessageSchema,
+  ChatPublicMessagesSchema,
+  ChatRequestInputSchema,
   ChatRunInputSchema,
   ChatSessionInputSchema,
   ChatSessionSchema,
@@ -24,6 +26,10 @@ const KeyParams = z.object({
     .max(64)
     .regex(/^[A-Za-z0-9_-]+$/)
     .meta({ param: { name: 'key', in: 'path' }, description: "The widget's public key." }),
+});
+
+const PublicMessages = ChatPublicMessagesSchema.extend({
+  items: z.array(ChatPublicMessageSchema.meta({ id: 'ChatPublicMessage' })),
 });
 
 function file(type: string, description: string) {
@@ -121,7 +127,7 @@ export const sendChatMessage = definePublicRoute(
     tags,
     summary: 'Send a message and stream the answer',
     description:
-      "The body is AG-UI's `RunAgentInput`: `threadId` is the conversation's ID, and the last message is the visitor's. Earlier messages are ignored, because the server keeps the conversation. The answer is a stream of AG-UI events: `RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`…, `TEXT_MESSAGE_END`, the custom event `voice.answer` with the answer's sources, and `RUN_FINISHED`; or `RUN_ERROR`. A message whose `id` was already sent answers 409.",
+      "The body is AG-UI's `RunAgentInput`: `threadId` is the conversation's ID, and the last message is the visitor's. Earlier messages are ignored, because the server keeps the conversation. The answer is a stream of AG-UI events: `RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`…, `TEXT_MESSAGE_END`, the custom event `voice.answer` with the answer's sources, and `RUN_FINISHED`; or `RUN_ERROR`. While the team answers the conversation, the run finishes with no text: read their answer with `GET /chat/v1/messages`. A message whose `id` was already sent answers 409.",
     request: {
       body: {
         content: { 'application/json': { schema: ChatRunInputSchema.meta({ id: 'ChatRunInput' }) } },
@@ -153,11 +159,31 @@ export const listChatMessages = definePublicRoute(
     },
     responses: {
       200: jsonResponse(
-        z
-          .object({ items: z.array(ChatPublicMessageSchema.meta({ id: 'ChatPublicMessage' })) })
-          .meta({ id: 'ChatPublicMessages' }),
-        'The messages, oldest first.',
+        PublicMessages.meta({ id: 'ChatPublicMessages' }),
+        'The messages, oldest first, and who answers now: `agent`, or `staff` while the team does.',
       ),
+    },
+  },
+);
+
+export const requestChatTeam = definePublicRoute(
+  { auth: 'session' },
+  {
+    method: 'post',
+    path: '/chat/v1/requests',
+    operationId: 'requestChatTeam',
+    tags,
+    summary: 'Leave a message for the team, or ask for an appointment',
+    description:
+      'Emails the team that a visitor waits, and answers with what it added to the conversation. An appointment is only asked for: no time is held, and the team confirms it. One sent again with the same `id` answers 409.',
+    request: {
+      body: {
+        content: { 'application/json': { schema: ChatRequestInputSchema.meta({ id: 'ChatRequestInput' }) } },
+        required: true,
+      },
+    },
+    responses: {
+      201: jsonResponse(PublicMessages.meta({ id: 'ChatPublicMessages' }), 'The messages it added.'),
     },
   },
 );
@@ -171,4 +197,5 @@ export const CHAT_ROUTE_CATALOG = [
   startChatSession,
   sendChatMessage,
   listChatMessages,
+  requestChatTeam,
 ] as const;

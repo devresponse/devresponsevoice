@@ -22,6 +22,7 @@ import { giveBackReply, type Reservation, reserveReply } from './allowance.ts';
 import { finishAnswer, type MessageRow, type Session, type StoredAnswer } from './conversations.ts';
 import { type Answer, courtesy, type Facts, instantAnswer, sourcesOf } from './instant.ts';
 import { MAX_OUTPUT_TOKENS, PASSAGE_TOKENS, systemPrompt, turnsOf } from './prompt.ts';
+import { wantedRequest } from './team.ts';
 import { WORDS } from './texts.ts';
 import { meaningfulWords } from './words.ts';
 
@@ -109,6 +110,13 @@ async function openModel(
   }
 }
 
+/** A run without an answer: the team answers this conversation, and writes when it can. */
+export async function* noAnswer(session: Session, runId: string): AsyncGenerator<ChatStreamEvent, void, undefined> {
+  const run = { threadId: session.conversation.id, runId };
+  yield { type: 'RUN_STARTED', ...run };
+  yield { type: 'RUN_FINISHED', ...run };
+}
+
 /**
  * The answer as events. `signal` ends when the visitor has gone: what was written by then is stored.
  * Never throws: every failure is a `RUN_ERROR`.
@@ -132,7 +140,10 @@ export async function* answerEvents(
 
   try {
     yield { type: 'RUN_STARTED', ...run };
+    const wanted = wantedRequest(question.text);
     let instant: Answer | null = courtesy(question.text, conversation.language);
+    // Only the team can answer this, so no model is asked.
+    if (wanted === 'message') instant = { text: words.offerMessage, answeredBy: 'instant', sources: [] };
     if (instant === null && session.widget.answer_level === 'ai') {
       const opened = await openModel(s, session, question, signal);
       if (opened !== null) {
@@ -175,7 +186,7 @@ export async function* answerEvents(
             yield { type: 'RUN_ERROR', message: words.failed, code: 'answer_interrupted' };
             return;
           }
-          yield { type: 'CUSTOM', name: CHAT_ANSWER_EVENT, value: { answeredBy: 'ai', sources } };
+          yield { type: 'CUSTOM', name: CHAT_ANSWER_EVENT, value: { answeredBy: 'ai', sources, offer: wanted } };
           yield { type: 'TEXT_MESSAGE_END', messageId };
           yield { type: 'RUN_FINISHED', ...run };
           return;
@@ -187,6 +198,9 @@ export async function* answerEvents(
     if (instant === null) {
       const { facts } = await gather(s, session, question.text.slice(0, QUERY_MAX_CHARS), true);
       instant = instantAnswer(question.text, conversation.language, facts);
+      if (wanted === 'appointment' && instant.answeredBy === 'none') {
+        instant = { text: words.offerAppointment, answeredBy: 'instant', sources: [] };
+      }
     }
     await store({ ...instant, ai: null });
     yield { type: 'TEXT_MESSAGE_START', messageId, role: 'assistant' };
@@ -194,7 +208,11 @@ export async function* answerEvents(
     yield {
       type: 'CUSTOM',
       name: CHAT_ANSWER_EVENT,
-      value: { answeredBy: instant.answeredBy, sources: instant.sources },
+      value: {
+        answeredBy: instant.answeredBy,
+        sources: instant.sources,
+        offer: wanted ?? (instant.answeredBy === 'none' ? 'message' : null),
+      },
     };
     yield { type: 'TEXT_MESSAGE_END', messageId };
     yield { type: 'RUN_FINISHED', ...run };

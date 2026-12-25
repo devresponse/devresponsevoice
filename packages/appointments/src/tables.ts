@@ -91,8 +91,11 @@ export interface MessagesTable {
   handled_at: ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
-  /** contracts MessageSource: `call` (the default) or `voicemail` (contracts Q266). */
+  /** contracts MessageSource: `call` (the default), `voicemail` (contracts Q266) or `chat` (Q276). */
   source: ColumnType<string, string | undefined, string>;
+  /** The text chat it was left in, and the email address its visitor gave (Q276). */
+  chat_conversation_id: string | null;
+  email: string | null;
 }
 
 /** packages/db SCHEMA.md `contact_pins`. */

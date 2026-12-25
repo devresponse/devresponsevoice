@@ -3,6 +3,7 @@
 import {
   CHAT_LIMITS,
   ChatAnsweredBySchema,
+  ChatAnsweringSchema,
   ChatAnswerLevelSchema,
   ChatColorSchema,
   ChatLanguageSchema,
@@ -165,6 +166,16 @@ const conversationFields = {
   page_url: z.string().nullable().meta({ description: "The website's page it was opened on, without its query." }),
   message_count: z.number().int().nonnegative(),
   first_message: z.string().nullable().meta({ description: 'What the visitor asked first.' }),
+  answering: ChatAnsweringSchema.meta({
+    description: `Who answers: \`agent\`, or \`staff\` once the team has written, until ${CHAT_LIMITS.STAFF_HOURS} hours after its last message.`,
+  }),
+  waiting_since: Timestamp.nullable().meta({
+    description: 'Since when the visitor waits for the team: after a request, or a message while staff answers.',
+  }),
+  visitor_name: z.string().nullable().meta({ description: 'As the visitor gave it. Not verified, like the next two.' }),
+  visitor_phone: z.string().nullable(),
+  visitor_email: z.string().nullable(),
+  session_expires_at: Timestamp.meta({ description: "After it, the visitor can't read a reply any more." }),
   created_at: Timestamp,
   last_message_at: Timestamp,
 };
@@ -182,6 +193,10 @@ export const ChatMessageSchema = z
     }),
     sources: z.array(ChatSourceSchema),
     model: z.string().nullable().meta({ description: 'The model of an AI answer.' }),
+    author_id: z
+      .string()
+      .nullable()
+      .meta({ description: "Who wrote the team's message: a kit user's ID, or a key's." }),
     created_at: Timestamp,
   })
   .meta({ id: 'ChatMessage' });
@@ -205,6 +220,10 @@ export const listChatConversations = defineRoute(
           .enum(['true'])
           .optional()
           .meta({ description: 'Only conversations with a question nothing was found for.' }),
+        waiting: z
+          .enum(['true'])
+          .optional()
+          .meta({ description: 'Only conversations whose visitor waits for the team.' }),
       }),
     },
     responses: {
@@ -226,6 +245,56 @@ export const getChatConversation = defineRoute(
   },
 );
 
+export const patchChatConversation = defineRoute(
+  { group: 'chat.conversations' },
+  {
+    method: 'patch',
+    path: '/v1/chat/conversations/{id}',
+    operationId: 'patchChatConversation',
+    tags,
+    summary: 'Take a conversation over, or hand it back',
+    description:
+      '`staff` stops the automated answers, so the visitor waits for the team. `agent` lets them go on, and marks the visitor as no longer waiting.',
+    request: {
+      params: IdParams,
+      body: {
+        content: {
+          'application/json': {
+            schema: z.object({ answering: ChatAnsweringSchema }).meta({ id: 'ChatConversationPatch' }),
+          },
+        },
+        required: true,
+      },
+    },
+    responses: { 200: jsonResponse(ChatConversationSchema, 'The conversation as changed.') },
+  },
+);
+
+export const replyToChatConversation = defineRoute(
+  { group: 'chat.conversations' },
+  {
+    method: 'post',
+    path: '/v1/chat/conversations/{id}/messages',
+    operationId: 'replyToChatConversation',
+    tags,
+    summary: 'Write to the visitor as the team',
+    description:
+      "The visitor sees it in the chat, and the team answers from then on. Answers 409 once the visitor's session has ended: reach them by the phone number or email address they left.",
+    request: {
+      params: IdParams,
+      body: {
+        content: {
+          'application/json': {
+            schema: z.object({ text: text(CHAT_LIMITS.MESSAGE_MAX_CHARS) }).meta({ id: 'ChatReply' }),
+          },
+        },
+        required: true,
+      },
+    },
+    responses: { 201: jsonResponse(ChatMessageSchema, 'The message.') },
+  },
+);
+
 export const deleteChatConversation = defineRoute(
   { group: 'chat.conversations' },
   {
@@ -234,7 +303,8 @@ export const deleteChatConversation = defineRoute(
     operationId: 'deleteChatConversation',
     tags,
     summary: 'Erase a conversation',
-    description: "Deletes it with its messages for good. The visitor's session ends.",
+    description:
+      "Deletes it with its messages, and what the visitor left for the team, for good. The visitor's session ends.",
     request: { params: IdParams },
     responses: { 204: emptyResponse('Erased.') },
   },
@@ -271,6 +341,8 @@ export const CHAT_ROUTES = [
   deleteChatWidget,
   listChatConversations,
   getChatConversation,
+  patchChatConversation,
+  replyToChatConversation,
   deleteChatConversation,
   getChatUsage,
 ] as const;

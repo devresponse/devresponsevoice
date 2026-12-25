@@ -9,6 +9,7 @@ import {
   ChatStreamEventSchema,
   type KitCaller,
   type OrgId,
+  type TaskService,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import {
@@ -16,6 +17,9 @@ import {
   FakeChatModel,
   FakeFailover,
   FakeKnowledgeService,
+  FakeMailer,
+  FakeMessageService,
+  FakePeopleDirectory,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
@@ -45,6 +49,11 @@ export interface Harness {
   clock: ManualClock;
   model: FakeChatModel;
   knowledge: FakeKnowledgeService;
+  messageService: FakeMessageService;
+  people: FakePeopleDirectory;
+  mailer: FakeMailer;
+  /** The jobs sent, in order. */
+  jobs: Array<{ name: string; data: unknown; startAfter: Date | undefined }>;
   services: Services;
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
   /** A request as an organization's member (or staff, for the operator's organization) with every permission here. */
@@ -86,8 +95,23 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
   const clock = new ManualClock();
   const model = new FakeChatModel({ id: 'openai' });
   const knowledge = new FakeKnowledgeService({ now: clock.now, defaultTimeZone: 'America/Toronto' });
+  // A chat's message asks for no callback, so its TaskService is never reached.
+  const messageService = new FakeMessageService({ tasks: {} as TaskService, now: clock.now });
+  const people = new FakePeopleDirectory();
+  const mailer = new FakeMailer({ id: 'ses' });
+  const jobs: Harness['jobs'] = [];
   const lookup = new FakeAdapterLookup({
     bindings: [
+      {
+        dependency: 'email',
+        order: ['ses'],
+        levels: { ses: 'live' },
+        mode: 'auto',
+        active: 'ses',
+        switchedAt: clock.now(),
+        switchedBy: 'test',
+        reason: null,
+      },
       {
         dependency: 'llm.chat',
         order: ['openai'],
@@ -99,7 +123,7 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
         reason: null,
       },
     ],
-    adapters: { 'llm.chat': { openai: (bind) => model.bound(bind) } },
+    adapters: { email: { ses: () => mailer }, 'llm.chat': { openai: (bind) => model.bound(bind) } },
     now: clock.now,
   });
   const services: Services = {
@@ -107,7 +131,11 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
     notifications: new FakeNotifications(),
     adapters: lookup,
     jobs: {
-      send: async () => null,
+      send: async (job, data, options) => {
+        const startAfter = options?.startAfter;
+        jobs.push({ name: job.name, data, startAfter: startAfter instanceof Date ? startAfter : undefined });
+        return null;
+      },
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],
@@ -116,7 +144,7 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
     },
     now: clock.now,
     logger: silentLogger,
-    domains: { knowledge, failover: new FakeFailover({ lookup, now: clock.now }) },
+    domains: { knowledge, messages: messageService, people, failover: new FakeFailover({ lookup, now: clock.now }) },
   };
   setChatRuntime(services, runtime);
   const verifier: KitTokenVerifier = {
@@ -142,6 +170,10 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
     clock,
     model,
     knowledge,
+    messageService,
+    people,
+    mailer,
+    jobs,
     services,
     async request(method, path, options = {}) {
       return app.request(

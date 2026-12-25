@@ -16,6 +16,7 @@ import {
   type OrgTransaction,
 } from '../common.ts';
 import {
+  type ChatMessageInput,
   type MessageRecord,
   type MessageService,
   type MessageSource,
@@ -123,9 +124,11 @@ export class FakeMessageService implements MessageService {
       id: this.#newId(),
       source: 'call',
       callId: ctx.callId,
+      conversationId: null,
       from: ctx.phone,
       name: input.name ?? null,
       callbackNumber,
+      email: null,
       body: input.body,
       urgent: input.urgent ?? false,
       callback: 'not_requested',
@@ -170,14 +173,40 @@ export class FakeMessageService implements MessageService {
       id: this.#newId(),
       source: 'voicemail',
       callId: null,
+      conversationId: null,
       from: input.from,
       name: null,
       callbackNumber: input.from,
+      email: null,
       body,
       urgent: false,
       callback: 'not_requested',
       callbackTaskId: null,
       createdAt: new Date(input.receivedAt.getTime()),
+    };
+    this.#messages(tx.orgId).set(message.id, message);
+    return structuredClone(message);
+  }
+
+  async recordChatMessage(tx: OrgTransaction, input: ChatMessageInput): Promise<MessageRecord> {
+    if (input.phone !== null && !E164Schema.safeParse(input.phone).success) {
+      throw new TypeError('the phone number a chat gives is E.164');
+    }
+    if (input.phone === null && input.email === null) throw new TypeError('a chat message has a phone or an email');
+    const message: MessageRecord = {
+      id: this.#newId(),
+      source: 'chat',
+      callId: null,
+      conversationId: input.conversationId,
+      from: null,
+      name: input.name,
+      callbackNumber: input.phone,
+      email: input.email,
+      body: input.body,
+      urgent: false,
+      callback: 'not_requested',
+      callbackTaskId: null,
+      createdAt: new Date(this.#now().getTime()),
     };
     this.#messages(tx.orgId).set(message.id, message);
     return structuredClone(message);
@@ -213,7 +242,7 @@ export class FakeMessageService implements MessageService {
   seedMessage(orgId: OrgId, seed: FakeMessageSeed): MessageRecord {
     const callId = seed.callId ?? null;
     const source = seed.source ?? (callId === null ? 'voicemail' : 'call');
-    if (source === 'voicemail' && callId !== null) throw new TypeError('a voicemail has no call (Q266)');
+    if (source !== 'call' && callId !== null) throw new TypeError(`a ${source} message has no call (Q266, Q276)`);
     const from = seed.from ?? null;
     const callbackNumber = seed.callbackNumber === undefined ? from : seed.callbackNumber;
     for (const number of [from, callbackNumber]) {
@@ -231,9 +260,11 @@ export class FakeMessageService implements MessageService {
       id: this.#newId(),
       source,
       callId,
+      conversationId: null,
       from,
       name: seed.name ?? null,
       callbackNumber,
+      email: null,
       body: seed.body,
       urgent: seed.urgent ?? false,
       callback,

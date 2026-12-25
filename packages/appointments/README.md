@@ -8,7 +8,7 @@
 | --- | --- |
 | `src/appointments.ts` | `PostgresAppointmentService`: findOpenings, bookAppointment, findMyAppointment, changeAppointment, `get`, `changeRequests`, with the `appointment.*` events |
 | `src/routes.ts`, `src/appointment-api.ts` | `GET`, `POST /v1/appointments`, `GET`, `PATCH`, `DELETE /v1/appointments/{id}` (with `change_requests`; `reminder_call: true` needs `voice.outbound.manage` and is refused under `DR-Act-As`) |
-| `src/messages.ts` | `PostgresMessageService`: takeMessage, with the callback made through `tasks.createCallback` in a savepoint, and `message.created`; recordVoicemail, the safety net's voicemails as messages (`source` `voicemail`; QUESTIONS.md Q19); `get` |
+| `src/messages.ts` | `PostgresMessageService`: takeMessage, with the callback made through `tasks.createCallback` in a savepoint, and `message.created`; recordVoicemail, the safety net's voicemails as messages (`source` `voicemail`; QUESTIONS.md Q19); recordChatMessage, what a text chat's visitor left (`chat`; contracts Q276); `get` |
 | `src/routes.ts` (PINs) | `PUT`, `DELETE /v1/contacts/{id}/pin` (Contacts group; answers 204 and never the PIN; `DELETE` answers 204 when there was none) |
 | `src/message-api.ts` | `GET /v1/messages` (newest first, `status` and `urgent` filters) and `PATCH /v1/messages/{id}` (handled or new again) |
 | `src/verification.ts` | `PostgresCallerVerification`: verifyCaller (`pin`, `text_code`, `confirm_subject`), submitKeypad, `state`; `setContactPin` and `removeContactPin`, which `PUT` and `DELETE /v1/contacts/{id}/pin` call |
@@ -20,7 +20,7 @@
 | `src/availability.ts` | Staff and availability rules: adding, changing and removing them |
 | `src/staff-api.ts` | `GET`, `POST /v1/staff` and `/v1/availability-rules`, and `GET`, `PATCH`, `DELETE` on one (Facts group, `voice.agents.manage`; creation order; a rule's `ends` of 00:00 is midnight at the end of `day`; QUESTIONS.md Q20) |
 | `src/deps.ts` | The other packages' services this one reads, resolved from `Services` when a method runs |
-| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages` (with `source`, `call` or `voicemail`), `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts`, `call_staff_emails` |
+| `migrations/` | `staff`, `availability_rules`, `appointments`, `appointment_change_requests`, `appointment_tool_changes`, `messages` (with `source`: `call`, `voicemail` or `chat`), `contact_pins`, `contact_text_codes`, `call_verifications`, `call_verified_contacts`, `call_staff_emails` |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |
 
 ## Wiring

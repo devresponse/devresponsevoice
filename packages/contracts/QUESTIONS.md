@@ -1917,6 +1917,19 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - A greeting in one language is no use in another, so a widget has one entry per language, with its own title, greeting and suggested questions (`ChatWidgetPublicSchema.texts`). The first is the default. The languages are those the chat has words of its own in: English and French.
 - A widget's websites are origins: `https`, with an optional `*.` for every subdomain, or this computer for a developer (`ChatWebsiteSchema`). The pattern allows no space, quote or semicolon, because each goes into a `Content-Security-Policy` header as it is.
 
+### Q276. How does a visitor of the text chat reach the team?
+
+**Design.** 21.1 level 3, "Actions": "Taking a message, asking for an appointment, handing over to the team; at most 3 model steps". 21.7 step 3: "Messages, appointment requests, team replies and handover". 21.5: a conversation has "who answers". Nothing says how each works.
+
+**Reading (integrator, 25 December 2026).**
+
+- **The visitor fills in a form; the model takes no step.** The chat offers the form (`ChatAnswerInfo.offer`) when a visitor asks for a person or an appointment, or when nothing was found, and the panel always has its button. So it works on a widget without AI, costs nothing, is within "at most 3", and a passage that tries to instruct the model can't send anything to anybody. A visitor who asks for a person is answered without the model.
+- **What they leave is a message** (`MessageService.recordChatMessage`, source `chat`), in the list staff already read, with a name and a phone number, an email address or both. Nobody verified them, so the message isn't filed under a contact, and it asks for no callback: a stranger on a website can't make the agent dial a number. Erasing the conversation, or its 90 days, takes the message along.
+- **An appointment is asked for in words**, a service and the times that suit, and isn't a row in `appointments`: that needs a contact and a slot, and a slot held for anybody who asks could fill a calendar with nobody. The team confirms it.
+- **Who answers.** The assistant, until one of the team writes or takes the conversation over; then the team, until it hands it back or for 24 hours after it last wrote (`CHAT_LIMITS.STAFF_HOURS`), so a visitor isn't left with nobody. While the team answers, an AG-UI run finishes without a text message, and the visitor's client reads the reply with `GET /chat/v1/messages`.
+- **Emails.** As the other staff emails (10.4): the members who may read calls, a link, and none of the visitor's details. At once for a request; for a visitor's message to the team, once it has waited 5 minutes, and once per wait.
+- Reading a conversation takes `voice.calls.read`; replying and taking over take what updating a message does, `voice.calls.manage`.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

@@ -67,6 +67,8 @@ export interface MessageServiceDriver extends TransactionDriver {
    * before each takeMessage, so a call may be started more than once: later starts change nothing.
    */
   startCall?(ctx: CallContext): Promise<void>;
+  /** Optional hook: makes the text chat's conversation exist for the organization, as startCall does a call. */
+  startConversation?(orgId: OrgId, conversationId: string): Promise<void>;
 }
 
 /** How messageServiceContract reaches the service under test. */
@@ -357,9 +359,11 @@ export function messageServiceContract(subject: string, options: MessageServiceC
         id: record.id,
         source: 'voicemail',
         callId: null,
+        conversationId: null,
         from: CALLER,
         name: null,
         callbackNumber: CALLER,
+        email: null,
         body: voicemailMessageBody(42),
         urgent: false,
         callback: 'not_requested',
@@ -401,6 +405,32 @@ export function messageServiceContract(subject: string, options: MessageServiceC
       expect(first.id).not.toBe(second.id);
       expect(await read(instance, ORG_A, first.id)).toMatchObject({ source: 'voicemail', from: CALLER });
       expect(await read(instance, ORG_A, second.id)).toMatchObject({ source: 'voicemail', from: CALLER });
+    });
+
+    test('a message left in a text chat keeps its conversation and how to reach the visitor, and asks for no call (21.1; QUESTIONS.md Q276)', async (instance) => {
+      const input = { conversationId: 'chc_1', name: 'Ana', phone: CALLER, email: 'ana@example.test', body: 'Call me' };
+      await instance.driver.startConversation?.(ORG_A, input.conversationId);
+      const record = await instance.driver.inTransaction(ORG_A, (tx) => instance.subject.recordChatMessage(tx, input));
+      expect(record).toMatchObject({
+        source: 'chat',
+        callId: null,
+        conversationId: 'chc_1',
+        from: null,
+        name: 'Ana',
+        callbackNumber: CALLER,
+        email: 'ana@example.test',
+        body: 'Call me',
+        urgent: false,
+        callback: 'not_requested',
+        callbackTaskId: null,
+      });
+      expect(await read(instance, ORG_A, record.id)).toEqual(record);
+      expect(await instance.driver.callbackRequests(ORG_A)).toEqual([]);
+      for (const wrong of [{ phone: '5145550101' }, { phone: null, email: null }]) {
+        await expect(
+          instance.driver.inTransaction(ORG_A, (tx) => instance.subject.recordChatMessage(tx, { ...input, ...wrong })),
+        ).rejects.toThrow(TypeError);
+      }
     });
 
     test("recordVoicemail refuses a number that isn't E.164 or a time that isn't one with a TypeError, and a length that isn't a whole number of seconds, 0 or more, with a RangeError (QUESTIONS.md Q266)", async (instance) => {

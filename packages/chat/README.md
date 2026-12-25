@@ -10,19 +10,21 @@
 | `src/answer.ts` | `answerEvents`: one message answered as AG-UI events |
 | `src/instant.ts`, `src/words.ts`, `src/texts.ts` | The instant answers: what a question asks for, the words that matter in it, and the chat's own words in English and French |
 | `src/prompt.ts` | What the model is given |
+| `src/team.ts` | The team: a visitor's message or appointment request, replies, who answers, and the staff email (contracts Q276) |
 | `src/allowance.ts` | The free AI replies per month and per day: counted, given back, read and set |
 | `src/conversations.ts` | Sessions, conversations and messages |
 | `src/widgets.ts` | Widgets, and what a visitor sees of one |
 | `src/assets.ts` | The website widget's files (`packages/chat-widget`): the loader, the panel's page and its security policy |
 | `src/limits.ts`, `src/human-check.ts` | Limits per address and conversation; the optional human check |
-| `src/jobs.ts` | `chat.retention`, nightly at 04:07 UTC |
+| `src/jobs.ts` | `chat.staff_email`, and `chat.retention`, nightly at 04:07 UTC |
 | `src/env.ts`, `src/runtime.ts` | The settings, all optional, and what is kept per process |
 | `migrations/` | The seven `chat_*` tables of design 21.5 |
 
 ## How a message is answered
 
 1. The session token's hash finds the conversation. The message is stored, and the conversation is held for this answer, so it has one at a time.
-2. A greeting or thanks is answered at once.
+   While the team answers the conversation, it goes no further: the run ends without an answer, and staff get an email if the message still waits 5 minutes later.
+2. A greeting, thanks, or a wish to reach a person is answered at once, the last with the form for it (`offer`).
 3. On an `ai` widget a reply is counted, the hours, services and best passages are read, and the model is asked through `withFailover('llm.chat', …)`. Its words are passed on as they come.
 4. If the allowance or the day's limit is used up, or the model fails before its first word (the reply is then given back), the answer is an instant one: the hours, the list of services, or the passage that has at least half of the question's words. Otherwise the chat says it found nothing.
 5. The answer is stored with its sources, model and tokens before the stream ends. A visitor who leaves stops the model, and what was written is kept.
@@ -35,4 +37,4 @@ Any AG-UI client can talk to it: `POST /chat/v1/sessions` with a widget's key gi
 
 ## Wiring
 
-The server discovers the routes, jobs, migrations and settings. The package reads `knowledge` (W1-KNOW) and `failover` (W1-FAIL) through `domain(services, key)`.
+The server discovers the routes, jobs, migrations and settings. The package uses `knowledge` (W1-KNOW), `failover` (W1-FAIL), `messages` (W1-APPT) and `people` (W1-API) through `domain(services, key)`.

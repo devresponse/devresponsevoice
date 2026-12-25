@@ -492,14 +492,19 @@ export const MessageSchema = z
     id: Id,
     source: MessageSourceSchema.meta({
       description:
-        '`call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10).',
+        '`call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10), `chat` for one a visitor left in the text chat (21.1).',
     }),
     call_id: Id.nullable().meta({
-      description: 'Null for a voicemail the safety net recorded, and once the call is deleted (the message stays).',
+      description:
+        "Null for a voicemail the safety net recorded, for a text chat's message, and once the call is deleted (the message stays).",
+    }),
+    chat_conversation_id: Id.nullable().meta({
+      description: 'The text chat it was left in, for `GET /v1/chat/conversations/{id}`. It goes when that is erased.',
     }),
     from: E164.nullable(),
     name: z.string().nullable(),
     callback_number: E164.nullable(),
+    email: z.string().nullable().meta({ description: "The email address a text chat's visitor gave." }),
     body: z.string(),
     urgent: z.boolean(),
     callback: MessageCallbackSchema,

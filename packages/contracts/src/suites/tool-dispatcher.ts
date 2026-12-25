@@ -456,6 +456,7 @@ class StubServices {
       messages: {
         takeMessage: serve('takeMessage'),
         recordVoicemail: unused('messages.recordVoicemail'),
+        recordChatMessage: unused('messages.recordChatMessage'),
         get: unused('messages.get'),
       },
       appointments: {

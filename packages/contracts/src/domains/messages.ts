@@ -2,7 +2,8 @@
 // requests (OUT-8; QUESTIONS.md Q18). A callback request becomes a call task through the TaskService
 // interface (20.5 W1-APPT), in the same transaction as the message. A callback that can't be made
 // never costs the caller their message (QUESTIONS.md Q234). A voicemail the safety net recorded while
-// Voice couldn't answer becomes a message too, with no call (IN-10; QUESTIONS.md Q147, Q266).
+// Voice couldn't answer becomes a message too, with no call (IN-10; QUESTIONS.md Q147, Q266), and so does
+// what a visitor of the text chat leaves for the team (21.1 level 3; QUESTIONS.md Q276).
 
 import { z } from 'zod';
 import type { CallContext, CallId, CallTaskId, E164, MessageId, OrgTransaction } from '../common.ts';
@@ -10,29 +11,34 @@ import type { MessageCallback, TakeMessageInput, TakeMessageOutput } from '../to
 
 /**
  * Where a message came from (8 `messages.source`; QUESTIONS.md Q266): `call`, taken by the agent on a
- * call (takeMessage), or `voicemail`, a voicemail the safety net recorded while Voice couldn't answer
- * and its import job turned into a message (recordVoicemail; IN-10). A voicemail never has a call; a
+ * call (takeMessage), `voicemail`, a voicemail the safety net recorded while Voice couldn't answer
+ * and its import job turned into a message (recordVoicemail; IN-10), or `chat`, left in a text chat
+ * (recordChatMessage; 21.1; Q276). A voicemail and a chat's message never have a call; a
  * call's message loses its call when the call is deleted (8), so `callId` alone can't tell them apart.
  */
-export const MessageSourceSchema = z.enum(['call', 'voicemail']);
+export const MessageSourceSchema = z.enum(['call', 'voicemail', 'chat']);
 export type MessageSource = z.infer<typeof MessageSourceSchema>;
 
 /** A message, in process (8 `messages`). */
 export interface MessageRecord {
   id: MessageId;
-  /** `call` for a message taken on a call, `voicemail` for a safety-net voicemail (QUESTIONS.md Q266). */
+  /** `call` for a message taken on a call, `voicemail` for a safety-net voicemail (Q266), `chat` for a text chat's (Q276). */
   source: MessageSource;
   /**
    * The call it was taken on; null for a voicemail the safety net recorded while Voice couldn't
    * answer (IN-10; 9.1), and for a call's message once the call is deleted (8: the message stays).
    */
   callId: CallId | null;
-  /** The number the caller called from; null when withheld. */
+  /** The text chat it was left in (`chat_conversations.id`); null for any other source. */
+  conversationId: string | null;
+  /** The number the caller called from; null when withheld, and for a chat's message. */
   from: E164 | null;
   /** The caller's name, if they gave it. */
   name: string | null;
   /** The number to call back: the one the caller gave, else their own; null when there is neither. */
   callbackNumber: E164 | null;
+  /** The email address a chat's visitor gave; null for any other source. */
+  email: string | null;
   /** The message, with every detail the caller wants passed on. */
   body: string;
   urgent: boolean;
@@ -52,6 +58,17 @@ export interface VoicemailMessageInput {
   receivedAt: Date;
   /** The recording's length in whole seconds, 0 or more; null when the carrier didn't give it. */
   durationSeconds: number | null;
+}
+
+/** What a visitor of the text chat left for the team, as the chat gives it to recordChatMessage (21.1; Q276). */
+export interface ChatMessageInput {
+  /** The conversation it was left in, one of the organization's. */
+  conversationId: string;
+  name: string;
+  /** How to reach the visitor: at least one of the two. Neither is verified. */
+  phone: E164 | null;
+  email: string | null;
+  body: string;
 }
 
 /**
@@ -123,6 +140,19 @@ export interface MessageService {
    * W1-SAFE's import job.
    */
   recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord>;
+
+  /**
+   * recordChatMessage (21.1 level 3; QUESTIONS.md Q276): stores what a visitor left in a text chat as a
+   * message with `source` `chat`, its conversation, no call and no `from`; `phone` is the number to call
+   * back. It isn't urgent, and its callback is `not_requested` with no task: nobody verified the number,
+   * so a visitor can't make the agent dial it. It emits `message.created` (with `call_id` null), in this
+   * transaction. The staff email is the chat's own, because it also tells staff of a visitor who waits
+   * for the team's next answer. When the conversation is erased, the message goes with it.
+   *
+   * Throws a TypeError for a `phone` that isn't E.164, or for neither a phone nor an email: the chat's
+   * bugs, before anything is written. Refuses nothing else. Called by W2-CHAT.
+   */
+  recordChatMessage(tx: OrgTransaction, input: ChatMessageInput): Promise<MessageRecord>;
 
   /**
    * The message, or null when it doesn't exist (or is another organization's). Refuses nothing.

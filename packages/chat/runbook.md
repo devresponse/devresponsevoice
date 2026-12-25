@@ -45,9 +45,17 @@ Limits are kept per address. If every visitor seems to share one, the proxy's he
 
 `GET /chat/v1/widgets/{key}` answers 404 for a key that is unknown, off or deleted, and for an organization that is suspended.
 
+## Staff got no email about a chat visitor
+
+Each request for the team, and each visitor's message that waits 5 minutes for it, has a job `chat.staff_email` (`/v1/ops/jobs`). Its log line `chat staff email` gives the outcome: `sent`, `answered` (the team answered or handed the chat back first), `no_recipients` (nobody may read calls in the kit), or `gone` (the conversation was erased). `GET /v1/chat/conversations?waiting=true` lists the visitors who wait.
+
+## The assistant stays silent in a chat
+
+The team answers it: `answering` is `staff`. `PATCH /v1/chat/conversations/{id}` with `{ "answering": "agent" }` hands it back; it also goes back by itself 24 hours after the team last wrote.
+
 ## Someone asks for their chat to be erased
 
-`DELETE /v1/chat/conversations/{id}` deletes it with its messages at once. Otherwise `chat.retention` deletes a conversation 90 days after its last message.
+`DELETE /v1/chat/conversations/{id}` deletes it at once, with its messages and what the visitor left for the team. Otherwise `chat.retention` deletes a conversation 90 days after its last message.
 
 ## Put the chat on a website
 

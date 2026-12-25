@@ -8,10 +8,12 @@
 //
 // recordVoicemail stores a voicemail the safety net recorded (IN-10; contracts Q147, Q266) as a
 // `voicemail` message with no call, emits `message.created`, and queues the voicemail's own staff
-// email, all in W1-SAFE's import transaction (QUESTIONS.md Q19).
+// email, all in W1-SAFE's import transaction (QUESTIONS.md Q19). recordChatMessage stores what a visitor
+// of the text chat left for the team; the chat sends that staff email itself (contracts Q276).
 
 import {
   type CallContext,
+  type ChatMessageInput,
   type E164,
   E164Schema,
   type MessageCallback,
@@ -157,6 +159,43 @@ export class PostgresMessageService implements MessageService {
     return messageRecord(row);
   }
 
+  async recordChatMessage(tx: OrgTransaction, input: ChatMessageInput): Promise<MessageRecord> {
+    if (input.phone !== null && !E164Schema.safeParse(input.phone).success) {
+      throw new TypeError('the phone number a chat gives is E.164');
+    }
+    if (input.phone === null && input.email === null) throw new TypeError('a chat message has a phone or an email');
+    const now = this.#deps.now();
+    const id: MessageId = newId('message', now.getTime());
+    const row = await orgDb<Db>(tx)
+      .insertInto('messages')
+      .values({
+        id,
+        org_id: tx.orgId,
+        call_id: null,
+        // The number isn't verified, so the message isn't filed under the contact it may belong to.
+        contact_id: null,
+        from_number: null,
+        name: input.name,
+        callback_number: input.phone,
+        body: input.body,
+        urgent: false,
+        callback: 'not_requested',
+        callback_task_id: null,
+        source: 'chat',
+        chat_conversation_id: input.conversationId,
+        email: input.email,
+        created_at: now,
+        updated_at: now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    await this.#deps.events().emit(tx, {
+      type: 'message.created',
+      data: { message_id: id, call_id: null, urgent: false, callback_task_id: null },
+    });
+    return messageRecord(row);
+  }
+
   async get(tx: OrgTransaction, id: MessageId): Promise<MessageRecord | null> {
     const row = await orgDb<Db>(tx).selectFrom('messages').selectAll().where('id', '=', id).executeTakeFirst();
     return row === undefined ? null : messageRecord(row);
@@ -207,9 +246,11 @@ export function messageRecord(row: Selectable<MessagesTable>): MessageRecord {
     id: row.id,
     source: row.source as MessageSource,
     callId: row.call_id,
+    conversationId: row.chat_conversation_id,
     from: row.from_number,
     name: row.name,
     callbackNumber: row.callback_number,
+    email: row.email,
     body: row.body,
     urgent: row.urgent,
     callback: row.callback as MessageCallback,

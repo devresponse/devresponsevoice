@@ -1227,7 +1227,7 @@ export const TABLES: readonly TableSpec[] = [
     package: 'packages/appointments',
     design: '8, IN-2; contracts messages.ts',
     access: 'org',
-    note: "A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266). It stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).",
+    note: "A message taken on a call (`source` `call`), or imported from a safety-net voicemail through `MessageService.recordVoicemail` (`source` `voicemail`, `call_id` null; IN-10; contracts Q266), or left in a text chat through `MessageService.recordChatMessage` (`source` `chat`; 21.1; contracts Q276), whose erasure takes it along. A call's message stays when its call is deleted, with `call_id` set to null; its body and the caller's name go when the organization's transcripts do (appointments QUESTIONS.md Q12).",
     columns: [
       id('msg', ''),
       orgId(),
@@ -1242,9 +1242,16 @@ export const TABLES: readonly TableSpec[] = [
       col('callback_task_id', 'text?', ''),
       col('handled_at', 'timestamptz?', ''),
       ...timestamps(),
-      col('source', 'text', '`call` or `voicemail` (contracts `MessageSource`, Q266). A voicemail has no call.', {
-        default: "'call'",
-      }),
+      col(
+        'source',
+        'text',
+        '`call`, `voicemail` or `chat` (contracts `MessageSource`, Q266, Q276). Only `call` has a call.',
+        {
+          default: "'call'",
+        },
+      ),
+      col('chat_conversation_id', 'text?', 'The text chat it was left in.'),
+      col('email', 'text?', "A chat visitor's."),
     ],
     keys: [
       'PRIMARY KEY (id)',
@@ -1252,11 +1259,14 @@ export const TABLES: readonly TableSpec[] = [
       'FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)',
       "CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))",
       "CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))",
-      "CHECK (source IN ('call', 'voicemail'))",
+      "CHECK (source IN ('call', 'voicemail', 'chat'))",
       "CHECK (source = 'call' OR call_id IS NULL)",
       'INDEX (org_id, created_at DESC, id DESC)',
       'INDEX (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL',
+      "CHECK ((source = 'chat') = (chat_conversation_id IS NOT NULL))",
+      'FOREIGN KEY (org_id, chat_conversation_id) REFERENCES chat_conversations (org_id, id) ON DELETE CASCADE',
       'INDEX (org_id, call_id) WHERE call_id IS NOT NULL',
+      'INDEX (org_id, chat_conversation_id) WHERE chat_conversation_id IS NOT NULL',
     ],
   },
   {
@@ -1707,6 +1717,23 @@ export const TABLES: readonly TableSpec[] = [
         'Set while an answer is being written, so a conversation has one at a time; past, it no longer counts.',
       ),
       col('last_message_at', 'timestamptz', 'When the last message was stored; at first, when it started.'),
+      col('answering', 'text', 'Who answers: `agent`, or `staff` once one of the team has written.', {
+        default: "'agent'",
+      }),
+      col(
+        'staff_at',
+        'timestamptz?',
+        'The last time the team wrote or took over; 24 hours later the agent answers again.',
+      ),
+      col(
+        'waiting_since',
+        'timestamptz?',
+        'Set while a visitor waits for the team: since a request, or a message staff has to answer.',
+      ),
+      col('visitor_name', 'text?', 'As the visitor gave it in a request; never verified, like the next two.'),
+      col('visitor_phone', 'text?', ''),
+      col('visitor_email', 'text?', ''),
+      col('request_count', 'int', "The visitor's requests so far.", { default: '0' }),
       createdAt(),
     ],
     keys: [
@@ -1717,7 +1744,9 @@ export const TABLES: readonly TableSpec[] = [
       'FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)',
       "CHECK (channel IN ('web'))",
       "CHECK (language IN ('en', 'fr'))",
+      "CHECK (answering IN ('agent', 'staff'))",
       'INDEX (org_id, last_message_at DESC, id DESC)',
+      'INDEX (org_id, last_message_at DESC, id DESC) WHERE waiting_since IS NOT NULL',
       'INDEX (last_message_at)',
       'INDEX (org_id, widget_id)',
     ],
@@ -1749,6 +1778,7 @@ export const TABLES: readonly TableSpec[] = [
       col('cached_input_tokens', 'int?', ''),
       col('output_tokens', 'int?', ''),
       createdAt(),
+      col('author_id', 'text?', "The team's messages only: the kit user, or key, that wrote it."),
     ],
     keys: [
       'PRIMARY KEY (id)',
