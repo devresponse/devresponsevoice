@@ -181,6 +181,9 @@ export const ROUTE_GROUPS = [
   'campaigns',
   'appointments',
   'messages',
+  'chat.widgets',
+  'chat.conversations',
+  'chat.usage',
   'usage',
   'billing.plans',
   'billing.account',
@@ -196,6 +199,7 @@ export const ROUTE_GROUPS = [
   'ops.routes',
   'ops.credentials',
   'ops.usage',
+  'ops.chat',
   'ops.jobs',
   'ops.calls',
   'ops.dncl',
@@ -346,6 +350,25 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   /** 10.4 "Messages": taken by agents on calls (IN-3); updating one is `voice.calls.manage` (review item 54). */
   messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
+  /** 21.4 "Chat widgets": how an agent answers on a website, so the key that configures agents. */
+  'chat.widgets': { api: 'v1', paths: ['/v1/chat/widgets'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
+  /** 21.4 "Chat conversations": what chats leave behind, with the rules of calls (review item 54). */
+  'chat.conversations': {
+    api: 'v1',
+    paths: ['/v1/chat/conversations'],
+    read: CALLS_READ,
+    write: CALL_OUTPUTS_WRITE,
+    delete: CALL_OUTPUTS_DELETE,
+    actAs: 'read_write',
+  },
+  /** 21.4 "Chat allowance": for whoever sets the widgets up, and whoever sees billing. */
+  'chat.usage': {
+    api: 'v1',
+    paths: ['/v1/chat/usage'],
+    read: anyOf('voice.agents.manage', 'voice.billing.read', 'voice.billing.manage'),
+    write: null,
+    actAs: 'read_only',
+  },
   /** 10.4 "Usage": "`voice.billing.read` can see plans, usage and invoices" (BL-2). */
   usage: { api: 'v1', paths: ['/v1/usage'], read: BILLING_READ, write: null, actAs: 'read_write' },
   // /v1/billing (14.6). Act-as reads billing but never changes it (BL-2, 14.9).
@@ -415,6 +438,8 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     actAs: 'refused',
   },
   'ops.usage': { api: 'ops', paths: ['/v1/ops/usage'], read: OPS_READ, write: null, actAs: 'refused' },
+  /** 21.4 "Operators": the free AI replies are an allowance, so a change is a billing change (14.9). */
+  'ops.chat': { api: 'ops', paths: ['/v1/ops/chat'], read: OPS_READ, write: OPS_BILLING_MANAGE, actAs: 'refused' },
   'ops.jobs': { api: 'ops', paths: ['/v1/ops/jobs'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   'ops.calls': { api: 'ops', paths: ['/v1/ops/calls'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   'ops.dncl': { api: 'ops', paths: ['/v1/ops/dncl'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },

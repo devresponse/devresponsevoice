@@ -1,0 +1,25 @@
+{
+  "name": "@devresponse/voice-chat",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Text chat: widgets, visitors' conversations, instant answers from Postgres and streamed AI answers within an allowance, the public chat API and its admin and operator endpoints (W2-CHAT; design 21).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "hono": "4.13.23",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@ag-ui/core": "1.0.7",
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

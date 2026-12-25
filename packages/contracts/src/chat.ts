@@ -18,6 +18,13 @@ export const CHAT_LIMITS = {
   SUGGESTIONS_MAX: 4,
   /** Websites on a widget. */
   WEBSITES_MAX: 20,
+  /** A widget's name, title, greeting and suggested question, in characters. */
+  NAME_MAX_CHARS: 100,
+  TITLE_MAX_CHARS: 60,
+  GREETING_MAX_CHARS: 500,
+  SUGGESTION_MAX_CHARS: 100,
+  /** 21.3: how long a session token works after its conversation started. */
+  SESSION_DAYS: 30,
   /** 21.6: conversations are deleted this long after their last message. */
   RETENTION_DAYS: 90,
 } as const;
@@ -31,6 +38,19 @@ export type ChatAnswerLevel = z.infer<typeof ChatAnswerLevelSchema>;
 
 export const ChatSenderSchema = z.enum(['visitor', 'agent', 'staff']);
 export type ChatSender = z.infer<typeof ChatSenderSchema>;
+
+export const ChatLanguageSchema = z.enum(['en', 'fr']);
+/** The languages the chat's own words exist in: the panel's labels and the instant answers. */
+export type ChatLanguage = z.infer<typeof ChatLanguageSchema>;
+
+/** A website a widget may be shown on: an https origin, a wildcard for its subdomains, or this computer. */
+export const ChatWebsiteSchema = z
+  .string()
+  .max(253)
+  .regex(
+    /^(?:https:\/\/(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?::[0-9]{1,5})?|http:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?)$/,
+    'a website such as https://www.example.com or https://*.example.com, in lower case, with no path',
+  );
 
 /**
  * How an answer was made: `instant` from facts and passages, `ai` by the model, `none` when nothing
@@ -116,11 +136,18 @@ export const ChatColorSchema = z.string().regex(/^#[0-9a-f]{6}$/, 'a colour, suc
 /** `GET /chat/v1/widgets/{key}`: what the panel shows before a conversation starts. */
 export const ChatWidgetPublicSchema = z.strictObject({
   key: z.string(),
-  title: z.string(),
-  greeting: z.string(),
   color: ChatColorSchema,
-  language: z.enum(['en', 'fr']),
-  suggestions: z.array(z.string()),
+  /** One entry per language the widget offers. The first is its default. */
+  texts: z
+    .array(
+      z.strictObject({
+        language: ChatLanguageSchema,
+        title: z.string(),
+        greeting: z.string(),
+        suggestions: z.array(z.string()),
+      }),
+    )
+    .min(1),
   /** The human check's public key, when a session needs one (21.6). */
   human_check_site_key: z.string().nullable(),
 });
@@ -142,7 +169,8 @@ export type ChatPublicMessage = z.infer<typeof ChatPublicMessageSchema>;
 /** `POST /chat/v1/sessions`. */
 export const ChatSessionInputSchema = z.strictObject({
   widget_key: z.string().min(1).max(64),
-  language: z.enum(['en', 'fr']).optional(),
+  /** One of the widget's; another, or none, gets its default. */
+  language: ChatLanguageSchema.optional(),
   /** The website's page the chat was opened on; its query and fragment are dropped. */
   page_url: z.string().max(2_000).optional(),
   human_check_token: z.string().max(4_096).optional(),

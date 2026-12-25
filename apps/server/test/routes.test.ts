@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   CALL_ROUTE_CATALOG,
+  CHAT_ROUTE_CATALOG,
   callRouteKindForPath,
   callRouteMeta,
   createCallTokens,
@@ -58,7 +59,9 @@ const operations: Operation[] = Object.entries(document.paths ?? {}).flatMap(([p
 /** The /v1 operations: each is in a route group of the contracts, with its scope (10.4). */
 const v1Operations = operations.filter((op) => op.path.startsWith('/v1/'));
 /** The routes a call reaches outside /v1: vendors' webhooks and the tool server (10.1, 10.3, 10.8). */
-const callOperations = operations.filter((op) => !op.path.startsWith('/v1/'));
+const callOperations = operations.filter((op) => !op.path.startsWith('/v1/') && !op.path.startsWith('/chat/'));
+/** The public chat's routes (21.3). */
+const chatOperations = operations.filter((op) => op.path.startsWith('/chat/'));
 
 /** A configuration for the edge, with made-up keys (no secret is real). */
 function edgeConfig(callTokenKeys: string) {
@@ -140,13 +143,19 @@ describe('the OpenAPI document', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it('declares every endpoint design 21.4 names', () => {
+    const named = designEndpoints('21.4', '21.5');
+    expect(named.length).toBeGreaterThanOrEqual(12);
+    expect(named.filter((endpoint) => !declared.has(endpoint))).toEqual([]);
+  });
+
   it('declares every catalog route', () => {
-    for (const route of [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG]) {
+    for (const route of [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG]) {
       expect(declared.has(`${route.method.toUpperCase()} ${normalise(route.path)}`)).toBe(true);
     }
   });
 
-  it('routes only /v1, /hooks, /mcp and /tools (10.8)', () => {
+  it('routes only /v1, /hooks, /mcp, /tools and /chat/v1 (10.8, 21.3)', () => {
     expect(v1Operations.length).toBeGreaterThan(60);
     expect(callOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
       'POST /hooks/elevenlabs/{routeToken}/{kind}',
@@ -156,6 +165,15 @@ describe('the OpenAPI document', () => {
       'POST /hooks/ultravox/{routeToken}',
       'POST /mcp',
       'POST /tools/{name}',
+    ]);
+    expect(chatOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
+      'GET /chat/v1/assets/{file}',
+      'GET /chat/v1/frame/{key}',
+      'GET /chat/v1/loader.js',
+      'GET /chat/v1/messages',
+      'GET /chat/v1/widgets/{key}',
+      'POST /chat/v1/messages',
+      'POST /chat/v1/sessions',
     ]);
   });
 });
@@ -239,6 +257,21 @@ describe('scopes over all routes', () => {
       // Built-in routes answer; the rest answer 501 or, with no body, 422 from validation first.
       expect([method, path, [200, 422, 501].includes(allowed.status)]).toEqual([method, path, true]);
       await allowed.body?.cancel();
+    }
+  });
+});
+
+describe('the public chat (21.3)', () => {
+  it('declares each route with its own auth, never a kit token or a scope', () => {
+    for (const { method, path, operation } of chatOperations) {
+      const session = path === '/chat/v1/messages';
+      expect(operation['x-voice-scope']).toBeUndefined();
+      expect([method, path, operation['x-voice-auth'], operation.security]).toEqual([
+        method,
+        path,
+        { kind: session ? 'chat_session' : 'none' },
+        session ? [{ chatSession: [] }] : [],
+      ]);
     }
   });
 });

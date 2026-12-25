@@ -1,0 +1,28 @@
+// The text chat's settings (AGENTS.md rule 4), for the roles that serve it (design 21.2). All are
+// optional: with none set, the chat works without a human check.
+
+import { defineEnv, urlVar } from '@devresponse/voice-core';
+import { z } from 'zod';
+
+export const env = defineEnv({
+  roles: ['edge'],
+  vars: {
+    /**
+     * The header the hosting platform's proxy puts the visitor's address in, for the limits per address
+     * (21.6). It must be one the proxy sets itself, or a visitor could choose their own. Default
+     * `x-real-ip`, which Railway sets (infra QUESTIONS.md).
+     */
+    CHAT_CLIENT_IP_HEADER: z
+      .string()
+      .regex(/^[a-z0-9-]{1,64}$/, "a header's name in lower case, such as x-real-ip")
+      .optional()
+      .transform((name) => name ?? 'x-real-ip'),
+    /** The human check before a conversation starts (21.6): a service with a `siteverify` request. All three, or none. */
+    CHAT_HUMAN_CHECK_URL: urlVar(['https:']).optional(),
+    /** The check's public key, which the panel gives to its script. */
+    CHAT_HUMAN_CHECK_SITE_KEY: z.string().max(200).optional(),
+    /** The check's secret key: only in the hosting platform's secret store. */
+    CHAT_HUMAN_CHECK_SECRET: z.string().optional(),
+  },
+});
+export type ChatEnvValues = ReturnType<typeof env.read>;

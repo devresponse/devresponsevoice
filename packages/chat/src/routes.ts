@@ -1,0 +1,280 @@
+// W2-CHAT's routes: the public chat (design 21.3) and the admin and operator endpoints (21.4), each
+// implemented with the catalog's own route object (packages/api-kit README, "Implementing a route").
+// The widget's files (loader, frame and assets) are the widget package's (packages/chat-widget).
+
+import {
+  ApiProblem,
+  assertIfMatch,
+  chat,
+  chatWidget,
+  createRouter,
+  decodeCursor,
+  encodeCursor,
+  etagOf,
+  listChatMessages,
+  opsChat,
+  type Services,
+  sendChatMessage,
+  services,
+  startChatSession,
+} from '@devresponse/voice-api-kit';
+import { CHAT_LIMITS, chatRunMessage, DomainError, encodeChatEvent } from '@devresponse/voice-contracts';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
+import type { Context } from 'hono';
+import { orgAllowance, platformSettings, setOrgAllowance, setPlatformSettings } from './allowance.ts';
+import { answerEvents } from './answer.ts';
+import {
+  conversationJson,
+  eraseConversation,
+  findSession,
+  getConversation,
+  listConversations,
+  publicMessages,
+  type Session,
+  startConversation,
+  takeQuestion,
+} from './conversations.ts';
+import { limitAddress, limitConversation } from './limits.ts';
+import { chatRuntime } from './runtime.ts';
+import {
+  createWidget,
+  deleteWidget,
+  getWidget,
+  type LiveWidget,
+  listWidgets,
+  liveWidget,
+  publicWidgetJson,
+  updateWidget,
+  widgetJson,
+} from './widgets.ts';
+
+export const routes = createRouter();
+
+// The public chat -------------------------------------------------------------------------------------
+
+async function requireWidget(s: Services, key: string): Promise<LiveWidget> {
+  const live = await liveWidget(s.db, key);
+  if (live === null) throw new ApiProblem('not_found', { detail: 'No chat with that key.' });
+  return live;
+}
+
+async function requireSession(s: Services, c: Context): Promise<Session> {
+  const token = /^Bearer (\S+)$/i.exec(c.req.header('authorization') ?? '')?.[1];
+  const session = token === undefined ? null : await findSession(s.db, token, s.now());
+  if (session === null) {
+    throw new ApiProblem('unauthorized', {
+      detail: 'This chat has ended. Start a new one.',
+      headers: { 'www-authenticate': 'Bearer' },
+    });
+  }
+  return session;
+}
+
+routes.openapi(chatWidget, async (c) => {
+  const s = services(c);
+  await limitAddress(s, c, 'reads');
+  const live = await requireWidget(s, c.req.valid('param').key);
+  c.header('cache-control', 'public, max-age=60');
+  return c.json(publicWidgetJson(live, chatRuntime(s).humanCheck?.siteKey ?? null), 200);
+});
+
+routes.openapi(startChatSession, async (c) => {
+  const s = services(c);
+  const body = c.req.valid('json');
+  await limitAddress(s, c, 'sessions');
+  const live = await requireWidget(s, body.widget_key);
+  await chatRuntime(s).humanCheck?.verify(body.human_check_token);
+  c.header('cache-control', 'no-store');
+  return c.json(await startConversation(s.db, live, body, s.now()), 201);
+});
+
+routes.openapi(sendChatMessage, async (c) => {
+  const s = services(c);
+  const input = c.req.valid('json');
+  await limitAddress(s, c, 'messages');
+  const session = await requireSession(s, c);
+  if (input.threadId !== session.conversation.id) {
+    throw new ApiProblem('invalid_input', { detail: "threadId is not this session's conversation." });
+  }
+  const message = chatRunMessage(input);
+  if (message === null || message.id === '' || message.id.length > 128) {
+    throw new ApiProblem('invalid_input', {
+      detail: "The last message must be the user's, with text and an ID of at most 128 characters.",
+    });
+  }
+  if (message.text.length > CHAT_LIMITS.MESSAGE_MAX_CHARS) {
+    throw new ApiProblem('invalid_input', {
+      detail: `A message has at most ${CHAT_LIMITS.MESSAGE_MAX_CHARS} characters.`,
+    });
+  }
+  await limitConversation(s, session.conversation.id);
+  const { history } = await withOrg(s.db, session.orgId, (tx) => takeQuestion(tx, session, message, s.now()));
+
+  // Ends when the visitor's connection does, so the model stops writing for nobody.
+  const gone = new AbortController();
+  const events = answerEvents(s, session, { runId: input.runId, text: message.text, history }, gone.signal);
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const next = await events.next();
+      if (gone.signal.aborted) return;
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(encodeChatEvent(next.value)));
+    },
+    async cancel() {
+      gone.abort();
+      await events.return();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache, no-transform',
+      'x-accel-buffering': 'no',
+    },
+  }) as never;
+});
+
+routes.openapi(listChatMessages, async (c) => {
+  const s = services(c);
+  await limitAddress(s, c, 'reads');
+  const session = await requireSession(s, c);
+  const { after } = c.req.valid('query');
+  const items = await withOrg(s.db, session.orgId, (tx) => publicMessages(tx, session.conversation.id, after));
+  c.header('cache-control', 'no-store');
+  return c.json({ items }, 200);
+});
+
+// The organization's endpoints (21.4) ---------------------------------------------------------------
+
+routes.openapi(chat.listChatWidgets, async (c) => {
+  const query = c.req.valid('query');
+  const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listWidgets(tx, { limit: query.limit, ...(typeof after === 'string' ? { after } : {}) }),
+  );
+  return c.json(
+    {
+      items: page.items.map(widgetJson),
+      next_cursor: page.nextAfter === null ? null : encodeCursor({ id: page.nextAfter }),
+    },
+    200,
+  );
+});
+
+routes.openapi(chat.createChatWidget, async (c) => {
+  const body = c.req.valid('json');
+  const orgId = c.get('orgId');
+  const row = await withOrg(services(c).db, orgId, (tx) => createWidget(tx, orgId, body));
+  return c.json(widgetJson(row), 201);
+});
+
+routes.openapi(chat.getChatWidget, async (c) => {
+  const { id } = c.req.valid('param');
+  return c.json(widgetJson(await withOrg(services(c).db, c.get('orgId'), (tx) => getWidget(tx, id))), 200);
+});
+
+routes.openapi(chat.patchChatWidget, async (c) => {
+  const { id } = c.req.valid('param');
+  const body = c.req.valid('json');
+  const row = await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    const current = await getWidget(tx, id, true);
+    assertIfMatch(c, etagOf(widgetJson(current)));
+    return updateWidget(tx, current, body);
+  });
+  return c.json(widgetJson(row), 200);
+});
+
+routes.openapi(chat.deleteChatWidget, async (c) => {
+  const { id } = c.req.valid('param');
+  const s = services(c);
+  await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const current = await getWidget(tx, id, true);
+    assertIfMatch(c, etagOf(widgetJson(current)));
+    await deleteWidget(tx, current, s.now());
+  });
+  return c.body(null, 204);
+});
+
+function positionOf(cursor: string): { at: Date; id: string } {
+  const { at, id } = decodeCursor(cursor);
+  if (typeof at !== 'string' || Number.isNaN(Date.parse(at)) || typeof id !== 'string') {
+    throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
+  }
+  return { at: new Date(at), id };
+}
+
+routes.openapi(chat.listChatConversations, async (c) => {
+  const query = c.req.valid('query');
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    listConversations(tx, {
+      limit: query.limit,
+      unanswered: query.unanswered !== undefined,
+      ...(query.widget_id === undefined ? {} : { widgetId: query.widget_id }),
+      ...(query.cursor === undefined ? {} : { after: positionOf(query.cursor) }),
+    }),
+  );
+  return c.json(
+    {
+      items: page.items.map(conversationJson),
+      next_cursor: page.next === null ? null : encodeCursor({ at: page.next.at.toISOString(), id: page.next.id }),
+    },
+    200,
+  );
+});
+
+routes.openapi(chat.getChatConversation, async (c) => {
+  const { id } = c.req.valid('param');
+  return c.json(await withOrg(services(c).db, c.get('orgId'), (tx) => getConversation(tx, id)), 200);
+});
+
+routes.openapi(chat.deleteChatConversation, async (c) => {
+  const { id } = c.req.valid('param');
+  await withOrg(services(c).db, c.get('orgId'), (tx) => eraseConversation(tx, id));
+  return c.body(null, 204);
+});
+
+async function requireAllowance(s: Services, orgId: string, change?: { replies: number | null }) {
+  const found = await withPlatform(s.db, async (tx) => {
+    const before = await orgAllowance(tx, orgId, s.now());
+    if (before === null || change === undefined) return before;
+    await setOrgAllowance(tx, orgId, change.replies);
+    return orgAllowance(tx, orgId, s.now());
+  });
+  if (found === null) throw new DomainError('not_found', 'No organization with that ID.');
+  return found;
+}
+
+routes.openapi(chat.getChatUsage, async (c) => {
+  return c.json((await requireAllowance(services(c), c.get('orgId'))).usage, 200);
+});
+
+// The operators' endpoints (21.4) -------------------------------------------------------------------
+
+routes.openapi(opsChat.getOpsChatSettings, async (c) => {
+  const s = services(c);
+  return c.json(await withPlatform(s.db, (tx) => platformSettings(tx, s.now())), 200);
+});
+
+routes.openapi(opsChat.patchOpsChatSettings, async (c) => {
+  const s = services(c);
+  const { monthly_ai_replies, daily_ai_replies } = c.req.valid('json');
+  const settings = await withPlatform(s.db, async (tx) => {
+    await setPlatformSettings(tx, {
+      ...(monthly_ai_replies === undefined ? {} : { monthly_ai_replies }),
+      ...(daily_ai_replies === undefined ? {} : { daily_ai_replies }),
+    });
+    return platformSettings(tx, s.now());
+  });
+  return c.json(settings, 200);
+});
+
+routes.openapi(opsChat.getOpsChatOrg, async (c) => {
+  return c.json(await requireAllowance(services(c), c.req.valid('param').id), 200);
+});
+
+routes.openapi(opsChat.putOpsChatOrg, async (c) => {
+  const replies = c.req.valid('json').monthly_ai_replies;
+  return c.json(await requireAllowance(services(c), c.req.valid('param').id, { replies }), 200);
+});

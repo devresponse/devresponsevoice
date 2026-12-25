@@ -1,0 +1,51 @@
+// The optional human check before a conversation starts (design 21.6): any service with the common
+// `siteverify` request (a form with `secret` and `response`, answered `{ success }`), such as
+// Turnstile, hCaptcha and reCAPTCHA. The visitor's address is not sent. It fails closed: when the service
+// can't be reached, no conversation starts, because a check that can be knocked over checks nothing.
+
+import { ApiProblem } from '@devresponse/voice-api-kit';
+import { z } from 'zod';
+import type { ChatEnvValues } from './env.ts';
+
+const TIMEOUT_MS = 5_000;
+const AnswerSchema = z.looseObject({ success: z.boolean() });
+
+export interface HumanCheck {
+  readonly siteKey: string;
+  /** Resolves for a person; throws an ApiProblem otherwise. */
+  verify(token: string | undefined): Promise<void>;
+}
+
+export function humanCheckFrom(
+  values: Pick<ChatEnvValues, 'CHAT_HUMAN_CHECK_URL' | 'CHAT_HUMAN_CHECK_SITE_KEY' | 'CHAT_HUMAN_CHECK_SECRET'>,
+  fetcher: typeof fetch = fetch,
+): HumanCheck | null {
+  const { CHAT_HUMAN_CHECK_URL: url, CHAT_HUMAN_CHECK_SITE_KEY: siteKey, CHAT_HUMAN_CHECK_SECRET: secret } = values;
+  if (url === undefined && siteKey === undefined && secret === undefined) return null;
+  if (url === undefined || siteKey === undefined || secret === undefined) {
+    throw new Error('set all of CHAT_HUMAN_CHECK_URL, CHAT_HUMAN_CHECK_SITE_KEY and CHAT_HUMAN_CHECK_SECRET, or none');
+  }
+  return {
+    siteKey,
+    async verify(token) {
+      if (token === undefined || token === '') {
+        throw new ApiProblem('invalid_input', { detail: 'human_check_token is needed to start a chat.' });
+      }
+      let passed: boolean;
+      try {
+        const answer = await fetcher(url, {
+          method: 'POST',
+          body: new URLSearchParams({ secret, response: token }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        passed = AnswerSchema.parse(await answer.json()).success;
+      } catch {
+        throw new ApiProblem('unavailable', {
+          detail: 'The check that you are a person could not be made. Try again in a moment.',
+          headers: { 'retry-after': '5' },
+        });
+      }
+      if (!passed) throw new ApiProblem('not_allowed', { detail: 'The check that you are a person did not pass.' });
+    },
+  };
+}

@@ -1,0 +1,41 @@
+# Runbook: text chat
+
+## Change the number of free AI replies
+
+As an operator with `voice.ops.manage` and `voice.billing.manage`. Both apply from the next reply.
+
+- Everybody's default: `PATCH /v1/ops/chat/settings` with `{ "monthly_ai_replies": 500 }`.
+- One organization's own: `PUT /v1/ops/chat/orgs/{id}` with `{ "monthly_ai_replies": 1000 }`, or `null` for the default again. `GET` shows this month's use.
+
+An organization that has used its replies up still gets instant answers.
+
+## The AI bill rises, or the chat is abused
+
+1. Lower the platform's daily limit: `PATCH /v1/ops/chat/settings` with `{ "daily_ai_replies": 0 }` turns AI answers off everywhere at once; instant answers go on. `GET` shows today's count.
+2. Find who: `select org_id, ai_replies from chat_usage where month = '2027-01' order by ai_replies desc limit 20;` as the platform.
+3. For one organization, set its own allowance to 0.
+4. Turn on the human check (below).
+
+The daily count is per UTC day and starts at 2,000 (QUESTIONS.md Q3).
+
+## Turn on the human check
+
+Set `CHAT_HUMAN_CHECK_URL` (the service's `siteverify` address), `CHAT_HUMAN_CHECK_SITE_KEY` and `CHAT_HUMAN_CHECK_SECRET` on every role that serves the chat, and restart it. With only some of them set, the chat answers 500 and the log says which are needed. While the service can't be reached, no new chat starts (503); chats under way go on.
+
+## Answers are instant where AI answers are expected
+
+- The month or the day is used up: `GET /v1/ops/chat/orgs/{id}` and `GET /v1/ops/chat/settings`.
+- The model fails: the log line `chat: no AI answer, so an instant one` gives the `kind`. `auth` means the OpenAI key (`OPENAI_API_KEY`, or the organization's own). The dependency is `llm.chat`; switching it is as for any other.
+- The widget's `answer_level` is `instant`.
+
+## Visitors are told to wait
+
+Limits are kept per address. If every visitor seems to share one, the proxy's header isn't the one in `CHAT_CLIENT_IP_HEADER` (default `x-real-ip`).
+
+## A chat isn't shown
+
+`GET /chat/v1/widgets/{key}` answers 404 for a key that is unknown, off or deleted, and for an organization that is suspended.
+
+## Someone asks for their chat to be erased
+
+`DELETE /v1/chat/conversations/{id}` deletes it with its messages at once. Otherwise `chat.retention` deletes a conversation 90 days after its last message.
