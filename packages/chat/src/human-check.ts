@@ -12,21 +12,44 @@ const AnswerSchema = z.looseObject({ success: z.boolean() });
 
 export interface HumanCheck {
   readonly siteKey: string;
+  /** What the panel needs to show it. */
+  readonly script: string;
+  readonly object: string;
   /** Resolves for a person; throws an ApiProblem otherwise. */
   verify(token: string | undefined): Promise<void>;
 }
 
-export function humanCheckFrom(
-  values: Pick<ChatEnvValues, 'CHAT_HUMAN_CHECK_URL' | 'CHAT_HUMAN_CHECK_SITE_KEY' | 'CHAT_HUMAN_CHECK_SECRET'>,
-  fetcher: typeof fetch = fetch,
-): HumanCheck | null {
-  const { CHAT_HUMAN_CHECK_URL: url, CHAT_HUMAN_CHECK_SITE_KEY: siteKey, CHAT_HUMAN_CHECK_SECRET: secret } = values;
-  if (url === undefined && siteKey === undefined && secret === undefined) return null;
-  if (url === undefined || siteKey === undefined || secret === undefined) {
-    throw new Error('set all of CHAT_HUMAN_CHECK_URL, CHAT_HUMAN_CHECK_SITE_KEY and CHAT_HUMAN_CHECK_SECRET, or none');
+export type HumanCheckValues = Pick<
+  ChatEnvValues,
+  | 'CHAT_HUMAN_CHECK_URL'
+  | 'CHAT_HUMAN_CHECK_SITE_KEY'
+  | 'CHAT_HUMAN_CHECK_SCRIPT_URL'
+  | 'CHAT_HUMAN_CHECK_OBJECT'
+  | 'CHAT_HUMAN_CHECK_SECRET'
+>;
+
+export function humanCheckFrom(values: HumanCheckValues, fetcher: typeof fetch = fetch): HumanCheck | null {
+  const {
+    CHAT_HUMAN_CHECK_URL: url,
+    CHAT_HUMAN_CHECK_SITE_KEY: siteKey,
+    CHAT_HUMAN_CHECK_SCRIPT_URL: script,
+    CHAT_HUMAN_CHECK_OBJECT: object,
+    CHAT_HUMAN_CHECK_SECRET: secret,
+  } = values;
+  if ([url, siteKey, script, object, secret].every((value) => value === undefined)) return null;
+  if (
+    url === undefined ||
+    siteKey === undefined ||
+    script === undefined ||
+    object === undefined ||
+    secret === undefined
+  ) {
+    throw new Error('set all five CHAT_HUMAN_CHECK_ variables, or none (packages/chat runbook)');
   }
   return {
     siteKey,
+    script,
+    object,
     async verify(token) {
       if (token === undefined || token === '') {
         throw new ApiProblem('invalid_input', { detail: 'human_check_token is needed to start a chat.' });

@@ -127,6 +127,8 @@ describe('the widget and the session', () => {
     const values = {
       CHAT_HUMAN_CHECK_URL: 'https://check.example/siteverify',
       CHAT_HUMAN_CHECK_SITE_KEY: 'site',
+      CHAT_HUMAN_CHECK_SCRIPT_URL: 'https://check.example/api.js',
+      CHAT_HUMAN_CHECK_OBJECT: 'check',
       CHAT_HUMAN_CHECK_SECRET: 'made-up',
     };
     h = harness(database, { humanCheck: humanCheckFrom(values, fetcher) });
@@ -144,7 +146,7 @@ describe('the widget and the session', () => {
     expect(await start('t2')).toBe(403);
     answer = () => new Response('down', { status: 502 });
     expect(await start('t3')).toBe(503);
-    expect(() => humanCheckFrom({ ...values, CHAT_HUMAN_CHECK_SECRET: undefined })).toThrow('set all of');
+    expect(() => humanCheckFrom({ ...values, CHAT_HUMAN_CHECK_SECRET: undefined })).toThrow('set all five');
   });
 });
 

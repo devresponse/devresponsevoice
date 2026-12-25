@@ -1,0 +1,234 @@
+/* The chat panel (design 21.2). One accent, the organization's: its header and the visitor's words.
+   Answers are plain text across the panel, so a list of hours or prices has room to be read. */
+:root {
+  --accent: #1f6feb;
+  --accent-ink: #ffffff;
+  --accent-text: #1f6feb;
+  --ink: #1c2024;
+  --quiet: #5b636c;
+  --line: #d9dde2;
+  --wash: #f3f5f7;
+  color-scheme: light;
+  font:
+    15px / 1.5 system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  color: var(--ink);
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+html,
+body,
+#app {
+  height: 100%;
+}
+body {
+  background: #fff;
+}
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+}
+form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px max(12px, env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+}
+textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: 132px;
+  padding: 9px 12px;
+  border: 1px solid #868e97;
+  border-radius: 10px;
+  background: #fff;
+  color: inherit;
+  /* 16px: a smaller one makes iPhones zoom in. */
+  font: 16px / 1.4 inherit;
+  font-family: inherit;
+  resize: none;
+  field-sizing: content;
+}
+button.send {
+  min-height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+button.send:disabled {
+  background: var(--wash);
+  color: var(--quiet);
+  cursor: default;
+}
+header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 8px 8px 8px 18px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+button.tool:focus-visible {
+  outline-color: var(--accent-ink);
+}
+h1 {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+button.tool {
+  min-height: 40px;
+  min-width: 40px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 14px;
+}
+button.tool:hover {
+  background: color-mix(in srgb, var(--accent-ink) 14%, transparent);
+}
+header svg {
+  display: block;
+}
+.log {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px 18px 8px;
+}
+.notice {
+  margin-top: 6px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.asked,
+.answered {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.asked {
+  width: fit-content;
+  max-width: 85%;
+  margin: 20px 0 0 auto;
+  padding: 8px 13px;
+  border-radius: 14px 14px 4px 14px;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.answered {
+  margin-top: 12px;
+}
+a {
+  color: var(--accent-text);
+  text-underline-offset: 2px;
+}
+.source {
+  margin-top: 4px;
+  color: var(--quiet);
+  font-size: 13px;
+}
+.suggestions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 18px;
+  padding: 0;
+  list-style: none;
+}
+button.chip {
+  min-height: 40px;
+  padding: 7px 14px;
+  border: 1px solid var(--accent-text);
+  border-radius: 14px 14px 4px 14px;
+  background: #fff;
+  color: var(--accent-text);
+  text-align: left;
+}
+button.chip:hover {
+  background: var(--wash);
+}
+.problem {
+  margin-top: 12px;
+  padding: 10px 13px;
+  border-left: 3px solid #b3261e;
+  background: #fdf1f0;
+}
+.problem .chip {
+  display: block;
+  margin-top: 8px;
+}
+.check {
+  margin-top: 16px;
+  min-height: 65px;
+}
+.waiting {
+  display: flex;
+  gap: 5px;
+  height: 22px;
+  align-items: center;
+  margin-top: 12px;
+}
+.waiting i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--quiet);
+  animation: wait 1.2s infinite ease-in-out;
+}
+.waiting i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+.waiting i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+@keyframes wait {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .waiting i {
+    animation: none;
+    opacity: 0.6;
+  }
+}
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

@@ -17,12 +17,21 @@ export const env = defineEnv({
       .regex(/^[a-z0-9-]{1,64}$/, "a header's name in lower case, such as x-real-ip")
       .optional()
       .transform((name) => name ?? 'x-real-ip'),
-    /** The human check before a conversation starts (21.6): a service with a `siteverify` request. All three, or none. */
+    /** The human check before a conversation starts (21.6): a service with a `siteverify` request. All five, or none. */
     CHAT_HUMAN_CHECK_URL: urlVar(['https:']).optional(),
     /** The check's public key, which the panel gives to its script. */
     CHAT_HUMAN_CHECK_SITE_KEY: z.string().max(200).optional(),
+    /** The address of the check's browser script. */
+    CHAT_HUMAN_CHECK_SCRIPT_URL: urlVar(['https:']).optional(),
+    /** The object that script adds to the page, whose `render(element, { sitekey, callback })` shows the check. */
+    CHAT_HUMAN_CHECK_OBJECT: z
+      .string()
+      .regex(/^[A-Za-z_$][\w$]{0,63}$/, "a JavaScript object's name")
+      .optional(),
     /** The check's secret key: only in the hosting platform's secret store. */
     CHAT_HUMAN_CHECK_SECRET: z.string().optional(),
+    /** The folder of the built widget. Default: packages/chat-widget/dist, where its build puts it. */
+    CHAT_WIDGET_DIR: z.string().optional(),
   },
 });
 export type ChatEnvValues = ReturnType<typeof env.read>;

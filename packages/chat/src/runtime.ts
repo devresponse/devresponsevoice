@@ -3,6 +3,7 @@
 // and a test gives its own with `setChatRuntime`.
 
 import { MemoryRateLimitStore, type RateLimitStore, type Services } from '@devresponse/voice-api-kit';
+import { type WidgetFiles, widgetFiles } from './assets.ts';
 import { env } from './env.ts';
 import { type HumanCheck, humanCheckFrom } from './human-check.ts';
 
@@ -11,6 +12,8 @@ export interface ChatRuntime {
   addressHeader: string;
   humanCheck: HumanCheck | null;
   counters: RateLimitStore;
+  /** The built widget, or null when it isn't built. */
+  files: WidgetFiles | null;
 }
 
 const runtimes = new WeakMap<Services, ChatRuntime>();
@@ -23,7 +26,11 @@ export function chatRuntime(s: Services): ChatRuntime {
       addressHeader: values.CHAT_CLIENT_IP_HEADER,
       humanCheck: humanCheckFrom(values),
       counters: new MemoryRateLimitStore(),
+      files: widgetFiles(values.CHAT_WIDGET_DIR),
     };
+    if (runtime.files === null) {
+      s.logger.warn('chat: the widget is not built; run `bun run build` in packages/chat-widget');
+    }
     runtimes.set(s, runtime);
   }
   return runtime;
@@ -35,6 +42,7 @@ export function setChatRuntime(s: Services, parts: Partial<ChatRuntime>): void {
     addressHeader: 'x-real-ip',
     humanCheck: null,
     counters: new MemoryRateLimitStore(),
+    files: null,
     ...parts,
   });
 }

@@ -35,6 +35,8 @@ ARG INSTALL_FLAGS=--frozen-lockfile
 WORKDIR /app
 COPY . .
 RUN bun install --omit=dev ${INSTALL_FLAGS}
+# The text chat's browser files (design 21.2), which the server reads from packages/chat-widget/dist.
+RUN bun packages/chat-widget/tools/build.ts
 
 # Both runtimes read the same time zone data, IANA tz 2026e (toolchain/ci/README.md "Time zone data"):
 # Bun's built-in data would put calls to British Columbia, Alberta, Manitoba and the Northwest

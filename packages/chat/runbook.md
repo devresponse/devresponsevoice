@@ -20,7 +20,16 @@ The daily count is per UTC day and starts at 2,000 (QUESTIONS.md Q3).
 
 ## Turn on the human check
 
-Set `CHAT_HUMAN_CHECK_URL` (the service's `siteverify` address), `CHAT_HUMAN_CHECK_SITE_KEY` and `CHAT_HUMAN_CHECK_SECRET` on every role that serves the chat, and restart it. With only some of them set, the chat answers 500 and the log says which are needed. While the service can't be reached, no new chat starts (503); chats under way go on.
+It works with any service that has the common `siteverify` request. Set all five on every role that serves the chat, and restart it. For Cloudflare Turnstile:
+
+| Variable | Value |
+| --- | --- |
+| `CHAT_HUMAN_CHECK_URL` | `https://challenges.cloudflare.com/turnstile/v0/siteverify` |
+| `CHAT_HUMAN_CHECK_SCRIPT_URL` | `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` |
+| `CHAT_HUMAN_CHECK_OBJECT` | `turnstile` |
+| `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SECRET` | The widget's two keys from Turnstile's dashboard, made for the chat's own domain |
+
+With only some of them set, the chat answers 500 and the log says so. While the service can't be reached, no new chat starts (503); chats under way go on.
 
 ## Answers are instant where AI answers are expected
 
@@ -39,3 +48,17 @@ Limits are kept per address. If every visitor seems to share one, the proxy's he
 ## Someone asks for their chat to be erased
 
 `DELETE /v1/chat/conversations/{id}` deletes it with its messages at once. Otherwise `chat.retention` deletes a conversation 90 days after its last message.
+
+## Put the chat on a website
+
+Create a widget (`POST /v1/chat/widgets`) with the site's origins in `websites`, then add to the site's pages:
+
+```html
+<script async src="https://VOICE_ORIGIN/chat/v1/loader.js" data-widget="wk_…"></script>
+```
+
+`data-language="fr"` chooses a language, and `data-side="left"` the other corner. `https://VOICE_ORIGIN/chat/v1/frame/wk_…` is the same chat as a page of its own, for a link.
+
+- The button shows but the panel stays blank: the site isn't in `websites` (the browser's console names `frame-ancestors`).
+- No button: the key is wrong, the widget is off, or `loader.js` answers 503 because the widget isn't built (`bun run build` in packages/chat-widget; the image's build runs it).
+- A site with a Content-Security-Policy needs our origin in `script-src`, `connect-src` and `frame-src`.
