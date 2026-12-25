@@ -71,9 +71,29 @@ export type paths = {
         put?: never;
         /**
          * Send a message and stream the answer
-         * @description The body is AG-UI's `RunAgentInput`: `threadId` is the conversation's ID, and the last message is the visitor's. Earlier messages are ignored, because the server keeps the conversation. The answer is a stream of AG-UI events: `RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`…, `TEXT_MESSAGE_END`, the custom event `voice.answer` with the answer's sources, and `RUN_FINISHED`; or `RUN_ERROR`. A message whose `id` was already sent answers 409.
+         * @description The body is AG-UI's `RunAgentInput`: `threadId` is the conversation's ID, and the last message is the visitor's. Earlier messages are ignored, because the server keeps the conversation. The answer is a stream of AG-UI events: `RUN_STARTED`, `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT`…, `TEXT_MESSAGE_END`, the custom event `voice.answer` with the answer's sources, and `RUN_FINISHED`; or `RUN_ERROR`. While the team answers the conversation, the run finishes with no text: read their answer with `GET /chat/v1/messages`. A message whose `id` was already sent answers 409.
          */
         post: operations["sendChatMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/chat/v1/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Leave a message for the team, or ask for an appointment
+         * @description Emails the team that a visitor waits, and answers with what it added to the conversation. An appointment is only asked for: no time is held, and the team confirms it. One sent again with the same `id` answers 409.
+         */
+        post: operations["requestChatTeam"];
         delete?: never;
         options?: never;
         head?: never;
@@ -824,9 +844,33 @@ export type paths = {
         post?: never;
         /**
          * Erase a conversation
-         * @description Deletes it with its messages for good. The visitor's session ends.
+         * @description Deletes it with its messages, and what the visitor left for the team, for good. The visitor's session ends.
          */
         delete: operations["deleteChatConversation"];
+        options?: never;
+        head?: never;
+        /**
+         * Take a conversation over, or hand it back
+         * @description `staff` stops the automated answers, so the visitor waits for the team. `agent` lets them go on, and marks the visitor as no longer waiting.
+         */
+        patch: operations["patchChatConversation"];
+        trace?: never;
+    };
+    "/v1/chat/conversations/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Write to the visitor as the team
+         * @description The visitor sees it in the chat, and the team answers from then on. Answers 409 once the visitor's session has ended: reach them by the phone number or email address they left.
+         */
+        post: operations["replyToChatConversation"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3038,6 +3082,11 @@ export type components = {
             price_key: string;
         };
         ChatConversation: {
+            /**
+             * @description Who answers: `agent`, or `staff` once the team has written, until 24 hours after its last message.
+             * @enum {string}
+             */
+            answering: "agent" | "staff";
             /** Format: date-time */
             created_at: string;
             /** @description What the visitor asked first. */
@@ -3050,9 +3099,28 @@ export type components = {
             message_count: number;
             /** @description The website's page it was opened on, without its query. */
             page_url: string | null;
+            /**
+             * Format: date-time
+             * @description After it, the visitor can't read a reply any more.
+             */
+            session_expires_at: string;
+            visitor_email: string | null;
+            /** @description As the visitor gave it. Not verified, like the next two. */
+            visitor_name: string | null;
+            visitor_phone: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the visitor waits for the team: after a request, or a message while staff answers.
+             */
+            waiting_since: string | null;
             widget_id: string;
         };
         ChatConversationDetail: {
+            /**
+             * @description Who answers: `agent`, or `staff` once the team has written, until 24 hours after its last message.
+             * @enum {string}
+             */
+            answering: "agent" | "staff";
             /** Format: date-time */
             created_at: string;
             /** @description What the visitor asked first. */
@@ -3066,6 +3134,20 @@ export type components = {
             messages: components["schemas"]["ChatMessage"][];
             /** @description The website's page it was opened on, without its query. */
             page_url: string | null;
+            /**
+             * Format: date-time
+             * @description After it, the visitor can't read a reply any more.
+             */
+            session_expires_at: string;
+            visitor_email: string | null;
+            /** @description As the visitor gave it. Not verified, like the next two. */
+            visitor_name: string | null;
+            visitor_phone: string | null;
+            /**
+             * Format: date-time
+             * @description Since when the visitor waits for the team: after a request, or a message while staff answers.
+             */
+            waiting_since: string | null;
             widget_id: string;
         };
         ChatConversationPage: {
@@ -3073,12 +3155,18 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        ChatConversationPatch: {
+            /** @enum {string} */
+            answering: "agent" | "staff";
+        };
         ChatMessage: {
             /**
              * @description How an answer was made; `none` marks a question nothing was found for. Null on other messages.
              * @enum {string|null}
              */
             answered_by: "instant" | "ai" | "none" | null;
+            /** @description Who wrote the team's message: a kit user's ID, or a key's. */
+            author_id: string | null;
             /** Format: date-time */
             created_at: string;
             id: string;
@@ -3111,7 +3199,25 @@ export type components = {
             text: string;
         };
         ChatPublicMessages: {
+            /** @enum {string} */
+            answering: "agent" | "staff";
             items: components["schemas"]["ChatPublicMessage"][];
+        };
+        ChatReply: {
+            text: string;
+        };
+        ChatRequestInput: {
+            /** Format: email */
+            email?: string;
+            id: string;
+            /** @enum {string} */
+            kind: "message" | "appointment";
+            name: string;
+            phone?: string;
+            preferred_time?: string;
+            service?: string;
+            /** @default  */
+            text: string;
         };
         ChatRunInput: {
             messages: ({
@@ -3759,22 +3865,26 @@ export type components = {
         };
         Message: {
             body: string;
-            /** @description Null for a voicemail the safety net recorded, and once the call is deleted (the message stays). */
+            /** @description Null for a voicemail the safety net recorded, for a text chat's message, and once the call is deleted (the message stays). */
             call_id: string | null;
             /** @enum {string} */
             callback: "automatic" | "staff_will_call" | "not_possible" | "not_arranged" | "not_requested";
             callback_number: string | null;
             callback_task_id: string | null;
+            /** @description The text chat it was left in, for `GET /v1/chat/conversations/{id}`. It goes when that is erased. */
+            chat_conversation_id: string | null;
             /** Format: date-time */
             created_at: string;
+            /** @description The email address a text chat's visitor gave. */
+            email: string | null;
             from: string | null;
             id: string;
             name: string | null;
             /**
-             * @description `call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10).
+             * @description `call` for a message the agent took on a call, `voicemail` for a voicemail the safety net recorded while the agent could not answer (IN-10), `chat` for one a visitor left in the text chat (21.1).
              * @enum {string}
              */
-            source: "call" | "voicemail";
+            source: "call" | "voicemail" | "chat";
             status: components["schemas"]["MessageStatus"];
             /** Format: date-time */
             updated_at: string;
@@ -4565,7 +4675,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The messages, oldest first. */
+            /** @description The messages, oldest first, and who answers now: `agent`, or `staff` while the team does. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4632,6 +4742,75 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": string;
+                };
+            };
+            /** @description No session token, or an unknown or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is larger than this endpoint takes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this visitor; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    requestChatTeam: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatRequestInput"];
+            };
+        };
+        responses: {
+            /** @description The messages it added. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatPublicMessages"];
                 };
             };
             /** @description No session token, or an unknown or expired one. */
@@ -8480,6 +8659,8 @@ export interface operations {
                 limit?: number;
                 /** @description Only conversations with a question nothing was found for. */
                 unanswered?: "true";
+                /** @description Only conversations whose visitor waits for the team. */
+                waiting?: "true";
                 widget_id?: string;
             };
             header?: {
@@ -8649,6 +8830,165 @@ export interface operations {
             };
             /** @description The token lacks the permissions this request needs. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchChatConversation: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatConversationPatch"];
+            };
+        };
+        responses: {
+            /** @description The conversation as changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatConversation"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replyToChatConversation: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatReply"];
+            };
+        };
+        responses: {
+            /** @description The message. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatMessage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
