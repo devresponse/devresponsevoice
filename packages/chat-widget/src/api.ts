@@ -14,7 +14,7 @@ import { readEvents } from './sse.ts';
 export interface FrameData {
   widget: ChatWidgetPublic;
   message_max_chars: number;
-  human_check: { script: string; object: string } | null;
+  human_check: { object: string } | null;
 }
 
 export class ApiError extends Error {

@@ -92,12 +92,19 @@ export function framePolicy(websites: readonly string[], check: Pick<HumanCheck,
   ].join('; ');
 }
 
+/** The human check's own script, in the page itself: the panel only waits for it. */
+export function checkScript(check: Pick<HumanCheck, 'script'> | null): string {
+  if (check === null) return '';
+  const src = new URL(check.script).href.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+  return `\n<script async id="check" src="${src}"></script>`;
+}
+
 export function frameResponse(c: Context, files: WidgetFiles, live: LiveWidget, check: HumanCheck | null): Response {
   const widget = publicWidgetJson(live, check?.siteKey ?? null);
   const data = JSON.stringify({
     widget,
     message_max_chars: CHAT_LIMITS.MESSAGE_MAX_CHARS,
-    human_check: check === null ? null : { script: check.script, object: check.object },
+    human_check: check === null ? null : { object: check.object },
     // In a script element that isn't run, where only `</script` and `<!--` could end or change it.
   }).replaceAll('<', '\\u003c');
   // Relative addresses, so the chat also works behind a proxy under another path.
@@ -109,7 +116,7 @@ export function frameResponse(c: Context, files: WidgetFiles, live: LiveWidget, 
 <meta name="robots" content="noindex">
 <title>Chat</title>
 <link rel="stylesheet" href="../assets/${files.style}">
-<script type="module" src="../assets/${files.script}"></script>
+<script type="module" src="../assets/${files.script}"></script>${checkScript(check)}
 </head>
 <body><div id="app"></div><script type="application/json" id="data">${data}</script></body>
 </html>
