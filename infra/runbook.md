@@ -72,7 +72,7 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | Variable | What to set |
 | --- | --- |
 | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
-| `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL` | The LLM jobs' fallback: the platform's Anthropic key. The model defaults to `claude-haiku-5-5`. |
+| `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL`, `ANTHROPIC_CHAT_MODEL` | The fallback of the LLM jobs and of text chat answers: the platform's Anthropic key. Both models default to `claude-haiku-5-5`. |
 | `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
 | `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (packages/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
 
@@ -99,6 +99,7 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `KMS_TIMEOUT_MS` | 5 seconds. |
 | `CREDENTIALS_KEY_WRAPPER`, `CREDENTIALS_LOCAL_KEY` | `kms`. The local wrapper is for development and tests only, and refuses to start here. |
 | `OPENAI_TEXT_MODEL`, `OPENAI_TEXT_REASONING_EFFORT` | `gpt-6-luna`, with no reasoning. |
+| `OPENAI_CHAT_MODEL`, `OPENAI_CHAT_REASONING_EFFORT` | The model of text chat answers (design 21.1): `gpt-6.2-sol`, with reasoning effort `low`. |
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 
