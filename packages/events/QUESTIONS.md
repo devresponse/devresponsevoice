@@ -16,7 +16,7 @@ What the design (8, 10.5, 10.9) and the brief left open, with the reading W1-EVT
 
 ### Q3. How is a webhook's signing secret kept?
 
-**Reading.** The secret is Standard Webhooks' form, `whsec_` and 32 random bytes in base64, shown once in the `201` of `POST /v1/webhooks`. `webhook_endpoints.secret_ciphertext` holds an envelope: a fresh 256-bit data key per row encrypts the secret with AES-256-GCM, with `webhook_endpoints:<id>` as additional data, and the contracts' `KeyWrapper` wraps the data key with the context `{ table: 'webhook_endpoints', id }`. Layout, version 1, lengths big-endian: 1 byte version; 2 bytes key ID length and the key ID (UTF-8); 4 bytes wrapped key length and the wrapped key; 12 bytes nonce; the ciphertext with its 16-byte tag (`src/secrets.ts`). An envelope copied to another row doesn't open.
+**Reading.** The secret is Standard Webhooks' form, `whsec_` and 32 random bytes in base64, shown once in the `201` of `POST /v1/webhooks`. `webhook_endpoints.secret_ciphertext` holds an envelope: a fresh 256-bit data key per row encrypts the secret with AES-256-GCM, with `webhook_endpoints:<id>` as additional data, and the contracts' `KeyWrapper` wraps the data key with the context `{ table: 'webhook_endpoints', id }`. Layout, version 1, lengths big-endian: 1 byte version; 2 bytes key ID length and the key ID (UTF-8); 4 bytes wrapped key length and the wrapped key; 12 bytes nonce; the ciphertext with its 16-byte tag (api-kit's `src/sealed-secret.ts`, which packages/chat uses too). An envelope copied to another row doesn't open.
 
 ### Q4. Where does `secret_last4` come from?
 

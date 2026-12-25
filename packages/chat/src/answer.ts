@@ -89,7 +89,12 @@ async function openModel(
       (model) =>
         model.open({
           purpose: 'chat.answer',
-          system: systemPrompt({ orgName: session.orgName, agent: agent ?? null, facts }),
+          system: systemPrompt({
+            orgName: session.orgName,
+            agent: agent ?? null,
+            facts,
+            inApp: session.conversation.channel !== 'web',
+          }),
           turns: turnsOf(question.history, question.text),
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           firstTextTimeoutMs: FIRST_TEXT_TIMEOUT_MS,
@@ -140,7 +145,8 @@ export async function* answerEvents(
 
   try {
     yield { type: 'RUN_STARTED', ...run };
-    const wanted = wantedRequest(question.text);
+    // The forms are the website's; in a messaging app the team is told at once (app-chats.ts).
+    const wanted = conversation.channel === 'web' ? wantedRequest(question.text) : null;
     let instant: Answer | null = courtesy(question.text, conversation.language);
     // Only the team can answer this, so no model is asked.
     if (wanted === 'message') instant = { text: words.offerMessage, answeredBy: 'instant', sources: [] };
@@ -198,7 +204,9 @@ export async function* answerEvents(
     if (instant === null) {
       const { facts } = await gather(s, session, question.text.slice(0, QUERY_MAX_CHARS), true);
       instant = instantAnswer(question.text, conversation.language, facts);
-      if (wanted === 'appointment' && instant.answeredBy === 'none') {
+      if (conversation.channel !== 'web') {
+        if (instant.answeredBy === 'none') instant = { ...instant, text: words.nothingInApp };
+      } else if (wanted === 'appointment' && instant.answeredBy === 'none') {
         instant = { text: words.offerAppointment, answeredBy: 'instant', sources: [] };
       }
     }

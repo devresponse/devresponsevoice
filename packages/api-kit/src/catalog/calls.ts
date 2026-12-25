@@ -104,6 +104,21 @@ export const telnyxHook = defineCallRoute(
   },
 );
 
+export const chatChannelHook = defineCallRoute(
+  { kind: 'hook', bodyLimitBytes: 262_144 },
+  {
+    method: 'post',
+    path: '/hooks/chat/{routeToken}',
+    operationId: 'chatChannelHook',
+    tags: ['Webhooks'],
+    summary: 'What somebody wrote in a messaging app',
+    description:
+      "A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (packages/chat).",
+    request: { params: z.object({ routeToken: RouteTokenParamSchema }) },
+    responses: handled('Stored, or nothing the chat answers.'),
+  },
+);
+
 export const mcpTools = defineCallRoute(
   { kind: 'tool' },
   {
@@ -143,6 +158,7 @@ export const CALL_ROUTE_CATALOG = [
   ultravoxHook,
   elevenLabsHook,
   telnyxHook,
+  chatChannelHook,
   mcpTools,
   runTool,
 ] as const;

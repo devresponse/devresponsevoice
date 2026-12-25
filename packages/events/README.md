@@ -11,7 +11,7 @@
 | `src/webhooks.ts` | Webhook endpoints and their delivery logs, for an organization (`withOrg`) or the operator (`withPlatform`) |
 | `src/operator.ts` | The operator's own endpoints (QUESTIONS.md Q5) |
 | `src/delivery.ts` | The dispatcher's lease and one delivery attempt, with the backoff |
-| `src/secrets.ts`, `src/signing.ts` | The signing secret's envelope (Q3) and Standard Webhooks signatures |
+| `src/secrets.ts`, `src/signing.ts` | The signing secret, sealed with api-kit's `sealRowSecret` (Q3), and Standard Webhooks signatures |
 | `src/url-guard.ts` | Where a webhook may point (Q7) |
 | `src/routes.ts` | `GET /v1/events/stream`, `GET /v1/ops/events/stream` and the seven `/v1/webhooks` routes |
 | `src/jobs.ts` | `events.webhook_dispatch` (every 5 s), `events.webhook_deliver`, `events.purge` (every 10 minutes) |

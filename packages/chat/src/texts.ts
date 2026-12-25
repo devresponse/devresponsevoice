@@ -18,6 +18,14 @@ export interface ChatWords {
   askedAppointment: string;
   forService: string;
   when: string;
+  /** In a messaging app, which has no form: how to reach the team, and what follows. */
+  automated: string;
+  writeTeam: string;
+  nothingInApp: string;
+  teamTold: string;
+  teamForAppointment: string;
+  onlyText: string;
+  tooLong(max: number): string;
   /** The answer broke off, or none could be made. */
   failed: string;
   openNow: string;
@@ -46,6 +54,14 @@ export const WORDS: Readonly<Record<ChatLanguage, ChatWords>> = {
     askedAppointment: 'I would like an appointment.',
     forService: 'For:',
     when: 'When:',
+    automated: 'This is an automated assistant.',
+    writeTeam: 'To reach our team, write “team”.',
+    nothingInApp: "I couldn't find an answer to that. Could you ask it another way? To reach our team, write “team”.",
+    teamTold: 'Our team has been told and will answer you here. You can already write what it is about.',
+    teamForAppointment:
+      'Our team has been told and will answer you here to confirm a time. You can already write what the appointment is for, and which days and times suit you.',
+    onlyText: 'I can only read text messages. Could you write it?',
+    tooLong: (max) => `That message is too long for me. Could you ask it in at most ${max} characters?`,
     failed: 'Something went wrong. Please try again in a moment.',
     openNow: "We're open now.",
     closedNow: "We're closed now.",
@@ -82,6 +98,16 @@ export const WORDS: Readonly<Record<ChatLanguage, ChatWords>> = {
     askedAppointment: 'J’aimerais un rendez-vous.',
     forService: 'Pour :',
     when: 'Quand :',
+    automated: 'Ceci est un assistant automatisé.',
+    writeTeam: 'Pour joindre notre équipe, écrivez « équipe ».',
+    nothingInApp:
+      'Je n’ai pas trouvé de réponse à cette question. Pouvez-vous la poser autrement ? Pour joindre notre équipe, écrivez « équipe ».',
+    teamTold: 'Notre équipe est avertie et vous répondra ici. Vous pouvez déjà écrire de quoi il s’agit.',
+    teamForAppointment:
+      'Notre équipe est avertie et vous répondra ici pour confirmer l’heure. Vous pouvez déjà écrire l’objet du rendez-vous et les jours et heures qui vous conviennent.',
+    onlyText: 'Je ne peux lire que des messages texte. Pouvez-vous l’écrire ?',
+    tooLong: (max) =>
+      `Ce message est trop long pour moi. Pouvez-vous poser votre question en ${max} caractères au plus ?`,
     failed: 'Un problème est survenu. Veuillez réessayer dans un instant.',
     openNow: 'Nous sommes ouverts en ce moment.',
     closedNow: 'Nous sommes fermés en ce moment.',

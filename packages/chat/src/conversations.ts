@@ -238,6 +238,7 @@ export async function finishAnswer(
       input_tokens: answer.ai?.usage?.inputTokens ?? null,
       cached_input_tokens: answer.ai?.usage?.cachedInputTokens ?? null,
       output_tokens: answer.ai?.usage?.outputTokens ?? null,
+      delivery: session.conversation.channel === 'web' ? null : 'waiting',
       created_at: now,
     })
     .execute();
@@ -312,7 +313,9 @@ const listed = (tx: OrgTransaction) =>
         .select(sql<string>`left(m.text, 200)`.as('text'))
         .whereRef('m.org_id', '=', 'c.org_id')
         .whereRef('m.conversation_id', '=', 'c.id')
-        .where('m.seq', '=', 1)
+        .where('m.sender', '=', 'visitor')
+        .orderBy('m.seq')
+        .limit(1)
         .as('first_message'),
     );
 
@@ -320,6 +323,7 @@ export function conversationJson(row: Listed, now: Date) {
   return {
     id: row.id,
     widget_id: row.widget_id,
+    channel: row.channel,
     language: row.language,
     page_url: row.page_url,
     message_count: row.message_count,
@@ -348,7 +352,17 @@ export async function listConversations(
   },
 ): Promise<{ items: Listed[]; next: { at: Date; id: string } | null }> {
   let query = listed(tx)
-    .where('c.message_count', '>', 0)
+    // Somebody who only opened the chat in a messaging app got a greeting, and asked nothing.
+    .where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('chat_messages as v')
+          .select('v.id')
+          .whereRef('v.org_id', '=', 'c.org_id')
+          .whereRef('v.conversation_id', '=', 'c.id')
+          .where('v.sender', '=', 'visitor'),
+      ),
+    )
     .orderBy('c.last_message_at', 'desc')
     .orderBy('c.id', 'desc')
     .limit(options.limit + 1);
@@ -412,6 +426,7 @@ export function messageJson(message: MessageRow) {
     model: message.model,
     author_id: message.author_id,
     helpful: message.helpful,
+    delivery: message.delivery,
     created_at: message.created_at.toISOString(),
   };
 }

@@ -45,3 +45,23 @@ Each one emails staff. Reading: 5 in a conversation (contracts `CHAT_LIMITS.REQU
 ## Q10. May a visitor say whether an answer helped?
 
 The design doesn't say. Reading: yes, helpful or not, for each answer, and it can be changed or taken back. Staff list the conversations with an unhelpful answer (`GET /v1/chat/conversations?unhelpful=true`), next to those with an unanswered question, to see what the knowledge base lacks.
+
+## Q11. Where does a messaging app's adapter live?
+
+20.5 lists the adapter packages, and none is for a messaging app. Reading: in this package, `src/channels/`, behind the contracts' `ChatChannelAdapter`, until a design change lists one. It uses `fetch` and no SDK. Moving it is one import in `src/runtime.ts`.
+
+## Q12. What are the limits in a messaging app?
+
+Reading: the website's, where they fit. 10 messages a minute per person, and the rest are dropped without an answer, because an answer to each would double a flood. 200 messages a conversation, and then a new one starts by itself. 5 emails to staff a conversation; after that the request is only in the list of those who wait. An AI answer counts in the same monthly allowance. There is no limit per address, since every request comes from the app's servers.
+
+## Q13. What if somebody writes several messages before an answer?
+
+Reading: they are answered together, once. People split a question over several short messages in these apps.
+
+## Q14. What does somebody get who sends a picture or a voice note?
+
+Reading: a line saying that the chat reads only text. Nothing is downloaded: only the `parser` role opens files (7.7).
+
+## Q15. May one account be connected twice?
+
+An app sends an account's messages to one address, so a second connection would silently take over the first. Reading: once in all of Voice; the second gets a 409. That shows only that the account is in use, to somebody who already holds its key.

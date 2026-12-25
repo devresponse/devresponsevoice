@@ -1930,6 +1930,18 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - **Emails.** As the other staff emails (10.4): the members who may read calls, a link, and none of the visitor's details. At once for a request; for a visitor's message to the team, once it has waited 5 minutes, and once per wait.
 - Reading a conversation takes `voice.calls.read`; replying and taking over take what updating a message does, `voice.calls.manage`.
 
+### Q277. How does the text chat work in a messaging app?
+
+**Design.** 21.7 step 4: "Messaging apps behind one channel adapter: Telegram first, then Messenger and Instagram, WhatsApp, SMS". 21.5 names the table `chat_channels`. Nothing says how each works.
+
+**Reading (integrator, 25 December 2026).**
+
+- **One interface, `ChatChannelAdapter`** (`src/vendors/chat-channel.ts`), with a fake and a suite every app's adapter passes: check a key, point the app's messages at an address and stop them, read a webhook, send, and show that an answer is being written. An app is not a dependency of 7.2: people write in the app they have, so there is no second adapter to fail over to and no binding.
+- **An organization connects its own account to a widget** (`/v1/chat/channels`), and so reuses the widget's agent, words, languages and answer level. Connecting takes `voice.credentials.manage`, as any vendor's key; reading also `voice.agents.manage`. The operator acting for an organization reads only.
+- **One webhook for all**, `POST /hooks/chat/{routeToken}`, checked with a secret of the connection's own. It stores the message and answers the app; a job on the runner answers the person, so an app never waits for a model.
+- **The team is reached by a word**, "team" or "équipe", or by asking for a person or an appointment. No form and no contact details: the app keeps the conversation, so the team replies in it from the same screens. The greeting says so, and that the assistant is automated (21.6).
+- **Delivery.** `delivery` on a message of ours says whether the app took it: `waiting`, `sent` or `failed`. It is tried again for up to 24 hours and may, after a lost answer from the app, arrive twice.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

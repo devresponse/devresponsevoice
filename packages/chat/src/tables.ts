@@ -5,6 +5,9 @@ import type {
   ChatAnsweredBy,
   ChatAnswering,
   ChatAnswerLevel,
+  ChatChannelKind,
+  ChatConversationChannel,
+  ChatDelivery,
   ChatLanguage,
   ChatSender,
   ChatSource,
@@ -40,12 +43,29 @@ export interface ChatWidgetsTable {
   updated_at: DefaultTimestamp;
 }
 
+export interface ChatChannelsTable {
+  id: string;
+  org_id: string;
+  widget_id: string;
+  kind: ChatChannelKind;
+  account_id: string;
+  name: string;
+  url: string;
+  secrets_ciphertext: Buffer;
+  key_last4: string;
+  route_token: string;
+  secret_hash: Buffer;
+  failed_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  created_at: DefaultTimestamp;
+  updated_at: DefaultTimestamp;
+}
+
 export interface ChatConversationsTable {
   id: string;
   org_id: string;
   widget_id: string;
-  channel: Defaulted<string>;
-  session_hash: Buffer;
+  channel: Defaulted<ChatConversationChannel>;
+  session_hash: Buffer | null;
   session_expires_at: Timestamp;
   language: ChatLanguage;
   page_url: string | null;
@@ -60,6 +80,9 @@ export interface ChatConversationsTable {
   visitor_phone: string | null;
   visitor_email: string | null;
   request_count: Defaulted<number>;
+  channel_id: string | null;
+  channel_conversation: string | null;
+  answered_seq: Defaulted<number>;
 }
 
 export interface ChatMessagesTable {
@@ -80,6 +103,7 @@ export interface ChatMessagesTable {
   created_at: DefaultTimestamp;
   author_id: string | null;
   helpful: boolean | null;
+  delivery: ChatDelivery | null;
 }
 
 export interface ChatUsageTable {
@@ -109,6 +133,7 @@ export interface ChatPlatformUsageTable {
 }
 
 export interface ChatTables {
+  chat_channels: ChatChannelsTable;
   chat_widgets: ChatWidgetsTable;
   chat_conversations: ChatConversationsTable;
   chat_messages: ChatMessagesTable;

@@ -114,6 +114,18 @@ export async function updateWidget(
 }
 
 export async function deleteWidget(tx: OrgTransaction, row: WidgetRow, now: Date): Promise<void> {
+  const app = await orgDb<Db>(tx)
+    .selectFrom('chat_channels')
+    .select('name')
+    .where('widget_id', '=', row.id)
+    .limit(1)
+    .executeTakeFirst();
+  if (app !== undefined) {
+    throw new DomainError(
+      'conflict',
+      `${app.name} answers with this widget. Disconnect it, or give it another widget.`,
+    );
+  }
   await orgDb<Db>(tx).updateTable('chat_widgets').set({ deleted_at: now }).where('id', '=', row.id).execute();
 }
 

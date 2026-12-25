@@ -75,6 +75,28 @@ Create a widget (`POST /v1/chat/widgets`) with the site's origins in `websites`,
 - The button shows but the panel stays blank: the site was taken off `websites` in the last minute, or the page is itself in another site's frame (the console names `frame-ancestors`).
 - A site with a Content-Security-Policy needs our origin in `script-src`, `connect-src` and `frame-src`.
 
+## Connect a Telegram bot
+
+The server needs `VOICE_PUBLIC_ORIGIN` with an https address Telegram can reach. The organization needs a widget; the bot answers as that widget does.
+
+1. In Telegram, write `/newbot` to @BotFather, and choose a name and a username. It gives the bot's token. The token is a password: put it only in the request below.
+2. `POST /v1/chat/channels` with `{ "kind": "telegram", "widget_id": "chw_…", "key": "<the token>" }`, with `voice.credentials.manage`. The answer has the bot's link (`url`) to share.
+3. Optional, with @BotFather: `/setdescription` for what people read before they start, `/setcommands` with `team - Reach our team`, and `/setuserpic`.
+4. Try it: open the link, press Start, ask for the opening hours, then write "team". The conversation is in `GET /v1/chat/conversations` with `channel: telegram`, and a reply to it arrives in Telegram.
+
+A bot that another program already reads stops sending its messages there: use a new bot.
+
+## A messaging app gets no answers
+
+`GET /v1/chat/channels` first.
+
+- **`failed_at` has a time:** the app refuses the key, for example after `/revoke`. `PATCH /v1/chat/channels/{id}` with the bot's new `key`.
+- **Nothing arrives:** no log line `chat app message` when somebody writes. `PATCH` with the same key again points the app here anew. A `401` on `/hooks/chat/…` in the access log is a request without the secret; a `404` an old address.
+- **`outcome` is `too_many`:** one person wrote more than 10 messages in a minute.
+- **Messages arrive but no answer goes out:** the jobs `chat.app` (`/v1/ops/jobs`), which run on the runner. The log line `chat: a messaging app did not take a message` gives the `kind`.
+- **A message has `delivery: failed`:** the person blocked the bot, the key was refused, or the app was down for 24 hours.
+- The widget is off, or the team answers the conversation ("The assistant stays silent in a chat").
+
 ## Connect a site with many businesses
 
 For a site such as allopages.com, where each business has a page. Each business is one organization in the kit, which owns its people, its status and its API keys; Voice learns of it from the kit.

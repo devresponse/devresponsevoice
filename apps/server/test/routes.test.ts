@@ -160,6 +160,7 @@ describe('the OpenAPI document', () => {
   it('routes only /v1, /hooks, /mcp, /tools and /chat/v1 (10.8, 21.3)', () => {
     expect(v1Operations.length).toBeGreaterThan(60);
     expect(callOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
+      'POST /hooks/chat/{routeToken}',
       'POST /hooks/elevenlabs/{routeToken}/{kind}',
       'POST /hooks/openai/{routeToken}',
       'POST /hooks/telnyx/{routeToken}/{kind}',
