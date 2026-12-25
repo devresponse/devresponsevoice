@@ -77,8 +77,8 @@ export interface ApiAppOptions {
    */
   audit?: RequestAudit;
   logger?: Logger;
-  /** The Voice UI's origin, the only one CORS allows (10.8); null or absent allows none. */
-  corsOrigin?: string | null;
+  /** The browser origins CORS allows on /v1: the Voice UI's and other products' (QUESTIONS.md Q19). None by default. */
+  corsOrigins?: readonly string[];
   bodyLimitBytes?: number;
   /**
    * Checks the call token on /mcp and /tools/{name} (6.3): the same instance the server wires as
@@ -202,11 +202,11 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
 
   app.use(PUBLIC_PATHS, publicCors());
 
-  if (options.corsOrigin) {
+  if (options.corsOrigins !== undefined && options.corsOrigins.length > 0) {
     app.use(
       '/v1/*',
       cors({
-        origin: options.corsOrigin,
+        origin: [...options.corsOrigins],
         allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'],
         allowHeaders: [
           'authorization',

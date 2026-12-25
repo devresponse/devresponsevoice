@@ -223,7 +223,7 @@ describe('a webhook route (10.1)', () => {
       routers: [hookRouter()],
       services: SERVICES,
       rateLimit: { policy: { limit: 1, windowMs: 60_000 } },
-      corsOrigin: 'https://app.example.test',
+      corsOrigins: ['https://app.example.test', 'https://www.shop.example.test'],
       audit: { record: (entry) => void audited.push(entry) },
     });
     for (let i = 0; i < 3; i += 1) {
@@ -233,6 +233,19 @@ describe('a webhook route (10.1)', () => {
       expect(answer.headers.get('ratelimit-policy')).toBeNull();
     }
     expect(audited).toEqual([]);
+    // Each listed site may call /v1 from its pages, and no other.
+    const allowed = async (origin: string) =>
+      (
+        await app.fetch(
+          new Request('https://voice.test/v1/agents', {
+            method: 'OPTIONS',
+            headers: { origin, 'access-control-request-method': 'GET' },
+          }),
+        )
+      ).headers.get('access-control-allow-origin');
+    expect(await allowed('https://app.example.test')).toBe('https://app.example.test');
+    expect(await allowed('https://www.shop.example.test')).toBe('https://www.shop.example.test');
+    expect(await allowed('https://other.example.test')).toBeNull();
     // /v1 still has them: a POST without an Idempotency-Key is refused, and the next request is limited.
     const v1 = await app.fetch(request('POST', '/v1/agents', { token: 'kit', body: { name: 'x' } }));
     expect(v1.status).toBe(422);

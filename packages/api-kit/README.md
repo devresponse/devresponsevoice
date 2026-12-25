@@ -113,6 +113,7 @@ A job's run reads the same object with `jobServices(job)`: the runner gets it as
 | `API_IDEMPOTENCY_WINDOW_SECONDS` | 86400 | How long a POST's answer is replayed (Q2). |
 | `API_BODY_LIMIT_BYTES` | 1000000 | The largest request body (Q7). Files go through signed uploads. |
 | `VOICE_UI_ORIGIN` | unset | The Voice UI's origin, allowed by CORS. Unset: no CORS headers. |
+| `API_BROWSER_ORIGINS` | unset | More origins allowed by CORS, separated by commas: other products' sites that call /v1 from their pages (QUESTIONS.md Q19). |
 | `CALL_TOKEN_KEYS` | required, edge and runner | The call token's keys (6.3): `kid:secret`, newest first, one or two separated by a comma, each secret at least 43 base64 characters (`openssl rand -base64 32`). The first signs; both verify (QUESTIONS.md Q16; runbook.md, "Rotating the call token keys"). A secret: it lives only in the hosting platform's secret store. |
 
 Tests: `bun test packages/api-kit` and `node toolchain/testing/src/run-node.ts packages/api-kit`.

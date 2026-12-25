@@ -100,7 +100,10 @@ export function buildEdgeApp(options: EdgeAppOptions): ApiApp {
     rateLimit: { policy: { limit: options.config.API_RATE_LIMIT_PER_MINUTE, windowMs: 60_000 } },
     idempotency: { windowMs: options.config.API_IDEMPOTENCY_WINDOW_SECONDS * 1000 },
     bodyLimitBytes: options.config.API_BODY_LIMIT_BYTES,
-    corsOrigin: options.config.VOICE_UI_ORIGIN ?? null,
+    corsOrigins: [
+      ...(options.config.VOICE_UI_ORIGIN === undefined ? [] : [options.config.VOICE_UI_ORIGIN]),
+      ...options.config.API_BROWSER_ORIGINS,
+    ],
     callTokens: options.callTokens ?? callTokensFromConfig(options.config, options.now),
     ...(options.services === undefined ? {} : { services: options.services }),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
