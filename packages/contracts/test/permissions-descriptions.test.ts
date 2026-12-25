@@ -28,12 +28,14 @@ function alone(key: VoicePermission): string {
 }
 
 describe('permission descriptions say what the rules allow (10.9; QUESTIONS.md Q54)', () => {
-  it('finds the writes that need two keys: organization settings, numbers, deleting call records and operator billing', () => {
+  it('finds the writes that need two keys: organization settings, numbers, deleting call and chat records, AI replies and operator billing', () => {
     expect(JOINT_WRITES.map(([group]) => group)).toEqual([
       'org',
       'numbers',
       'calls',
       'appointments',
+      'chat.conversations',
+      'ops.chat',
       'ops.billing.catalog',
       'ops.billing.accounts',
     ]);
