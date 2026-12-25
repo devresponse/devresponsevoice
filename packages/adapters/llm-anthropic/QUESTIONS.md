@@ -45,3 +45,9 @@ Questions the design didn't answer while building the Anthropic adapter of LLM j
 ### Q8. How long does a request wait, and does the adapter retry?
 
 **Reading.** A completion waits its request's `timeoutMs`, a check 10 seconds. No retries inside the adapter beyond Q6's: the failover (7.3) and the jobs' retries do.
+
+### Q9. How does the chat model think, and on which model?
+
+**Design.** 21.1: Anthropic is the coded fallback of `llm.chat`.
+
+**Reading (integrator, 25 December 2026).** `claude-haiku-5-5`, as the text model: it answers fast and costs a twentieth of OpenAI's Sol. It thinks by default at effort `medium`, and thinking counts in `max_tokens`, so the adapter asks for effort `low`, which every current Claude model takes (turning thinking off isn't: newer Opus and Sonnet models refuse it), and for 1,000 tokens above the caller's limit. No `temperature`: the model refuses any but its default. A stop reason of `refusal` is reported as refused, not as a failure.

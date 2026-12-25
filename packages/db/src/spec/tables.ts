@@ -568,7 +568,7 @@ export const TABLES: readonly TableSpec[] = [
     ],
     keys: [
       'PRIMARY KEY (dependency)',
-      "CHECK (dependency IN ('voice.inbound', 'voice.outbound', 'carrier', 'carrier.numbers', 'outbound.routes', 'email', 'llm.jobs', 'embeddings', 'search.index', 'storage', 'payments', 'document.extraction'))",
+      "CHECK (dependency IN ('voice.inbound', 'voice.outbound', 'carrier', 'carrier.numbers', 'outbound.routes', 'email', 'llm.jobs', 'llm.chat', 'embeddings', 'search.index', 'storage', 'payments', 'document.extraction'))",
       "CHECK (mode IN ('auto', 'manual'))",
       "CHECK (dependency NOT IN ('carrier.numbers', 'payments') OR mode = 'manual')",
       'CHECK (cardinality(adapter_order) >= 1 AND active = ANY (adapter_order))',

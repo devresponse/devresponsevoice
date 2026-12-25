@@ -16,21 +16,15 @@ import {
   VendorError,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
+import { classify, credentialOf, headersOf } from './account.ts';
 import { env } from './env.ts';
-import {
-  type Classify,
-  type ErrorAnswer,
-  type Fetch,
-  field,
-  requestJson,
-  withoutTrailingSlashes,
-  wordsOf,
-} from './http.ts';
+import { type ErrorAnswer, type Fetch, field, requestJson, withoutTrailingSlashes, wordsOf } from './http.ts';
 import { OPENAI_DEFAULT_TEXT_MODEL } from './model.ts';
 
+export * from './chat.ts';
 export { env } from './env.ts';
 export type { Fetch } from './http.ts';
-export { OPENAI_DEFAULT_TEXT_MODEL } from './model.ts';
+export { OPENAI_DEFAULT_CHAT_MODEL, OPENAI_DEFAULT_TEXT_MODEL } from './model.ts';
 
 /** The adapter's ID, as `vendor_bindings` names it. */
 export const OPENAI_TEXT_MODEL_ID = 'openai';
@@ -39,18 +33,6 @@ export const OPENAI_TEXT_MODEL_ID = 'openai';
 export const OPENAI_JSON_INSTRUCTION = 'Answer with one JSON object and nothing else.';
 
 const DEFAULT_CHECK_TIMEOUT_MS = 10_000;
-
-/**
- * Error codes and types that mean the account can't be used, whatever the status: an exhausted quota,
- * a billing limit, an inactive or terminated account (Q6, Q194).
- */
-const QUOTA_CODES = new Set([
-  'insufficient_quota',
-  'billing_hard_limit_reached',
-  'billing_not_active',
-  'access_terminated',
-  'account_deactivated',
-]);
 
 export type OpenAiReasoningEffort = 'none' | 'low' | 'medium' | 'high' | 'omit';
 
@@ -80,18 +62,6 @@ export function openAiTextSettingsFromEnv(
   const values = env.read(source);
   return { model: values.OPENAI_TEXT_MODEL, reasoningEffort: values.OPENAI_TEXT_REASONING_EFFORT };
 }
-
-/** Reads OpenAI's error body: a quota code is `quota`, whatever the status (Q6, Q194). */
-const classify: Classify = ({ status, body }) => {
-  const error = field(body, 'error');
-  const code = field(error, 'code');
-  const type = field(error, 'type');
-  if ((typeof code === 'string' && QUOTA_CODES.has(code)) || (typeof type === 'string' && QUOTA_CODES.has(type))) {
-    return 'quota';
-  }
-  if (status === 429 && /exceeded your current quota|billing details/.test(wordsOf(body))) return 'quota';
-  return null;
-};
 
 const TEMPERATURE_REFUSED = 'temperature refused';
 
@@ -135,7 +105,7 @@ export class OpenAiTextModel implements TextModel {
   }
 
   async complete(request: TextRequest): Promise<string> {
-    const credential = await this.#credential();
+    const credential = await credentialOf(this.#settings, this.id);
     const started = Date.now();
     let body: unknown;
     try {
@@ -175,7 +145,7 @@ export class OpenAiTextModel implements TextModel {
 
   /** Reads the model, which asks it nothing (13.4; Q13), with the bound credential. */
   async check(): Promise<void> {
-    const credential = await this.#credential();
+    const credential = await credentialOf(this.#settings, this.id);
     await requestJson({
       adapter: this.id,
       fetch: this.#fetch,
@@ -216,39 +186,6 @@ export class OpenAiTextModel implements TextModel {
       classify,
     });
   }
-
-  /** The credential this request carries (7.5; Q4, Q17). */
-  async #credential(): Promise<OpenAiCredential> {
-    const { bind, credentials } = this.#settings;
-    if (bind !== undefined && 'credential' in bind) {
-      const credential = bind.credential;
-      if (credential.vendor !== 'openai') {
-        throw new VendorError({
-          kind: 'invalid_request',
-          adapter: this.id,
-          message: `${this.id}: a ${credential.vendor} credential can't be used at openai`,
-        });
-      }
-      return credential;
-    }
-    if (bind !== undefined) return credentials.credentialFor(bind.orgId, 'openai');
-    const fallback = await credentials.byId('env:openai');
-    if (fallback === null || fallback.vendor !== 'openai') {
-      throw new VendorError({
-        kind: 'auth',
-        adapter: this.id,
-        message: `${this.id}: the operator's default OpenAI key (OPENAI_API_KEY) is not set`,
-      });
-    }
-    return fallback;
-  }
-}
-
-function headersOf(credential: OpenAiCredential): Record<string, string> {
-  return {
-    authorization: `Bearer ${credential.apiKey.reveal()}`,
-    ...(credential.projectId === '' ? {} : { 'openai-project': credential.projectId }),
-  };
 }
 
 /** The text of a response's message items, joined; null when it has no message at all. */

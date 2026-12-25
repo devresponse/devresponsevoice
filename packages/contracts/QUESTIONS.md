@@ -1895,6 +1895,18 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading (integrator, 9 December 2026).** `TaskService.eraseContact(tx, contactId)` takes the tasks, and W1-API's `DELETE /v1/contacts/{id}` calls it in the transaction that then removes the person from their appointments and deletes the contact. It cancels the open tasks (`held`, `scheduled`) as `POST /v1/call-tasks/{id}/cancel` does, raising `call_task.updated` for each (its payload holds IDs only), then deletes every task the contact has, the closed ones included, and answers the IDs (`CallTaskErasure`). While one of the tasks is `in_progress`, the whole step is refused with `conflict` and nothing changes: the call is under way, and deleting its task would leave the dialer finishing a task that no longer exists. The person can be erased once the attempt finishes, as a task can be cancelled then. The service locks the contact's tasks before it checks them, so of an erase and a claim at the same time, either the claim wins and the erase is refused, or the erase wins and the claim answers `not_found`. A call or a message that named a deleted task keeps the ID, which then answers 404, as after the nightly purge of closed tasks (briefs QUESTIONS.md Q43). The suite tests the erase of open and closed tasks, the refusal while one is in progress, the race with a claim, and that a contact with no task, an unknown one or another organization's erases nothing. AppointmentService's part of the step waits for Yuri's choice of how an erased person's appointments look in the API (Open items).
 
+### Q274. What does the text chat add to the contracts?
+
+**Design.** 21: a chat answers from the organization's facts and knowledge, from Postgres alone (level 1) or with one streamed model call (level 2). `llm.chat` is a dependency of its own, OpenAI live and Anthropic coded. The public API takes AG-UI's `RunAgentInput` and answers with its events. The organization gets 300 AI replies a month, "a stored setting".
+
+**Reading (integrator, 25 December 2026).**
+
+- `ChatModel` is apart from `TextModel`: it takes a conversation and streams. `open` resolves only once the first text is there, or the answer ended refused or stopped, so `withFailover` counts everything that fails before the visitor sees a word, and the caller can still answer from Postgres and give the reply back to the allowance. An answer that ends without any text is a failure, `unavailable`. After the first word a failure is thrown from the stream, and nothing is asked again: half an answer can't be continued by another vendor.
+- Whose key a chat request carries is the text model's rule and the same code in each adapter, so `chatModelContract` doesn't repeat it; each adapter tests it.
+- `KnowledgeService.findPassages` is `searchKnowledge` for a text chat: it takes its own token budget, and answers with titles, so the visitor can be told where an answer comes from. `keywordOnly` asks no vendor at all: no embedding is made. `getOrgHours` and `getServices` need only the organization, so they take `OrgContext`, which every `CallContext` is.
+- `src/chat.ts` holds what the widget, the API and the service share: the limits, the settings' values and the wire format. The run input keeps AG-UI's names and reads only what the chat uses: the thread, the run and the last message. Earlier messages a client sends are ignored: the history is the stored one, so a visitor can't write the agent's lines.
+- 300 is `CHAT_DEFAULT_MONTHLY_AI_REPLIES`, the value the platform's setting starts from. It isn't read anywhere else: the operator changes the stored setting, or one organization's.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

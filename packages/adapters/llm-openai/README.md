@@ -5,6 +5,9 @@
 | Path | What |
 | --- | --- |
 | `src/index.ts` | The text model, `createOpenAiTextModel` and `openAiTextModelFactory` |
+| `src/chat.ts` | The chat model (`llm.chat`; design 21.1): `OpenAiChatModel` and `openAiChatModelFactory` |
+| `src/account.ts` | Whose key a request carries, and how OpenAI says an account can't be used, for both models |
+| `src/stream.ts` | A streamed answer over server-sent events, with its time limits. The same file is in `llm-anthropic` |
 | `src/http.ts` | JSON requests with a time limit, and failures. The same file is in each W1-SUPA adapter (QUESTIONS.md Q1) |
 | `src/env.ts`, `src/model.ts` | `OPENAI_TEXT_MODEL` and `OPENAI_TEXT_REASONING_EFFORT`, and the default model |
 | `test/fake-openai.ts` | An HTTP-level fake of the Responses API, built from its API reference |
@@ -20,6 +23,10 @@
 - `check` is `GET /v1/models/{model}`: it asks the model nothing (13.4).
 - Failures are `VendorError`s: `insufficient_quota`, `billing_hard_limit_reached`, `billing_not_active`, `access_terminated` and a 429 that speaks of the quota are `quota` whatever the status; a plain 429 `rate_limited`; 401 and 403 `auth`; 5xx and network errors `unavailable` (Q6, Q194).
 - It logs each completion's purpose, model, who paid (`org` or `default`) and token counts, for costs; never the prompt or the reply.
+
+## The chat model
+
+`OpenAiChatModel` answers text chats (design 21) by the same keys and the same failures. It sends the instructions and the conversation with `stream: true` and `store: false`; `open` resolves at the first text. `OPENAI_CHAT_MODEL` (default `gpt-6.2-sol`) and `OPENAI_CHAT_REASONING_EFFORT` (default `low`, QUESTIONS.md Q8) set it. `test/chat.test.ts` runs `chatModelContract`.
 
 ## Settings
 

@@ -44,6 +44,7 @@ import {
 import {
   FakeBlobStore,
   FakeCarrier,
+  FakeChatModel,
   FakeEmbedder,
   FakeMailer,
   FakeTextModel,
@@ -134,6 +135,7 @@ interface Vendors {
   carrier: FakeCarrier;
   mailer: FakeMailer;
   textModel: FakeTextModel;
+  chatModel: FakeChatModel;
   embedder: FakeEmbedder;
   storage: FakeBlobStore;
 }
@@ -162,11 +164,12 @@ function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
     engine: new FakeVoiceEngine({ engine: 'gpt-live', credentials: context.credentials, now }),
     carrier: new FakeCarrier({ carrier: 'twilio', credentials: context.credentials, now }),
     mailer: new FakeMailer({ id: 'ses' }),
+    chatModel: new FakeChatModel({ id: 'openai', vendor: 'openai' }),
     textModel: new FakeTextModel({ id: 'openai', vendor: 'openai', credentials: context.credentials }),
     embedder: new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials: context.credentials }),
     storage: new FakeBlobStore({ id: 'r2', now }),
   };
-  const { engine, carrier, mailer, textModel, embedder, storage } = vendors;
+  const { engine, carrier, mailer, textModel, chatModel, embedder, storage } = vendors;
   const search = createPostgresSearchIndex({ db: context.db });
   parser ??= createParserApp({ logger: quiet });
   const parserRole = parser;
@@ -181,6 +184,7 @@ function fakeAdapters(context: CodedAdaptersOptions): AdapterFactories {
     'carrier.numbers': { twilio: (bind) => carrier.bound(bind) },
     email: { ses: () => mailer },
     'llm.jobs': { openai: (bind) => textModel.bound(bind) },
+    'llm.chat': { openai: (bind) => chatModel.bound(bind) },
     embeddings: { openai: (bind) => embedder.bound(bind) },
     'search.index': { postgres: () => search },
     storage: { r2: () => storage },

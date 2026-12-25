@@ -7,6 +7,7 @@ import type { CredentialId, OrgId } from '../common.ts';
 import type { BillingProvider } from './billing-provider.ts';
 import type { BlobStore } from './blob-store.ts';
 import type { Carrier } from './carrier.ts';
+import type { ChatModel } from './chat-model.ts';
 import type { Credential } from './credentials.ts';
 import type { DocumentExtractor } from './document-extractor.ts';
 import type { Embedder } from './embedder.ts';
@@ -32,6 +33,7 @@ export const DEPENDENCIES = [
   'outbound.routes',
   'email',
   'llm.jobs',
+  'llm.chat',
   'embeddings',
   'search.index',
   'storage',
@@ -100,6 +102,7 @@ export interface AdapterMap {
   'outbound.routes': OutboundRoute;
   email: Mailer;
   'llm.jobs': TextModel;
+  'llm.chat': ChatModel;
   embeddings: Embedder;
   'search.index': SearchIndex;
   storage: BlobStore;
@@ -165,7 +168,7 @@ export type Binding = z.infer<typeof BindingSchema>;
 /**
  * Whose credential an adapter's vendor requests use (7.5: "Every request to those vendors uses the
  * credential resolved for that organization at that moment"). It matters to adapters whose vendor
- * holds organization credentials (`vendor` on VoiceEngine, Carrier, TextModel and Embedder: the OpenAI
+ * holds organization credentials (`vendor` on VoiceEngine, Carrier, TextModel, ChatModel and Embedder: the OpenAI
  * adapters of `llm.jobs` and `embeddings` too, QUESTIONS.md Q17); the others ignore it.
  * - `{ orgId }`: `credentialFor(orgId, vendor)` at each request, so a saved key applies from the next
  *   piece of work (7.5 "Cache"). For new work only.

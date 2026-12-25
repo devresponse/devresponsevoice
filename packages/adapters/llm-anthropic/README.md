@@ -5,6 +5,9 @@
 | Path | What |
 | --- | --- |
 | `src/index.ts` | The text model and `createAnthropicTextModel` |
+| `src/chat.ts` | The chat model (`llm.chat`; design 21.1): `createAnthropicChatModel`, on `ANTHROPIC_CHAT_MODEL` (default `claude-haiku-5-5`) |
+| `src/account.ts` | The API version, and how Anthropic says an account can't be used, for both models |
+| `src/stream.ts` | A streamed answer over server-sent events, with its time limits. The same file is in `llm-openai` |
 | `src/http.ts` | JSON requests with a time limit, and failures. The same file is in each W1-SUPA adapter (QUESTIONS.md Q1) |
 | `src/env.ts`, `src/model.ts` | `ANTHROPIC_API_KEY` and `ANTHROPIC_TEXT_MODEL`, and the default model |
 | `test/fake-anthropic.ts` | An HTTP-level fake of the Messages API, built from its API reference |

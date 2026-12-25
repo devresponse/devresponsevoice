@@ -90,6 +90,7 @@ const FIRST_BINDINGS: Readonly<Record<string, string>> = {
   'carrier.numbers': 'twilio',
   email: 'ses',
   'llm.jobs': 'openai',
+  'llm.chat': 'openai',
   embeddings: 'openai',
   'search.index': 'postgres',
   storage: 'r2',

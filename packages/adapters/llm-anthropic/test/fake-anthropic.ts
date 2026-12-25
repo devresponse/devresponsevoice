@@ -14,12 +14,22 @@ export interface FakeAnthropicRequest {
   body: Record<string, unknown> | null;
 }
 
+/** One streamed answer: its text, how it ends, and what ends it early. */
+export interface FakeStream {
+  text: string;
+  /** The stop reason; or `error`, an error event; or `cut`, a stream closed after the text. Default `end_turn`. */
+  ends?: 'end_turn' | 'max_tokens' | 'refusal' | 'error' | 'cut';
+  /** The type of `error`. Default `overloaded_error`. */
+  errorType?: string;
+}
+
 export class FakeAnthropic {
   readonly #key: string;
   readonly #model: string;
   readonly #jsonInstruction: string;
   readonly #failures: VendorFailureKind[] = [];
   readonly #replies: string[] = [];
+  readonly #streams: FakeStream[] = [];
   #refusesTemperature = false;
   /** Every request it answered, oldest first. */
   readonly requests: FakeAnthropicRequest[] = [];
@@ -38,6 +48,11 @@ export class FakeAnthropic {
   /** Test control: the model's next answer is exactly `text`. */
   reply(text: string): void {
     this.#replies.push(text);
+  }
+
+  /** Test control: the model's next streamed answer. */
+  stream(answer: FakeStream): void {
+    this.#streams.push(answer);
   }
 
   /** Test control: the model refuses `temperature`, as newer models do. */
@@ -92,6 +107,7 @@ export class FakeAnthropic {
       ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
     };
     this.requests.push({ method: 'complete', received, body });
+    if (body.stream === true) return streamed(this.#streams.shift() ?? { text: 'pong' }, this.#model);
     const text = this.#replies.shift() ?? (asJson ? '{}' : 'pong');
     return json(200, {
       id: `msg_${this.requests.length}`,
@@ -104,6 +120,60 @@ export class FakeAnthropic {
       usage: { input_tokens: Math.ceil(prompt.length / 4), output_tokens: Math.ceil(text.length / 4) },
     });
   };
+}
+
+/** The Messages API's streaming events, as its reference lists them, in pieces of a few characters. */
+function streamed({ text, ends = 'end_turn', errorType = 'overloaded_error' }: FakeStream, model: string): Response {
+  const usage = { input_tokens: 40, cache_read_input_tokens: 8, cache_creation_input_tokens: 2, output_tokens: 1 };
+  const events: Array<Record<string, unknown>> = [
+    {
+      type: 'message_start',
+      message: { id: 'msg_stream', type: 'message', role: 'assistant', model, content: [], usage },
+    },
+    { type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '', signature: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'made-up' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } },
+    { type: 'ping' },
+    ...(text.match(/[\s\S]{1,9}/gu) ?? []).map((piece) => ({
+      type: 'content_block_delta',
+      index: 1,
+      delta: { type: 'text_delta', text: piece },
+    })),
+  ];
+  if (ends === 'error') {
+    events.push({ type: 'error', error: { type: errorType, message: 'It failed.' } });
+  } else if (ends !== 'cut') {
+    events.push(
+      { type: 'content_block_stop', index: 1 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: ends, stop_sequence: null },
+        usage: { output_tokens: Math.ceil(text.length / 4) + 5 },
+      },
+      { type: 'message_stop' },
+    );
+  }
+  return serverSentEvents(events);
+}
+
+/**
+ * The events as a `text/event-stream` body, cut every 50 bytes whatever is there, as a network does:
+ * in the middle of a line, or of a character.
+ */
+function serverSentEvents(events: ReadonlyArray<Record<string, unknown>>): Response {
+  const bytes = new TextEncoder().encode(
+    events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+  );
+  let at = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (at < bytes.length) controller.enqueue(bytes.slice(at, at + 50));
+      else controller.close();
+      at += 50;
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 }
 
 function systemTexts(value: unknown): string[] | null {

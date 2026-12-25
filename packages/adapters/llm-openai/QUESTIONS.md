@@ -39,3 +39,9 @@ Questions the design didn't answer while building the OpenAI adapter of LLM jobs
 ### Q7. What does a `maxOutputTokens` below OpenAI's minimum do?
 
 **Reading.** OpenAI refuses `max_output_tokens` below 16 with a 400, which the adapter reports as `invalid_request`. It doesn't raise the number for the caller: a limit is the caller's to set.
+
+### Q8. How much does the chat model reason, and what does that do to the token limit?
+
+**Design.** 21.1: the first word soon, and answers from the facts it is given.
+
+**Reading (integrator, 25 December 2026).** Effort `low`, the least that `gpt-6.2-sol` takes: its model page says the API refuses `none`. The Responses API counts reasoning in `max_output_tokens`, so the adapter asks for 1,000 tokens above the caller's limit (`OPENAI_REASONING_TOKENS`); the caller's limit is then what the answer may use, or a little more when the model reasons less. The chat keeps its answers short by its instructions, not by this limit. `OPENAI_CHAT_REASONING_EFFORT` changes the effort, and `none` or `omit` adds nothing. *(Verify the time to the first word on the sandbox.)*

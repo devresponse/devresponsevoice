@@ -10,6 +10,7 @@ export * from './blob-store.ts';
 export * from './call-handoff.ts';
 export * from './calls.ts';
 export * from './carrier.ts';
+export * from './chat-model.ts';
 export * from './consent.ts';
 export * from './contacts.ts';
 export * from './credentials.ts';

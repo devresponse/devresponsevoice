@@ -451,6 +451,7 @@ class StubServices {
         warm: unused('knowledge.warm'),
         openingHours: unused('knowledge.openingHours'),
         findService: unused('knowledge.findService'),
+        findPassages: unused('knowledge.findPassages'),
       },
       messages: {
         takeMessage: serve('takeMessage'),
