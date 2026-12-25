@@ -59,10 +59,11 @@ function Check({ onToken }: { onToken: (token: string) => void }) {
       if (box.current !== null)
         service?.render(box.current, { sitekey: widget.human_check_site_key, callback: onToken });
     };
-    const script = document.createElement('script');
-    script.src = check.script;
-    script.addEventListener('load', show);
-    document.head.append(script);
+    // The page holds the check's script (packages/chat, `checkScript`), which may have loaded already.
+    if (check.object in window) return show();
+    const script = document.getElementById('check');
+    script?.addEventListener('load', show);
+    return () => script?.removeEventListener('load', show);
   }, []);
   return <div class="check" ref={box} />;
 }

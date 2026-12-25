@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { framePolicy, widgetFiles } from '../src/assets.ts';
+import { checkScript, framePolicy, widgetFiles } from '../src/assets.ts';
 import { clearChats, type Harness, harness, ORG_A } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -49,6 +49,10 @@ describe("the widget's files", () => {
     const data = JSON.parse(/id="data">(.*?)<\/script>/.exec(html)?.[1] ?? '');
     expect(data.widget.texts[0].title).toBe('</script><script>alert(1)</script>');
     expect(framePolicy([], null)).toContain("frame-ancestors 'none'");
+    expect(checkScript(null)).toBe('');
+    expect(checkScript({ script: 'https://check.example/api.js?x=1&y="><script>' })).toBe(
+      '\n<script async id="check" src="https://check.example/api.js?x=1&amp;y=%22%3E%3Cscript%3E"></script>',
+    );
     expect(framePolicy([], { script: 'https://check.example/api.js?x=1' })).toContain(
       'frame-src https://check.example;',
     );
