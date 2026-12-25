@@ -4,6 +4,7 @@
 
 import type { ChatTurn } from '@devresponse/voice-contracts';
 import { type Facts, hoursText, servicesText } from './instant.ts';
+import { WORDS } from './texts.ts';
 
 /** Tokens of passages given to the model, by the contracts' `knowledgeTokens`. */
 export const PASSAGE_TOKENS = 1_200;
@@ -52,7 +53,7 @@ Rules:
           .join('\n---\n')}\n</passages>`,
   );
   const open = hours.weekly.length === 0 ? '' : ` ${data(orgName)} is ${hours.open_now ? 'open' : 'closed'} now.`;
-  parts.push(`It is ${hours.today_weekday} ${hours.today}, ${hours.now} there.${open}`);
+  parts.push(`It is ${WORDS.en.days[hours.today_weekday]} ${hours.today}, ${hours.now} there.${open}`);
   return parts.join('\n\n');
 }
 

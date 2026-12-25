@@ -175,7 +175,7 @@ describe('the prompt', () => {
     expect(prompt).toContain('You are Mia, the automated assistant of Maple Dental.');
     expect(prompt).toContain('Mention the new patient offer.');
     expect(prompt).toContain('• Cleaning: $120.50, 45 min');
-    expect(prompt).toContain('It is wed 2027-01-13, 10:00 there. Maple Dental is open now.');
+    expect(prompt).toContain('It is Wednesday 2027-01-13, 10:00 there. Maple Dental is open now.');
   });
 
   it('starts the same for every question at one organization, for the vendor cache', () => {

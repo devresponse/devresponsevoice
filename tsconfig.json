@@ -18,5 +18,5 @@
     "phase0/*.ts",
     "infra/**/*.ts"
   ],
-  "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts"]
+  "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts", "packages/chat-widget"]
 }

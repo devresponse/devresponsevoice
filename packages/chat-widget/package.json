@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-chat-widget",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The text chat's browser code: the script a website adds and the chat panel (W2-CHAT; design 21.2).",
+  "scripts": {
+    "build": "bun tools/build.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "preact": "11.3.0"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

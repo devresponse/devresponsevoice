@@ -32,17 +32,24 @@ describe('the typecheck', () => {
     packages: { path: string }[];
   }
 
-  /** The files `tsc -p tsconfig.json` would check in a repository that holds exactly `files`. */
-  function typechecked(files: readonly string[]): string[] {
+  /** Packages that run in a browser: they have the DOM's types, in a project of their own that `typecheck` runs too. */
+  const BROWSER = ['packages/chat-widget'];
+
+  /** The files `tsc -p <project>/tsconfig.json` would check in a repository that holds exactly `files`. */
+  function typechecked(files: readonly string[], project = '.'): string[] {
     const root = mkdtempSync(join(tmpdir(), 'voice-tsconfig-'));
     try {
       for (const file of files) {
         mkdirSync(dirname(join(root, file)), { recursive: true });
         writeFileSync(join(root, file), 'export {};\n');
       }
-      const config = ts.readConfigFile(join(repo, 'tsconfig.json'), ts.sys.readFile);
-      const raw = config.config as { include: string[]; exclude: string[] };
-      const parsed = ts.parseJsonConfigFileContent({ include: raw.include, exclude: raw.exclude }, ts.sys, root);
+      const config = ts.readConfigFile(join(repo, project, 'tsconfig.json'), ts.sys.readFile);
+      const raw = config.config as { include: string[]; exclude?: string[] };
+      const parsed = ts.parseJsonConfigFileContent(
+        { include: raw.include, exclude: raw.exclude },
+        ts.sys,
+        join(root, project),
+      );
       const real = ts.sys.realpath?.(root) ?? root;
       return parsed.fileNames.map((name) => name.replace(`${real}/`, '').replace(`${root}/`, '')).sort();
     } finally {
@@ -52,16 +59,27 @@ describe('the typecheck', () => {
 
   it('covers the conventional files at a package root, and src and test, in every package of the layout', () => {
     const layout = JSON.parse(read('workspace-layout.json')) as Layout;
-    const files = layout.packages.flatMap(({ path }) => [
-      `${path}/routes.ts`,
-      `${path}/jobs.ts`,
-      `${path}/env.ts`,
-      `${path}/src/index.ts`,
-      `${path}/src/deep/er.ts`,
-      `${path}/test/index.test.ts`,
-    ]);
+    const files = layout.packages
+      .filter(({ path }) => !BROWSER.includes(path))
+      .flatMap(({ path }) => [
+        `${path}/routes.ts`,
+        `${path}/jobs.ts`,
+        `${path}/env.ts`,
+        `${path}/src/index.ts`,
+        `${path}/src/deep/er.ts`,
+        `${path}/test/index.test.ts`,
+      ]);
     expect(layout.packages.length).toBeGreaterThan(40);
     expect(typechecked(files)).toEqual([...files].sort());
+  });
+
+  it('covers src, test and tools of a browser package, in its own project', () => {
+    const { scripts } = JSON.parse(read('package.json')) as { scripts: { typecheck: string } };
+    for (const path of BROWSER) {
+      expect(scripts.typecheck).toContain(`tsc -p ${path}/tsconfig.json`);
+      const files = [`${path}/src/deep/er.tsx`, `${path}/src/index.ts`, `${path}/test/a.test.ts`, `${path}/tools/b.ts`];
+      expect(typechecked(files, path)).toEqual(files);
+    }
   });
 
   it('covers phase0 and every script under infra', () => {

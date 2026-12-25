@@ -1,11 +1,14 @@
 // W2-CHAT's routes: the public chat (design 21.3) and the admin and operator endpoints (21.4), each
 // implemented with the catalog's own route object (packages/api-kit README, "Implementing a route").
-// The widget's files (loader, frame and assets) are the widget package's (packages/chat-widget).
+// The widget's files (loader, frame and assets) are built by packages/chat-widget.
 
 import {
   ApiProblem,
   assertIfMatch,
   chat,
+  chatAsset,
+  chatFrame,
+  chatLoader,
   chatWidget,
   createRouter,
   decodeCursor,
@@ -23,6 +26,7 @@ import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { orgAllowance, platformSettings, setOrgAllowance, setPlatformSettings } from './allowance.ts';
 import { answerEvents } from './answer.ts';
+import { fileResponse, frameResponse, type WidgetFiles } from './assets.ts';
 import {
   conversationJson,
   eraseConversation,
@@ -37,6 +41,7 @@ import {
 import { limitAddress, limitConversation } from './limits.ts';
 import { chatRuntime } from './runtime.ts';
 import {
+  allowsWebsite,
   createWidget,
   deleteWidget,
   getWidget,
@@ -70,10 +75,42 @@ async function requireSession(s: Services, c: Context): Promise<Session> {
   return session;
 }
 
+function requireFiles(s: Services): WidgetFiles {
+  const { files } = chatRuntime(s);
+  if (files === null) throw new ApiProblem('unavailable', { detail: 'The chat widget is not built on this server.' });
+  return files;
+}
+
+routes.openapi(chatLoader, (c) => {
+  const { loader } = requireFiles(services(c));
+  // A website's page names this file for good, so a new version is picked up within the hour.
+  return fileResponse(c, loader, 'public, max-age=3600') as never;
+});
+
+routes.openapi(chatAsset, (c) => {
+  const file = requireFiles(services(c)).assets.get(c.req.valid('param').file);
+  if (file === undefined) throw new ApiProblem('not_found', { detail: 'No such file.' });
+  return fileResponse(c, file, 'public, max-age=31536000, immutable') as never;
+});
+
+routes.openapi(chatFrame, async (c) => {
+  const s = services(c);
+  await limitAddress(s, c, 'reads');
+  const files = requireFiles(s);
+  const live = await requireWidget(s, c.req.valid('param').key);
+  return frameResponse(c, files, live, chatRuntime(s).humanCheck) as never;
+});
+
 routes.openapi(chatWidget, async (c) => {
   const s = services(c);
   await limitAddress(s, c, 'reads');
   const live = await requireWidget(s, c.req.valid('param').key);
+  // A site that isn't on the widget's list would get a button whose panel the browser refuses to show.
+  const origin = c.req.header('origin');
+  if (origin !== undefined && !allowsWebsite(live.widget.websites, origin)) {
+    throw new ApiProblem('not_allowed', { detail: `${origin} is not one of this chat's websites.` });
+  }
+  c.header('vary', 'origin', { append: true });
   c.header('cache-control', 'public, max-age=60');
   return c.json(publicWidgetJson(live, chatRuntime(s).humanCheck?.siteKey ?? null), 200);
 });

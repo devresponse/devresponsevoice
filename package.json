@@ -20,7 +20,7 @@
     "infra"
   ],
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json && tsc -p toolchain/testing/tsconfig.bun.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p toolchain/testing/tsconfig.bun.json && tsc -p packages/chat-widget/tsconfig.json",
     "lint": "biome ci .",
     "format": "biome check --write .",
     "composition": "bun toolchain/composition/src/cli.ts",

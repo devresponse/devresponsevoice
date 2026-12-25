@@ -161,3 +161,12 @@ export function publicWidgetJson(live: LiveWidget, siteKey: string | null): Chat
     human_check_site_key: siteKey,
   };
 }
+
+/** Whether a browser's `Origin` is one of the widget's websites, by the rule of CSP's `frame-ancestors`. */
+export function allowsWebsite(websites: readonly string[], origin: string): boolean {
+  return websites.some((website) => {
+    if (website === origin) return true;
+    const [scheme, domain] = website.split('://*');
+    return domain !== undefined && origin.startsWith(`${scheme}://`) && origin.endsWith(domain);
+  });
+}
