@@ -41,6 +41,7 @@ import {
 import { limitAddress, limitConversation } from './limits.ts';
 import { chatRuntime } from './runtime.ts';
 import {
+  allowsWebsite,
   createWidget,
   deleteWidget,
   getWidget,
@@ -104,6 +105,12 @@ routes.openapi(chatWidget, async (c) => {
   const s = services(c);
   await limitAddress(s, c, 'reads');
   const live = await requireWidget(s, c.req.valid('param').key);
+  // A site that isn't on the widget's list would get a button whose panel the browser refuses to show.
+  const origin = c.req.header('origin');
+  if (origin !== undefined && !allowsWebsite(live.widget.websites, origin)) {
+    throw new ApiProblem('not_allowed', { detail: `${origin} is not one of this chat's websites.` });
+  }
+  c.header('vary', 'origin', { append: true });
   c.header('cache-control', 'public, max-age=60');
   return c.json(publicWidgetJson(live, chatRuntime(s).humanCheck?.siteKey ?? null), 200);
 });

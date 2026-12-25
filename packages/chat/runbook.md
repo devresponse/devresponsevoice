@@ -59,6 +59,7 @@ Create a widget (`POST /v1/chat/widgets`) with the site's origins in `websites`,
 
 `data-language="fr"` chooses a language, and `data-side="left"` the other corner. `https://VOICE_ORIGIN/chat/v1/frame/wk_…` is the same chat as a page of its own, for a link.
 
-- The button shows but the panel stays blank: the site isn't in `websites` (the browser's console names `frame-ancestors`).
+- No button: the browser's console says why, such as a site that isn't in `websites`, or a chat that is off.
+- The button shows but the panel stays blank: the site was taken off `websites` in the last minute, or the page is itself in another site's frame (the console names `frame-ancestors`).
 - No button: the key is wrong, the widget is off, or `loader.js` answers 503 because the widget isn't built (`bun run build` in packages/chat-widget; the image's build runs it).
 - A site with a Content-Security-Policy needs our origin in `script-src`, `connect-src` and `frame-src`.

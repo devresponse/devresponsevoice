@@ -50,7 +50,7 @@ async function chat(fields: Record<string, unknown> = {}): Promise<ChatSession> 
 }
 
 describe('the widget and the session', () => {
-  it('shows the look and words, filled in per language, to any website', async () => {
+  it('shows the look and words, filled in per language', async () => {
     const widget = await h.widget(ORG_A, {
       texts: [
         { language: 'fr', title: 'Bonjour', suggestions: ['Vos heures ?'] },
@@ -78,6 +78,29 @@ describe('the widget and the session', () => {
       ],
       human_check_site_key: null,
     });
+  });
+
+  it("answers only the widget's own websites, and requests that name none", async () => {
+    const widget = await h.widget(ORG_A, { websites: ['https://www.example.com', 'https://*.shop.example.com'] });
+    const status = async (origin?: string) =>
+      (
+        await h.request('GET', `/chat/v1/widgets/${widget.key}`, {
+          headers: origin === undefined ? {} : { origin },
+        })
+      ).status;
+    expect([
+      await status(),
+      await status('https://www.example.com'),
+      await status('https://a.shop.example.com'),
+    ]).toEqual([200, 200, 200]);
+    for (const other of ['https://example.com', 'https://shop.example.com', 'http://a.shop.example.com', 'null']) {
+      expect(await status(other)).toBe(403);
+    }
+    const refused = await h.request('GET', `/chat/v1/widgets/${widget.key}`, {
+      headers: { origin: 'https://b.example' },
+    });
+    expect(refused.headers.get('access-control-allow-origin')).toBe('*');
+    expect(((await refused.json()) as { detail: string }).detail).toContain('https://b.example');
   });
 
   it('is not found when unknown, off, deleted or its organization is suspended', async () => {

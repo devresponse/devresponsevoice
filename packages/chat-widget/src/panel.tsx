@@ -202,11 +202,9 @@ function Panel() {
     }
   };
 
+  // Documents only: a FAQ's title is the question just asked, and hours and services speak for themselves.
   const sourceText = (sources: readonly ChatSource[]): string =>
-    sources
-      .map((one) => one.title ?? (one.kind === 'hours' ? words.hours : one.kind === 'service' ? words.services : ''))
-      .filter((title) => title !== '')
-      .join(', ');
+    sources.flatMap((one) => (one.kind === 'document' && one.title !== null ? [one.title] : [])).join(', ');
 
   const last = lines.at(-1);
   return (

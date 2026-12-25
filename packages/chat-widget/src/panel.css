@@ -62,8 +62,9 @@ textarea {
   background: #fff;
   color: inherit;
   /* 16px: a smaller one makes iPhones zoom in. */
-  font: 16px / 1.4 inherit;
   font-family: inherit;
+  font-size: 16px;
+  line-height: 1.4;
   resize: none;
   field-sizing: content;
 }

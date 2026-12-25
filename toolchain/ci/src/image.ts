@@ -54,6 +54,11 @@ async function checkRole(image: string, runtime: string, role: string): Promise<
     if (body.role !== role || body.runtime !== runtime) {
       return `${role}: /healthz said ${JSON.stringify(body)}; expected role ${role} on ${runtime}`;
     }
+    if (role === 'edge') {
+      // The website chat's files are built into the image (Dockerfile).
+      const loader = await fetch(`http://127.0.0.1:${port}/chat/v1/loader.js`);
+      if (!loader.ok) return `${role}: /chat/v1/loader.js answered ${loader.status}; expected the chat widget's loader`;
+    }
     docker(['stop', '--time', '10', id]);
     const exit = docker(['wait', id]).stdout;
     if (exit !== '0') return `${role}: exited with ${exit} after SIGTERM; expected a clean stop (0)`;

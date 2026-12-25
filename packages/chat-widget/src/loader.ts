@@ -32,8 +32,11 @@ async function add(script: HTMLScriptElement): Promise<void> {
   document.body.append(host);
 
   const res = await fetch(new URL(`widgets/${encodeURIComponent(key)}`, base));
-  // Off, deleted or unknown: the site shows nothing.
-  if (!res.ok) return host.remove();
+  // Off, deleted, unknown or not for this website: the site shows nothing, and its console says why.
+  if (!res.ok) {
+    host.remove();
+    return console.warn(`Chat ${key}: ${((await res.json()) as { detail?: string }).detail}`);
+  }
   const widget = (await res.json()) as ChatWidgetPublic;
   const language = pickLanguage(
     widget.texts.map((one) => one.language),

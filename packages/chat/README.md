@@ -13,6 +13,7 @@
 | `src/allowance.ts` | The free AI replies per month and per day: counted, given back, read and set |
 | `src/conversations.ts` | Sessions, conversations and messages |
 | `src/widgets.ts` | Widgets, and what a visitor sees of one |
+| `src/assets.ts` | The website widget's files (`packages/chat-widget`): the loader, the panel's page and its security policy |
 | `src/limits.ts`, `src/human-check.ts` | Limits per address and conversation; the optional human check |
 | `src/jobs.ts` | `chat.retention`, nightly at 04:07 UTC |
 | `src/env.ts`, `src/runtime.ts` | The settings, all optional, and what is kept per process |
