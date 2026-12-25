@@ -100,6 +100,8 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `CREDENTIALS_KEY_WRAPPER`, `CREDENTIALS_LOCAL_KEY` | `kms`. The local wrapper is for development and tests only, and refuses to start here. |
 | `OPENAI_TEXT_MODEL`, `OPENAI_TEXT_REASONING_EFFORT` | `gpt-6-luna`, with no reasoning. |
 | `OPENAI_CHAT_MODEL`, `OPENAI_CHAT_REASONING_EFFORT` | The model of text chat answers (design 21.1): `gpt-6.2-sol`, with reasoning effort `low`. |
+| `CHAT_CLIENT_IP_HEADER` | `x-real-ip`, which Railway's proxy sets: the visitor's address, for the text chat's limits. |
+| `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SECRET` | Off. All three turn on a human check before a text chat starts (packages/chat runbook). |
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 
@@ -230,6 +232,7 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 | `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
 | `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
 | `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
+| `chat.retention` | 04:07 daily | Text chats (`chat_conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
 | `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |

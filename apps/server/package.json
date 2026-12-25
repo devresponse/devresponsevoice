@@ -32,6 +32,7 @@
     "@devresponse/voice-appointments": "workspace:*",
     "@devresponse/voice-billing-limits": "workspace:*",
     "@devresponse/voice-calls-runner": "workspace:*",
+    "@devresponse/voice-chat": "workspace:*",
     "@devresponse/voice-contracts": "workspace:*",
     "@devresponse/voice-core": "workspace:*",
     "@devresponse/voice-credentials": "workspace:*",

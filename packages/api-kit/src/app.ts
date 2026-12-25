@@ -14,6 +14,8 @@
 //   their handlers' signature checks, and /mcp and /tools/{name}, behind `callTokenAuth`. Each has its
 //   own body limit, and none has CORS, kit tokens, rate limits, the audit log or idempotency keys: a
 //   webhook handler is idempotent on the vendor's event ID (10.1).
+// - The public chat routes (public-routes.ts; catalog/chat.ts): /chat/v1/..., for visitors with no kit
+//   account, with CORS for every origin and their own body limits. Their handlers limit rates (21.6).
 
 import { ACT_AS_HEADER } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -26,6 +28,7 @@ import { authenticate, authorize } from './auth.ts';
 import { CALL_TOKEN_SECURITY_SCHEME, callRouteMeta, callTokenAuth } from './call-routes.ts';
 import type { CallTokens } from './call-token.ts';
 import { CALL_ROUTE_CATALOG } from './catalog/calls.ts';
+import { CHAT_ROUTE_CATALOG } from './catalog/chat.ts';
 import { ROUTE_CATALOG } from './catalog/index.ts';
 import { builtinRouter } from './catalog/v1/me.ts';
 import type { ApiEnv } from './context.ts';
@@ -39,6 +42,7 @@ import {
 } from './idempotency.ts';
 import type { KitTokenVerifier } from './kit-token.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
+import { CHAT_SESSION_SECURITY_SCHEME, PUBLIC_PATHS, publicCors, publicRouteMeta } from './public-routes.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
 import { KIT_TOKEN_SECURITY_SCHEME, voiceRouteMeta } from './route.ts';
 import type { Services } from './services.ts';
@@ -129,17 +133,21 @@ function notImplemented(): never {
 }
 
 /**
- * The routes a router declares, as `defineRoute` or `defineCallRoute` objects. Throws for one declared
- * any other way.
+ * The routes a router declares, as `defineRoute`, `defineCallRoute` or `definePublicRoute` objects.
+ * Throws for one declared any other way.
  */
 function declaredRoutes(router: OpenAPIHono<ApiEnv>): RouteConfig[] {
   const routes: RouteConfig[] = [];
   for (const definition of router.openAPIRegistry.definitions) {
     if (definition.type !== 'route') continue;
     const route = definition.route as RouteConfig;
-    if (voiceRouteMeta(route) === undefined && callRouteMeta(route) === undefined) {
+    if (
+      voiceRouteMeta(route) === undefined &&
+      callRouteMeta(route) === undefined &&
+      publicRouteMeta(route) === undefined
+    ) {
       throw new Error(
-        `${routeKey(route.method, route.path)} is not declared with defineRoute or defineCallRoute, so it has no scope (10.8)`,
+        `${routeKey(route.method, route.path)} is not declared with defineRoute, defineCallRoute or definePublicRoute, so it has no scope (10.8)`,
       );
     }
     routes.push(route);
@@ -184,13 +192,15 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
 
   const { services } = options;
   if (services !== undefined) {
-    for (const path of ['/v1/*', '/hooks/*', '/mcp', '/tools/*']) {
+    for (const path of ['/v1/*', '/hooks/*', '/mcp', '/tools/*', PUBLIC_PATHS]) {
       app.use(path, async (c, next) => {
         c.set('services', services);
         await next();
       });
     }
   }
+
+  app.use(PUBLIC_PATHS, publicCors());
 
   if (options.corsOrigin) {
     app.use(
@@ -258,8 +268,16 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
     description: "The call's own token (6.3): HS256, for one organization's allowed tools on one call.",
   });
 
+  app.openAPIRegistry.registerComponent('securitySchemes', CHAT_SESSION_SECURITY_SCHEME, {
+    type: 'http',
+    scheme: 'bearer',
+    description: "A visitor's chat session (21.3): random, from POST /chat/v1/sessions, for one conversation.",
+  });
+
   const catalog = new Map<string, RouteConfig>(
-    [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG].map((route) => [routeKey(route.method, route.path), route] as const),
+    [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG].map(
+      (route) => [routeKey(route.method, route.path), route] as const,
+    ),
   );
   const implemented = new Set<string>();
   let cached: OpenApiDocument | null = null;
@@ -269,8 +287,13 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
   };
 
   const routers = [builtinRouter(document), ...(options.routers ?? [])];
-  const callRoutes = new Map<string, RouteConfig>();
-  for (const route of catalog.values()) if (callRouteMeta(route) !== undefined) callRoutes.set(route.path, route);
+  /** The body limit of each path outside /v1: the largest of its methods' (a GET has none of its own). */
+  const bodyLimits = new Map<string, number>();
+  const limitBody = (route: RouteConfig): void => {
+    const limit = callRouteMeta(route)?.bodyLimitBytes ?? publicRouteMeta(route)?.bodyLimitBytes;
+    if (limit !== undefined) bodyLimits.set(route.path, Math.max(limit, bodyLimits.get(route.path) ?? 0));
+  };
+  for (const route of catalog.values()) limitBody(route);
   for (const router of routers) {
     for (const route of declaredRoutes(router)) {
       const key = routeKey(route.method, route.path);
@@ -281,17 +304,16 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
           `${key} must be implemented with the catalog's own route object, so its schema and scope stay as declared`,
         );
       }
-      if (callRouteMeta(route) !== undefined) callRoutes.set(route.path, route);
+      limitBody(route);
       implemented.add(key);
     }
   }
-  // Each call route's own body limit, before any handler of it is mounted.
-  for (const route of callRoutes.values()) {
-    const limit = callRouteMeta(route)?.bodyLimitBytes;
+  // Each call route's and public route's own body limit, before any handler of it is mounted.
+  for (const [path, maxSize] of bodyLimits) {
     app.use(
-      honoPath(route.path),
+      honoPath(path),
       bodyLimit({
-        maxSize: limit ?? DEFAULT_BODY_LIMIT_BYTES,
+        maxSize,
         onError: () => {
           throw new ApiProblem('payload_too_large');
         },

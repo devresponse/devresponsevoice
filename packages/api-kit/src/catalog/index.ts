@@ -4,18 +4,22 @@
 
 import type { RouteConfig } from '@hono/zod-openapi';
 import { OPS_BILLING_ROUTES } from './ops/billing.ts';
+import { OPS_CHAT_ROUTES } from './ops/chat.ts';
 import { OPS_PLATFORM_ROUTES } from './ops/platform.ts';
 import { BILLING_ROUTES } from './v1/billing.ts';
 import { CALL_ROUTES } from './v1/calls.ts';
+import { CHAT_ROUTES } from './v1/chat.ts';
 import { FILE_ROUTES } from './v1/files.ts';
 import { ME_ROUTES } from './v1/me.ts';
 import { ORG_ROUTES } from './v1/org.ts';
 import { OUTBOUND_ROUTES } from './v1/outbound.ts';
 
 export * as opsBilling from './ops/billing.ts';
+export * as opsChat from './ops/chat.ts';
 export * as opsPlatform from './ops/platform.ts';
 export * as billing from './v1/billing.ts';
 export * as calls from './v1/calls.ts';
+export * as chat from './v1/chat.ts';
 export * as files from './v1/files.ts';
 export * as me from './v1/me.ts';
 export * as org from './v1/org.ts';
@@ -28,7 +32,9 @@ export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...FILE_ROUTES,
   ...CALL_ROUTES,
   ...OUTBOUND_ROUTES,
+  ...CHAT_ROUTES,
   ...BILLING_ROUTES,
   ...OPS_PLATFORM_ROUTES,
+  ...OPS_CHAT_ROUTES,
   ...OPS_BILLING_ROUTES,
 ];

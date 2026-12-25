@@ -202,6 +202,19 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/ops/probes', 'ops.health'],
   ['GET', '/v1/ops/slos', 'ops.health'],
   ['GET', '/v1/ops/events/stream', 'ops.events'],
+  // 21.4
+  ['GET', '/v1/chat/widgets', 'chat.widgets'],
+  ['POST', '/v1/chat/widgets', 'chat.widgets'],
+  ['PATCH', '/v1/chat/widgets/{id}', 'chat.widgets'],
+  ['DELETE', '/v1/chat/widgets/{id}', 'chat.widgets'],
+  ['GET', '/v1/chat/conversations', 'chat.conversations'],
+  ['GET', '/v1/chat/conversations/{id}', 'chat.conversations'],
+  ['DELETE', '/v1/chat/conversations/{id}', 'chat.conversations'],
+  ['GET', '/v1/chat/usage', 'chat.usage'],
+  ['GET', '/v1/ops/chat/settings', 'ops.chat'],
+  ['PATCH', '/v1/ops/chat/settings', 'ops.chat'],
+  ['GET', '/v1/ops/chat/orgs/{id}', 'ops.chat'],
+  ['PUT', '/v1/ops/chat/orgs/{id}', 'ops.chat'],
   // 14.6 /v1/ops/billing
   ['GET', '/v1/ops/billing/catalog', 'ops.billing.catalog'],
   ['POST', '/v1/ops/billing/catalog/plan', 'ops.billing.catalog'],
@@ -322,8 +335,8 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
 });
 
 describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
-  it('has the sixteen /v1/ops groups and the rest under /v1', () => {
-    expect(OPS_GROUPS).toHaveLength(16);
+  it('has the seventeen /v1/ops groups and the rest under /v1', () => {
+    expect(OPS_GROUPS).toHaveLength(17);
     expect(V1_GROUPS.length + OPS_GROUPS.length).toBe(ROUTE_GROUPS.length);
   });
 
@@ -519,9 +532,13 @@ describe('the other named and derived rules', () => {
     expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'POST', 'calls')).toBe(false);
   });
 
-  it('deletes a call or an appointment for good only with voice.calls.read and voice.agents.manage (review item 54)', () => {
-    expect(ROUTE_GROUPS.filter((group) => ROUTE_SCOPES[group].delete !== undefined)).toEqual(['calls', 'appointments']);
-    for (const group of ['calls', 'appointments'] as const) {
+  it('deletes a call, an appointment or a chat for good only with voice.calls.read and voice.agents.manage (review item 54)', () => {
+    expect(ROUTE_GROUPS.filter((group) => ROUTE_SCOPES[group].delete !== undefined)).toEqual([
+      'calls',
+      'appointments',
+      'chat.conversations',
+    ]);
+    for (const group of ['calls', 'appointments', 'chat.conversations'] as const) {
       expect(isRequestAllowed(['voice.calls.read', 'voice.agents.manage'], 'DELETE', group)).toBe(true);
       expect(isRequestAllowed(['voice.calls.manage'], 'DELETE', group)).toBe(false);
       expect(isRequestAllowed(['voice.calls.manage', 'voice.agents.manage'], 'DELETE', group)).toBe(false);

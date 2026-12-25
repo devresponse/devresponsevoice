@@ -36,6 +36,9 @@ export const ID_PREFIXES = {
   voicemail: 'vm',
   billingCheckout: 'chko',
   billingRun: 'brun',
+  chatWidget: 'chw',
+  chatConversation: 'chc',
+  chatMessage: 'chm',
 } as const;
 export type IdKind = keyof typeof ID_PREFIXES;
 export type IdPrefix = (typeof ID_PREFIXES)[IdKind];

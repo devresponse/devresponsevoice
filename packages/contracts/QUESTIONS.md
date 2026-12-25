@@ -1907,6 +1907,16 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - `src/chat.ts` holds what the widget, the API and the service share: the limits, the settings' values and the wire format. The run input keeps AG-UI's names and reads only what the chat uses: the thread, the run and the last message. Earlier messages a client sends are ignored: the history is the stored one, so a visitor can't write the agent's lines.
 - 300 is `CHAT_DEFAULT_MONTHLY_AI_REPLIES`, the value the platform's setting starts from. It isn't read anywhere else: the operator changes the stored setting, or one organization's.
 
+### Q275. Who may use the chat's admin and operator endpoints, and how does a widget name its languages?
+
+**Design.** 21.4: widgets need `voice.agents.manage`; conversations have the "same permissions as calls"; the allowance and the operators' endpoints give none. 21.3: a widget shows "title, greeting, colour, languages, suggested questions".
+
+**Reading (integrator, 25 December 2026).**
+
+- No permission is new, so the kit needs no change. Reading and erasing a conversation take what reading and erasing a call take, and `GET /v1/chat/usage` takes `voice.agents.manage`, for whoever sets the widgets up, or either billing permission. Changing the allowance changes what the operator pays for, so `ops.chat` writes take `voice.ops.manage` and `voice.billing.manage` together, as the other writes about money do.
+- A greeting in one language is no use in another, so a widget has one entry per language, with its own title, greeting and suggested questions (`ChatWidgetPublicSchema.texts`). The first is the default. The languages are those the chat has words of its own in: English and French.
+- A widget's websites are origins: `https`, with an optional `*.` for every subdomain, or this computer for a developer (`ChatWebsiteSchema`). The pattern allows no space, quote or semicolon, because each goes into a `Content-Security-Policy` header as it is.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

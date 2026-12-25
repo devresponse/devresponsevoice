@@ -2,11 +2,11 @@
 
 <!-- Generated from packages/db/src/spec/tables.ts by `bun run spec:schema` in packages/db. Edit that file, not this one. -->
 
-Every table of design sections 8 and 14.7 (47 entries), the tables the merged contracts add, the tables owner packages added of their own (each note names the question that records why), and the migration runner's own table: its owner, who may read it, and every column (design 20.5 F2). F2 creates the shared tables in `packages/db/migrations`; every other table is created by its owner package, in its own `migrations/` folder, as written here. Column names the design doesn't give are proposals (`packages/db/QUESTIONS.md`), which the owner may settle with the integrator.
+Every table of design sections 8 and 14.7 (54 entries), the tables the merged contracts add, the tables owner packages added of their own (each note names the question that records why), and the migration runner's own table: its owner, who may read it, and every column (design 20.5 F2). F2 creates the shared tables in `packages/db/migrations`; every other table is created by its owner package, in its own `migrations/` folder, as written here. Column names the design doesn't give are proposals (`packages/db/QUESTIONS.md`), which the owner may settle with the integrator.
 
 Conventions: IDs are text, made by `newId` in `@devresponse/voice-core` (`con_…`), and organizations keep the kit's IDs. Times are `timestamptz`. Money is integer minor units with its currency. Codes are text with a `CHECK`. A child references its parent on `(org_id, parent_id)`, so a row never points into another organization. Organization tables call `voice_org_table` in their migration, platform tables `voice_platform_table` (`packages/db/README.md`, "Row-level security").
 
-Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, W2-TASK, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
+Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, W2-TASK, W2-CHAT, W2-CONS, W5-CAMP, W1-LIM, W4-CAT, W4-RATE, W4-BAPI, W1-EVT, W1-SAFE, F5.
 
 | Table | Owner | Access |
 | --- | --- | --- |
@@ -59,6 +59,13 @@ Owners: F2, W1-CRED, W1-FAIL, W1-API, W1-KNOW, W1-UPL, W1-APPT, W1-RUN, W1-OPS, 
 | [`observability_alerts`](#observability_alerts) | W1-OPS | platform |
 | [`observability_probes`](#observability_probes) | W1-OPS | platform |
 | [`call_tasks`](#call_tasks) | W2-TASK | org |
+| [`chat_widgets`](#chat_widgets) | W2-CHAT | org |
+| [`chat_conversations`](#chat_conversations) | W2-CHAT | org |
+| [`chat_messages`](#chat_messages) | W2-CHAT | org |
+| [`chat_usage`](#chat_usage) | W2-CHAT | org |
+| [`chat_org_settings`](#chat_org_settings) | W2-CHAT | org |
+| [`chat_platform_settings`](#chat_platform_settings) | W2-CHAT | platform |
+| [`chat_platform_usage`](#chat_platform_usage) | W2-CHAT | platform |
 | [`consents`](#consents) | W2-CONS | org |
 | [`do_not_call`](#do_not_call) | W2-CONS | org |
 | [`dncl_scrubs`](#dncl_scrubs) | W2-CONS | org |
@@ -1465,6 +1472,182 @@ Keys and constraints:
 - `INDEX (org_id, status, created_at DESC)`
 - `INDEX (org_id, created_at DESC, id DESC)`
 - `INDEX (org_id, phone) WHERE status IN ('held', 'scheduled', 'in_progress')`
+
+### `chat_widgets`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.5. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+A text chat an organization puts on its websites (21.2). Deleting one sets `deleted_at`: its conversations stay until their retention ends, and the nightly purge then removes it.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `chw_…` (core `newId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `public_key` | `text` | no |  | What the website's script names: random, unique, not a secret (21.3). |
+| `agent_id` | `text` | yes |  | The agent whose instructions AI answers follow; null when it has none, or it was deleted. |
+| `name` | `text` | no |  | Shown to staff. |
+| `websites` | `text[]` | no | `'{}'` | Origins that may frame the panel (contracts `ChatWebsiteSchema`). |
+| `color` | `text` | no |  | As `#rrggbb`. |
+| `texts` | `jsonb` | no |  | Per language, the default first: `[{ language, title, greeting, suggestions }]`; null words are the chat's own. |
+| `answer_level` | `text` | no |  | `instant` or `ai` (21.1). |
+| `enabled` | `bool` | no | `true` | Off: the widget answers as if it did not exist. |
+| `deleted_at` | `timestamptz` | yes |  |  |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `UNIQUE (public_key)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id) ON DELETE SET NULL (agent_id)`
+- `CHECK (answer_level IN ('instant', 'ai'))`
+
+### `chat_conversations`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.5, 21.6. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+A visitor's conversation. Deleted with its messages 90 days after its last message (21.6). No network address is stored.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `chc_…` (core `newId`). AG-UI's `threadId`. |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `widget_id` | `text` | no |  |  |
+| `channel` | `text` | no | `'web'` | `web`; messaging apps come in step 4 (21.7). |
+| `session_hash` | `bytea` | no |  | SHA-256 of the visitor's session token; the token itself is never stored. |
+| `session_expires_at` | `timestamptz` | no |  |  |
+| `language` | `text` | no |  | `en` or `fr`. |
+| `page_url` | `text` | yes |  | The website's page it was opened on, without query or fragment. |
+| `message_count` | `int` | no | `0` | The last message's `seq`; 0 before the first. |
+| `answering_until` | `timestamptz` | yes |  | Set while an answer is being written, so a conversation has one at a time; past, it no longer counts. |
+| `last_message_at` | `timestamptz` | no |  | When the last message was stored; at first, when it started. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `UNIQUE (session_hash)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)`
+- `CHECK (channel IN ('web'))`
+- `CHECK (language IN ('en', 'fr'))`
+- `INDEX (org_id, last_message_at DESC, id DESC)`
+- `INDEX (last_message_at)`
+- `INDEX (org_id, widget_id)`
+
+### `chat_messages`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.5. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+One message of a conversation. Its tokens are the record of what an AI answer cost.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | no |  | Primary key: `chm_…` (core `newId`). |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `conversation_id` | `text` | no |  |  |
+| `seq` | `int` | no |  | Its place in the conversation, from 1. |
+| `sender` | `text` | no |  | `visitor`, `agent` or `staff`. |
+| `text` | `text` | no |  |  |
+| `client_id` | `text` | yes |  | The ID the visitor's client gave the message, so one sent twice is stored once. |
+| `answered_by` | `text` | yes |  | The agent's messages only: `instant`, `ai`, or `none` when nothing was found. |
+| `sources` | `jsonb` | no | `'[]'` | Where the answer comes from: `[{ kind, title }]`. |
+| `model` | `text` | yes |  | AI answers: the vendor's model ID. |
+| `paid_by` | `text` | yes |  | AI answers: `deployment` or `org`, whose key it ran on (7.5). |
+| `input_tokens` | `int` | yes |  | AI answers: every token read, the cached ones included; null when the vendor gave no count. |
+| `cached_input_tokens` | `int` | yes |  |  |
+| `output_tokens` | `int` | yes |  |  |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `UNIQUE (org_id, conversation_id, seq)`
+- `UNIQUE (org_id, conversation_id, client_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `FOREIGN KEY (org_id, conversation_id) REFERENCES chat_conversations (org_id, id) ON DELETE CASCADE`
+- `CHECK (sender IN ('visitor', 'agent', 'staff'))`
+- `CHECK (answered_by IN ('instant', 'ai', 'none'))`
+- `CHECK (paid_by IN ('deployment', 'org'))`
+- `INDEX (org_id, conversation_id) WHERE answered_by = 'none'`
+
+### `chat_usage`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.1, 21.5. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+AI replies per organization and month. The organization may read it; only the platform writes it.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `month` | `text` | no |  | The calendar month in the organization's time zone, such as `2027-01`. |
+| `ai_replies` | `int` | no |  | Counted before the model is asked, given back when it fails before its first word. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id, month)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (ai_replies >= 0)`
+
+### `chat_org_settings`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.1, 21.5. Access: Organization: `org_id` not null, forced row-level security (`voice_org_table`).
+
+An organization's own allowance, set by the operator. It may read it; only the platform writes it.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
+| `monthly_ai_replies` | `int` | yes |  | Free AI replies in a month; null for the platform's default. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (org_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (monthly_ai_replies >= 0)`
+
+### `chat_platform_settings`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.1, 21.5. Access: Platform only (`voice_platform_table`).
+
+One row: what applies to every organization. The migration writes it, `PATCH /v1/ops/chat/settings` changes it.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `id` | `bool` | no | `true` | Always true: there is one row. |
+| `monthly_ai_replies` | `int` | no |  | Free AI replies of an organization in a month (300 at first). |
+| `daily_ai_replies` | `int` | no |  | AI replies of the whole platform in a UTC day (2,000 at first). |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
+| `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
+
+Keys and constraints:
+
+- `PRIMARY KEY (id)`
+- `CHECK (id)`
+- `CHECK (monthly_ai_replies >= 0)`
+- `CHECK (daily_ai_replies >= 0)`
+
+### `chat_platform_usage`
+
+Owner: **W2-CHAT** (`packages/chat`). Design: 21.1, 21.5. Access: Platform only (`voice_platform_table`).
+
+AI replies of the whole platform per UTC day.
+
+| Column | Type | Null | Default | Note |
+| --- | --- | --- | --- | --- |
+| `day` | `date` | no |  |  |
+| `ai_replies` | `int` | no |  |  |
+
+Keys and constraints:
+
+- `PRIMARY KEY (day)`
+- `CHECK (ai_replies >= 0)`
 
 ### `consents`
 

@@ -1,0 +1,208 @@
+// Answers one message (design 21.1, 21.3) as a stream of AG-UI events. No database transaction is open
+// while an answer streams: the facts are read in one short transaction before it, and the answer is
+// stored in another after it.
+//
+// On a widget with AI answers: the reply is counted, the model asked, and its words passed on as they
+// come. Whatever stops that before the first word (the allowance, the day's limit, the model) leads to
+// an instant answer instead. After the first word there is no going back: what the visitor saw is
+// stored, and the run ends in an error.
+
+import { domain, type Services } from '@devresponse/voice-api-kit';
+import {
+  CHAT_ANSWER_EVENT,
+  type ChatModelAnswer,
+  type ChatModelUsage,
+  type ChatStreamEvent,
+  type FoundPassage,
+  isVendorError,
+} from '@devresponse/voice-contracts';
+import { newId } from '@devresponse/voice-core';
+import { orgDb, withOrg } from '@devresponse/voice-db';
+import { giveBackReply, type Reservation, reserveReply } from './allowance.ts';
+import { finishAnswer, type MessageRow, type Session, type StoredAnswer } from './conversations.ts';
+import { type Answer, courtesy, type Facts, instantAnswer, sourcesOf } from './instant.ts';
+import { MAX_OUTPUT_TOKENS, PASSAGE_TOKENS, systemPrompt, turnsOf } from './prompt.ts';
+import { WORDS } from './texts.ts';
+import { meaningfulWords } from './words.ts';
+
+/** How long the model's first word and its whole answer may take. */
+export const FIRST_TEXT_TIMEOUT_MS = 10_000;
+export const ANSWER_TIMEOUT_MS = 60_000;
+/** The search takes a question of at most this many characters (contracts `SearchKnowledgeInputSchema`). */
+const QUERY_MAX_CHARS = 500;
+
+export interface Question {
+  runId: string;
+  text: string;
+  /** The messages before it, oldest first. */
+  history: ReadonlyArray<Pick<MessageRow, 'sender' | 'text'>>;
+}
+
+/** A follow-up such as "and on Sunday?" is searched for with the question before it. */
+function searchQuery(question: Question): string {
+  const before = question.history.filter((message) => message.sender === 'visitor').at(-1);
+  const short = before !== undefined && meaningfulWords(question.text).length < 3;
+  return (short ? `${question.text}\n${before.text}` : question.text).slice(0, QUERY_MAX_CHARS);
+}
+
+async function gather(s: Services, session: Session, query: string, keywordOnly: boolean) {
+  const knowledge = domain(s, 'knowledge');
+  return withOrg(s.db, session.orgId, async (tx) => {
+    const ctx = { orgId: session.orgId };
+    const hours = await knowledge.getOrgHours(tx, ctx, {});
+    const { services } = await knowledge.getServices(tx, ctx, {});
+    const agent =
+      session.widget.agent_id === null
+        ? undefined
+        : await orgDb(tx)
+            .selectFrom('agents')
+            .select(['name', 'extra_instructions'])
+            .where('id', '=', session.widget.agent_id)
+            .where('deleted_at', 'is', null)
+            .executeTakeFirst();
+    // Last: a search that fails answers from the hours and services alone.
+    let passages: FoundPassage[] = [];
+    try {
+      passages = await knowledge.findPassages(tx, { query, keywordOnly, maxTokens: PASSAGE_TOKENS });
+    } catch (error) {
+      s.logger.warn('chat: the knowledge search failed', { org_id: session.orgId, error });
+    }
+    const facts: Facts = { hours, services, passages };
+    return { facts, agent: agent && { name: agent.name, extraInstructions: agent.extra_instructions } };
+  });
+}
+
+/** Counts a reply and asks the model; null when the answer has to be instant. */
+async function openModel(
+  s: Services,
+  session: Session,
+  question: Question,
+  signal: AbortSignal,
+): Promise<{ answer: ChatModelAnswer; reservation: Reservation; facts: Facts } | null> {
+  const reservation = await reserveReply(s.db, session.orgId, s.now());
+  if (reservation === null) return null;
+  try {
+    const { facts, agent } = await gather(s, session, searchQuery(question), false);
+    const answer = await domain(s, 'failover').withFailover(
+      'llm.chat',
+      (model) =>
+        model.open({
+          purpose: 'chat.answer',
+          system: systemPrompt({ orgName: session.orgName, agent: agent ?? null, facts }),
+          turns: turnsOf(question.history, question.text),
+          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          firstTextTimeoutMs: FIRST_TEXT_TIMEOUT_MS,
+          timeoutMs: ANSWER_TIMEOUT_MS,
+          signal,
+        }),
+      { orgId: session.orgId },
+    );
+    return { answer, reservation, facts };
+  } catch (error) {
+    await giveBackReply(s.db, reservation);
+    s.logger.warn('chat: no AI answer, so an instant one', {
+      org_id: session.orgId,
+      kind: isVendorError(error) ? error.kind : 'internal',
+      error,
+    });
+    return null;
+  }
+}
+
+/**
+ * The answer as events. `signal` ends when the visitor has gone: what was written by then is stored.
+ * Never throws: every failure is a `RUN_ERROR`.
+ */
+export async function* answerEvents(
+  s: Services,
+  session: Session,
+  question: Question,
+  signal: AbortSignal,
+): AsyncGenerator<ChatStreamEvent, void, undefined> {
+  const { conversation, orgId } = session;
+  const run = { threadId: conversation.id, runId: question.runId };
+  const words = WORDS[conversation.language];
+  const messageId = newId('chatMessage');
+  let stored = false;
+  const store = async (answer: Omit<StoredAnswer, 'id'> | null): Promise<void> => {
+    if (stored) return;
+    stored = true;
+    await withOrg(s.db, orgId, (tx) => finishAnswer(tx, session, answer && { id: messageId, ...answer }, s.now()));
+  };
+
+  try {
+    yield { type: 'RUN_STARTED', ...run };
+    let instant: Answer | null = courtesy(question.text, conversation.language);
+    if (instant === null && session.widget.answer_level === 'ai') {
+      const opened = await openModel(s, session, question, signal);
+      if (opened !== null) {
+        let text = '';
+        let usage: ChatModelUsage | null = null;
+        const ai = { model: opened.answer.model, paidBy: opened.answer.paidBy };
+        const partial = () =>
+          store(
+            text.trim() === ''
+              ? null
+              : { text, answeredBy: 'ai', sources: sourcesOf(text, opened.facts.passages), ai: { ...ai, usage } },
+          );
+        let failed = false;
+        try {
+          for await (const event of opened.answer.events) {
+            if (event.type === 'end') {
+              usage = event.usage;
+            } else {
+              if (text === '') yield { type: 'TEXT_MESSAGE_START', messageId, role: 'assistant' };
+              text += event.text;
+              yield { type: 'TEXT_MESSAGE_CONTENT', messageId, delta: event.text };
+            }
+          }
+        } catch (error) {
+          failed = true;
+          s.logger.warn('chat: an AI answer broke off', {
+            org_id: orgId,
+            kind: isVendorError(error) ? error.kind : 'internal',
+            error,
+          });
+        } finally {
+          // Also when the visitor left and the stream was closed at a `yield`.
+          if (signal.aborted) await partial();
+        }
+        if (signal.aborted) return;
+        if (text.trim() !== '') {
+          const sources = sourcesOf(text, opened.facts.passages);
+          await partial();
+          if (failed) {
+            yield { type: 'RUN_ERROR', message: words.failed, code: 'answer_interrupted' };
+            return;
+          }
+          yield { type: 'CUSTOM', name: CHAT_ANSWER_EVENT, value: { answeredBy: 'ai', sources } };
+          yield { type: 'TEXT_MESSAGE_END', messageId };
+          yield { type: 'RUN_FINISHED', ...run };
+          return;
+        }
+        // It ended without a word: refused, or empty. The visitor gets an instant answer.
+        await giveBackReply(s.db, opened.reservation);
+      }
+    }
+    if (instant === null) {
+      const { facts } = await gather(s, session, question.text.slice(0, QUERY_MAX_CHARS), true);
+      instant = instantAnswer(question.text, conversation.language, facts);
+    }
+    await store({ ...instant, ai: null });
+    yield { type: 'TEXT_MESSAGE_START', messageId, role: 'assistant' };
+    yield { type: 'TEXT_MESSAGE_CONTENT', messageId, delta: instant.text };
+    yield {
+      type: 'CUSTOM',
+      name: CHAT_ANSWER_EVENT,
+      value: { answeredBy: instant.answeredBy, sources: instant.sources },
+    };
+    yield { type: 'TEXT_MESSAGE_END', messageId };
+    yield { type: 'RUN_FINISHED', ...run };
+  } catch (error) {
+    s.logger.error('chat: a message could not be answered', { org_id: orgId, error });
+    yield { type: 'RUN_ERROR', message: words.failed, code: 'unavailable' };
+  } finally {
+    // Whatever happened, the conversation takes the next message.
+    await store(null).catch((error) => s.logger.error('chat: a conversation stays held', { org_id: orgId, error }));
+  }
+}
