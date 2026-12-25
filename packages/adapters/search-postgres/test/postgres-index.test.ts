@@ -117,6 +117,30 @@ searchIndexContract('postgres', {
 });
 
 describe('PostgresSearchIndex', () => {
+  it('finds a chunk by any word of a question when searching by keyword alone (QUESTIONS.md Q4)', async () => {
+    await database.ready();
+    const index = createPostgresSearchIndex({ db: database.db });
+    await database.seedOrg('org_search_any');
+    const space = { orgId: 'org_search_any', generation: 1, fingerprint: 'test:1024' };
+    const vector = new Array<number>(1024).fill(0);
+    vector[0] = 1;
+    const chunk = { docId: 'doc_any', vector, lang: 'en', kind: 'document' } as const;
+    await writeChunks(space, [
+      { ...chunk, id: 'chk_any_parking', text: 'Free parking is behind the building.' },
+      { ...chunk, id: 'chk_any_cards', text: 'We accept cards and cash.' },
+      { ...chunk, id: 'chk_any_both', text: 'Parking tickets are paid by cards at the machine. Parking is patrolled.' },
+    ]);
+    const query = { mode: 'keyword', topK: 8, timeoutMs: 5000 } as const;
+    const ids = async (text: string) => (await index.search(space, { ...query, text })).map((hit) => hit.chunkId);
+    expect(await ids('Is there somewhere with parking near you?')).toEqual(['chk_any_both', 'chk_any_parking']);
+    // Every word first, whatever the rank of the others.
+    expect((await ids('free parking'))[0]).toBe('chk_any_parking');
+    expect(await ids("where's the !(garage & | :*")).toEqual([]);
+    // A hybrid search still wants every word: only the vector finds these.
+    const hybrid = await index.search(space, { ...query, mode: 'hybrid', vector, text: 'somewhere with parking' });
+    expect(hybrid.every((hit) => hit.matchedBy.join() === 'vector')).toBe(true);
+  });
+
   it('matches English and French by their own stemming (7.6 "Search")', async () => {
     await database.ready();
     const index = createPostgresSearchIndex({ db: database.db });
