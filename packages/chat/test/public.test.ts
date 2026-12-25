@@ -316,6 +316,15 @@ describe('limits', () => {
     await res.text();
   });
 
+  it('leaves the widget for others at an address where chats look for new messages', async () => {
+    const { key } = await h.widget();
+    const session = await h.start(key);
+    for (let n = 0; n <= ADDRESS_LIMITS.reads.limit; n += 1) {
+      await h.request('GET', '/chat/v1/messages', { token: session.session_token });
+    }
+    expect((await h.request('GET', `/chat/v1/widgets/${key}`)).status).toBe(200);
+  });
+
   it('limits messages per conversation and per address, and says when to come back', async () => {
     const session = await chat({ answer_level: 'instant' });
     for (let n = 0; n < CONVERSATION_LIMIT.limit; n += 1) await h.say(session, 'Hello');

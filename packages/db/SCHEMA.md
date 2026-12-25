@@ -1576,6 +1576,7 @@ One message of a conversation. Its tokens are the record of what an AI answer co
 | `output_tokens` | `int` | yes |  |  |
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `author_id` | `text` | yes |  | The team's messages only: the kit user, or key, that wrote it. |
+| `helpful` | `bool` | yes |  | The agent's messages only: what the visitor said of it. |
 
 Keys and constraints:
 
@@ -1589,6 +1590,7 @@ Keys and constraints:
 - `CHECK (answered_by IN ('instant', 'ai', 'none'))`
 - `CHECK (paid_by IN ('deployment', 'org'))`
 - `INDEX (org_id, conversation_id) WHERE answered_by = 'none'`
+- `INDEX (org_id, conversation_id) WHERE helpful = false`
 
 ### `chat_usage`
 

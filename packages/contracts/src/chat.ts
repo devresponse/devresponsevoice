@@ -181,6 +181,8 @@ export const ChatPublicMessageSchema = z.strictObject({
   text: z.string(),
   answered_by: ChatAnsweredBySchema.nullable(),
   sources: z.array(ChatSourceSchema),
+  /** Whether the visitor found an answer helpful; null until they say, and on other messages. */
+  helpful: z.boolean().nullable(),
   created_at: TimestampSchema,
 });
 export type ChatPublicMessage = z.infer<typeof ChatPublicMessageSchema>;
@@ -209,8 +211,14 @@ export type ChatSession = z.infer<typeof ChatSessionSchema>;
 export const ChatPublicMessagesSchema = z.strictObject({
   items: z.array(ChatPublicMessageSchema),
   answering: ChatAnsweringSchema,
+  /** The visitor waits for the team, so a reply may come at any time. */
+  waiting: z.boolean(),
 });
 export type ChatPublicMessages = z.infer<typeof ChatPublicMessagesSchema>;
+
+/** `POST /chat/v1/messages/{id}/rating`: null takes it back. */
+export const ChatRatingSchema = z.strictObject({ helpful: z.boolean().nullable() });
+export type ChatRating = z.infer<typeof ChatRatingSchema>;
 
 const Field = z.string().trim().min(1).max(CHAT_LIMITS.REQUEST_FIELD_MAX_CHARS);
 

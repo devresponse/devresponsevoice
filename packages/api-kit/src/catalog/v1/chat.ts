@@ -193,6 +193,7 @@ export const ChatMessageSchema = z
     }),
     sources: z.array(ChatSourceSchema),
     model: z.string().nullable().meta({ description: 'The model of an AI answer.' }),
+    helpful: z.boolean().nullable().meta({ description: 'What the visitor said of an answer; null until they do.' }),
     author_id: z
       .string()
       .nullable()
@@ -220,6 +221,10 @@ export const listChatConversations = defineRoute(
           .enum(['true'])
           .optional()
           .meta({ description: 'Only conversations with a question nothing was found for.' }),
+        unhelpful: z
+          .enum(['true'])
+          .optional()
+          .meta({ description: 'Only conversations with an answer the visitor said did not help.' }),
         waiting: z
           .enum(['true'])
           .optional()

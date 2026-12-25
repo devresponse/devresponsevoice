@@ -127,9 +127,9 @@ export function answeringNow(row: Pick<ConversationRow, 'answering' | 'staff_at'
 }
 
 /**
- * Stores the visitor's message and, unless the team answers, marks the conversation as being
- * answered, in one transaction under the conversation's lock: one answer at a time, whichever copy serves it, and a message sent twice
- * (the same client ID) is refused rather than answered twice.
+ * Stores the visitor's message and, unless the team answers, marks the conversation as being answered,
+ * in one transaction under the conversation's lock: one answer at a time, whichever copy serves it, and
+ * a message sent twice (the same client ID) is refused rather than answered twice.
  */
 export async function takeQuestion(
   tx: OrgTransaction,
@@ -253,13 +253,35 @@ export function messagesAfter(tx: OrgTransaction, conversationId: string, after:
     .execute();
 }
 
-export async function whoAnswers(tx: OrgTransaction, id: string, now: Date): Promise<ChatAnswering> {
+/** What a visitor's client asks for: the messages after `after`, who answers now, and whether they wait. */
+export async function publicConversation(tx: OrgTransaction, id: string, after: number, now: Date) {
   const row = await orgDb<Db>(tx)
     .selectFrom('chat_conversations')
-    .select(['answering', 'staff_at'])
+    .select(['answering', 'staff_at', 'waiting_since'])
     .where('id', '=', id)
     .executeTakeFirst();
-  return row === undefined ? 'agent' : answeringNow(row, now);
+  return {
+    items: await publicMessages(tx, id, after),
+    answering: row === undefined ? ('agent' as const) : answeringNow(row, now),
+    waiting: row !== undefined && row.waiting_since !== null,
+  };
+}
+
+/** Keeps what a visitor says of an answer of theirs. */
+export async function rateAnswer(
+  tx: OrgTransaction,
+  conversationId: string,
+  id: string,
+  helpful: boolean | null,
+): Promise<void> {
+  const rated = await orgDb<Db>(tx)
+    .updateTable('chat_messages')
+    .set({ helpful })
+    .where('id', '=', id)
+    .where('conversation_id', '=', conversationId)
+    .where('sender', '=', 'agent')
+    .executeTakeFirst();
+  if (rated.numUpdatedRows === 0n) throw new DomainError('not_found', 'No answer with that ID in this chat.');
 }
 
 /** The conversation as its visitor sees it: no model, no tokens. */
@@ -271,6 +293,7 @@ export async function publicMessages(tx: OrgTransaction, id: string, after: numb
     text: row.text,
     answered_by: row.answered_by,
     sources: row.sources,
+    helpful: row.helpful,
     created_at: row.created_at.toISOString(),
   }));
 }
@@ -319,6 +342,7 @@ export async function listConversations(
     limit: number;
     widgetId?: string;
     unanswered?: boolean;
+    unhelpful?: boolean;
     waiting?: boolean;
     after?: { at: Date; id: string };
   },
@@ -330,6 +354,18 @@ export async function listConversations(
     .limit(options.limit + 1);
   if (options.widgetId !== undefined) query = query.where('c.widget_id', '=', options.widgetId);
   if (options.waiting) query = query.where('c.waiting_since', 'is not', null);
+  if (options.unhelpful) {
+    query = query.where((eb) =>
+      eb.exists(
+        eb
+          .selectFrom('chat_messages as u')
+          .select('u.id')
+          .whereRef('u.org_id', '=', 'c.org_id')
+          .whereRef('u.conversation_id', '=', 'c.id')
+          .where('u.helpful', '=', false),
+      ),
+    );
+  }
   if (options.unanswered) {
     query = query.where((eb) =>
       eb.exists(
@@ -375,6 +411,7 @@ export function messageJson(message: MessageRow) {
     sources: message.sources,
     model: message.model,
     author_id: message.author_id,
+    helpful: message.helpful,
     created_at: message.created_at.toISOString(),
   };
 }

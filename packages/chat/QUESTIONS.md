@@ -28,7 +28,7 @@ Reading: when it has at least half of the question's meaningful words (without t
 
 ## Q6. What are the limits per visitor and address?
 
-21.6 gives none. Reading, in `src/limits.ts`: 30 chats started an hour, 120 messages and 600 reads in 10 minutes per address; 10 messages a minute and 200 in all per conversation. They are counted in each copy's memory, as api-kit's are (its Q1). An address is a key in memory only, never stored or logged.
+21.6 gives none. Reading, in `src/limits.ts`: 30 chats started an hour, 120 messages, 600 loads of the widget and 3,000 looks for new messages in 10 minutes per address (an open chat that waits for the team looks every 5 seconds, and an office shares an address); 10 messages a minute and 200 in all per conversation. They are counted in each copy's memory, as api-kit's are (its Q1). An address is a key in memory only, never stored or logged.
 
 ## Q7. Which sources does an AI answer name?
 
@@ -41,3 +41,7 @@ Reading: the widget stops at once, sessions included, and its conversations stay
 ## Q9. How many requests may a visitor send the team?
 
 Each one emails staff. Reading: 5 in a conversation (contracts `CHAT_LIMITS.REQUESTS_PER_CONVERSATION`) and 10 an hour per address. How the team takes part in a chat is the contracts' Q276.
+
+## Q10. May a visitor say whether an answer helped?
+
+The design doesn't say. Reading: yes, helpful or not, for each answer, and it can be changed or taken back. Staff list the conversations with an unhelpful answer (`GET /v1/chat/conversations?unhelpful=true`), next to those with an unanswered question, to see what the knowledge base lacks.

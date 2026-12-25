@@ -1,10 +1,11 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ChatSession, ChatStreamEvent } from '@devresponse/voice-contracts';
+import type { ChatPublicMessage, ChatSession, ChatStreamEvent } from '@devresponse/voice-contracts';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { ApiError, ChatApi } from '../src/api.ts';
 import { asText, contrast, inkOn } from '../src/color.ts';
+import { answered, asked, isStored, lastSeq, merge, unread } from '../src/lines.ts';
 import { readEvents } from '../src/sse.ts';
 import { piecesOf } from '../src/text.ts';
 import { pickLanguage } from '../src/words.ts';
@@ -97,6 +98,41 @@ describe('the API', () => {
     );
     const error = await api.messages('cs_1').catch((thrown: unknown) => thrown);
     expect(error instanceof ApiError && error.status).toBe(429);
+    // No `retry-after`: waiting doesn't help.
+    expect(error instanceof ApiError && error.full).toBe(true);
+  });
+});
+
+describe('the lines', () => {
+  const message = (seq: number, sender: ChatPublicMessage['sender'], text: string): ChatPublicMessage => ({
+    id: `chm_${seq}`,
+    seq,
+    sender,
+    text,
+    answered_by: sender === 'agent' ? 'ai' : null,
+    sources: [],
+    helpful: null,
+    created_at: '2027-01-01T00:00:00Z',
+  });
+
+  it("puts the server's copy in the place of the panel's own, and keeps what the server lacks last", () => {
+    let lines = [
+      asked('q1', 'Hi '),
+      { ...answered('chm_2'), text: 'Hel', offer: 'message' as const },
+      asked('q2', 'Hi'),
+    ];
+    lines = merge(lines, [message(1, 'visitor', 'Hi'), message(2, 'agent', 'Hello')]);
+    expect(lines.map(({ key, seq, text, offer }) => [key, seq, text, offer])).toEqual([
+      ['q1', 1, 'Hi', null],
+      ['chm_2', 2, 'Hello', 'message'],
+      ['q2', null, 'Hi', null],
+    ]);
+    expect([isStored(lines, 'q1'), isStored(lines, 'q2'), lastSeq(lines)]).toEqual([true, false, 2]);
+    // The team wrote before the second question was stored.
+    lines = merge(lines, [message(3, 'staff', 'Sam here'), message(4, 'visitor', 'Hi')]);
+    expect(lines.map((line) => line.key)).toEqual(['q1', 'chm_2', 'chm_3', 'q2']);
+    expect(merge(lines, [message(3, 'staff', 'Sam here')])).toHaveLength(4);
+    expect([unread(lines, 2), unread(lines, 3)]).toEqual([1, 0]);
   });
 });
 

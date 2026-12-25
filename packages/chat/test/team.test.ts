@@ -97,6 +97,7 @@ describe('POST /chat/v1/requests', () => {
       text: '',
     });
     expect(sent.status).toBe(201);
+    expect(sent.body).toMatchObject({ answering: 'agent', waiting: true });
     expect(sent.body.items).toMatchObject([
       { seq: 1, sender: 'visitor', text: 'I would like an appointment.\nFor: Cleaning\nWhen: Friday morning' },
       { seq: 2, sender: 'agent', text: WORDS.en.appointmentSent },
@@ -160,7 +161,7 @@ describe('the team answers', () => {
     expect(replied.body).toMatchObject({ seq: 3, sender: 'staff', author_id: `usr_${ORG_A}` });
     expect(await waiting()).toBe(0);
     const seen = await read(session);
-    expect(seen.answering).toBe('staff');
+    expect(seen).toMatchObject({ answering: 'staff', waiting: false });
     expect(seen.items.at(-1)).toMatchObject({ sender: 'staff', text: 'Hi Ana, this is Sam.' });
 
     h.clock.advance(60_000);
@@ -200,5 +201,26 @@ describe('the team answers', () => {
     expect((await h.as(ORG_B, 'PATCH', path(session), { answering: 'staff' })).status).toBe(404);
     h.clock.advance(31 * 24 * HOUR);
     expect((await h.as(ORG_A, 'POST', path(session, '/messages'), { text: 'Hi' })).status).toBe(409);
+  });
+});
+
+describe('POST /chat/v1/messages/{id}/rating', () => {
+  it('keeps what the visitor says of an answer in their own chat, and lists the unhelpful ones', async () => {
+    const widget = await h.widget();
+    const session = await h.start(widget.key);
+    await h.say(session, 'Do you sell gift cards?');
+    const [question, answer] = (await read(session)).items;
+    const rate = async (by: ChatSession, id: string | undefined, helpful: unknown) =>
+      (await h.request('POST', `/chat/v1/messages/${id}/rating`, { token: by.session_token, body: { helpful } }))
+        .status;
+    expect(await rate(session, answer?.id, false)).toBe(204);
+    expect((await read(session)).items[1]?.helpful).toBe(false);
+    const unhelpful = async () => (await h.as(ORG_A, 'GET', '/v1/chat/conversations?unhelpful=true')).body.items.length;
+    expect(await unhelpful()).toBe(1);
+    expect((await conversation(session)).messages[1].helpful).toBe(false);
+    expect(await rate(session, answer?.id, null)).toBe(204);
+    expect(await unhelpful()).toBe(0);
+    expect(await rate(session, question?.id, true)).toBe(404);
+    expect(await rate(await h.start(widget.key), answer?.id, true)).toBe(404);
   });
 });

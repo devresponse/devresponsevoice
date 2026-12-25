@@ -1779,6 +1779,7 @@ export const TABLES: readonly TableSpec[] = [
       col('output_tokens', 'int?', ''),
       createdAt(),
       col('author_id', 'text?', "The team's messages only: the kit user, or key, that wrote it."),
+      col('helpful', 'bool?', "The agent's messages only: what the visitor said of it."),
     ],
     keys: [
       'PRIMARY KEY (id)',
@@ -1791,6 +1792,7 @@ export const TABLES: readonly TableSpec[] = [
       "CHECK (answered_by IN ('instant', 'ai', 'none'))",
       "CHECK (paid_by IN ('deployment', 'org'))",
       "INDEX (org_id, conversation_id) WHERE answered_by = 'none'",
+      'INDEX (org_id, conversation_id) WHERE helpful = false',
     ],
   },
   {

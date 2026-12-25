@@ -3,7 +3,8 @@
 
 import type {
   ChatLanguage,
-  ChatPublicMessage,
+  ChatPublicMessages,
+  ChatRequestInput,
   ChatSession,
   ChatStreamEvent,
   ChatWidgetPublic,
@@ -19,9 +20,12 @@ export interface FrameData {
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  /** A limit that waiting doesn't lift: the chat has all the messages it can hold. */
+  readonly full: boolean;
+  constructor(status: number, full = false) {
     super(`HTTP ${status}`);
     this.status = status;
+    this.full = full;
   }
 }
 
@@ -39,7 +43,8 @@ export class ChatApi {
     const res = await this.#fetch(new URL(path, this.#base), init);
     if (!res.ok) {
       await res.body?.cancel();
-      throw new ApiError(res.status);
+      // Every limit that passes says when.
+      throw new ApiError(res.status, res.status === 429 && !res.headers.has('retry-after'));
     }
     return res;
   }
@@ -58,16 +63,38 @@ export class ChatApi {
     return (await res.json()) as ChatSession;
   }
 
-  async messages(token: string): Promise<ChatPublicMessage[]> {
-    const res = await this.#ask('messages', { headers: { authorization: `Bearer ${token}` } });
-    return ((await res.json()) as { items: ChatPublicMessage[] }).items;
+  /** The conversation from after `after` on. */
+  async messages(token: string, after = 0): Promise<ChatPublicMessages> {
+    const res = await this.#ask(`messages?after=${after}`, { headers: { authorization: `Bearer ${token}` } });
+    return (await res.json()) as ChatPublicMessages;
   }
 
-  async *send(session: ChatSession, message: { id: string; text: string }): AsyncGenerator<ChatStreamEvent> {
-    const res = await this.#ask('messages', {
+  #post(token: string, path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+    return this.#ask(path, {
       method: 'POST',
-      headers: { authorization: `Bearer ${session.session_token}`, 'content-type': 'application/json' },
-      body: JSON.stringify({
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      ...(signal === undefined ? {} : { signal }),
+    });
+  }
+
+  async request(token: string, input: ChatRequestInput): Promise<ChatPublicMessages> {
+    return (await (await this.#post(token, 'requests', input)).json()) as ChatPublicMessages;
+  }
+
+  async rate(token: string, id: string, helpful: boolean | null): Promise<void> {
+    await this.#post(token, `messages/${encodeURIComponent(id)}/rating`, { helpful });
+  }
+
+  async *send(
+    session: ChatSession,
+    message: { id: string; text: string },
+    signal?: AbortSignal,
+  ): AsyncGenerator<ChatStreamEvent> {
+    const res = await this.#post(
+      session.session_token,
+      'messages',
+      {
         threadId: session.conversation_id,
         runId: message.id,
         state: {},
@@ -75,8 +102,9 @@ export class ChatApi {
         tools: [],
         context: [],
         forwardedProps: {},
-      }),
-    });
+      },
+      signal,
+    );
     if (res.body === null) throw new ApiError(502);
     for await (const event of readEvents(res.body)) yield event as ChatStreamEvent;
   }
