@@ -2,6 +2,7 @@
 // against (F3, design 20.3). Read-only for every other package (AGENTS.md rule 2). Fakes and
 // contract suites are separate entry points: `@devresponse/voice-contracts/fakes` and `/suites`.
 
+export * from './chat.ts';
 export * from './common.ts';
 export * from './constants.ts';
 export * from './documents.ts';
@@ -32,6 +33,7 @@ export * from './tools.ts';
 export * from './vendors/billing-provider.ts';
 export * from './vendors/blob-store.ts';
 export * from './vendors/carrier.ts';
+export * from './vendors/chat-model.ts';
 export * from './vendors/credentials.ts';
 export * from './vendors/dependency.ts';
 export * from './vendors/document-extractor.ts';

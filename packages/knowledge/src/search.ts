@@ -15,6 +15,8 @@ import {
   DomainError,
   type Embedder,
   type Failover,
+  type FindPassagesInput,
+  type FoundPassage,
   type IndexHit,
   type IndexQuery,
   type IndexSpace,
@@ -82,6 +84,30 @@ export class KnowledgeSearch {
   }
 
   /**
+   * findPassages (21.1): the same search for a text chat, with titles and the caller's own budget.
+   * `keywordOnly` skips the question's embedding, so an instant answer calls no vendor.
+   */
+  async passages(tx: OrgTransaction, input: FindPassagesInput): Promise<FoundPassage[]> {
+    const hits = await this.#hits(tx, input.query, KNOWLEDGE_SEARCH.TOP_K, input.keywordOnly);
+    if (hits.length === 0) return [];
+    const rows = await readableChunks(tx, hits);
+    const found: FoundPassage[] = [];
+    for (const hit of hits) {
+      const row = rows.get(hit.chunkId);
+      if (row === undefined || found.some((passage) => passage.chunkId === row.id)) continue;
+      // A FAQ's chunk is its question, then its answer on the next line; a service's starts with its
+      // name (src/fact-chunks.ts).
+      const title =
+        row.kind === 'document'
+          ? row.title
+          : ((row.kind === 'faq' ? row.text.split('\n')[0] : /^.*?(?=[.!?](?:\s|$))/.exec(row.text)?.[0]) ?? null);
+      const documentId = row.kind === 'document' ? row.doc_id : null;
+      found.push({ chunkId: row.id, kind: row.kind, documentId, title, text: row.text });
+    }
+    return trimPassages(found, input.maxTokens);
+  }
+
+  /**
    * `POST /v1/knowledge/search` (10.4): the same search as the agent's, answered as the documents'
    * chunks it found, best first, each with its page and the index's score, untrimmed. FAQs and services
    * are left out, since a result names its document (QUESTIONS.md Q23).
@@ -100,7 +126,7 @@ export class KnowledgeSearch {
   }
 
   /** The index's hits for the question, best first: the active index's, or Postgres's when it fails. */
-  async #hits(tx: OrgTransaction, text: string, topK: number): Promise<IndexHit[]> {
+  async #hits(tx: OrgTransaction, text: string, topK: number, keywordOnly = false): Promise<IndexHit[]> {
     const { adapters, logger } = this.#deps;
     const failover = this.#deps.domains?.failover;
     if (adapters === undefined || failover === undefined) {
@@ -111,7 +137,7 @@ export class KnowledgeSearch {
     // Nothing of the organization's is in any index yet: no document, FAQ or service to find.
     if (spaces.size === 0) return [];
 
-    const vector = await this.#queryVector(tx.orgId, text, spaces, adapters, failover);
+    const vector = keywordOnly ? null : await this.#queryVector(tx.orgId, text, spaces, adapters, failover);
     const timeoutMs = KNOWLEDGE_SEARCH.TIMEOUT_MS;
     const queryFor = (space: IndexSpace): IndexQuery =>
       vector !== null && vector.fingerprint === space.fingerprint
@@ -335,7 +361,7 @@ async function readableChunks(tx: OrgTransaction, hits: readonly IndexHit[]) {
   const rows = await orgDb<KnowledgeDatabase>(tx)
     .selectFrom('kb_chunks as c')
     .leftJoin('kb_docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
-    .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'c.page', 'd.status'])
+    .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'c.page', 'd.status', 'd.title'])
     .where(
       'c.id',
       'in',
@@ -371,8 +397,8 @@ async function passagesOf(tx: OrgTransaction, hits: readonly IndexHit[]): Promis
  * Q151). The best passage is never dropped: when not even its first word fits, it is cut within that
  * word, between code points. The contracts' fake trims the same way.
  */
-export function trimPassages(passages: readonly ToolPassage[], budget: number): ToolPassage[] {
-  const kept: ToolPassage[] = [];
+export function trimPassages<P extends { text: string }>(passages: readonly P[], budget: number): P[] {
+  const kept: P[] = [];
   let left = budget;
   for (const passage of passages) {
     const tokens = knowledgeTokens(passage.text);

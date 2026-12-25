@@ -14,8 +14,12 @@ import { createCohereEmbedder } from '@devresponse/voice-adapter-embed-cohere';
 import { openAiEmbedderFactory } from '@devresponse/voice-adapter-embed-openai';
 import { createVoyageEmbedder } from '@devresponse/voice-adapter-embed-voyage';
 import { gptLiveFactory } from '@devresponse/voice-adapter-engine-gptlive';
-import { anthropicSettingsFromEnv, createAnthropicTextModel } from '@devresponse/voice-adapter-llm-anthropic';
-import { openAiTextModelFactory } from '@devresponse/voice-adapter-llm-openai';
+import {
+  anthropicSettingsFromEnv,
+  createAnthropicChatModel,
+  createAnthropicTextModel,
+} from '@devresponse/voice-adapter-llm-anthropic';
+import { openAiChatModelFactory, openAiTextModelFactory } from '@devresponse/voice-adapter-llm-openai';
 import { createPostgresSearchIndex } from '@devresponse/voice-adapter-search-postgres';
 import { createR2Store } from '@devresponse/voice-adapter-storage-r2';
 import { createS3Store } from '@devresponse/voice-adapter-storage-s3';
@@ -43,6 +47,7 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
   const ses = createSesMailer();
   const postmark = createPostmarkMailer();
   const anthropic = createAnthropicTextModel({ ...anthropicSettingsFromEnv(), logger });
+  const anthropicChat = createAnthropicChatModel();
   const cohere = createCohereEmbedder();
   const voyage = createVoyageEmbedder();
   const postgres = createPostgresSearchIndex({ db: options.db });
@@ -56,6 +61,7 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
     'carrier.numbers': { twilio: carrier },
     email: { ses: () => ses, postmark: () => postmark },
     'llm.jobs': { openai: openAiTextModelFactory({ credentials, logger }), anthropic: () => anthropic },
+    'llm.chat': { openai: openAiChatModelFactory({ credentials }), anthropic: () => anthropicChat },
     embeddings: { openai: openAiEmbedderFactory({ credentials }), cohere: () => cohere, voyage: () => voyage },
     'search.index': { postgres: () => postgres },
     storage: { r2: () => r2, s3: () => s3 },

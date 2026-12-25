@@ -2,7 +2,18 @@
 // (20.1 row 7). Facts are the `org_facts` rows of kind hours, closure, service and faq (8; IN-2); the
 // knowledge base is the organization's documents, FAQs and services, chunked and indexed (7.6, 7.7).
 
-import type { CallContext, LocalDate, LocalTime, Money, OrgTransaction, ServiceId, TimeZone } from '../common.ts';
+import type {
+  CallContext,
+  ChunkId,
+  DocumentId,
+  LocalDate,
+  LocalTime,
+  Money,
+  OrgId,
+  OrgTransaction,
+  ServiceId,
+  TimeZone,
+} from '../common.ts';
 import type {
   GetOrgHoursOutput,
   GetServicesOutput,
@@ -87,6 +98,34 @@ export interface OfferedService {
   booking: ServiceBooking;
 }
 
+/** Who a read of the facts is for: a call's CallContext, or a text chat's organization (21). */
+export interface OrgContext {
+  orgId: OrgId;
+}
+
+/** What `findPassages` looks for (21.1). */
+export interface FindPassagesInput {
+  /** The question, in the asker's own words. */
+  query: string;
+  /**
+   * True: by keyword alone, with no embedding call, so it costs nothing beyond the database (21.1 "Instant").
+   * False: as searchKnowledge does, by keyword and vector.
+   */
+  keywordOnly: boolean;
+  /** At most this many `knowledgeTokens` in all, trimmed as searchKnowledge trims (QUESTIONS.md Q151). */
+  maxTokens: number;
+}
+
+/** A passage `findPassages` returns. */
+export interface FoundPassage {
+  chunkId: ChunkId;
+  kind: 'document' | 'faq' | 'service';
+  documentId: DocumentId | null;
+  /** The document's title, a FAQ's question or a service's name; null when there is none. */
+  title: string | null;
+  text: string;
+}
+
 /**
  * The organization's facts and knowledge base (W1-KNOW; 20.5 "the KnowledgeService"). It serves four
  * tools for W1-TOOLS, warms the search index for the runner, and gives other domains the hours and
@@ -105,14 +144,14 @@ export interface KnowledgeService {
    * `open_now: false`. Refuses nothing. Called by W1-TOOLS; outbound, W1-TOOLS first requires
    * `confirm_subject` (`outboundNeedsIdentity`; QUESTIONS.md Q21).
    */
-  getOrgHours(tx: OrgTransaction, ctx: CallContext, input: ToolNoInput): Promise<GetOrgHoursOutput>;
+  getOrgHours(tx: OrgTransaction, ctx: OrgContext, input: ToolNoInput): Promise<GetOrgHoursOutput>;
 
   /**
    * getServices (10.3; IN-2): every service the organization offers, in its own order, with its
    * `booking`; empty when there are none. Refuses nothing. Called by W1-TOOLS; outbound, W1-TOOLS
    * first requires `confirm_subject` (`outboundNeedsIdentity`; QUESTIONS.md Q21).
    */
-  getServices(tx: OrgTransaction, ctx: CallContext, input: ToolNoInput): Promise<GetServicesOutput>;
+  getServices(tx: OrgTransaction, ctx: OrgContext, input: ToolNoInput): Promise<GetServicesOutput>;
 
   /**
    * searchKnowledge (10.3; 7.6): searches the organization's documents, FAQs and services with the
@@ -129,6 +168,13 @@ export interface KnowledgeService {
    * `confirm_subject` (`outboundNeedsIdentity`; QUESTIONS.md Q21).
    */
   searchKnowledge(tx: OrgTransaction, ctx: CallContext, input: SearchKnowledgeInput): Promise<SearchKnowledgeOutput>;
+
+  /**
+   * The passages a text chat answers from (21.1), best first: searchKnowledge's search with the
+   * passages' titles, a budget of the caller's, and the choice to search by keyword alone. None when
+   * nothing matches. Refuses with `unavailable` as searchKnowledge does. Called by W2-CHAT.
+   */
+  findPassages(tx: OrgTransaction, input: FindPassagesInput): Promise<FoundPassage[]>;
 
   /**
    * noteUnansweredQuestion (10.3): keeps the question, with the call it was asked on (`ctx.callId`),

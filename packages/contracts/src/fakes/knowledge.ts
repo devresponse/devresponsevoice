@@ -22,9 +22,12 @@ import {
 import { KNOWLEDGE_SEARCH, SEARCH_KNOWLEDGE_MAX_TOKENS } from '../constants.ts';
 import { DomainError } from '../domains/errors.ts';
 import type {
+  FindPassagesInput,
+  FoundPassage,
   KnowledgeService,
   OfferedService,
   OrgClosure,
+  OrgContext,
   OrgOpeningHours,
   OrgOpeningInterval,
 } from '../domains/knowledge.ts';
@@ -127,7 +130,7 @@ export class FakeKnowledgeService implements KnowledgeService {
     this.#indexCanWarm = options.indexCanWarm ?? true;
   }
 
-  async getOrgHours(tx: OrgTransaction, ctx: CallContext, _input: ToolNoInput): Promise<GetOrgHoursOutput> {
+  async getOrgHours(tx: OrgTransaction, ctx: OrgContext, _input: ToolNoInput): Promise<GetOrgHoursOutput> {
     assertContextInTransaction(tx, ctx);
     const org = this.#read(tx.orgId);
     const here = wallClock(this.#now(), org.timeZone);
@@ -146,7 +149,7 @@ export class FakeKnowledgeService implements KnowledgeService {
     };
   }
 
-  async getServices(tx: OrgTransaction, ctx: CallContext, _input: ToolNoInput): Promise<GetServicesOutput> {
+  async getServices(tx: OrgTransaction, ctx: OrgContext, _input: ToolNoInput): Promise<GetServicesOutput> {
     assertContextInTransaction(tx, ctx);
     return { services: this.#read(tx.orgId).services.map(toolService) };
   }
@@ -164,6 +167,23 @@ export class FakeKnowledgeService implements KnowledgeService {
     }
     const ranked = org.answers.get(queryKey(input.query)) ?? keywordMatches(org, input.query);
     return { passages: trimToTokens(ranked.slice(0, KNOWLEDGE_SEARCH.TOP_K), SEARCH_KNOWLEDGE_MAX_TOKENS) };
+  }
+
+  /** The same search, whatever `keywordOnly` says: the fake has no vectors. A passage's title is its first line. */
+  async findPassages(tx: OrgTransaction, input: FindPassagesInput): Promise<FoundPassage[]> {
+    const org = this.#read(tx.orgId);
+    if (org.unavailableSearches > 0) {
+      org.unavailableSearches -= 1;
+      throw new DomainError('unavailable', "Knowledge search isn't answering right now. Offer to take a message.");
+    }
+    const ranked = org.answers.get(queryKey(input.query)) ?? keywordMatches(org, input.query);
+    return trimToTokens(ranked.slice(0, KNOWLEDGE_SEARCH.TOP_K), input.maxTokens).map((passage, i) => ({
+      chunkId: `chk_fake_${i + 1}`,
+      kind: passage.kind,
+      documentId: passage.document_id,
+      title: passage.text.split('\n')[0] ?? null,
+      text: passage.text,
+    }));
   }
 
   async noteUnansweredQuestion(
@@ -605,7 +625,7 @@ function checkedPassage(passage: ToolPassage): ToolPassage {
 }
 
 /** The call context and the transaction name one organization (QUESTIONS.md Q24). */
-function assertContextInTransaction(tx: OrgTransaction, ctx: CallContext): void {
+function assertContextInTransaction(tx: OrgTransaction, ctx: OrgContext): void {
   if (ctx.orgId !== tx.orgId) {
     throw new TypeError(`the call context is for ${ctx.orgId} but the transaction runs as ${tx.orgId} (Q24)`);
   }

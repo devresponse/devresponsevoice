@@ -4,27 +4,19 @@
 
 import { Secret, type TextModel, type TextRequest, VendorError } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
+import { ANTHROPIC_API_VERSION, classify } from './account.ts';
 import { env } from './env.ts';
-import {
-  type Classify,
-  type ErrorAnswer,
-  type Fetch,
-  field,
-  requestJson,
-  withoutTrailingSlashes,
-  wordsOf,
-} from './http.ts';
+import { type ErrorAnswer, type Fetch, field, requestJson, withoutTrailingSlashes } from './http.ts';
 import { ANTHROPIC_DEFAULT_TEXT_MODEL } from './model.ts';
 
+export { ANTHROPIC_API_VERSION } from './account.ts';
+export * from './chat.ts';
 export { env } from './env.ts';
 export type { Fetch } from './http.ts';
-export { ANTHROPIC_DEFAULT_TEXT_MODEL } from './model.ts';
+export { ANTHROPIC_DEFAULT_CHAT_MODEL, ANTHROPIC_DEFAULT_TEXT_MODEL } from './model.ts';
 
 /** The adapter's ID, as `vendor_bindings` names it. */
 export const ANTHROPIC_TEXT_MODEL_ID = 'anthropic';
-
-/** The API version every request names (API reference, "Versions"). */
-export const ANTHROPIC_API_VERSION = '2023-06-01';
 
 /**
  * What the adapter adds to the system prompt, as a block of its own, when a request asks for `json`:
@@ -60,26 +52,6 @@ export function anthropicSettingsFromEnv(
     model: values.ANTHROPIC_TEXT_MODEL,
   };
 }
-
-/**
- * Reads Anthropic's error body (API reference, "Errors"): `billing_error`, or any 4xx that speaks of a
- * credit balance, billing or a spent quota, such as the 400 `invalid_request_error` for a credit
- * balance too low, is `quota` whatever the status; a plain `rate_limit_error` stays `rate_limited`
- * (Q6, Q194; QUESTIONS.md Q5).
- */
-const classify: Classify = ({ status, body }) => {
-  const type = field(field(body, 'error'), 'type');
-  if (type === 'billing_error') return 'quota';
-  if (
-    status >= 400 &&
-    status < 500 &&
-    /credit balance|plans & billing|billing|purchase credits|quota/.test(wordsOf(body))
-  ) {
-    return 'quota';
-  }
-  if (type === 'overloaded_error') return 'unavailable';
-  return null;
-};
 
 /** Notes a 400 that refuses `temperature`, as newer models answer it (QUESTIONS.md Q6). */
 const note = ({ status, body }: ErrorAnswer): string | null => {

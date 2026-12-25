@@ -22,11 +22,21 @@ export interface FakeOpenAiRequest {
   body: Record<string, unknown> | null;
 }
 
+/** One streamed answer: its text, how it ends, and what ends it early. */
+export interface FakeStream {
+  text: string;
+  /** Default `completed`. `cut` closes the stream after the text; `hang` never sends another event. */
+  ends?: 'completed' | 'max_output_tokens' | 'content_filter' | 'refusal' | 'failed' | 'cut' | 'hang';
+  /** The error code of `failed`. Default `server_error`. */
+  code?: string;
+}
+
 export class FakeOpenAi {
   readonly #model: string;
   readonly #keys = new Map<string, { ref: CredentialRef; projectId: string }>();
   readonly #failures: VendorFailureKind[] = [];
   readonly #replies: string[] = [];
+  readonly #streams: FakeStream[] = [];
   #refusesTemperature = false;
   /** Every request it answered, oldest first. */
   readonly requests: FakeOpenAiRequest[] = [];
@@ -48,6 +58,11 @@ export class FakeOpenAi {
   /** Test control: the model's next answer is exactly `text`. */
   reply(text: string): void {
     this.#replies.push(text);
+  }
+
+  /** Test control: the model's next streamed answer. */
+  stream(answer: FakeStream): void {
+    this.#streams.push(answer);
   }
 
   /** Test control: the model refuses `temperature`, as reasoning models do. */
@@ -120,6 +135,7 @@ export class FakeOpenAi {
       ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
     };
     this.requests.push({ method: 'complete', credential, received, body });
+    if (body.stream === true) return streamed(this.#streams.shift() ?? { text: 'pong' }, this.#model, allText.length);
     const text = this.#replies.shift() ?? (asJson ? '{}' : 'pong');
     return json(200, {
       id: `resp_${this.requests.length}`,
@@ -139,6 +155,63 @@ export class FakeOpenAi {
       usage: { input_tokens: Math.ceil(allText.length / 4), output_tokens: Math.ceil(text.length / 4) },
     });
   };
+}
+
+/** The Responses API's streaming events, as its reference lists them, in pieces of a few characters. */
+function streamed(
+  { text, ends = 'completed', code = 'server_error' }: FakeStream,
+  model: string,
+  asked: number,
+): Response {
+  const usage = {
+    input_tokens: Math.ceil(asked / 4) + 8,
+    input_tokens_details: { cached_tokens: 8 },
+    output_tokens: Math.ceil(text.length / 4) + 5,
+    output_tokens_details: { reasoning_tokens: 5 },
+  };
+  const base = { id: 'resp_stream', object: 'response', model };
+  const events: Array<Record<string, unknown>> = [
+    { type: 'response.created', response: { ...base, status: 'in_progress', output: [], usage: null } },
+    { type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } },
+    ...(text.match(/[\s\S]{1,9}/gu) ?? []).map((delta) => ({
+      type: 'response.output_text.delta',
+      item_id: 'msg_1',
+      output_index: 1,
+      content_index: 0,
+      delta,
+    })),
+  ];
+  const content = ends === 'refusal' ? [{ type: 'refusal', refusal: 'No.' }] : [{ type: 'output_text', text }];
+  const output = [{ id: 'msg_1', type: 'message', role: 'assistant', content }];
+  if (ends === 'completed' || ends === 'refusal') {
+    events.push({ type: 'response.completed', response: { ...base, status: 'completed', output, usage } });
+  } else if (ends === 'max_output_tokens' || ends === 'content_filter') {
+    const response = { ...base, status: 'incomplete', incomplete_details: { reason: ends }, output, usage };
+    events.push({ type: 'response.incomplete', response });
+  } else if (ends === 'failed') {
+    const response = { ...base, status: 'failed', error: { code, message: 'It failed.' }, output: [], usage: null };
+    events.push({ type: 'response.failed', response });
+  }
+  return serverSentEvents(events, ends !== 'hang');
+}
+
+/**
+ * The events as a `text/event-stream` body, cut every 50 bytes whatever is there, as a network does:
+ * in the middle of a line, or of a character.
+ */
+function serverSentEvents(events: ReadonlyArray<Record<string, unknown>>, closes: boolean): Response {
+  const bytes = new TextEncoder().encode(
+    events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
+  );
+  let at = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (at < bytes.length) controller.enqueue(bytes.slice(at, at + 50));
+      else if (closes) controller.close();
+      at += 50;
+    },
+  });
+  return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8' } });
 }
 
 function failure(kind: VendorFailureKind, request: Request): Promise<Response> | Response {

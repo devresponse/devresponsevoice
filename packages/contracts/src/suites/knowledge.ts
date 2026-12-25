@@ -627,6 +627,26 @@ export function knowledgeServiceContract(subject: string, options: KnowledgeServ
 
     // noteUnansweredQuestion and warm (10.3; 7.6) -----------------------------------------------------
 
+    test('findPassages gives a text chat the same matches, best first, with a title and the budget asked for (21.1)', async (instance) => {
+      await instance.driver.seedSearch(ORG_A, PARKING_QUESTION, [PARKING_DOCUMENT, PARKING_FAQ, PARKING_SERVICE]);
+      const find = (orgId: string, maxTokens: number) =>
+        instance.driver.inTransaction(orgId, (tx) =>
+          instance.subject.findPassages(tx, { query: PARKING_QUESTION, keywordOnly: false, maxTokens }),
+        );
+      const found = await find(ORG_A, 1_000);
+      expect(found.map(({ kind, documentId, text }) => ({ kind, document_id: documentId, text }))).toEqual(
+        [PARKING_DOCUMENT, PARKING_FAQ, PARKING_SERVICE].map(({ kind, document_id, text }) => ({
+          kind,
+          document_id,
+          text,
+        })),
+      );
+      expect(new Set(found.map((passage) => passage.chunkId)).size).toBe(3);
+      const first = await find(ORG_A, knowledgeTokens(PARKING_DOCUMENT.text));
+      expect(first.map((passage) => passage.text)).toEqual([PARKING_DOCUMENT.text]);
+      expect(await find(ORG_B, 1_000)).toEqual([]);
+    });
+
     test('noteUnansweredQuestion keeps each question with the call it was asked on (10.3 noteUnansweredQuestion)', async (instance) => {
       expect(await note(instance, callIn(ORG_A, 'call_a1'), 'Do you sell gift cards?')).toEqual({ ok: true });
       expect(await note(instance, callIn(ORG_A, 'call_a2'), 'Can I bring my dog?')).toEqual({ ok: true });

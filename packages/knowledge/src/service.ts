@@ -7,11 +7,14 @@ import type { DomainServices } from '@devresponse/voice-api-kit';
 import {
   type AdapterLookup,
   type CallContext,
+  type FindPassagesInput,
+  type FoundPassage,
   type GetOrgHoursOutput,
   type GetServicesOutput,
   type KnowledgeService,
   type NoteUnansweredQuestionInput,
   type OfferedService,
+  type OrgContext,
   type OrgOpeningHours,
   type OrgTransaction,
   referenceOpenAt,
@@ -63,7 +66,7 @@ export class PgKnowledgeService implements KnowledgeService {
     });
   }
 
-  async getOrgHours(tx: OrgTransaction, ctx: CallContext, _input: ToolNoInput): Promise<GetOrgHoursOutput> {
+  async getOrgHours(tx: OrgTransaction, ctx: OrgContext, _input: ToolNoInput): Promise<GetOrgHoursOutput> {
     assertContextInTransaction(tx, ctx);
     const now = this.#now();
     const hours = await this.#hours(tx);
@@ -83,7 +86,7 @@ export class PgKnowledgeService implements KnowledgeService {
     };
   }
 
-  async getServices(tx: OrgTransaction, ctx: CallContext, _input: ToolNoInput): Promise<GetServicesOutput> {
+  async getServices(tx: OrgTransaction, ctx: OrgContext, _input: ToolNoInput): Promise<GetServicesOutput> {
     assertContextInTransaction(tx, ctx);
     const services = await this.#facts.list(tx, 'service');
     return { services: services.map((fact) => toolServiceOf(offeredService(fact))) };
@@ -96,6 +99,10 @@ export class PgKnowledgeService implements KnowledgeService {
   ): Promise<SearchKnowledgeOutput> {
     assertContextInTransaction(tx, ctx);
     return { passages: await this.#search.search(tx, input.query) };
+  }
+
+  async findPassages(tx: OrgTransaction, input: FindPassagesInput): Promise<FoundPassage[]> {
+    return this.#search.passages(tx, input);
   }
 
   async noteUnansweredQuestion(
@@ -165,7 +172,7 @@ function nameKey(name: string): string {
 }
 
 /** The call context and the transaction name one organization (contracts QUESTIONS.md Q24). */
-function assertContextInTransaction(tx: OrgTransaction, ctx: CallContext): void {
+function assertContextInTransaction(tx: OrgTransaction, ctx: OrgContext): void {
   if (ctx.orgId !== tx.orgId) {
     throw new TypeError(`the call context is for ${ctx.orgId} but the transaction runs as ${tx.orgId} (Q24)`);
   }

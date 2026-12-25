@@ -1,0 +1,159 @@
+// The public chat's wire format (design 21.3), which the server, the widget and any other client share.
+// The request and the events are AG-UI's (https://docs.ag-ui.com, protocol of `@ag-ui/core` 1.0.x):
+// `RunAgentInput` in, a stream of server-sent events out, of which Voice sends the ones below.
+// packages/chat tests them against AG-UI's own schemas. JSON here follows AG-UI, so it is camelCase.
+
+import { z } from 'zod';
+import { IdSchema, TimestampSchema } from './common.ts';
+
+/** Every number of the public chat (21). */
+export const CHAT_LIMITS = {
+  /** The longest message a visitor may send, in characters. */
+  MESSAGE_MAX_CHARS: 2_000,
+  /** The largest request body: a client may send the whole conversation back, as AG-UI clients do. */
+  BODY_MAX_BYTES: 262_144,
+  /** Messages a visitor may send in one conversation. */
+  MESSAGES_PER_CONVERSATION: 200,
+  /** Suggested questions on a widget. */
+  SUGGESTIONS_MAX: 4,
+  /** Websites on a widget. */
+  WEBSITES_MAX: 20,
+  /** 21.6: conversations are deleted this long after their last message. */
+  RETENTION_DAYS: 90,
+} as const;
+
+/** 21.1: the free AI replies of an organization in a calendar month, until an operator sets another number. */
+export const CHAT_DEFAULT_MONTHLY_AI_REPLIES = 300;
+
+export const ChatAnswerLevelSchema = z.enum(['instant', 'ai']);
+/** What a widget may answer with (21.1): `instant` never calls a model. */
+export type ChatAnswerLevel = z.infer<typeof ChatAnswerLevelSchema>;
+
+export const ChatSenderSchema = z.enum(['visitor', 'agent', 'staff']);
+export type ChatSender = z.infer<typeof ChatSenderSchema>;
+
+/**
+ * How an answer was made: `instant` from facts and passages, `ai` by the model, `none` when nothing
+ * was found to answer with.
+ */
+export const ChatAnsweredBySchema = z.enum(['instant', 'ai', 'none']);
+export type ChatAnsweredBy = z.infer<typeof ChatAnsweredBySchema>;
+
+/** Where an answer comes from, as the visitor may see it: never an internal ID. */
+export const ChatSourceSchema = z.strictObject({
+  kind: z.enum(['hours', 'service', 'faq', 'document']),
+  title: z.string().max(200).nullable(),
+});
+export type ChatSource = z.infer<typeof ChatSourceSchema>;
+
+// The request -----------------------------------------------------------------------------------------
+
+const AgUiTextPart = z.looseObject({ type: z.literal('text'), text: z.string() });
+const AgUiMessage = z.looseObject({
+  id: z.string(),
+  role: z.string(),
+  content: z.union([z.string(), z.array(z.union([AgUiTextPart, z.looseObject({ type: z.string() })]))]).optional(),
+});
+
+/**
+ * AG-UI's `RunAgentInput`, of which Voice reads the thread, the run and the last user message: the
+ * server keeps the conversation, so what a client says was said before is never trusted (21.3).
+ */
+export const ChatRunInputSchema = z.looseObject({
+  threadId: IdSchema,
+  runId: z.string().min(1).max(128),
+  messages: z.array(AgUiMessage).min(1).max(1_000),
+});
+export type ChatRunInput = z.infer<typeof ChatRunInputSchema>;
+
+/** The text of the request's last message when it is the visitor's, trimmed; null when there is none to answer. */
+export function chatRunMessage(input: ChatRunInput): { id: string; text: string } | null {
+  const last = input.messages.at(-1);
+  if (last === undefined || last.role !== 'user' || last.content === undefined) return null;
+  const text =
+    typeof last.content === 'string'
+      ? last.content
+      : last.content
+          .flatMap((part) => (part.type === 'text' && typeof part.text === 'string' ? [part.text] : []))
+          .join('\n');
+  const trimmed = text.trim();
+  return trimmed === '' ? null : { id: last.id, text: trimmed };
+}
+
+// The stream ------------------------------------------------------------------------------------------
+
+/** The custom event that names an answer's sources and how it was made, sent before the answer ends. */
+export const CHAT_ANSWER_EVENT = 'voice.answer';
+
+export const ChatAnswerInfoSchema = z.strictObject({
+  answeredBy: ChatAnsweredBySchema,
+  sources: z.array(ChatSourceSchema),
+});
+export type ChatAnswerInfo = z.infer<typeof ChatAnswerInfoSchema>;
+
+/** The AG-UI events Voice sends, in the order of an answer. */
+export const ChatStreamEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('RUN_STARTED'), threadId: IdSchema, runId: z.string() }),
+  z.strictObject({ type: z.literal('TEXT_MESSAGE_START'), messageId: IdSchema, role: z.literal('assistant') }),
+  z.strictObject({ type: z.literal('TEXT_MESSAGE_CONTENT'), messageId: IdSchema, delta: z.string().min(1) }),
+  z.strictObject({ type: z.literal('TEXT_MESSAGE_END'), messageId: IdSchema }),
+  z.strictObject({ type: z.literal('CUSTOM'), name: z.literal(CHAT_ANSWER_EVENT), value: ChatAnswerInfoSchema }),
+  z.strictObject({ type: z.literal('RUN_FINISHED'), threadId: IdSchema, runId: z.string() }),
+  z.strictObject({ type: z.literal('RUN_ERROR'), message: z.string(), code: z.string() }),
+]);
+export type ChatStreamEvent = z.infer<typeof ChatStreamEventSchema>;
+
+/** One event as a server-sent event. */
+export function encodeChatEvent(event: ChatStreamEvent): string {
+  return `data: ${JSON.stringify(event)}\n\n`;
+}
+
+// What the other public endpoints answer (21.3) -------------------------------------------------------
+
+/** A colour as `#rrggbb`. */
+export const ChatColorSchema = z.string().regex(/^#[0-9a-f]{6}$/, 'a colour, such as #1f6feb');
+
+/** `GET /chat/v1/widgets/{key}`: what the panel shows before a conversation starts. */
+export const ChatWidgetPublicSchema = z.strictObject({
+  key: z.string(),
+  title: z.string(),
+  greeting: z.string(),
+  color: ChatColorSchema,
+  language: z.enum(['en', 'fr']),
+  suggestions: z.array(z.string()),
+  /** The human check's public key, when a session needs one (21.6). */
+  human_check_site_key: z.string().nullable(),
+});
+export type ChatWidgetPublic = z.infer<typeof ChatWidgetPublicSchema>;
+
+/** A message as the visitor sees it. */
+export const ChatPublicMessageSchema = z.strictObject({
+  id: IdSchema,
+  /** The message's place in the conversation, from 1. */
+  seq: z.number().int().positive(),
+  sender: ChatSenderSchema,
+  text: z.string(),
+  answered_by: ChatAnsweredBySchema.nullable(),
+  sources: z.array(ChatSourceSchema),
+  created_at: TimestampSchema,
+});
+export type ChatPublicMessage = z.infer<typeof ChatPublicMessageSchema>;
+
+/** `POST /chat/v1/sessions`. */
+export const ChatSessionInputSchema = z.strictObject({
+  widget_key: z.string().min(1).max(64),
+  language: z.enum(['en', 'fr']).optional(),
+  /** The website's page the chat was opened on; its query and fragment are dropped. */
+  page_url: z.string().max(2_000).optional(),
+  human_check_token: z.string().max(4_096).optional(),
+});
+export type ChatSessionInput = z.infer<typeof ChatSessionInputSchema>;
+
+export const ChatSessionSchema = z.strictObject({
+  /** The bearer of the other endpoints. Shown once. */
+  session_token: z.string(),
+  /** AG-UI's `threadId`. */
+  conversation_id: IdSchema,
+  expires_at: TimestampSchema,
+});
+export type ChatSession = z.infer<typeof ChatSessionSchema>;
