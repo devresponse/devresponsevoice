@@ -599,7 +599,7 @@ export const HealthSchema = z
     copies: z.array(
       z.object({
         id: z.string(),
-        role: z.enum(['edge', 'runner', 'parser']),
+        role: z.enum(['edge', 'runner', 'parser', 'chat']),
         runtime: z.enum(['bun', 'node']),
         version: z.string(),
         started_at: Timestamp,

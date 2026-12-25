@@ -1,6 +1,6 @@
 // Starts apps/server in every role on the runtime running this script and checks /healthz
-// (F1 done-when: "an empty service builds and starts in every role on both runtimes"). The edge and
-// the runner need a migrated database to start, so each start of either first applies the
+// (F1 done-when: "an empty service builds and starts in every role on both runtimes"). The edge,
+// the runner and the chat need a migrated database to start, so each start of one first applies the
 // migrations to the database it gets (packages/db `migrate`, as Railway's pre-deploy command does).
 //   bun toolchain/ci/src/smoke.ts     node toolchain/ci/src/smoke.ts
 
@@ -10,13 +10,13 @@ import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { type Env, readCheckEnv, serverEnv } from './env.ts';
 
-export const ROLES = ['edge', 'runner', 'parser'] as const;
+export const ROLES = ['edge', 'runner', 'parser', 'chat'] as const;
 const repo = resolve(import.meta.dirname, '../../..');
 const entry = resolve(repo, 'apps/server/src/main.ts');
 const migrateCli = resolve(repo, 'packages/db/src/cli.ts');
 
 /** The roles that open the database at start. */
-export const ROLES_WITH_DATABASE: readonly string[] = ['edge', 'runner'];
+export const ROLES_WITH_DATABASE: readonly string[] = ['edge', 'runner', 'chat'];
 
 function freePort(): Promise<number> {
   return new Promise((done, fail) => {

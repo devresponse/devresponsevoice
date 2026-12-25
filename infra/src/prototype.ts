@@ -616,7 +616,7 @@ export function prototypeServices(
     cronSchedule: null,
     volumeMountPath: null,
   };
-  const voice = (role: Role, extra: Partial<PrototypeService>): PrototypeService => ({
+  const voice = (role: Exclude<Role, 'chat'>, extra: Partial<PrototypeService>): PrototypeService => ({
     ...base,
     name: role,
     image: 'voice',

@@ -87,7 +87,7 @@ import { currentRuntime } from './role.ts';
 const CALLBACK_DELAY_SECONDS = 900;
 
 export interface ComposeOptions {
-  role: 'edge' | 'runner';
+  role: 'edge' | 'runner' | 'chat';
   logger: Logger;
   /** The build's version (core VOICE_VERSION), which the heartbeat shows for this copy. */
   version: string;
@@ -131,7 +131,7 @@ export interface ComposedServices {
   stop(): Promise<void>;
 }
 
-/** Builds every wired service for one edge or runner process. Opens no connection until `start()`. */
+/** Builds every wired service for one edge, runner or chat process. Opens no connection until `start()`. */
 export function composeServices(options: ComposeOptions): ComposedServices {
   const { role, logger } = options;
   const now = options.now ?? (() => new Date());

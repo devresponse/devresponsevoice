@@ -36,6 +36,12 @@ export const EDGE_DOMAINS: Record<Environment, string> = {
   production: 'api.voice.devresponse.com',
 };
 
+/** The text chat's host names (21.2): websites load the chat from here. Railway sends a host to one service. */
+export const CHAT_DOMAINS: Record<Environment, string> = {
+  staging: 'chat.staging.voice.devresponse.com',
+  production: 'chat.voice.devresponse.com',
+};
+
 function variables(specs: Record<string, VariableSpec>) {
   return Object.fromEntries(
     Object.entries(specs).map(([name, spec]) => [name, spec === 'kept' ? preserve() : spec.literal]),
@@ -83,7 +89,9 @@ export default defineRailway(async (ctx) => {
         restartPolicyType: 'ON_FAILURE',
         ...(app.migrates ? { preDeployCommand: ['sh infra/railway/migrate.sh'] } : {}),
       },
-      ...(app.public ? { domains: [{ domain: EDGE_DOMAINS[environment], port: PORT }] } : {}),
+      ...(app.public
+        ? { domains: [{ domain: (app.role === 'chat' ? CHAT_DOMAINS : EDGE_DOMAINS)[environment], port: PORT }] }
+        : {}),
       env: variables(serviceVariables(app, declared)),
     }),
   );

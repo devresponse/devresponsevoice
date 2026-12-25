@@ -254,7 +254,7 @@ describe('the Railway project', () => {
   it("names every variable a Voice role's packages declare, so an apply never deletes one set in Railway", async () => {
     const declared = await discoverEnv();
     const all = await definition();
-    for (const role of ROLES.filter((r) => r !== 'parser')) {
+    for (const role of ROLES.filter((r) => r === 'edge' || r === 'runner')) {
       const names = declared
         .filter((d) => d.declaration.roles.includes(role))
         .flatMap((d) => Object.keys(d.declaration.vars));

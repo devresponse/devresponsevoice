@@ -4,12 +4,17 @@
 // for both. The kit's origin, `KIT_URL`, is the API kit's (packages/api-kit `env.ts`), because the
 // runner needs it too.
 
-import { defineEnv } from '@devresponse/voice-core';
+import { boolVar, defineEnv } from '@devresponse/voice-core';
 import { z } from 'zod';
 
 export const env = defineEnv({
   roles: ['edge', 'runner'],
   vars: {
+    /**
+     * Whether the edge also serves the public text chat (design 21.2). On by default, for a computer,
+     * the prototype and the pilot; off where a service with ROLE=chat serves it. Only the edge uses it.
+     */
+    CHAT_ON_EDGE: boolVar({ default: true }),
     /**
      * The kit ID of the operator's own organization, DevResponse's (contracts Q204; design 10.4
      * "Scopes"). The operator keys count only on a token for this organization. Unset, every token that

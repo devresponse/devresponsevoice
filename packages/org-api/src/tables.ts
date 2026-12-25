@@ -9,7 +9,7 @@ type TimestampDefault = ColumnType<Date, Date | string | undefined, Date | strin
 
 export interface OrgApiCopiesTable {
   id: string;
-  role: 'edge' | 'runner' | 'parser';
+  role: 'edge' | 'runner' | 'parser' | 'chat';
   runtime: 'bun' | 'node';
   version: string;
   started_at: Timestamp;

@@ -731,12 +731,12 @@ Keys and constraints:
 
 Owner: **W1-API** (`packages/org-api`). Design: 10.4 "Health", 13.4; briefs QUESTIONS.md Q11. Access: Platform only (`voice_platform_table`).
 
-The running copies of the server, for `GET /v1/ops/health`. Each edge and runner copy writes its row when it starts and refreshes `last_seen_at` on a short interval; the route lists the copies seen lately. The parser has no database, so its copies are never here.
+The running copies of the server, for `GET /v1/ops/health`. Each edge, runner and chat copy writes its row when it starts and refreshes `last_seen_at` on a short interval; the route lists the copies seen lately. The parser has no database, so its copies are never here.
 
 | Column | Type | Null | Default | Note |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | no |  | Primary key: `copy_` and a random UUID, unless the server names the copy. |
-| `role` | `text` | no |  | `edge`, `runner` or `parser`. |
+| `role` | `text` | no |  | `edge`, `runner`, `parser` or `chat`. |
 | `runtime` | `text` | no |  | `bun` or `node`. |
 | `version` | `text` | no |  | The build it runs, 1 to 128 characters. |
 | `started_at` | `timestamptz` | no |  |  |
@@ -747,7 +747,7 @@ The running copies of the server, for `GET /v1/ops/health`. Each edge and runner
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
-- `CHECK (role IN ('edge', 'runner', 'parser'))`
+- `CHECK (role IN ('edge', 'runner', 'parser', 'chat'))`
 - `CHECK (runtime IN ('bun', 'node'))`
 - `CHECK (length(version) BETWEEN 1 AND 128)`
 - `INDEX (last_seen_at)`

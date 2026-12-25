@@ -1,11 +1,11 @@
 // Card W1-INFRA's done check, as far as it holds without Railway: "a merge deploys to staging and
 // never to production" (9.3), the parser's isolation (7.7), the drain (9.3) and no secret in the file.
 import { DELETION_AND_BACKUPS, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
-import { type DiscoveredEnv, defineEnv, discoverEnv, ROLES } from '@devresponse/voice-core';
+import { type DiscoveredEnv, defineEnv, discoverEnv, ROLES, readsEnv } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import { createRailwayContext, type ProjectDefinition, type ServiceNode } from 'railway/iac';
 import { z } from 'zod';
-import program, { EDGE_DOMAINS } from '../railway/project.ts';
+import program, { CHAT_DOMAINS, EDGE_DOMAINS } from '../railway/project.ts';
 import { APP_SERVICES, appImageFor, PLATFORM_VARIABLES, postgresSourceFor, serviceVariables } from '../src/topology.ts';
 
 const COMMIT = '0123456789abcdef0123456789abcdef01234567';
@@ -40,7 +40,7 @@ function services(def: ProjectDefinition): Map<string, ServiceNode> {
 describe('deploys (9.3, Q3)', () => {
   it("staging's app services follow main's checked image; its database follows main's checks", async () => {
     const all = services(await definition('staging'));
-    for (const name of ['edge', 'runner', 'parser']) {
+    for (const name of ['edge', 'runner', 'parser', 'chat']) {
       expect(all.get(name)?.source).toMatchObject({
         type: 'image',
         image: 'ghcr.io/devresponse/devresponsevoice:main-bun',
@@ -58,8 +58,8 @@ describe('deploys (9.3, Q3)', () => {
 
   it('production runs only the promoted image, by digest, and never follows a tag or a branch', async () => {
     const prod = services(await definition('production', PROMOTE));
-    expect([...prod.keys()].sort()).toEqual(['edge', 'parser', 'postgres', 'runner']);
-    for (const name of ['edge', 'runner', 'parser']) {
+    expect([...prod.keys()].sort()).toEqual(['chat', 'edge', 'parser', 'postgres', 'runner']);
+    for (const name of ['edge', 'runner', 'parser', 'chat']) {
       expect(prod.get(name)?.source).toMatchObject({ type: 'image', image: DIGEST, autoUpdates: { type: 'disabled' } });
     }
     expect(prod.get('postgres')?.source?.branch ?? null).toBeNull();
@@ -96,9 +96,9 @@ describe('deploys (9.3, Q3)', () => {
 });
 
 describe('services (4.4, 7.7)', () => {
-  it('runs at least two copies of the edge and the runner, and migrates before they start', async () => {
+  it('runs at least two copies of the edge, the runner and the chat, and migrates before they start', async () => {
     const all = services(await definition('staging'));
-    for (const name of ['edge', 'runner']) {
+    for (const name of ['edge', 'runner', 'chat']) {
       expect(all.get(name)?.deploy?.numReplicas).toBeGreaterThanOrEqual(2);
       expect(all.get(name)?.deploy?.preDeployCommand).toEqual(['sh infra/railway/migrate.sh']);
       expect(all.get(name)?.deploy?.healthcheckPath).toBe('/healthz');
@@ -110,12 +110,14 @@ describe('services (4.4, 7.7)', () => {
     expect(runner?.deploy?.drainingSeconds).toBeGreaterThan(PLAN_CALL_LIMIT_SECONDS);
   });
 
-  it('gives only the edge a public name', async () => {
+  it('gives only the edge and the text chat a public name', async () => {
     for (const environment of ['staging', 'production'] as const) {
       const all = services(await definition(environment, PROMOTE));
       for (const [name, node] of all) {
         const domains = Object.keys(node.networking?.customDomains ?? {});
-        expect(domains).toEqual(name === 'edge' ? [EDGE_DOMAINS[environment]] : []);
+        expect(domains).toEqual(
+          name === 'edge' ? [EDGE_DOMAINS[environment]] : name === 'chat' ? [CHAT_DOMAINS[environment]] : [],
+        );
         expect(Object.keys(node.networking?.serviceDomains ?? {})).toEqual([]);
         expect(Object.keys(node.networking?.tcpProxies ?? {})).toEqual([]);
       }
@@ -148,7 +150,7 @@ describe('services (4.4, 7.7)', () => {
     const all = services(await definition('staging'));
     for (const role of ROLES) {
       const names = declared
-        .filter((d) => d.declaration.roles.includes(role))
+        .filter((d) => readsEnv(d.declaration, role))
         .flatMap((d) => Object.keys(d.declaration.vars));
       expect({ role, names: Object.keys(all.get(role)?.variables ?? {}).sort() }).toEqual({
         role,
@@ -210,6 +212,6 @@ describe('services (4.4, 7.7)', () => {
   });
 
   it('lists every app role once', () => {
-    expect(APP_SERVICES.map((s) => s.role).sort()).toEqual(['edge', 'parser', 'runner']);
+    expect(APP_SERVICES.map((s) => s.role).sort()).toEqual(['chat', 'edge', 'parser', 'runner']);
   });
 });

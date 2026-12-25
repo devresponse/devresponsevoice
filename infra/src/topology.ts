@@ -3,7 +3,7 @@
 // here is a secret: a secret is named, and its value stays in Railway's secret store (`'kept'`).
 
 import { DELETION_AND_BACKUPS, PARSER_LIMITS, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
-import type { DiscoveredEnv } from '@devresponse/voice-core';
+import { type DiscoveredEnv, readsEnv } from '@devresponse/voice-core';
 
 export const REPOSITORY = 'devresponse/devresponsevoice';
 
@@ -11,7 +11,7 @@ export const REPOSITORY = 'devresponse/devresponsevoice';
 export const ENVIRONMENTS = ['staging', 'production'] as const;
 export type Environment = (typeof ENVIRONMENTS)[number];
 
-export type Role = 'edge' | 'runner' | 'parser';
+export type Role = 'edge' | 'runner' | 'parser' | 'chat';
 
 /**
  * A variable's value: a literal, a reference to another service's variable (Railway resolves
@@ -22,13 +22,13 @@ export type VariableSpec = { literal: string } | 'kept';
 export interface AppService {
   name: Role;
   role: Role;
-  /** Copies running at once (4.4: "at least 2 copies of each" for edge and runner). */
+  /** Copies running at once (4.4: "at least 2 copies of each" for edge and runner, and chat like the edge). */
   replicas: number;
   /** Seconds the old copy keeps running beside the new one before it is told to stop. */
   overlapSeconds: number;
   /** Seconds between the stop signal and the kill: how long a deploying copy may drain (9.3). */
   drainingSeconds: number;
-  /** Only the edge is reachable from the internet; the others only over the private network. */
+  /** Only the edge and the chat are reachable from the internet; the others only over the private network. */
   public: boolean;
   /** Applies the migrations before the new copies start (packages/db runbook). */
   migrates: boolean;
@@ -73,7 +73,7 @@ export function serviceVariables(
   declared: readonly DiscoveredEnv[],
 ): Record<string, VariableSpec> {
   const names = declared
-    .filter((d) => (d.declaration.roles as readonly string[]).includes(service.role))
+    .filter((d) => readsEnv(d.declaration, service.role))
     .flatMap((d) => Object.keys(d.declaration.vars))
     .sort();
   return { ...Object.fromEntries(names.map((name) => [name, 'kept' as const])), ...service.variables };
@@ -120,6 +120,24 @@ export const APP_SERVICES: readonly AppService[] = [
     migrates: false,
     // 7.7 "Where": no database URL, no storage or model keys.
     variables: common('parser'),
+  },
+  {
+    // The public text chat (21.2): the edge's app serving only `/chat/v1`, apart from call webhooks.
+    name: 'chat',
+    role: 'chat',
+    replicas: 2,
+    overlapSeconds: 30,
+    drainingSeconds: 60,
+    public: true,
+    migrates: true,
+    variables: {
+      ...common('chat'),
+      DATABASE_URL,
+      PARSER_URL,
+      // Small pools, so a busy chat can't take the connections calls need.
+      DATABASE_POOL_MAX: { literal: '5' },
+      JOBS_POOL_MAX: { literal: '2' },
+    },
   },
 ];
 

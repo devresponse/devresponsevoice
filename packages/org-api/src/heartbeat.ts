@@ -15,7 +15,7 @@ export const HEARTBEAT_SEEN_WITHIN_MS = 3 * HEARTBEAT_INTERVAL_MS;
 export const HEARTBEAT_FORGET_AFTER_MS = 86_400_000;
 
 export interface CopyInfo {
-  role: 'edge' | 'runner' | 'parser';
+  role: 'edge' | 'runner' | 'parser' | 'chat';
   runtime: 'bun' | 'node';
   /** The build's version, such as the image tag or commit. */
   version: string;
