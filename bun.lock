@@ -361,6 +361,17 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/chat-widget": {
+      "name": "@devresponse/voice-chat-widget",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "preact": "11.3.0",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/contracts": {
       "name": "@devresponse/voice-contracts",
       "version": "0.0.0",
@@ -782,6 +793,8 @@
 
     "@devresponse/voice-chat": ["@devresponse/voice-chat@workspace:packages/chat"],
 
+    "@devresponse/voice-chat-widget": ["@devresponse/voice-chat-widget@workspace:packages/chat-widget"],
+
     "@devresponse/voice-ci": ["@devresponse/voice-ci@workspace:toolchain/ci"],
 
     "@devresponse/voice-composition": ["@devresponse/voice-composition@workspace:toolchain/composition"],
@@ -1149,6 +1162,8 @@
     "postgres-date": ["postgres-date@1.0.7", "", {}, "sha512-suDmjLVQg78nMK2UZ454hAG+OAW+HQPZ6n++TNDUX+L0+uUlLywnoxJKDou51Zm+zTCjrCl0Nq6J9C5hP9vK/Q=="],
 
     "postgres-interval": ["postgres-interval@1.2.0", "", { "dependencies": { "xtend": "^4.0.0" } }, "sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ=="],
+
+    "preact": ["preact@11.3.0", "", { "peerDependencies": { "preact-render-to-string": ">=6.7.0" }, "optionalPeers": ["preact-render-to-string"] }, "sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg=="],
 
     "pretty-format": ["pretty-format@30.5.1", "", { "dependencies": { "@jest/react-is-18": "npm:react-is@^18.3.1", "@jest/react-is-19": "npm:react-is@^19.2.5", "@jest/schemas": "30.5.0", "ansi-styles": "^5.2.0" } }, "sha512-byhRAPguVKMQIj4kjJwJ5lAskVhfuiSdiYl/aLTWpgkGEmic2jYhJh1yE9ih8Ox44Xg9ccCT11/S6QrzSJuNrg=="],
 

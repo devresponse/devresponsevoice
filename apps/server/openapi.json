@@ -5822,7 +5822,8 @@
                   "enum": [
                     "edge",
                     "runner",
-                    "parser"
+                    "parser",
+                    "chat"
                   ]
                 },
                 "runtime": {
@@ -11730,6 +11731,192 @@
           },
           "default": {
             "description": "Any other error, as problem+json. The vendor retries as its webhooks do.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/v1/loader.js": {
+      "get": {
+        "operationId": "chatLoader",
+        "tags": [
+          "Public chat"
+        ],
+        "summary": "The script a website adds",
+        "description": "Adds the chat button to the page: `<script async src=\"…/chat/v1/loader.js\" data-widget=\"…\">`.",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "none"
+        },
+        "responses": {
+          "200": {
+            "description": "The script.",
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this visitor; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/v1/assets/{file}": {
+      "get": {
+        "operationId": "chatAsset",
+        "tags": [
+          "Public chat"
+        ],
+        "summary": "The panel's script and style",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "none"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "maxLength": 128,
+              "pattern": "^[a-z]+\\.[a-z0-9]+\\.(?:js|css)$",
+              "description": "A file the panel page names."
+            },
+            "required": true,
+            "description": "A file the panel page names.",
+            "name": "file",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, which never changes under its name.",
+            "content": {
+              "text/javascript": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this visitor; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/chat/v1/frame/{key}": {
+      "get": {
+        "operationId": "chatFrame",
+        "tags": [
+          "Public chat"
+        ],
+        "summary": "The chat panel's page",
+        "description": "Only the widget's own websites may frame it (`frame-ancestors`). It also opens as a page of its own.",
+        "security": [],
+        "x-voice-auth": {
+          "kind": "none"
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The widget's public key."
+            },
+            "required": true,
+            "description": "The widget's public key.",
+            "name": "key",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this visitor; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -29892,192 +30079,6 @@
           },
           "429": {
             "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat/v1/loader.js": {
-      "get": {
-        "operationId": "chatLoader",
-        "tags": [
-          "Public chat"
-        ],
-        "summary": "The script a website adds",
-        "description": "Adds the chat button to the page: `<script async src=\"…/chat/v1/loader.js\" data-widget=\"…\">`.",
-        "security": [],
-        "x-voice-auth": {
-          "kind": "none"
-        },
-        "responses": {
-          "200": {
-            "description": "The script.",
-            "content": {
-              "text/javascript": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this visitor; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat/v1/frame/{key}": {
-      "get": {
-        "operationId": "chatFrame",
-        "tags": [
-          "Public chat"
-        ],
-        "summary": "The chat panel's page",
-        "description": "Only the widget's own websites may frame it (`frame-ancestors`). It also opens as a page of its own.",
-        "security": [],
-        "x-voice-auth": {
-          "kind": "none"
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 64,
-              "pattern": "^[A-Za-z0-9_-]+$",
-              "description": "The widget's public key."
-            },
-            "required": true,
-            "description": "The widget's public key.",
-            "name": "key",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The page.",
-            "content": {
-              "text/html": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this visitor; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/chat/v1/assets/{file}": {
-      "get": {
-        "operationId": "chatAsset",
-        "tags": [
-          "Public chat"
-        ],
-        "summary": "The panel's script and style",
-        "security": [],
-        "x-voice-auth": {
-          "kind": "none"
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "maxLength": 128,
-              "pattern": "^[a-z]+\\.[a-z0-9]+\\.(?:js|css)$",
-              "description": "A file the panel page names."
-            },
-            "required": true,
-            "description": "A file the panel page names.",
-            "name": "file",
-            "in": "path"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The file, which never changes under its name.",
-            "content": {
-              "text/javascript": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this visitor; see Retry-After.",
             "content": {
               "application/problem+json": {
                 "schema": {

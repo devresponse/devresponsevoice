@@ -3553,7 +3553,7 @@ export type components = {
                 /** Format: date-time */
                 last_seen_at: string;
                 /** @enum {string} */
-                role: "edge" | "runner" | "parser";
+                role: "edge" | "runner" | "parser" | "chat";
                 /** @enum {string} */
                 runtime: "bun" | "node";
                 /** Format: date-time */
