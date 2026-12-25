@@ -154,6 +154,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/hooks/chat/{routeToken}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What somebody wrote in a messaging app
+         * @description A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (packages/chat).
+         */
+        post: operations["chatChannelHook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hooks/elevenlabs/{routeToken}/{kind}": {
         parameters: {
             query?: never;
@@ -831,6 +851,49 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/chat/channels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Messaging apps connected to the chat */
+        get: operations["listChatChannels"];
+        put?: never;
+        /**
+         * Connect an account of a messaging app
+         * @description Checks the key with the app and has it send the account's messages here. Answers 409 for an account that is connected already.
+         */
+        post: operations["createChatChannel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/chat/channels/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One connection to a messaging app */
+        get: operations["getChatChannel"];
+        put?: never;
+        post?: never;
+        /**
+         * Disconnect an account of a messaging app
+         * @description Nobody is answered there any more, and the key is deleted. The conversations stay until their retention ends.
+         */
+        delete: operations["deleteChatChannel"];
+        options?: never;
+        head?: never;
+        /** Change the key or the widget of a connection */
+        patch: operations["patchChatChannel"];
+        trace?: never;
+    };
     "/v1/chat/conversations": {
         parameters: {
             query?: never;
@@ -941,7 +1004,7 @@ export type paths = {
         post?: never;
         /**
          * Delete a chat widget
-         * @description It stops answering at once. Its conversations stay until their retention ends.
+         * @description It stops answering at once. Its conversations stay until their retention ends. Answers 409 while a messaging app is connected to it: disconnect that first, or connect it to another widget.
          */
         delete: operations["deleteChatWidget"];
         options?: never;
@@ -3098,12 +3161,55 @@ export type components = {
         ChangePlan: {
             price_key: string;
         };
+        ChatChannel: {
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description Since when the app refuses the key, so nobody is answered there; null while it works.
+             */
+            failed_at: string | null;
+            id: string;
+            key_last4: string;
+            /** @enum {string} */
+            kind: "telegram";
+            /** @description The account's name in the app, such as `@maple_dental_bot`. */
+            name: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description Opens a chat with the account: a link for a website, or a QR code. */
+            url: string;
+            /** @description The widget whose agent, words and answer level it answers with. */
+            widget_id: string;
+        };
+        ChatChannelCreate: {
+            /** @description The account's key in the app, such as a Telegram bot's token. Never shown again. */
+            key: string;
+            /** @enum {string} */
+            kind: "telegram";
+            widget_id: string;
+        };
+        ChatChannelPage: {
+            items: components["schemas"]["ChatChannel"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
+        ChatChannelPatch: {
+            /** @description A new key of the same account. It also has the app send the account's messages here again, so saving the same key repairs a connection another service took. */
+            key?: string;
+            widget_id?: string;
+        };
         ChatConversation: {
             /**
              * @description Who answers: `agent`, or `staff` once the team has written, until 24 hours after its last message.
              * @enum {string}
              */
             answering: "agent" | "staff";
+            /**
+             * @description `web` for a website's chat, or the messaging app it takes place in.
+             * @enum {string}
+             */
+            channel: "web" | "telegram";
             /** Format: date-time */
             created_at: string;
             /** @description What the visitor asked first. */
@@ -3122,7 +3228,7 @@ export type components = {
              */
             session_expires_at: string;
             visitor_email: string | null;
-            /** @description As the visitor gave it. Not verified, like the next two. */
+            /** @description As the visitor gave it, or their name in the messaging app. Not verified, like the next two. */
             visitor_name: string | null;
             visitor_phone: string | null;
             /**
@@ -3138,6 +3244,11 @@ export type components = {
              * @enum {string}
              */
             answering: "agent" | "staff";
+            /**
+             * @description `web` for a website's chat, or the messaging app it takes place in.
+             * @enum {string}
+             */
+            channel: "web" | "telegram";
             /** Format: date-time */
             created_at: string;
             /** @description What the visitor asked first. */
@@ -3157,7 +3268,7 @@ export type components = {
              */
             session_expires_at: string;
             visitor_email: string | null;
-            /** @description As the visitor gave it. Not verified, like the next two. */
+            /** @description As the visitor gave it, or their name in the messaging app. Not verified, like the next two. */
             visitor_name: string | null;
             visitor_phone: string | null;
             /**
@@ -3186,6 +3297,11 @@ export type components = {
             author_id: string | null;
             /** Format: date-time */
             created_at: string;
+            /**
+             * @description Our messages in a messaging app: `waiting` until the app took it, `failed` when it never will, such as for a person who blocked the account. Null on other messages.
+             * @enum {string|null}
+             */
+            delivery: "waiting" | "sent" | "failed" | null;
             /** @description What the visitor said of an answer; null until they do. */
             helpful: boolean | null;
             id: string;
@@ -5053,6 +5169,72 @@ export interface operations {
                 };
             };
             /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    chatChannelHook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Names the credential whose secret checks the webhook's signature (10.1). */
+                routeToken: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stored, or nothing the chat answers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The signature is missing or doesn't match the credential's secret. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credential has this route token, or the kind is unknown. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is larger than this webhook takes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A path parameter is malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. The vendor retries as its webhooks do. */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -8707,6 +8889,390 @@ export interface operations {
             };
             /** @description A request with this Idempotency-Key is still running. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listChatChannels: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+            };
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of connections. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatChannelPage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createChatChannel: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatChannelCreate"];
+            };
+        };
+        responses: {
+            /** @description The connection. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatChannel"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getChatChannel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The connection. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatChannel"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteChatChannel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag read before the change. A change made since answers 412. */
+                "if-match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Disconnected. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match names a version that is no longer current. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchChatChannel: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description The ETag read before the change. A change made since answers 412. */
+                "if-match"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatChannelPatch"];
+            };
+        };
+        responses: {
+            /** @description The connection as changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatChannel"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match names a version that is no longer current. */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
