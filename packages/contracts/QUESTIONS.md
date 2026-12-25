@@ -1913,7 +1913,7 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading (integrator, 25 December 2026).**
 
-- No permission is new, so the kit needs no change. Reading a conversation takes `voice.calls.read`, erasing one `voice.calls.manage`, and `GET /v1/chat/usage` what `GET /v1/usage` takes. Changing the allowance changes what the operator pays for, so `ops.chat` writes take `voice.ops.manage` and `voice.billing.manage` together, as the other writes about money do.
+- No permission is new, so the kit needs no change. Reading and erasing a conversation take what reading and erasing a call take, and `GET /v1/chat/usage` takes `voice.agents.manage`, for whoever sets the widgets up, or either billing permission. Changing the allowance changes what the operator pays for, so `ops.chat` writes take `voice.ops.manage` and `voice.billing.manage` together, as the other writes about money do.
 - A greeting in one language is no use in another, so a widget has one entry per language, with its own title, greeting and suggested questions (`ChatWidgetPublicSchema.texts`). The first is the default. The languages are those the chat has words of its own in: English and French.
 - A widget's websites are origins: `https`, with an optional `*.` for every subdomain, or this computer for a developer (`ChatWebsiteSchema`). The pattern allows no space, quote or semicolon, because each goes into a `Content-Security-Policy` header as it is.
 
