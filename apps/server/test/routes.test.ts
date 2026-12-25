@@ -71,6 +71,7 @@ function edgeConfig(callTokenKeys: string) {
     VOICE_PLATFORM_TRUNK_NAME: undefined,
     CHAT_ON_EDGE: true,
     VOICE_UI_ORIGIN: undefined,
+    API_BROWSER_ORIGINS: [],
     VOICE_PUBLIC_ORIGIN: undefined,
     API_RATE_LIMIT_PER_MINUTE: 1_000_000,
     API_IDEMPOTENCY_WINDOW_SECONDS: 60,

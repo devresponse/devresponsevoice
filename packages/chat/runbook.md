@@ -59,7 +59,17 @@ Create a widget (`POST /v1/chat/widgets`) with the site's origins in `websites`,
 
 `data-language="fr"` chooses a language, and `data-side="left"` the other corner. `https://VOICE_ORIGIN/chat/v1/frame/wk_…` is the same chat as a page of its own, for a link.
 
-- No button: the browser's console says why, such as a site that isn't in `websites`, or a chat that is off.
+- No button: the browser's console says why, such as a site that isn't in `websites`, or a chat that is off. Also check that `loader.js` answers: 503 means the widget isn't built (`bun run build` in packages/chat-widget; the image's build runs it).
 - The button shows but the panel stays blank: the site was taken off `websites` in the last minute, or the page is itself in another site's frame (the console names `frame-ancestors`).
-- No button: the key is wrong, the widget is off, or `loader.js` answers 503 because the widget isn't built (`bun run build` in packages/chat-widget; the image's build runs it).
 - A site with a Content-Security-Policy needs our origin in `script-src`, `connect-src` and `frame-src`.
+
+## Connect a site with many businesses
+
+For a site such as allopages.com, where each business has a page. Each business is one organization in the kit, which owns its people, its status and its API keys; Voice learns of it from the kit.
+
+1. **Create its widget once.** From the site's server, never a page: `POST /v1/chat/widgets` with a kit token of the organization, or a token of the operator's with `DR-Act-As: <org id>`, and an `Idempotency-Key` made from the business's ID. Put the site's origins in `websites` (`https://www.allopages.com`). Keep the answer's `key` with the business. It is public: it only opens that business's chat.
+2. **Give it something to answer with.** `PUT /v1/hours`, `POST /v1/services`, `POST /v1/faqs` and documents (`/v1/knowledge/documents`), the same facts the phone agent uses.
+3. **Show the chat.** The script tag above on the business's page, with its key. Or draw your own panel over `/chat/v1` (README, "Using the API from another client"); it speaks AG-UI, and any site may call it.
+4. **Set its allowance.** 300 AI replies a month, unless `PUT /v1/ops/chat/settings` changes it for everyone or `PUT /v1/ops/chat/orgs/{id}` for one organization ("Change the number of free AI replies"). Past it, the chat still answers from the business's facts, without a model.
+
+The operator's token stays on the site's server. A page that calls `/v1` itself needs its origin in `API_BROWSER_ORIGINS` and a kit token of the signed-in person.

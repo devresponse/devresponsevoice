@@ -57,6 +57,19 @@ export const env = defineEnv({
     /** The Voice UI's origin, the only one CORS allows (10.8). Unset: no browser origin is allowed. */
     VOICE_UI_ORIGIN: urlVar(['https:', 'http:']).optional(),
     /**
+     * More browser origins CORS allows on /v1, separated by commas: the sites of other products that
+     * call the API from their own pages, such as https://www.allopages.com (QUESTIONS.md Q19). A site
+     * here still needs a kit token for every request.
+     */
+    API_BROWSER_ORIGINS: z
+      .string()
+      .optional()
+      .transform((text) => (text ?? '').split(',').flatMap((part) => (part.trim() === '' ? [] : [part.trim()])))
+      .refine(
+        (origins) => origins.every((one) => URL.canParse(one) && new URL(one).origin === one && secureOrLocal(one)),
+        'https origins separated by commas, such as https://www.example.com, in lower case with no path or trailing slash',
+      ),
+    /**
      * The call token's keys (6.3): `kid:secret`, newest first, one or two of them separated by a comma.
      * The first signs and both verify. A secret is at least 43 base64 characters, such as
      * `openssl rand -base64 32` prints. Rotation: runbook.md "Rotating the call token keys".
