@@ -25,7 +25,9 @@
 
 - `data-language="fr"` chooses the language (otherwise the page's, then the browser's) and `data-side="left"` the side.
 - Any element with `data-voice-chat-open` opens the chat, such as `<a href="/contact" data-voice-chat-open>Chat with us</a>`.
-- The chat stays open from page to page, except on a phone, where it covers the screen.
+- The chat stays open from page to page, except on a phone, where it covers the screen and the site behind it doesn't scroll.
+- While an on-screen keyboard is up, the panel takes the space above it, on a tablet too. On a touch screen opening the chat doesn't bring the keyboard up, so the greeting and the suggestions can be read.
+- packages/chat's `bun run devices` checks all of it on some 65 phones, tablets and windows ("Devices" in its README).
 
 ## How the panel stays right
 

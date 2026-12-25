@@ -38,6 +38,9 @@ const tell = (what: string): void => {
   if (framed) window.parent.postMessage(`voice-chat:${what}`, '*');
 };
 const statusOf = (error: unknown): number => (error instanceof ApiError ? error.status : 0);
+/** A device whose keyboard is on its screen, and covers half of it. */
+const touch = matchMedia('(pointer: coarse)').matches;
+const growsByItself = CSS.supports('field-sizing', 'content');
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** randomUUID exists only on https pages and localhost. */
@@ -132,6 +135,15 @@ function Panel() {
   /** Whether the end of the log was in view, so an answer being written keeps it there. */
   const atEnd = useRef(true);
 
+  /**
+   * Puts the focus where the visitor goes on: in the input, or, where that would bring up a keyboard over
+   * what there is to read, in the conversation.
+   */
+  const rest = (): void => {
+    if (!touch) input.current?.focus();
+    else if (document.activeElement !== input.current) log.current?.focus({ preventScroll: true });
+  };
+
   const words = WORDS[language];
   const texts = widget.texts.find((one) => one.language === language) ?? widget.texts[0];
   const mustCheck = data.human_check !== null && session.current === null && checkToken === null;
@@ -183,7 +195,7 @@ function Panel() {
     void sync().catch((error) => {
       if (statusOf(error) === 401) forget();
     });
-    if (!framed) input.current?.focus();
+    if (!framed) rest();
     const onKey = (event: KeyboardEvent): void => {
       if (event.key === 'Escape' && !event.isComposing) tell('close');
     };
@@ -191,7 +203,7 @@ function Panel() {
       if (event.source !== window.parent) return;
       if (event.data === 'voice-chat:closed') setOpen(false);
       if (event.data === 'voice-chat:open' || event.data === 'voice-chat:focus') setOpen(true);
-      if (event.data === 'voice-chat:focus') input.current?.focus();
+      if (event.data === 'voice-chat:focus') rest();
     };
     addEventListener('keydown', onKey);
     addEventListener('message', onMessage);
@@ -224,8 +236,26 @@ function Panel() {
   }, [lines, open]);
 
   useEffect(() => {
-    if (atEnd.current) log.current?.scrollTo(0, log.current.scrollHeight);
+    // Before the first question there is a greeting to read, from its start.
+    if (atEnd.current && lines.length > 0) log.current?.scrollTo(0, log.current.scrollHeight);
   }, [lines, busy, problem, form, open]);
+
+  // A keyboard that comes up leaves less room: the end stays in view.
+  useEffect(() => {
+    const onResize = (): void => {
+      if (atEnd.current && current.current.length > 0) log.current?.scrollTo(0, log.current.scrollHeight);
+    };
+    addEventListener('resize', onResize);
+    return () => removeEventListener('resize', onResize);
+  }, []);
+
+  // The input grows with what is typed, also in the browsers whose style sheets can't say so.
+  useEffect(() => {
+    const box = input.current;
+    if (growsByItself || box === null) return;
+    box.style.height = 'auto';
+    box.style.height = `${box.scrollHeight + box.offsetHeight - box.clientHeight}px`;
+  }, [draft, form]);
 
   const begin = async () => {
     if (session.current !== null) return session.current;
@@ -333,7 +363,7 @@ function Panel() {
       }
     });
     stop.current = null;
-    input.current?.focus();
+    rest();
   };
 
   const contact = async (request: TeamRequest): Promise<void> => {
@@ -374,7 +404,7 @@ function Panel() {
     setForm(kind);
   };
   useEffect(() => {
-    if (form === null && open) input.current?.focus();
+    if (form === null && open) rest();
   }, [form]);
 
   // Documents only: a FAQ's title is the question just asked, and hours and services speak for themselves.
@@ -385,7 +415,7 @@ function Panel() {
   return (
     <div class="panel">
       <header>
-        <h1>{texts?.title}</h1>
+        <h1 title={texts?.title}>{texts?.title}</h1>
         {widget.texts.length > 1 && lines.length === 0 && (
           <button
             type="button"
@@ -404,7 +434,7 @@ function Panel() {
               forget();
               setLines(() => []);
               setProblem(null);
-              input.current?.focus();
+              rest();
             }}
           >
             {words.again}

@@ -133,6 +133,10 @@ Each run's summary lists the digests and the `PROMOTE_IMAGE` value for the Bun i
 - On `main`, the `publish` job pushes the three prototype images as `sha-<commit>-<part>` and moves `main-postgres`, `main-kit` and `main-kit-migrate`, with the same rules as the Voice image above (`src/publish-prototype.ts` reuses `src/publish.ts`). Like that job it installs nothing and its token may write packages only.
 - A failure outside a pull request opens the issue "The prototype stopped booting", or comments on the open one.
 
+## The device check
+
+`.github/workflows/devices.yml` opens the website chat widget on phones, tablets and windows in Chromium, WebKit and Firefox (packages/chat `README.md`, "Devices"). It runs only on pull requests that touch the widget, so it can't be a required check: look at it before merging one.
+
 ## Security checks
 
 `.github/workflows/security.yml` runs the checks of review item 4 (Yuri, 8 December 2026), as DevResponse Kit runs them, on every pull request, on every change to `main`, every Monday against an unchanged `main`, and by hand. `test/repo.test.ts` keeps its shape: the triggers, each job's rights, the names the rule on `main` requires, and what each check fails on.

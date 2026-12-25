@@ -65,3 +65,7 @@ Reading: a line saying that the chat reads only text. Nothing is downloaded: onl
 ## Q15. May one account be connected twice?
 
 An app sends an account's messages to one address, so a second connection would silently take over the first. Reading: once in all of Voice; the second gets a 409. That shows only that the account is in use, to somebody who already holds its key.
+
+## Q16. Which browsers does the website widget support?
+
+The design names none. Reading: those with constructed style sheets and `color-mix`, so Safari and iOS 16.4, Chrome and Edge 111, Firefox 113, and later. In an older one the site shows no chat button and its console says why; nothing else on the site changes.

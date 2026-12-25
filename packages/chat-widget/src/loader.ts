@@ -10,17 +10,25 @@ import type { ChatWidgetPublic } from '@devresponse/voice-contracts';
 import { inkOn } from './color.ts';
 import { pickLanguage, WORDS } from './words.ts';
 
+/** Where the panel covers the whole screen: a phone, either way up. */
+const SMALL = '(max-width:480px),(max-height:480px)';
+// `typing`: an on-screen keyboard is up. `--h` is the height it leaves, `--t` where that starts, and `--k`
+// what is below it.
 const CSS = `
 :host{all:initial}
 *{box-sizing:border-box}
-button{position:fixed;bottom:20px;right:20px;z-index:2147483000;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 18px 0 14px;border:0;border-radius:24px 24px 6px 24px;background:var(--c);color:var(--i);font:600 15px/1.2 system-ui,sans-serif;cursor:pointer;box-shadow:0 2px 6px #0003,0 0 0 1px #ffffff40}
+button{position:fixed;bottom:max(20px,env(safe-area-inset-bottom));right:max(20px,env(safe-area-inset-right));max-width:calc(100vw - 40px);z-index:2147483000;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 18px 0 14px;border:0;border-radius:24px 24px 6px 24px;background:var(--c);color:var(--i);font:600 15px/1.2 system-ui,sans-serif;text-align:left;-webkit-text-size-adjust:100%;text-size-adjust:100%;cursor:pointer;box-shadow:0 2px 6px #0003,0 0 0 1px #ffffff40}
 button:focus-visible{outline:3px solid var(--c);outline-offset:3px}
 iframe{position:fixed;bottom:80px;right:20px;z-index:2147483000;width:384px;height:min(620px,calc(100dvh - 100px));border:0;border-radius:16px 16px 6px 16px;background:#fff;box-shadow:0 8px 32px #00000038,0 0 0 1px #0000001a;color-scheme:light}
 b{position:absolute;top:-6px;right:-2px;min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:#b3261e;color:#fff;font:600 13px/22px system-ui,sans-serif;text-align:center}
-.left button{right:auto;left:20px;border-radius:24px 24px 24px 6px}
+.left button{right:auto;left:max(20px,env(safe-area-inset-left));border-radius:24px 24px 24px 6px}
 .left iframe{right:auto;left:20px;border-radius:16px 16px 16px 6px}
+svg{flex:none}
+i{position:fixed;inset:0;visibility:hidden;pointer-events:none}
+.typing iframe{bottom:calc(var(--k) + 8px);height:min(620px,calc(var(--h) - 16px))}
+.typing.ready button{display:none}
 [hidden]{display:none!important}
-@media (max-width:480px),(max-height:420px){iframe{inset:0;width:100%;height:100dvh;border-radius:0!important}.ready.open button{display:none}}
+@media ${SMALL}{iframe,.left iframe{inset:0;width:100%;height:100dvh;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);border-radius:0;background:linear-gradient(var(--c) 50%,#fff 0)}.typing iframe{inset:var(--t) 0 auto;height:var(--h);padding-bottom:0}.ready.open button{display:none}}
 @media print{:host{display:none}}
 `;
 const ICON =
@@ -97,7 +105,9 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
   const count = document.createElement('b');
   count.hidden = true;
   button.append(svg, label, count);
-  box.append(button);
+  // As high as what fixed things are placed in, which no other measure is in every browser.
+  const screen = document.createElement('i');
+  box.append(button, screen);
 
   let frame: HTMLIFrameElement | null = null;
   const name = `voice-chat:${key}`;
@@ -117,12 +127,38 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
       box.prepend(frame);
     }
   };
+  const small = matchMedia(SMALL);
+  const site = document.documentElement;
+  let scrolling: string | null = null;
+  /** Keeps the open panel above an on-screen keyboard, and the site still behind a panel that covers it. */
+  const fit = (): void => {
+    const open = box.classList.contains('open');
+    const view = visualViewport;
+    // Smaller by zooming in is no keyboard.
+    const covered = open && view && view.scale < 1.1 ? screen.clientHeight - view.height : 0;
+    box.classList.toggle('typing', covered > 100);
+    if (view) {
+      box.style.setProperty('--h', `${view.height}px`);
+      box.style.setProperty('--t', `${view.offsetTop}px`);
+      box.style.setProperty('--k', `${covered - view.offsetTop}px`);
+    }
+    if (open && small.matches) {
+      scrolling ??= site.style.overflow;
+      site.style.overflow = 'hidden';
+    } else if (scrolling !== null) {
+      site.style.overflow = scrolling;
+      scrolling = null;
+    }
+  };
+  small.addEventListener('change', fit);
+  for (const what of ['resize', 'scroll']) visualViewport?.addEventListener(what, fit);
   const show = (open: boolean, focus = true): void => {
     if (open) load();
     if (frame === null || frame.hidden === !open) return;
     frame.hidden = !open;
     kept('sessionStorage', name, open ? 'open' : 'closed');
     box.classList.toggle('open', open);
+    fit();
     button.setAttribute('aria-expanded', String(open));
     label.textContent = open ? WORDS[language].close : title;
     tell(open ? (focus ? 'focus' : 'open') : 'closed');
@@ -153,7 +189,7 @@ async function fill(script: HTMLScriptElement, key: string, host: HTMLElement): 
     show(true);
   });
   // The chat stays open from page to page, but not over the whole screen of a phone.
-  if (kept('sessionStorage', name) === 'open' && innerWidth > 480 && innerHeight > 420) show(true, false);
+  if (kept('sessionStorage', name) === 'open' && !small.matches) show(true, false);
   else if (kept('localStorage', name) === 'used') load();
 }
 

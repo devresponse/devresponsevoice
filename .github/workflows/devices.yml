@@ -1,0 +1,74 @@
+name: Devices
+
+# The website widget on phones, tablets and windows of many sizes, in the engines people browse with
+# (packages/chat/README.md, "Devices"). Only when the widget or what serves it changes.
+on:
+  pull_request:
+    paths:
+      - packages/chat/**
+      - packages/chat-widget/**
+      - .github/workflows/devices.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ICU_TIMEZONE_FILES_DIR: ${{ github.workspace }}/toolchain/ci/tz
+
+concurrency:
+  group: devices-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  widget:
+    name: Chat widget on ${{ matrix.engine }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, webkit, firefox]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Install the browser
+        working-directory: packages/chat
+        run: bunx playwright install --with-deps ${{ matrix.engine }}
+
+      - name: Build the widget
+        working-directory: packages/chat-widget
+        run: bun run build
+
+      - name: Open it on every device
+        working-directory: packages/chat
+        run: bun run devices --engine ${{ matrix.engine }} --shots ${{ runner.temp }}/shots
+
+      - name: Keep the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chat-widget-${{ matrix.engine }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
