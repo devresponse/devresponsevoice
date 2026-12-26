@@ -19,6 +19,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { API_VERSION, type Fetch } from './app-token.ts';
 import { isRegeneration } from './generated.ts';
 
@@ -258,6 +259,30 @@ export function createRegistry(options: RegistryOptions): Registry {
   };
 }
 
+/** How often and how far apart `moveTag` reads a tag back. */
+const READ_BACK = { tries: 10, everyMs: 3_000 };
+
+/**
+ * Points a tag at the manifest and reads it back. GitHub's registry can answer with the tag's old image
+ * for a moment after it stored the new one, so a different answer is asked again before it fails.
+ */
+export async function moveTag(
+  registry: Registry,
+  image: string,
+  tag: string,
+  manifest: Manifest,
+  wait: (ms: number) => Promise<unknown> = sleep,
+): Promise<void> {
+  await registry.putManifest(tag, manifest);
+  let named: string | undefined;
+  for (let i = 0; i < READ_BACK.tries; i++) {
+    if (i > 0) await wait(READ_BACK.everyMs);
+    named = (await registry.manifest(tag))?.digest;
+    if (named === manifest.digest) return;
+  }
+  throw new Error(`${image}:${tag} names ${named ?? 'nothing'} after the copy, not ${manifest.digest}.`);
+}
+
 export interface CommandResult {
   status: number | null;
   stdout: string;
@@ -405,13 +430,7 @@ export async function publish(options: PublishOptions): Promise<Published[]> {
   } else {
     for (const { result, manifest } of found) {
       const target = mainTag(result.runtime);
-      await options.registry.putManifest(target, manifest);
-      const moved = await options.registry.manifest(target);
-      if (moved?.digest !== manifest.digest) {
-        throw new Error(
-          `${image}:${target} names ${moved?.digest ?? 'nothing'} after the copy, not ${manifest.digest}.`,
-        );
-      }
+      await moveTag(options.registry, image, target, manifest);
       result.movedMain = true;
       log(`${image}:${target} names ${manifest.digest} now, the same image as ${result.tag}.`);
     }

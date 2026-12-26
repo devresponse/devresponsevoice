@@ -20,8 +20,10 @@ import {
   type Manifest,
   mainHead,
   mainTag,
+  moveTag,
   publish,
   REVISION_LABEL,
+  type Registry,
   RegistryError,
   type RunFacts,
   type Runtime,
@@ -327,6 +329,42 @@ describe('the registry', () => {
 
   it('refuses an image name without a host', () => {
     expect(() => createRegistry({ image: 'devresponsevoice' })).toThrow(/<host>\/<name>/);
+  });
+});
+
+describe('moving a tag', () => {
+  const [before, after] = ['before', 'after'].map((seed): Manifest => {
+    const bytes = manifestBytes(seed);
+    return { mediaType: OCI_MANIFEST, digest: digestOf(bytes), bytes };
+  }) as [Manifest, Manifest];
+
+  /** A registry that goes on naming the old image for its first `stale` answers. */
+  function slowRegistry(stale: number) {
+    const reads: string[] = [];
+    const registry: Registry = {
+      putManifest: async () => {},
+      manifest: async (tag) => {
+        reads.push(tag);
+        return reads.length <= stale ? before : after;
+      },
+    };
+    return { registry, reads };
+  }
+
+  it('reads again while the registry still names the old image', async () => {
+    const { registry, reads } = slowRegistry(2);
+    const waits: number[] = [];
+    await moveTag(registry, IMAGE, 'main-kit', after, async (ms) => waits.push(ms));
+    expect(reads).toHaveLength(3);
+    expect(waits).toEqual([3_000, 3_000]);
+  });
+
+  it('fails when the tag never names the new image', async () => {
+    const { registry, reads } = slowRegistry(Number.POSITIVE_INFINITY);
+    await expect(moveTag(registry, IMAGE, 'main-kit', after, async () => {})).rejects.toThrow(
+      `${IMAGE}:main-kit names ${before.digest} after the copy, not ${after.digest}.`,
+    );
+    expect(reads).toHaveLength(10);
   });
 });
 
