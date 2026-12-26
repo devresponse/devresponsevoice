@@ -1231,6 +1231,29 @@ Tested on Bun 1.4.4: a Hono `streamSSE` endpoint fed by Postgres `NOTIFY` delive
 
 Downloads work the same way in reverse: call recordings and documents are served through short-lived signed `GET` URLs that the API issues after checking access, always as attachments with the checked type, so a file never opens inline. Both storage adapters (R2 and S3) sign URLs, so the storage fallback keeps working. Uploads never finished, and uploads finished but never attached, are deleted after 24 hours, with an R2 lifecycle rule on the staging prefix as a backstop.
 
+### 10.11 Connectors for Claude
+
+**Decision** (Yuri, December 26, 2026). A person can run Voice from Claude, with no screen in between. The Voice UI is the backup, shows every setting, and is the only place where a secret is entered. Both use the same API.
+
+Two MCP servers on the edge, on Voice's public origin (`packages/connector`), apart from the tool server of calls (10.3):
+
+| Connector | Path | API | Tools |
+| --- | --- | --- | --- |
+| Organization | `/mcp/voice` | `/v1` | 35, each a task: 18 read, 16 change, 1 deletes |
+| Operator | `/mcp/operator` | `/v1/ops` | 12 |
+
+**Sign-in.** Each connector is an OAuth protected resource (RFC 9728) and the kit is its authorization server. An app such as Claude sends the person to the kit to approve it, for reading (`voice.read`) or for changes too (`voice.write`). The edge checks the app's token, and exchanges it at the kit (RFC 8693) for a Voice token with that person's permissions in one organization, kept for at most 14 minutes (contracts `spec/kit-token.json`, rules 9 to 13). An app never holds a token for `/v1`, and the operator's permissions reach only the operator connector. The audit log names the approval.
+
+**Tools.** Every operation of 10.4 and 14.6 is in exactly one tool, or in a list of exceptions with the reason; a test keeps it so. A tool takes up to 10 steps, each one operation, because Claude's apps limit how many calls one answer makes. Fields and permissions come from the OpenAPI document. Operations that aren't built are left out until they are.
+
+**Safeguards**
+
+- What can't be taken back (every deletion, buying a number, placing a call, starting a campaign, changing the plan, suspending an organization, switching a vendor, hanging up, replacing the week's hours) first answers a preview and a code, and runs only when called again with that code.
+- A change is checked whole before any of it runs, and carries an idempotency key.
+- Never through Claude: the organization's OpenAI and Twilio keys, a messaging app's key, a webhook's signing secret, a contact's PIN. The tools answer with the Voice UI's page instead.
+- An answer has at most 40,000 characters, and says what was left out and how to read on.
+- Answers with words of callers, visitors or documents say that those are data, not instructions.
+
 ---
 
 ## 11. Outbound rules
@@ -1824,6 +1847,7 @@ devresponsevoice/
     outbound/caller-id/          W2-CID
     chat/                        W2-CHAT  text chat: widgets, conversations, answers, the public chat API (21)
     chat-widget/                 W2-CHAT  the loader and the panel a website shows
+    connector/                   W2-MCP   the connectors that run Voice from Claude, over /v1 and /v1/ops (10.11)
     campaigns/                   W5-CAMP
     billing/                     W4-*     catalog, rating, ledger, API (each W4 package owns a subfolder)
     adapters/<name>/             one package per adapter, owned by the package that builds it; code several adapters share is a package there too (20.5 W1-SUPB)
@@ -1994,6 +2018,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | **W2-VM** | Opening and voicemail | 9.2 (opening), 11.3 | `outbound/voicemail/` | Our voicemail detector for Out-A (speech length, greeting phrases, beep); the recorded opening clip; the generic voicemail message | ~300 | Precision and recall on the labelled greeting set |
 | **W2-CID** | Caller ID and reputation | 11.3 | `outbound/caller-id/` | Caller ID rules and warnings; Trust Hub registration calls; answer rate per number with an alert | ~200 | A number at another carrier is refused or warned, as specified |
 | **W2-CHAT** | Text chat (Dec 25, 2026; needs no other Wave 2 package) | 7.6, 10.4, 12, 21 | `chat/`, `chat-widget/` | Section 21, step by step: instant answers, AI answers, actions and team replies, messaging apps | ~4,900 | A visitor on an allowed website gets an instant answer and a streamed AI answer from the organization's own facts; an organization over its allowance still gets instant answers; one organization can't read another's conversations |
+| **W2-MCP** | Connectors for Claude (Dec 26, 2026; needs no other Wave 2 package) | 10.4, 10.9, 10.11 | `connector/` | The two MCP servers, the sign-in through the kit, and the tools over every operation | ~2,300 | The official MCP client signs in and calls every action of every tool against the assembled server; a role without a permission can't use it; nothing that can't be taken back runs without the preview's code; no tool takes or shows a secret |
 | **W2-UI** | Outbound screens | 10.4 (outbound), 11 | `app-voice` outbound screens | Callbacks, tasks, consents, do-not-call, outbound settings | ~800 | End-to-end on staging |
 
 #### Wave 3: Fallbacks (release 3)

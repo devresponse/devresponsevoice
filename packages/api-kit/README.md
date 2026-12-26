@@ -18,6 +18,7 @@
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes, and the webhook and tool routes of 10.1 and 10.3 (`catalog/calls.ts`). |
 | `src/call-routes.ts` | `defineCallRoute(options, config)` for the routes a call reaches outside /v1 (below), `callTokenAuth`, which checks the call token on `/mcp` and `/tools/*`, and `callToken(c)`, its claims in a tool handler. |
+| `src/mcp.ts` | `serveMcp(options)`: one request answered by a new, stateless MCP server, in both protocol eras, always as JSON; `calledTools(body)`. For packages/tools and packages/connector. |
 | `src/public-routes.ts` | `definePublicRoute(options, config)` for the public chat's routes under `/chat/v1` (`catalog/chat.ts`; design 21.3), and their CORS (QUESTIONS.md Q18). |
 | `src/call-token.ts` | `createCallTokens({ keys })`: signs and checks the call token (6.3), HS256 with WebCrypto, with one or two keys from `CALL_TOKEN_KEYS` (`parseCallTokenKeys`). The server wires the instance as `domain(services, 'callTokens')` (contracts QUESTIONS.md Q259). |
 | `src/sealed-secret.ts` | `sealRowSecret` and `openRowSecret`: a secret kept in one table row, encrypted with a data key of its own that the `keys` service wraps, so a copy in another row doesn't open. |

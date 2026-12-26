@@ -13,6 +13,7 @@
 - As `edge`: builds the API (`createApiApp`) with the discovered routers, the services, W1-API's audit log and the call tokens the services sign with; refuses to start when Hono serves a route that `/v1/openapi.json` doesn't declare (10.8); serves `/v1`, `/v1/ops`, the vendors' webhooks, the tool server and `/healthz`. It sends jobs and never works them.
 - As `runner`: runs the call runner (W1-RUN's `createCallRunner`) and works the jobs and their schedules; serves `/healthz` only.
 - As `parser`: serves the parser's private endpoints (W1-PARSE's `createParserApp`) and `/healthz`; it opens no database and reads no secret (7.7).
+- On the edge, serves the connectors for Claude in front of the API (`src/connector.ts`, packages/connector), when `VOICE_PUBLIC_ORIGIN` and the kit's platform client are set.
 - Answers `GET` and `HEAD /healthz` with `{"status":"ok","role":"<role>","runtime":"bun"|"node"}`.
 - Stops cleanly on SIGTERM or SIGINT: the runner first drains its calls (9.3) and the parser its files, then the server closes and the services stop, and the process exits 0.
 - Writes the first `vendor_bindings` rows (`migrations/`; QUESTIONS.md Q7) and decides the capacity check before an automatic switch (`src/capacity.ts`; QUESTIONS.md Q8).

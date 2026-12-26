@@ -315,6 +315,13 @@
       "note": "Browser code: the loader and the panel (design 21.2). Bundled when the image is built."
     },
     {
+      "path": "packages/connector",
+      "name": "@devresponse/voice-connector",
+      "owner": "W2-MCP",
+      "kind": "domain",
+      "note": "The MCP servers a person connects to Claude (design 10.11). It has no table; it calls /v1 in the same process."
+    },
+    {
       "path": "packages/campaigns",
       "name": "@devresponse/voice-campaigns",
       "owner": "W5-CAMP",
