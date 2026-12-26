@@ -32,6 +32,7 @@
         "@devresponse/voice-billing-limits": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
         "@devresponse/voice-chat": "workspace:*",
+        "@devresponse/voice-connector": "workspace:*",
         "@devresponse/voice-contracts": "workspace:*",
         "@devresponse/voice-core": "workspace:*",
         "@devresponse/voice-credentials": "workspace:*",
@@ -55,6 +56,7 @@
       },
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
+        "@modelcontextprotocol/client": "2.4.0",
         "openapi-fetch": "0.17.0",
         "openapi-typescript": "7.13.0",
         "typescript": "5.9.3",
@@ -272,6 +274,7 @@
         "@devresponse/voice-db": "workspace:*",
         "@devresponse/voice-jobs": "workspace:*",
         "@hono/zod-openapi": "1.6.4",
+        "@modelcontextprotocol/server": "2.4.0",
         "hono": "4.13.23",
         "kysely": "0.29.9",
         "zod": "4.6.7",
@@ -372,6 +375,21 @@
       },
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/connector": {
+      "name": "@devresponse/voice-connector",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@modelcontextprotocol/server": "2.4.0",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+        "@modelcontextprotocol/client": "2.4.0",
       },
     },
     "packages/contracts": {
@@ -800,6 +818,8 @@
     "@devresponse/voice-ci": ["@devresponse/voice-ci@workspace:toolchain/ci"],
 
     "@devresponse/voice-composition": ["@devresponse/voice-composition@workspace:toolchain/composition"],
+
+    "@devresponse/voice-connector": ["@devresponse/voice-connector@workspace:packages/connector"],
 
     "@devresponse/voice-contracts": ["@devresponse/voice-contracts@workspace:packages/contracts"],
 
