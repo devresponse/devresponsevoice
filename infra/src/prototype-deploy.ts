@@ -1589,6 +1589,7 @@ export class Deployment {
         : `  Voice UI:    none. Set AUTH_HOST and UI_HOST in ${settingsFile(this.files)} to two hosts of a domain you own, and run up again (the guide, "The Voice UI").`,
     );
     this.tools.log(`  Voice API:   https://${edge}/v1  (OpenAI webhook: https://${edge}/hooks/openai/env_openai)`);
+    this.tools.log(`  In Claude:   https://${edge}/mcp/voice  (the platform: https://${edge}/mcp/operator)`);
     const missing = this.placeholderKeys();
     const trunk = this.trunkName();
     this.tools.log(

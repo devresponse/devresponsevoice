@@ -18,7 +18,7 @@ import {
   SEED_ADMIN_EMAIL_VARIABLE,
   VENDOR_KEYS,
 } from './prototype.ts';
-import { makeSecret, placeholders } from './prototype-deploy.ts';
+import { type KitConnection, makeSecret, placeholders } from './prototype-deploy.ts';
 
 /** Where each service listens on the machine that runs the check. Postgres keeps 5432. */
 export const COMPOSE_PORTS: Record<string, number> = {
@@ -172,4 +172,19 @@ export function checkValues(services: readonly PrototypeService[], root: string)
   for (const name of VENDOR_KEYS) kept[`edge.${name}`] = fake[name] ?? '';
   kept[`kit-migrate.${SEED_ADMIN_EMAIL_VARIABLE}`] = CHECK_ADMIN_EMAIL;
   return kept;
+}
+
+/** The same values once Voice is connected to the kit, set as the deploy command's `connect` sets them. */
+export function connectedValues(
+  kept: Record<string, string>,
+  organizationId: string,
+  client: NonNullable<KitConnection['client']>,
+): Record<string, string> {
+  return {
+    ...kept,
+    'kit.VOICE_OPERATOR_ORG_ID': organizationId,
+    'edge.VOICE_OPERATOR_ORG_ID': organizationId,
+    'edge.KIT_PLATFORM_CLIENT_ID': client.clientId,
+    'edge.KIT_PLATFORM_CLIENT_SECRET': client.clientSecret,
+  };
 }
