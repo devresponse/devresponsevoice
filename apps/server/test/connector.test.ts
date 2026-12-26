@@ -831,6 +831,44 @@ describe('signing in and who may do what', () => {
     expect(other.needs_confirmation).toBe(true);
   });
 
+  it('says in words that Voice is not on for an organization yet, and never fails there', LONG, async () => {
+    const newcomer = stack.kit.person([{ id: 'org_connector_unset', name: 'Oak Vet', permissions: ORG_PERMISSIONS }]);
+    const client = await connect(await stack.kit.appToken(newcomer));
+    const results: Answer[] = [];
+    for (const tool of (await listed(client)).values()) {
+      if (tool.annotations.readOnlyHint !== true) continue;
+      const { items } = tool.inputSchema.properties.steps;
+      for (const { properties, required } of items.anyOf ?? [items]) {
+        if (required.length > 1) continue;
+        for (const action of properties.action.enum ?? [properties.action.const]) {
+          results.push((await ask(client, tool.name, { steps: [{ action }] })).results[0]);
+        }
+      }
+    }
+    const writes: [string, Record<string, unknown>][] = [
+      ['save_business_facts', { action: 'createFaq', question: 'Parking?', answer: 'Yes.' }],
+      ['save_business_facts', { action: 'createClosure', starts_on: '2027-01-01', ends_on: '2027-01-01' }],
+      ['save_staff_schedule', { action: 'createStaff', name: 'Dr. Oak' }],
+      ['save_contact', { action: 'createContact', phone: '+14165550188', name: 'Sam', timezone: 'America/Toronto' }],
+      ['save_agent', { action: 'createAgent', name: 'Ava', languages: ['en-CA'] }],
+      ['save_chat_setup', { action: 'createChatWidget', name: 'Site' }],
+      ['update_settings', { action: 'patchOrg', locale: 'en-CA' }],
+    ];
+    for (const [tool, step] of writes) {
+      const answer = await ask(client, tool, { steps: [step], idempotency_key: randomUUID() });
+      results.push(answer.results?.[0] ?? { ...step, ok: false, error: answer.error });
+    }
+    expect(results.length).toBeGreaterThan(25);
+    const failed = results.filter((one) => !one.ok && one.error.status >= 500).map((one) => one.action);
+    expect(failed).toEqual([]);
+    const settings = results.find((one) => one.action === 'getOrg');
+    expect(settings.error).toMatchObject({ status: 404, message: 'Voice is not enabled for this organization.' });
+    for (const [, step] of writes) {
+      const one = results.find((result) => result.action === step.action);
+      expect(one.error?.message).toMatch(/Voice is not enabled for this organization/);
+    }
+  });
+
   it('ends with the approval, and waits when the kit is out', async () => {
     const leaver = stack.kit.person([{ id: ORG, name: 'Maple Dental', permissions: ORG_PERMISSIONS }]);
     const token = await stack.kit.appToken(leaver);

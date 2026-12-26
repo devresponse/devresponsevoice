@@ -56,7 +56,8 @@ export async function usageLines(
 }
 
 export async function orgTimeZone(tx: OrgTransaction): Promise<string> {
-  const row = await orgDb(tx).selectFrom('orgs').select('timezone').executeTakeFirstOrThrow();
+  const row = await orgDb(tx).selectFrom('orgs').select('timezone').executeTakeFirst();
+  if (row === undefined) throw new DomainError('not_found', 'Voice is not enabled for this organization.');
   return row.timezone;
 }
 

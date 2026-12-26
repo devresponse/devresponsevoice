@@ -543,7 +543,7 @@ export async function orgTimeZone(tx: OrgTransaction): Promise<TimeZone> {
     .select('timezone')
     .where('id', '=', tx.orgId)
     .executeTakeFirst();
-  if (row === undefined) throw new Error(`organization ${tx.orgId} has no orgs row`);
+  if (row === undefined) throw new DomainError('not_found', 'Voice is not enabled for this organization.');
   return row.timezone;
 }
 

@@ -99,6 +99,25 @@ describe('services: what routes and jobs reach beyond their own package', () => 
     expect(String(logged?.error)).toContain('built without services');
   });
 
+  it('says Voice is not enabled when a row names an organization Voice does not have, and only then', async () => {
+    const failing = (constraint: string) => {
+      const router = createRouter();
+      router.openapi(org.getAgent, () => {
+        throw Object.assign(new Error('violates foreign key constraint'), { code: '23503', constraint });
+      });
+      return testApp(CALLERS, { routers: [router], services: testServices(), logger: silentLogger }).app;
+    };
+    const ask = () => request('GET', '/v1/agents/agt_1', { token: 'agents' });
+
+    const unknown = await failing('agents_org_id_fkey').fetch(ask());
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toMatchObject({
+      code: 'not_found',
+      detail: 'Voice is not enabled for this organization.',
+    });
+    expect((await failing('phone_numbers_agent_id_fkey').fetch(ask())).status).toBe(500);
+  });
+
   it('gives a wired service back, and names the missing one', () => {
     const people = new FakePeopleDirectory();
     const found = testServices({ people });
