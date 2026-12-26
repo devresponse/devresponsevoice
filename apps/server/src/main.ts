@@ -21,6 +21,7 @@
 import { env as apiEnv } from '@devresponse/voice-api-kit';
 import { checkEnv, coreEnv, createLogger, discoverEnv } from '@devresponse/voice-core';
 import { buildEdgeApp, buildHealthOnlyApp, limitToServed } from './app.ts';
+import { connectorFromConfig, withConnector } from './connector.ts';
 import { discoverRouters, servicePackages } from './discovery.ts';
 import { env as serverEnv } from './env.ts';
 import { currentRuntime, parseRole } from './role.ts';
@@ -71,8 +72,12 @@ async function withServices(which: 'edge' | 'runner' | 'chat'): Promise<RolePart
       callTokens: composed.callTokens,
       role: which,
     });
+    // Claude's connectors (10.11) are the edge's alone: the chat role serves visitors only.
+    const { orgApiEnv } = await import('@devresponse/voice-org-api');
+    const connector = which === 'edge' ? connectorFromConfig({ ...config, ...orgApiEnv.read() }, api, logger) : null;
+    const answer = withConnector((request) => api.app.fetch(request), connector);
     const chat = which === 'chat' ? 'only' : config.CHAT_ON_EDGE ? 'with' : 'without';
-    return { fetch: limitToServed((request) => api.app.fetch(request), chat), close: () => composed.stop() };
+    return { fetch: limitToServed(answer, chat), close: () => composed.stop() };
   }
   const { createCallRunner } = await import('@devresponse/voice-calls-runner');
   const runner = createCallRunner({ services: composed.services });

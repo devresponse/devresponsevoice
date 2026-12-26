@@ -33,6 +33,7 @@
     "@devresponse/voice-billing-limits": "workspace:*",
     "@devresponse/voice-calls-runner": "workspace:*",
     "@devresponse/voice-chat": "workspace:*",
+    "@devresponse/voice-connector": "workspace:*",
     "@devresponse/voice-contracts": "workspace:*",
     "@devresponse/voice-core": "workspace:*",
     "@devresponse/voice-credentials": "workspace:*",
@@ -56,6 +57,7 @@
   },
   "devDependencies": {
     "@devresponse/voice-testing": "workspace:*",
+    "@modelcontextprotocol/client": "2.4.0",
     "openapi-fetch": "0.17.0",
     "openapi-typescript": "7.13.0",
     "typescript": "5.9.3"

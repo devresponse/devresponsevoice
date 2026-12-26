@@ -1,0 +1,22 @@
+{
+  "name": "@devresponse/voice-connector",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The connectors that let a person run Voice from Claude: two MCP servers over /v1 and /v1/ops, signed in through the kit (W2-MCP, design 10.11).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*",
+    "@modelcontextprotocol/client": "2.4.0"
+  }
+}
