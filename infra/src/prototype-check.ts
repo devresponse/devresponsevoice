@@ -9,9 +9,10 @@
 // What it checks: Postgres makes both databases and keeps Voice's logins out of the kit's; the kit's
 // migrator and seed finish and the kit is ready; Voice's migrations run before the edge and the
 // runner, and every role answers /healthz; the kit's cron job runs; the deploy command's kit
-// connection (sign-in, organization, platform client) works against the real kit; and a Voice token
-// the kit mints for its session is accepted by the edge, through the kit's public keys; and an app given
-// a connector's address (design 10.11) finds the kit to sign in at.
+// connection (sign-in, organization, platform client) works against the real kit, and the kit, the edge
+// and the runner start again with it; a Voice token the kit mints for its session is accepted by the
+// edge, through the kit's public keys; and an app given a connector's address (design 10.11) finds the
+// kit to sign in at.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -19,7 +20,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { discoverEnv } from '@devresponse/voice-core';
 import { type ImageKey, PROTOTYPE_TAGS, prototypeServices } from './prototype.ts';
-import { CHECK_ADMIN_EMAIL, COMPOSE_PORTS, checkValues, composeFile } from './prototype-compose.ts';
+import { CHECK_ADMIN_EMAIL, COMPOSE_PORTS, checkValues, composeFile, connectedValues } from './prototype-compose.ts';
 import { connectorProblems } from './prototype-connector.ts';
 import { kitConnect, voiceToken } from './prototype-deploy.ts';
 
@@ -65,7 +66,9 @@ async function main(): Promise<number> {
   const services = prototypeServices(await discoverEnv());
   const kept = checkValues(services, ROOT);
   const file = join(mkdtempSync(join(tmpdir(), 'voice-prototype-')), 'compose.json');
-  writeFileSync(file, JSON.stringify(composeFile({ services, images, kept }), null, 2), { mode: 0o600 });
+  const layout = (values: Record<string, string>) =>
+    writeFileSync(file, JSON.stringify(composeFile({ services, images, kept: values }), null, 2), { mode: 0o600 });
+  layout(kept);
 
   const failures: string[] = [];
   const ok = (line: string) => console.log(`ok   ${line}`);
@@ -117,8 +120,16 @@ async function main(): Promise<number> {
     else ok('kit-cron: both daily routes answered');
 
     const connection = await kitConnect(fetch, KIT, CHECK_ADMIN_EMAIL, kept['kit-migrate.SEED_ADMIN_PASSWORD'] ?? '');
-    if (!connection.client) failures.push('the kit made no platform client for Voice');
-    else ok(`kit: admin signed in, organization ${connection.organizationId}, platform client registered`);
+    if (!connection.client) throw new Error('the kit made no platform client for Voice');
+    ok(`kit: admin signed in, organization ${connection.organizationId}, platform client registered`);
+
+    // As `connect` does on Railway: the three that read the connection start again with it.
+    layout(connectedValues(kept, connection.organizationId, connection.client));
+    const again = compose(file, ['up', '-d', '--no-deps', 'kit', 'edge', 'runner']);
+    if (again.status !== 0) throw new Error(`docker compose up failed after the kit connection:\n${again.out}`);
+    await waitFor(`${KIT}/api/health/ready`, 5 * 60_000);
+    for (const role of ['edge', 'runner']) await waitFor(`http://127.0.0.1:${COMPOSE_PORTS[role]}/healthz`, 5 * 60_000);
+    ok('kit, edge and runner: started again with the connection');
 
     const unauthenticated = await fetch(`${EDGE}/v1/numbers`);
     if (unauthenticated.status !== 401)

@@ -16,6 +16,7 @@ import {
   HEALTHCHECK_SECONDS,
   hostProblem,
   imageRef,
+  KIT_CONNECTION,
   KIT_PIN_FILE,
   KIT_REPOSITORY,
   PROTOTYPE_SECRETS,
@@ -29,7 +30,14 @@ import {
   VENDOR_KEYS,
   WAIT_FOR_DATABASE_SCRIPT,
 } from '../src/prototype.ts';
-import { COMPOSE_PORTS, checkValues, composeFile, keptNames, resolveVariables } from '../src/prototype-compose.ts';
+import {
+  COMPOSE_PORTS,
+  checkValues,
+  composeFile,
+  connectedValues,
+  keptNames,
+  resolveVariables,
+} from '../src/prototype-compose.ts';
 import {
   AFTER_CONNECT,
   BEFORE_CONNECT,
@@ -781,6 +789,27 @@ describe('everything the edge and the runner need to start', () => {
     for (const name of VENDOR_KEYS) {
       expect(text(all.get('edge'), name)).toBe('preserve');
       expect(text(all.get('runner'), name)).toBe(`\${{edge.${name}}}`);
+    }
+  });
+});
+
+describe('the kit connection in the check', () => {
+  it('gives the kit, the edge and the runner every variable of the connection', async () => {
+    const services = prototypeServices(await discoverEnv());
+    const variables = (kept: Record<string, string>) =>
+      resolveVariables({ services, images: { voice: 'v', postgres: 'p', kit: 'k', kitMigrate: 'm' }, kept });
+    const kept = checkValues(services, ROOT);
+    // Unset until then, as on Railway: the edge starts with its connectors off.
+    for (const name of KIT_CONNECTION) expect(variables(kept).get('edge')?.[name]).toBeUndefined();
+
+    const connected = variables(connectedValues(kept, 'org-1', { clientId: 'client-1', clientSecret: 'secret-1' }));
+    expect(connected.get('kit')?.VOICE_OPERATOR_ORG_ID).toBe('org-1');
+    for (const role of ['edge', 'runner']) {
+      expect(connected.get(role)).toMatchObject({
+        VOICE_OPERATOR_ORG_ID: 'org-1',
+        KIT_PLATFORM_CLIENT_ID: 'client-1',
+        KIT_PLATFORM_CLIENT_SECRET: 'secret-1',
+      });
     }
   });
 });
