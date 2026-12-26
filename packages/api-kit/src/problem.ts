@@ -67,7 +67,21 @@ export class ApiProblem extends Error {
 export function problemFor(error: unknown): ApiProblem | null {
   if (error instanceof ApiProblem) return error;
   if (isDomainError(error)) return new ApiProblem(error.code, { detail: error.message });
+  if (isUnknownOrg(error)) {
+    return new ApiProblem('not_found', { detail: 'Voice is not enabled for this organization.' });
+  }
   return null;
+}
+
+/**
+ * Postgres refused a row because its organization has no `orgs` row: the kit knows the organization,
+ * but the operator hasn't enabled Voice for it (`PUT /v1/ops/orgs/{id}`). Every table's key is
+ * named `<table>_org_id_fkey` (design 8). Any other foreign key is a fault of ours, or its route's to answer.
+ */
+function isUnknownOrg(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const { code, constraint } = error as { code?: unknown; constraint?: unknown };
+  return code === '23503' && typeof constraint === 'string' && constraint.endsWith('_org_id_fkey');
 }
 
 /** Answers a problem, with the problem's own headers. */
