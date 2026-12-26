@@ -1,6 +1,6 @@
 // Verifies the kit's tokens on /v1 and /v1/ops (10.4 "Auth", 12 "Kit tokens"): Ed25519 JWTs for the
 // `devresponse-voice` audience, checked against the kit's JWKS, at most 15 minutes long. The rules
-// come from the contracts (`src/tokens.ts`, `spec/kit-token.json` version 3); nothing here
+// come from the contracts (`src/tokens.ts`, `spec/kit-token.json` version 4); nothing here
 // restates them: the header and claims schemas, the audience, the operator-key rule in
 // `kitCallerFromClaims` and the token's source all come from there.
 //

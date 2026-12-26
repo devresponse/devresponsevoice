@@ -14,7 +14,10 @@ import { z } from 'zod';
 import { KIT_TOKEN_LIMITS } from '../src/constants.ts';
 import { OPERATOR_PERMISSIONS, VOICE_PERMISSION_DESCRIPTIONS, VOICE_PERMISSIONS } from '../src/permissions.ts';
 import {
+  CONNECTOR_PATHS,
+  CONNECTOR_SCOPES,
   KIT_API_PATHS,
+  KIT_APP_AUTH_PATHS,
   KIT_PLATFORM_LOOKUP_SCOPE,
   KIT_SCOPE_PATTERN,
   KIT_TOKEN_ALGORITHM,
@@ -60,8 +63,14 @@ export function kitTokenSpec(prose: KitTokenSpecProse): Record<string, unknown> 
         method: 'POST',
         path: KIT_API_PATHS.TOKEN,
         content_types: ['application/x-www-form-urlencoded', 'application/json'],
-        request_schemas: ['session_grant_request', 'api_key_grant_request', 'client_credentials_grant_request'],
+        request_schemas: [
+          'session_grant_request',
+          'api_key_grant_request',
+          'client_credentials_grant_request',
+          'connected_app_grant_request',
+        ],
         response_schema: 'token_response',
+        connected_app_response_schema: 'connected_app_token_response',
       },
       jwks: { method: 'GET', path: KIT_API_PATHS.JWKS, response_schema: 'jwks' },
       organization: {
@@ -78,6 +87,12 @@ export function kitTokenSpec(prose: KitTokenSpecProse): Record<string, unknown> 
       },
     },
     resource_path: VOICE_RESOURCE_PATH,
+    connectors: {
+      paths: CONNECTOR_PATHS,
+      scopes: Object.values(CONNECTOR_SCOPES),
+      token_issuer_path: KIT_APP_AUTH_PATHS.ISSUER,
+      token_jwks_path: KIT_APP_AUTH_PATHS.JWKS,
+    },
     scope: { claim: 'scope', format: 'space-separated', separator: ' ', pattern: KIT_SCOPE_PATTERN.source },
     token_source: {
       claim: 'cid',

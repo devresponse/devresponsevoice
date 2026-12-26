@@ -44,6 +44,21 @@ export const KIT_API_PATHS = {
   USER: '/api/v1/users/{id}',
 } as const;
 
+/**
+ * The connectors an outside app such as Claude signs in to (10.11): each is an MCP server on Voice's
+ * public origin and, for the kit's approval page, a service with these scopes. The organization
+ * connector never carries an operator key; the operator connector works in the operator's own
+ * organization only.
+ */
+export const CONNECTOR_PATHS = { organization: '/mcp/voice', operator: '/mcp/operator' } as const;
+export type ConnectorKind = keyof typeof CONNECTOR_PATHS;
+
+/** What a person approves for a connector: reading, or changing as well (10.11). The person's own permissions still decide what each allows. */
+export const CONNECTOR_SCOPES = { read: 'voice.read', write: 'voice.write' } as const;
+
+/** Where the kit publishes the keys of the tokens it gives approved apps, and their issuer, on the kit's origin (kit ADR-0004). */
+export const KIT_APP_AUTH_PATHS = { ISSUER: '/api/auth', JWKS: '/api/auth/jwks' } as const;
+
 /** 10.9 "Kit changes": a token request names `resource=<voice>/v1`, Voice's public origin plus this path. */
 export const VOICE_RESOURCE_PATH = '/v1';
 
@@ -75,14 +90,15 @@ export const KitScopeSchema = z
 /**
  * Where a token came from (10.4 "Rate limits": "Per token source (session or credential)"; 8
  * `audit_log`: "the token's source credential"): the user's kit session (Voice UI), a kit API key
- * (CLI, integrations) or an OAuth client's credentials (integrations).
+ * (CLI, integrations), an OAuth client's credentials (integrations) or an outside app the user
+ * approved, such as Claude (10.11), named by the approval's ID.
  */
-export const KIT_TOKEN_SOURCES = ['session', 'api_key', 'oauth_client'] as const;
+export const KIT_TOKEN_SOURCES = ['session', 'api_key', 'oauth_client', 'connected_app'] as const;
 export const KitTokenSourceSchema = z.enum(KIT_TOKEN_SOURCES);
 export type KitTokenSource = z.infer<typeof KitTokenSourceSchema>;
 
 /** The `cid` claim: `<source>:<id>`, the kit's own claim for the credential a token was minted from. */
-export const KIT_TOKEN_SOURCE_PATTERN = /^(?:session|api_key|oauth_client):\S{1,128}$/;
+export const KIT_TOKEN_SOURCE_PATTERN = /^(?:session|api_key|oauth_client|connected_app):\S{1,128}$/;
 
 /** The JOSE header of a kit token. */
 export const KitTokenHeaderSchema = z.looseObject({
@@ -121,7 +137,9 @@ export const KitTokenClaimsSchema = z
     cid: z
       .string()
       .regex(KIT_TOKEN_SOURCE_PATTERN)
-      .describe('Where the token came from: session:<kit session id>, api_key:<key id> or oauth_client:<client id>.'),
+      .describe(
+        'Where the token came from: session:<kit session id>, api_key:<key id>, oauth_client:<client id> or connected_app:<approval id>.',
+      ),
   })
   .superRefine((claims, ctx) => {
     if (claims.exp <= claims.iat) {
@@ -290,11 +308,30 @@ export const KitClientCredentialsGrantRequestSchema = z.looseObject({
 });
 export type KitClientCredentialsGrantRequest = z.infer<typeof KitClientCredentialsGrantRequestSchema>;
 
+/**
+ * 10.11: Voice's connector exchanges the token an approved app sent it for a Voice token (RFC 8693).
+ * The connector authenticates as Voice's platform client, so the app's token alone opens nothing.
+ */
+export const KitConnectedAppGrantRequestSchema = z.looseObject({
+  grant_type: z.literal('urn:ietf:params:oauth:grant-type:token-exchange'),
+  client_id: z.string().min(1).max(256).describe("Voice's platform client, the one that reads the two lookups."),
+  client_secret: z.string().min(1).max(512),
+  subject_token: z.string().min(1).max(8192).describe('The access token the app sent the connector, unchanged.'),
+  subject_token_type: z.literal('urn:ietf:params:oauth:token-type:access_token'),
+  organization_id: IdSchema.optional().describe(
+    'The kit organization the token is for. Left out, the kit uses the only one the person can use Voice in, or answers 400 organization_required with the list.',
+  ),
+  resource: VoiceResourceSchema,
+  scope: NarrowingScopeSchema,
+});
+export type KitConnectedAppGrantRequest = z.infer<typeof KitConnectedAppGrantRequestSchema>;
+
 /** Any request for a Voice token. */
 export const KitTokenRequestSchema = z.discriminatedUnion('grant_type', [
   KitSessionGrantRequestSchema,
   KitApiKeyGrantRequestSchema,
   KitClientCredentialsGrantRequestSchema,
+  KitConnectedAppGrantRequestSchema,
 ]);
 export type KitTokenRequest = z.infer<typeof KitTokenRequestSchema>;
 
@@ -314,6 +351,33 @@ export const KitTokenResponseSchema = z.looseObject({
   scope: KitScopeSchema,
 });
 export type KitTokenResponse = z.infer<typeof KitTokenResponseSchema>;
+
+/** An organization a connected app may name: one the person is an active member of and holds a voice.* key in. */
+export const KitConnectedAppOrganizationSchema = z.looseObject({
+  id: IdSchema.describe("The kit's organization ID."),
+  name: z.string().min(1).max(200),
+});
+export type KitConnectedAppOrganization = z.infer<typeof KitConnectedAppOrganizationSchema>;
+
+const ConnectedAppOrganizationsSchema = z
+  .array(KitConnectedAppOrganizationSchema)
+  .max(100)
+  .describe('Every organization the person can use Voice in, by name; the first 100.');
+
+/** The answer to a connected app's exchange: the token, and the organizations it could name instead (10.11). */
+export const KitConnectedAppTokenResponseSchema = z.looseObject({
+  ...KitTokenResponseSchema.shape,
+  organization: KitConnectedAppOrganizationSchema.describe('The organization the token acts in.'),
+  organizations: ConnectedAppOrganizationsSchema,
+});
+export type KitConnectedAppTokenResponse = z.infer<typeof KitConnectedAppTokenResponseSchema>;
+
+/** The 400 of an exchange that named no organization when the person has none or several (10.11). */
+export const KitOrganizationRequiredSchema = z.looseObject({
+  code: z.literal('organization_required'),
+  organizations: ConnectedAppOrganizationsSchema,
+});
+export type KitOrganizationRequired = z.infer<typeof KitOrganizationRequiredSchema>;
 
 // The kit's organizations endpoint (6.4, 10.9) ------------------------------------------------------
 
@@ -417,7 +481,10 @@ export const KIT_TOKEN_SPEC_SCHEMAS = {
   session_grant_request: KitSessionGrantRequestSchema,
   api_key_grant_request: KitApiKeyGrantRequestSchema,
   client_credentials_grant_request: KitClientCredentialsGrantRequestSchema,
+  connected_app_grant_request: KitConnectedAppGrantRequestSchema,
   token_response: KitTokenResponseSchema,
+  connected_app_token_response: KitConnectedAppTokenResponseSchema,
+  organization_required: KitOrganizationRequiredSchema,
   organization_response: KitOrganizationResponseSchema,
   user_response: KitUserResponseSchema,
   jwks: KitJwksSchema,

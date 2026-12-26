@@ -6,7 +6,7 @@ import { describe, expect, it } from '@devresponse/voice-testing';
 import spec from '../spec/kit-token.json' with { type: 'json' };
 import { KIT_TOKEN_LIMITS } from '../src/constants.ts';
 import { OPERATOR_PERMISSIONS } from '../src/permissions.ts';
-import { KIT_PLATFORM_LOOKUP_SCOPE } from '../src/tokens.ts';
+import { CONNECTOR_PATHS, CONNECTOR_SCOPES, KIT_PLATFORM_LOOKUP_SCOPE } from '../src/tokens.ts';
 import { KIT_TOKEN_SPEC_UNVERSIONED_KEYS, kitTokenSpecFingerprint } from './kit-token-json.ts';
 
 /**
@@ -20,6 +20,7 @@ const KIT_TOKEN_SPEC_VERSIONS: ReadonlyArray<{ version: number; fingerprint: str
   { version: 1, fingerprint: 'f37b8217bcc99712646491d512df0d8c713b7a7301b61d1a0c6476a8c9c9c37d' },
   { version: 2, fingerprint: '428cf264c025ea8149520cfec99a157a9b7abd1999e15ea6f3a6590f7297cfba' },
   { version: 3, fingerprint: '150ee00aa510091a7d293d84a24785d0cc356049c292dd174130caabce58bef9' },
+  { version: 4, fingerprint: '84a9bfd08f1c31b9d5ed2c569b3ee0cce568e07a9f37b6bdc0ab0a99f98a5e51' },
 ];
 
 /** The one rule that matches, so a test names a missing or doubled rule plainly. */
@@ -123,6 +124,24 @@ describe("spec/kit-token.json: the kit's obligations", () => {
     }
     expect(rule).toMatch(/never from a Cookie header/);
     expect(rule).toMatch(/DR-Act-As/);
+  });
+
+  it("exchanges an approved app's token only for the connector, as the platform client, while the approval stands", () => {
+    const rule = ruleAbout(/^The token exchange turns/);
+    expect(rule).toMatch(/for Voice's connectors only/);
+    expect(rule).toMatch(
+      /authenticates with client_id and client_secret as the client that reads endpoints\.organization/,
+    );
+    expect(rule).toMatch(/any other client is 401 invalid_client/);
+    expect(rule).toMatch(/an aud that is one of connectors\.paths on Voice's public origin/);
+    expect(rule).toMatch(/The approval it came from must still stand/);
+    expect(rule).toMatch(/Every other refusal is 400 invalid_grant/);
+    const organization = ruleAbout(/^An exchange for connectors\.paths\.operator/);
+    expect(organization).toMatch(/the operator's own organization only/);
+    expect(organization).toMatch(/connectors\.paths\.organization never puts an operator key into scope/);
+    expect(organization).toMatch(/400 organization_required and lists them/);
+    expect(spec.connectors.paths).toEqual({ ...CONNECTOR_PATHS });
+    expect(spec.connectors.scopes).toEqual(Object.values(CONNECTOR_SCOPES));
   });
 
   it('confines the platform client to two lookups by ID, under a scope of its own', () => {
