@@ -53,9 +53,17 @@ jobs:
       - name: Install dependencies
         run: bun install
 
+      # A download here sometimes hangs for as long as the job may run, so each part gets a time
+      # limit and a second try. The system packages need root to be stopped.
       - name: Install the browser
         working-directory: packages/chat
-        run: bunx playwright install --with-deps ${{ matrix.engine }}
+        run: |
+          packages() { sudo env "PATH=$PATH" timeout -k 10 240 bunx playwright install-deps "$ENGINE"; }
+          browser() { timeout -k 10 180 bunx playwright install "$ENGINE"; }
+          packages || { sudo dpkg --configure -a; packages; }
+          browser || browser
+        env:
+          ENGINE: ${{ matrix.engine }}
 
       - name: Build the widget
         working-directory: packages/chat-widget
