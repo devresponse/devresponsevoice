@@ -3995,7 +3995,7 @@ export type components = {
                 source: {
                     id: string;
                     /** @enum {string} */
-                    kind: "session" | "api_key" | "oauth_client";
+                    kind: "session" | "api_key" | "oauth_client" | "connected_app";
                 };
             };
             /** @description The organization the token was minted for (`org`). */

@@ -81,7 +81,8 @@
                     "enum": [
                       "session",
                       "api_key",
-                      "oauth_client"
+                      "oauth_client",
+                      "connected_app"
                     ]
                   },
                   "id": {
