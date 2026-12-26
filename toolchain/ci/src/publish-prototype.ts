@@ -18,7 +18,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { createRegistry, decide, IMAGE, mainHead, REVISION_LABEL, type Registry } from './publish.ts';
+import { createRegistry, decide, IMAGE, mainHead, moveTag, REVISION_LABEL, type Registry } from './publish.ts';
 
 export const PARTS = ['postgres', 'kit', 'kit-migrate'] as const;
 export type Part = (typeof PARTS)[number];
@@ -117,10 +117,7 @@ export async function publishParts(options: PublishPartsOptions): Promise<Publis
   }
   for (const { result, manifest } of results) {
     const target = partMainTag(result.part);
-    await options.registry.putManifest(target, manifest);
-    const moved = await options.registry.manifest(target);
-    if (moved?.digest !== manifest.digest)
-      throw new Error(`${image}:${target} names ${moved?.digest ?? 'nothing'} after the copy.`);
+    await moveTag(options.registry, image, target, manifest);
     result.movedMain = true;
     log(`${image}:${target} names ${manifest.digest} now.`);
   }
