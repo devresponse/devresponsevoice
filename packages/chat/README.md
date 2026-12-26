@@ -45,6 +45,14 @@ To add an app: its kind in the contracts and the two `CHECK`s, an adapter in `sr
 
 Any AG-UI client can talk to it: `POST /chat/v1/sessions` with a widget's key gives a token and a conversation ID; `POST /chat/v1/messages` takes AG-UI's `RunAgentInput` with that ID as `threadId`, and streams AG-UI events. `test/public.test.ts` checks the request and every event against `@ag-ui/core`'s own schemas.
 
+## Devices
+
+`bun run devices` opens the website widget on every phone, tablet and window size of `test/devices/matrix.ts`, over this package's real pages and the test database. On each it presses the button, reads answers, types with an on-screen keyboard up, sends the form, turns the screen and closes the chat. It fails when something is cut off, covered, too small to touch, or makes the page scroll sideways.
+
+It needs `DATABASE_URL`, the built widget (`bun run build` in packages/chat-widget) and Playwright's browsers (`bunx playwright install`). `--engine webkit`, `--only iPad` and `--shots <folder>` narrow it and keep screenshots; `--any` runs an engine on every device. `.github/workflows/devices.yml` runs it in Chromium, WebKit and Firefox on each pull request that touches the widget, and keeps the screenshots for 14 days.
+
+Not covered: a real device. The keyboard is a stand-in that shrinks the visual viewport as phones do, and Playwright's WebKit is Safari's engine without Safari's own bars.
+
 ## Wiring
 
 The server discovers the routes, jobs, migrations and settings. The package uses `knowledge` (W1-KNOW), `failover` (W1-FAIL), `messages` (W1-APPT), `people` (W1-API) and `keys` (the key wrapper) through `domain(services, key)`.

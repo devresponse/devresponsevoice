@@ -5,6 +5,9 @@
   "license": "UNLICENSED",
   "type": "module",
   "description": "Text chat on websites and in messaging apps: widgets, visitors' conversations, instant answers from Postgres and streamed AI answers within an allowance, messages for the team and its replies, the public chat API and its admin and operator endpoints (W2-CHAT; design 21).",
+  "scripts": {
+    "devices": "bun test/devices/run.ts"
+  },
   "exports": {
     ".": "./src/index.ts"
   },
@@ -20,6 +23,8 @@
   },
   "devDependencies": {
     "@ag-ui/core": "1.0.7",
-    "@devresponse/voice-testing": "workspace:*"
+    "@devresponse/voice-testing": "workspace:*",
+    "@hono/node-server": "2.1.11",
+    "playwright": "1.63.0"
   }
 }

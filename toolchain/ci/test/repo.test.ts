@@ -593,7 +593,8 @@ describe('the rule on main', () => {
 
   /**
    * The checks every pull request reports: the jobs with no condition of their own in each workflow
-   * that runs on pull requests, by name, with the runtime matrix filled in.
+   * that runs on pull requests, by name, with the runtime matrix filled in. A workflow that runs only for
+   * some paths reports nothing on the others, which would wait for it for ever if it were required.
    */
   function pullRequestChecks(): string[] {
     const names: string[] = [];
@@ -601,6 +602,7 @@ describe('the rule on main', () => {
       const text = read(`.github/workflows/${file}`);
       const triggers = text.slice(text.indexOf('\non:\n'), text.indexOf('\njobs:\n'));
       if (!/^ {2}pull_request:$/m.test(triggers)) continue;
+      if (/^ {2}pull_request:\n(?: {4}.*\n)*? {4}paths:$/m.test(triggers)) continue;
       const body = text.slice(text.indexOf('\njobs:\n') + '\njobs:\n'.length);
       for (const job of body.split(/^ {2}[a-z][\w-]*:\s*$/m).slice(1)) {
         if (/^ {4}if: /m.test(job)) continue;

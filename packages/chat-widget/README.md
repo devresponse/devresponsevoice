@@ -12,7 +12,7 @@
 | `src/api.ts`, `src/sse.ts` | The public chat API and its stream of AG-UI events |
 | `src/text.ts` | An answer as text, bold and links, never HTML |
 | `src/color.ts` | The ink on the organization's colour, and that colour dark enough for text |
-| `src/words.ts` | The panel's words in English and French |
+| `src/words.ts`, `src/language.ts` | The panel's words in English and French; and the loader's two, with the choice of the language |
 | `tools/build.ts` | `bun run build`: bundles into `dist/`, which git ignores and the image's build makes. Fails above 4 KB for the loader or 40 KB for the panel, compressed |
 
 ## Rules
@@ -25,7 +25,9 @@
 
 - `data-language="fr"` chooses the language (otherwise the page's, then the browser's) and `data-side="left"` the side.
 - Any element with `data-voice-chat-open` opens the chat, such as `<a href="/contact" data-voice-chat-open>Chat with us</a>`.
-- The chat stays open from page to page, except on a phone, where it covers the screen.
+- The chat stays open from page to page, except on a phone, where it covers the screen and the site behind it doesn't scroll.
+- While an on-screen keyboard is up, the panel takes the space above it, on a tablet too. On a touch screen opening the chat doesn't bring the keyboard up, so the greeting and the suggestions can be read.
+- packages/chat's `bun run devices` checks all of it on some 65 phones, tablets and windows ("Devices" in its README).
 
 ## How the panel stays right
 

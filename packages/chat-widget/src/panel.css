@@ -9,6 +9,9 @@
   --line: #d9dde2;
   --wash: #f3f5f7;
   color-scheme: light;
+  /* An iPhone on its side makes some texts larger than others by itself. */
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
   font:
     15px / 1.5 system-ui,
     -apple-system,
@@ -98,10 +101,17 @@ h1 {
   line-height: 1.25;
   font-weight: 650;
   overflow-wrap: anywhere;
+  /* Two lines at most, beside a button with long words. */
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 button.tool {
+  max-width: 108px;
   min-height: 40px;
   min-width: 40px;
+  line-height: 1.2;
   padding: 0 10px;
   border: 0;
   border-radius: 8px;
@@ -122,6 +132,12 @@ header svg {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 18px 18px 8px;
+}
+/* On a touch screen the focus rests here after each answer, for a screen reader; a ring would only puzzle. */
+@media (pointer: coarse) {
+  .log:focus-visible {
+    outline: none;
+  }
 }
 .notice {
   margin-top: 6px;
@@ -347,4 +363,30 @@ form.request {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+/* Little height: a folded phone's cover, a phone on its side with its keyboard up, or 400% zoom. */
+@media (max-height: 340px) {
+  header {
+    min-height: 40px;
+    padding: 0 4px 0 12px;
+  }
+  h1 {
+    font-size: 15px;
+    -webkit-line-clamp: 1;
+  }
+  .log {
+    padding-top: 8px;
+  }
+  form.ask {
+    padding: 4px 8px 0;
+  }
+  form.ask textarea {
+    max-height: 76px;
+  }
+  .more {
+    padding-bottom: 0;
+  }
+  .more .link {
+    min-height: 32px;
+  }
 }

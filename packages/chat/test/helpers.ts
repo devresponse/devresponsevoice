@@ -60,6 +60,8 @@ export interface Harness {
   jobs: Array<{ name: string; data: unknown; startAfter: Date | undefined }>;
   services: Services;
   request(method: string, path: string, options?: RequestOptions): Promise<Response>;
+  /** A request from a real server. */
+  handle(request: Request): Promise<Response>;
   /** A webhook: a body as it is. */
   send(path: string, headers: Record<string, string>, body: string): Promise<Response>;
   /** A request as an organization's member (or staff, for the operator's organization) with every permission here. */
@@ -98,7 +100,7 @@ const PERMISSIONS: VoicePermission[] = [
 
 let sent = 0;
 
-export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRuntime> = {}): Harness {
+export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Partial<ChatRuntime> = {}): Harness {
   const clock = new ManualClock();
   const app = new FakeChatChannel();
   const model = new FakeChatModel({ id: 'openai' });
@@ -203,6 +205,9 @@ export function harness(database: TestDatabaseHandle, runtime: Partial<ChatRunti
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         }),
       );
+    },
+    async handle(request) {
+      return api.fetch(request);
     },
     async send(path, headers, body) {
       return api.request(new Request(`http://voice.test${path}`, { method: 'POST', headers, body }));
