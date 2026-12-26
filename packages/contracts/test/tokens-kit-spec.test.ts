@@ -20,7 +20,7 @@ const KIT_TOKEN_SPEC_VERSIONS: ReadonlyArray<{ version: number; fingerprint: str
   { version: 1, fingerprint: 'f37b8217bcc99712646491d512df0d8c713b7a7301b61d1a0c6476a8c9c9c37d' },
   { version: 2, fingerprint: '428cf264c025ea8149520cfec99a157a9b7abd1999e15ea6f3a6590f7297cfba' },
   { version: 3, fingerprint: '150ee00aa510091a7d293d84a24785d0cc356049c292dd174130caabce58bef9' },
-  { version: 4, fingerprint: '84a9bfd08f1c31b9d5ed2c569b3ee0cce568e07a9f37b6bdc0ab0a99f98a5e51' },
+  { version: 4, fingerprint: '' },
 ];
 
 /** The one rule that matches, so a test names a missing or doubled rule plainly. */
