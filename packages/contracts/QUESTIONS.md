@@ -1942,6 +1942,17 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - **The team is reached by a word**, "team" or "équipe", or by asking for a person or an appointment. No form and no contact details: the app keeps the conversation, so the team replies in it from the same screens. The greeting says so, and that the assistant is automated (21.6).
 - **Delivery.** `delivery` on a message of ours says whether the app took it: `waiting`, `sent` or `failed`. It is tried again for up to 24 hours and may, after a lost answer from the app, arrive twice.
 
+### Q278. How does an app a person approved, such as Claude, get a Voice token?
+
+**Design.** 10.11 (approved by Yuri on 26 December 2026): Voice is controlled from Claude first, over MCP and the same `/v1`, with the Voice UI as the backup.
+
+**Reading (integrator, 26 December 2026).**
+
+- The kit already lets a person approve an app (kit ADR-0004), but that token names only the person: no organization, no role, no `voice.*` key. So Voice's connector exchanges it at the kit's token endpoint (RFC 8693) for an ordinary Voice token, and calls `/v1` with that. Voice's own checks don't change: the only new thing in a token is the source `connected_app:<approval id>`.
+- The connector authenticates as Voice's platform client. The app's token alone then opens nothing, so an app can't skip the connector, which is where a read-only approval and the kept-back secrets are enforced. The platform client still reads nothing new: on this grant its secret only proves who is asking.
+- Two connectors, two audiences (`CONNECTOR_PATHS`). The organization connector never carries an operator key, so a super admin's everyday connection can't reach other organizations by mistake.
+- An organization isn't chosen on the approval page: the kit uses the only one the person can use Voice in, or answers `organization_required` with the list, and the tools then take the organization by name in each request. One connection then serves a person with several organizations.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

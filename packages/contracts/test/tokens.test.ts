@@ -20,7 +20,10 @@ import {
   KIT_TOKEN_SPEC_SCHEMAS,
   KitApiKeyGrantRequestSchema,
   KitClientCredentialsGrantRequestSchema,
+  KitConnectedAppGrantRequestSchema,
+  KitConnectedAppTokenResponseSchema,
   KitJwksSchema,
+  KitOrganizationRequiredSchema,
   KitOrganizationResponseSchema,
   KitOrganizationStatusSchema,
   KitScopeSchema,
@@ -188,10 +191,11 @@ describe('the token source and the caller', () => {
     expect(parseKitTokenSource('session:ses_test_1')).toEqual({ kind: 'session', id: 'ses_test_1' });
     expect(parseKitTokenSource('api_key:key_test_1')).toEqual({ kind: 'api_key', id: 'key_test_1' });
     expect(parseKitTokenSource('oauth_client:cli:test:1')).toEqual({ kind: 'oauth_client', id: 'cli:test:1' });
+    expect(parseKitTokenSource('connected_app:apr_test_1')).toEqual({ kind: 'connected_app', id: 'apr_test_1' });
     for (const cid of ['', 'session', 'session:', 'password:x', 'Session:x', 'session:a b', ':x']) {
       expect(parseKitTokenSource(cid)).toBeNull();
     }
-    expect(KIT_TOKEN_SOURCES).toEqual(['session', 'api_key', 'oauth_client']);
+    expect(KIT_TOKEN_SOURCES).toEqual(['session', 'api_key', 'oauth_client', 'connected_app']);
   });
 
   it('turns accepted claims into the caller F4 hands to routes', () => {
@@ -330,6 +334,33 @@ describe('the token endpoint (10.9 "Kit changes")', () => {
     expect(accepts(KitClientCredentialsGrantRequestSchema, client)).toBe(true);
     expect(accepts(KitClientCredentialsGrantRequestSchema, without(client, 'client_secret'))).toBe(false);
     expect(accepts(KitClientCredentialsGrantRequestSchema, without(client, 'resource'))).toBe(false);
+  });
+
+  it("takes an approved app's token from the platform client, with or without an organization", () => {
+    const exchange = {
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      client_id: 'cli_test_1',
+      client_secret: 'fake-secret',
+      subject_token: 'a.b.c',
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: RESOURCE,
+    };
+    expect(accepts(KitConnectedAppGrantRequestSchema, exchange)).toBe(true);
+    expect(accepts(KitConnectedAppGrantRequestSchema, { ...exchange, organization_id: 'org_test_1' })).toBe(true);
+    for (const key of ['client_secret', 'subject_token', 'subject_token_type', 'resource'] as const) {
+      expect(accepts(KitConnectedAppGrantRequestSchema, without(exchange, key))).toBe(false);
+    }
+    expect(accepts(KitOrganizationRequiredSchema, { code: 'organization_required', organizations: [] })).toBe(true);
+    const answer = {
+      access_token: 'a.b.c',
+      token_type: 'Bearer',
+      expires_in: 900,
+      scope: '',
+      organization: { id: 'org_test_1', name: 'Test' },
+      organizations: [{ id: 'org_test_1', name: 'Test' }],
+    };
+    expect(accepts(KitConnectedAppTokenResponseSchema, answer)).toBe(true);
+    expect(accepts(KitConnectedAppTokenResponseSchema, without(answer, 'organization'))).toBe(false);
   });
 
   it('tells the grants apart by grant_type and refuses any other', () => {
@@ -560,6 +591,7 @@ describe('spec/kit-token.json agrees with the Zod contract (20.1 row 9)', () => 
     const names: string[] = [
       ...spec.endpoints.token.request_schemas,
       spec.endpoints.token.response_schema,
+      spec.endpoints.token.connected_app_response_schema,
       spec.endpoints.jwks.response_schema,
       spec.endpoints.organization.response_schema,
       spec.endpoints.user.response_schema,
