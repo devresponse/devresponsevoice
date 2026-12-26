@@ -668,7 +668,7 @@ describe('two databases on one server (AGENTS.md "Two databases"; design 6.4, NF
       expect(allText(all.get(name))).not.toMatch(/KIT_DB_PASSWORD|\/kit\b|kit:\$\{\{/);
     }
     for (const name of KIT) {
-      expect(allText(all.get(name))).not.toMatch(/VOICE_DB_PASSWORD|\/voice\b|voice:\$\{\{/);
+      expect(allText(all.get(name))).not.toMatch(/VOICE_DB_PASSWORD|(?<!\/mcp)\/voice\b|voice:\$\{\{/);
     }
     expect(text(all.get('edge'), 'DATABASE_URL')).toMatch(/^postgresql:\/\/voice:.*:5432\/voice$/);
     expect(text(all.get('kit'), 'DATABASE_URL')).toMatch(/^postgresql:\/\/kit:.*:5432\/kit$/);

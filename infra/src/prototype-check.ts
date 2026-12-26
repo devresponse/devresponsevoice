@@ -10,7 +10,8 @@
 // migrator and seed finish and the kit is ready; Voice's migrations run before the edge and the
 // runner, and every role answers /healthz; the kit's cron job runs; the deploy command's kit
 // connection (sign-in, organization, platform client) works against the real kit; and a Voice token
-// the kit mints for its session is accepted by the edge, through the kit's public keys.
+// the kit mints for its session is accepted by the edge, through the kit's public keys; and an app given
+// a connector's address (design 10.11) finds the kit to sign in at.
 
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -19,6 +20,7 @@ import { join } from 'node:path';
 import { discoverEnv } from '@devresponse/voice-core';
 import { type ImageKey, PROTOTYPE_TAGS, prototypeServices } from './prototype.ts';
 import { CHECK_ADMIN_EMAIL, COMPOSE_PORTS, checkValues, composeFile } from './prototype-compose.ts';
+import { connectorProblems } from './prototype-connector.ts';
 import { kitConnect, voiceToken } from './prototype-deploy.ts';
 
 const ROOT = new URL('../..', import.meta.url).pathname;
@@ -126,6 +128,10 @@ async function main(): Promise<number> {
     if (authenticated.status === 401) {
       failures.push(`edge refused the kit's Voice token: ${(await authenticated.text()).slice(0, 400)}`);
     } else ok(`edge: accepted the kit's Voice token (/v1/numbers answered ${authenticated.status})`);
+
+    const connector = await connectorProblems(fetch, KIT, EDGE);
+    failures.push(...connector);
+    if (!connector.length) ok('edge and kit: both connectors for Claude send an app to the kit to sign in');
   } catch (error) {
     failures.push((error as Error).message);
   } finally {

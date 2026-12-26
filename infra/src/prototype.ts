@@ -19,6 +19,7 @@
 //   - No secret in this file: a secret is `'kept'` (set by the deploy command, kept by Railway) or a
 //     reference to the one service that holds it.
 
+import { CONNECTOR_PATHS, CONNECTOR_SCOPES } from '@devresponse/voice-contracts';
 import type { DiscoveredEnv } from '@devresponse/voice-core';
 import { IMAGE, PORT, type Role, serviceVariables, type VariableSpec } from './topology.ts';
 
@@ -560,6 +561,32 @@ function kitSettings(self: boolean, site: Site | null): Record<string, VariableS
 }
 
 /**
+ * The two services of Voice that an app such as Claude may be approved for in the kit (design 10.11;
+ * kit docs/configuration.md, "Connecting Voice, step by step", step 6). The addresses and scopes are
+ * the contracts' own (packages/contracts tokens.ts); the words are what the approval page shows.
+ */
+export function connectorResources(voiceOrigin: string): string {
+  return JSON.stringify([
+    {
+      resource: `${voiceOrigin}${CONNECTOR_PATHS.organization}`,
+      name: 'DevResponse Voice',
+      scopes: {
+        [CONNECTOR_SCOPES.read]: 'See your calls, messages, contacts and settings',
+        [CONNECTOR_SCOPES.write]: 'Change your settings, contacts and bookings, and place calls',
+      },
+    },
+    {
+      resource: `${voiceOrigin}${CONNECTOR_PATHS.operator}`,
+      name: 'DevResponse Voice operator',
+      scopes: {
+        [CONNECTOR_SCOPES.read]: "See every customer and the platform's health",
+        [CONNECTOR_SCOPES.write]: 'Change customers and platform settings',
+      },
+    },
+  ]);
+}
+
+/**
  * Voice's settings in the prototype, over every variable its packages declare (`'kept'`, as on
  * staging), for the edge, which holds the secrets, and the runner, which reads them from the edge.
  * With a site, the kit is at https://<authHost>, which is the `iss` of its tokens, and the UI at
@@ -685,6 +712,9 @@ export function prototypeServices(
         API_JWT_PRIVATE_KEY: 'kept',
         VOICE_PUBLIC_ORIGIN: lit(publicOrigin('edge')),
         VOICE_OPERATOR_ORG_ID: 'kept',
+        // Voice's connectors for Claude: a person approves the app here, in the kit.
+        OAUTH_PROVIDER_ENABLED: lit('1'),
+        OAUTH_PROVIDER_RESOURCES: lit(connectorResources(publicOrigin('edge'))),
         ...kitEmailVariables(options.email ?? null),
         // The Voice UI's side of the kit (kit docs/configuration.md, "Connecting Voice, step by step",
         // steps 3 and 4): the session cookie on the domain both hosts are under, the UI's host allowed

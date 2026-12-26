@@ -201,6 +201,18 @@ What changes with it:
 - **Emptying them is refused,** because an apply can't take the kit back to its Railway domain without breaking its sign-in. Set them again, or `reset` to start over without the UI.
 - **Each instance needs hosts of its own** ([Starting over, or a second instance](#starting-over-or-a-second-instance)). Railway's Hobby plan allows 2 custom domains per service; the prototype uses one on `kit` and one on `voice-ui`.
 
+## Voice from Claude
+
+The prototype can be run from Claude: calls, messages, appointments, agents, settings and, for the operator, the platform (design 10.11; `packages/connector/README.md` lists the tools). There is nothing to set: `up` turns on the kit's approvals and prints both addresses, and the edge serves the connectors once `connect` gave it Voice's platform client.
+
+1. In Claude, open **Settings → Connectors** and add a custom connector with `https://<edge domain>/mcp/voice`. In Claude Code: `claude mcp add --transport http voice https://<edge domain>/mcp/voice`, then `/mcp` to sign in.
+2. Sign in to the kit in the page that opens, and approve. With hosts, that is at `https://<AUTH_HOST>`, so its DNS records must resolve first. Without them it is the kit's Railway domain.
+3. Ask Claude something small first, such as "Show my Voice settings".
+
+The operator's tools are a connector of their own, `https://<edge domain>/mcp/operator`, for people with an operator role. Claude does only what the person's roles allow, and shows a preview before anything that can't be taken back. Secrets are never entered in Claude: vendor keys, a messaging app's key, webhooks and contacts' PINs are in the Voice UI, so without hosts those are set over the API. To disconnect, use **Account → Connected apps** in the kit.
+
+If Claude can't connect, open `https://<edge domain>/.well-known/oauth-protected-resource/mcp/voice`: a 404 means `connect` hasn't run, or failed (`status <name>`).
+
 ## Voice's storage
 
 Voice keeps uploads, documents, greetings and recordings in a Cloudflare R2 bucket, and writes every deletion to a second bucket, the deletion log, before it deletes anything (packages/adapters/storage-r2). Without storage, those fail, deleting a document answers 503, and the rest of Voice works. The Voice UI's pages upload and play files with links Voice signs, straight from R2.
@@ -327,6 +339,8 @@ What each service gets, and where each value comes from: "the definition" is `in
 | `API_JWT_PRIVATE_KEY` | Made by `up` | Signs them; Voice reads the public key at `<KIT_URL>/api/v1/jwks.json` |
 | `VOICE_PUBLIC_ORIGIN` | `https://<the edge's Railway domain>` | The Voice API the kit mints tokens for, `<origin>/v1` |
 | `VOICE_OPERATOR_ORG_ID` | Set by the `connect` step | The operator organization, the only one whose roles may carry Voice's operator keys |
+| `OAUTH_PROVIDER_ENABLED` | `1` | A person can approve an app such as Claude in the kit ([Voice from Claude](#voice-from-claude)) |
+| `OAUTH_PROVIDER_RESOURCES` | Voice's two connectors at the edge's domain, the definition | What an app may be approved for, in the words the approval page shows |
 | `EMAIL_PROVIDER`, `EMAIL_FROM` | The settings file, only with a provider | The kit's email |
 | `RESEND_API_KEY`, `MAILGUN_API_KEY` | The secrets file, the provider's only | The provider's key |
 | `MAILGUN_DOMAIN`, `MAILGUN_BASE_URL` | The settings file, Mailgun only | Mailgun's sending domain and region |
@@ -432,7 +446,7 @@ Railway deploys the services, but the `connect` step is the CLI's. Until it runs
 
 The workflow `.github/workflows/prototype.yml` boots the whole prototype on every pull request, on every merge to `main` and every day:
 
-- **The check** "Prototype boots kit and Voice on one Postgres", required on `main`, builds the Voice image, the Postgres image and both kit images, then starts them with the same services, variables and order as the Railway file (`infra/src/prototype-compose.ts` turns the definition into a Docker Compose file, with Railway's references resolved to local ports). It then checks that the kit is ready, that each Voice role answers as itself, that every migration finished, that `voice` can't open the kit's database, that the kit's cron jobs run, that `connect` registers Voice's platform client in the real kit, and that the edge accepts a Voice token the kit minted and refuses a request without one.
+- **The check** "Prototype boots kit and Voice on one Postgres", required on `main`, builds the Voice image, the Postgres image and both kit images, then starts them with the same services, variables and order as the Railway file (`infra/src/prototype-compose.ts` turns the definition into a Docker Compose file, with Railway's references resolved to local ports). It then checks that the kit is ready, that each Voice role answers as itself, that every migration finished, that `voice` can't open the kit's database, that the kit's cron jobs run, that `connect` registers Voice's platform client in the real kit, that the edge accepts a Voice token the kit minted and refuses a request without one, and that an app given a connector's address finds the kit to sign in at.
 - **The unit tests** (`infra/test/prototype.test.ts`, `infra/test/prototype-guide.test.ts`, `toolchain/ci/test/prototype.test.ts`) hold the Railway file to the design: two databases, the parser with no database or key, no secret in the file, no nested reference, every variable a Voice role needs set or kept, and the deploy command's steps with a fake Railway CLI. They hold this guide to the code too: each variable each service gets is in [Every variable, by service](#every-variable-by-service), each line of the two files in steps 2 and 3, and each heading the deploy command points to is here. They run in `bun run check` with every other test.
 - **Publishing.** After a merge to `main` passes, the workflow publishes the three images it built (`main-postgres`, `main-kit`, `main-kit-migrate`, and `sha-<commit>-…` tags), the same way `ci.yml` publishes `main-bun`. Railway follows the `main-` tags, so a prototype picks up a merge within a few hours, or at once with `railway redeploy`.
 - **The Voice UI** isn't booted here: Railway builds it from devresponseapps, whose CI builds `app-voice`'s image the way Railway does, from the repository's root, and checks that it serves (its check "Voice UI image builds and serves"). The unit tests hold its settings to the kit's Option C table.
