@@ -209,7 +209,7 @@ The prototype can be run from Claude: calls, messages, appointments, agents, set
 2. Sign in to the kit in the page that opens, and approve. With hosts, that is at `https://<AUTH_HOST>`, so its DNS records must resolve first. Without them it is the kit's Railway domain.
 3. Ask Claude something small first, such as "Show my Voice settings".
 
-The operator's tools are a connector of their own, `https://<edge domain>/mcp/operator`, for people with an operator role. Claude does only what the person's roles allow, and shows a preview before anything that can't be taken back. Secrets are never entered in Claude: vendor keys, a messaging app's key, webhooks and contacts' PINs are in the Voice UI, so without hosts those are set over the API. To disconnect, use **Account → Connected apps** in the kit.
+The operator's tools are a connector of their own, `https://<edge domain>/mcp/operator`, for people with an operator role. An organization can use Voice once the operator turned it on, so on a new prototype connect that one first and ask "Turn Voice on for this organization, in Toronto time and Canadian English". Claude does only what the person's roles allow, and shows a preview before anything that can't be taken back. Secrets are never entered in Claude: vendor keys, a messaging app's key, webhooks and contacts' PINs are in the Voice UI, so without hosts those are set over the API. To disconnect, use **Account → Connected apps** in the kit.
 
 If Claude can't connect, open `https://<edge domain>/.well-known/oauth-protected-resource/mcp/voice`: a 404 means `connect` hasn't run, or failed (`status <name>`).
 
