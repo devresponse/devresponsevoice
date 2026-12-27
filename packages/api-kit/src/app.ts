@@ -216,6 +216,8 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
           'if-match',
           'if-none-match',
           'last-event-id',
+          // The Voice UI's live updates send it with GET /v1/events/stream; without it here the browser blocks them.
+          'cache-control',
         ],
         exposeHeaders: ['etag', 'location', 'ratelimit', 'ratelimit-policy', 'retry-after', IDEMPOTENT_REPLAYED_HEADER],
         maxAge: 600,
