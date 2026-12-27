@@ -247,6 +247,19 @@ describe('a webhook route (10.1)', () => {
     expect(await allowed('https://app.example.test')).toBe('https://app.example.test');
     expect(await allowed('https://www.shop.example.test')).toBe('https://www.shop.example.test');
     expect(await allowed('https://other.example.test')).toBeNull();
+    // The browser asks first for each header the Voice UI's live updates send (GET /v1/events/stream).
+    const preflight = await app.fetch(
+      new Request('https://voice.test/v1/events/stream', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://app.example.test',
+          'access-control-request-method': 'GET',
+          'access-control-request-headers': 'authorization,cache-control,last-event-id',
+        },
+      }),
+    );
+    const headers = preflight.headers.get('access-control-allow-headers')?.split(',') ?? [];
+    for (const name of ['authorization', 'cache-control', 'last-event-id']) expect(headers).toContain(name);
     // /v1 still has them: a POST without an Idempotency-Key is refused, and the next request is limited.
     const v1 = await app.fetch(request('POST', '/v1/agents', { token: 'kit', body: { name: 'x' } }));
     expect(v1.status).toBe(422);
