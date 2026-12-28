@@ -280,11 +280,14 @@ describe('an inbound call that is refused', () => {
     expect(await allCalls()).toEqual([]);
   });
 
-  it("links the call to the caller's contact, and to nobody when the number is not on file", async () => {
+  it("links the call to the caller's contact, and an earlier call once they are on file", async () => {
+    const contacts = async () => (await callsOf(database, ORG_A)).map((row) => row.contact_id);
     await ring();
+    expect(await contacts()).toEqual([null]);
     await seedCaller(database, setup, ORG_A);
+    expect(await contacts()).toEqual([`con_${ORG_A}`]);
     await ring();
-    expect((await callsOf(database, ORG_A)).map((row) => row.contact_id).sort()).toEqual([`con_${ORG_A}`, null]);
+    expect(await contacts()).toEqual([`con_${ORG_A}`, `con_${ORG_A}`]);
   });
 
   it('rejects a blocked caller with 603, and leaves an ended row with call.ended', async () => {

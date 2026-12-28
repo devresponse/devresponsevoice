@@ -341,7 +341,7 @@ export const TABLES: readonly TableSpec[] = [
       col(
         'contact_id',
         'text?',
-        'The contact whose number called or was called, for the inbox. A caller ID proves nobody: `call_verified_contacts` says who did. Null once the contact is deleted.',
+        'The contact whose number called or was called, for the inbox. A caller ID proves nobody: `call_verified_contacts` says who did. A contact added or given the number later takes the calls without one (`voice_link_contact_calls`). Null once the contact is deleted.',
       ),
     ],
     keys: [
@@ -360,6 +360,7 @@ export const TABLES: readonly TableSpec[] = [
       "CHECK (status ~ '^[a-z][a-z0-9_]*$')",
       'INDEX (org_id, started_at DESC)',
       'INDEX (org_id, contact_id, started_at DESC) WHERE contact_id IS NOT NULL',
+      "INDEX (org_id, (CASE direction WHEN 'inbound' THEN from_number ELSE to_number END)) WHERE contact_id IS NULL",
       'UNIQUE INDEX (engine, engine_call_id) WHERE engine_call_id IS NOT NULL',
       'INDEX (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL',
       'INDEX (org_id, task_id) WHERE task_id IS NOT NULL',
@@ -1852,7 +1853,7 @@ export const TABLES: readonly TableSpec[] = [
       col(
         'contact_id',
         'text?',
-        'The contact with the number, or else the address, that the visitor gave, for the inbox. Never verified. Null once the contact is deleted.',
+        'The contact with the number, or else the address, that the visitor gave, for the inbox. Never verified. A contact added or corrected later takes the conversations without one (`voice_link_contact_chats`). Null once the contact is deleted.',
       ),
     ],
     keys: [
@@ -1861,6 +1862,8 @@ export const TABLES: readonly TableSpec[] = [
       'UNIQUE (session_hash)',
       'FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id) ON DELETE SET NULL (contact_id)',
       'INDEX (org_id, contact_id, last_message_at DESC) WHERE contact_id IS NOT NULL',
+      'INDEX (org_id, visitor_phone) WHERE contact_id IS NULL AND visitor_phone IS NOT NULL',
+      'INDEX (org_id, lower(btrim(visitor_email))) WHERE contact_id IS NULL AND visitor_email IS NOT NULL',
       'FOREIGN KEY (org_id) REFERENCES orgs (id)',
       'FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)',
       "CHECK (channel IN ('web', 'telegram'))",

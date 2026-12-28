@@ -5,6 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import pg from 'pg';
 import { discoverMigrations, migrate } from '../src/migrations.ts';
+import { orgDb, platformDb, withOrg, withPlatform } from '../src/transactions.ts';
 import { createTestDatabase, type TestDatabase } from './harness.ts';
 
 const FIRST = '20261228200000_db_contact_links.sql';
@@ -94,5 +95,79 @@ describe('contact links', () => {
     await client.query(`DELETE FROM contacts WHERE id = 'con_ben'`);
     expect(await linksOf('calls')).toMatchObject({ call_in: 'con_ana', call_out: null });
     expect(await linksOf('chat_conversations')).toMatchObject({ chc_phone: null, chc_email: 'con_ana' });
+  });
+});
+
+// In a new installation, with every migration (20261228210000_db_contact_links_later.sql and
+// 20261228210100_chat_contact_link_later.sql), and as the roles that change contacts.
+describe('a contact added or corrected after the call or the chat', () => {
+  let database: TestDatabase;
+  let client: pg.Client;
+  beforeAll(async () => {
+    database = await createTestDatabase();
+    client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    await client.query(SEED);
+    await client.query('UPDATE calls SET contact_id = NULL; UPDATE chat_conversations SET contact_id = NULL');
+    await client.query('DELETE FROM contacts');
+  });
+  afterAll(async () => {
+    await client.end();
+    await database.dispose();
+  });
+  const add = (org: string, id: string, e164: string | null, email: string | null) =>
+    withOrg(database.db, org, (tx) =>
+      orgDb(tx).insertInto('contacts').values({ id, org_id: org, e164, email }).execute(),
+    );
+  const change = (id: string, fields: { e164?: string; email?: string }) =>
+    withOrg(database.db, 'org_a', (tx) => orgDb(tx).updateTable('contacts').set(fields).where('id', '=', id).execute());
+  const linked = async () =>
+    Object.fromEntries(
+      (
+        await client.query<{ id: string; contact_id: string }>(
+          `SELECT id, contact_id FROM calls WHERE contact_id IS NOT NULL
+           UNION ALL SELECT id, contact_id FROM chat_conversations WHERE contact_id IS NOT NULL`,
+        )
+      ).rows.map((row) => [row.id, row.contact_id]),
+    );
+
+  it('takes what has no contact yet, in its own organization only', async () => {
+    await add('org_a', 'con_ana', '+15145550101', null);
+    expect(await linked()).toEqual({ call_in: 'con_ana' });
+    await change('con_ana', { email: 'Ana@Example.test' });
+    expect(await linked()).toEqual({ call_in: 'con_ana', chc_email: 'con_ana', chc_both: 'con_ana' });
+  });
+
+  it('leaves what has a contact with it, also when a number changes hands', async () => {
+    await add('org_a', 'con_ben', '+15145550102', null);
+    const now = {
+      call_in: 'con_ana',
+      call_out: 'con_ben',
+      chc_email: 'con_ana',
+      chc_both: 'con_ana',
+      chc_phone: 'con_ben',
+    };
+    expect(await linked()).toEqual(now);
+    await change('con_ana', { e164: '+15145550177' });
+    expect(await linked()).toEqual({ ...now, call_stranger: 'con_ana' });
+    await add('org_a', 'con_new', '+15145550101', null);
+    expect(await linked()).toEqual({ ...now, call_stranger: 'con_ana' });
+  });
+
+  it('stays in the organization when the platform adds the contact', async () => {
+    await withPlatform(database.db, (tx) =>
+      platformDb(tx)
+        .insertInto('contacts')
+        .values({ id: 'con_b', org_id: 'org_b', e164: '+15145550101', email: 'ana@example.test' })
+        .execute(),
+    );
+    expect(await linked()).toMatchObject({ call_in: 'con_ana', chc_email: 'con_ana', call_b: 'con_b' });
+  });
+
+  it('takes the calls of a deleted contact when they are added again', async () => {
+    await client.query(`DELETE FROM contacts WHERE id = 'con_ben'`);
+    expect(await linked()).not.toHaveProperty('call_out');
+    await add('org_a', 'con_ben2', '+15145550102', null);
+    expect(await linked()).toMatchObject({ call_out: 'con_ben2', chc_phone: 'con_ben2' });
   });
 });
