@@ -5818,6 +5818,890 @@
           "target_id"
         ]
       },
+      "Dashboard": {
+        "type": "object",
+        "properties": {
+          "period": {
+            "$ref": "#/components/schemas/DashboardPeriod"
+          },
+          "calls": {
+            "$ref": "#/components/schemas/DashboardCalls"
+          },
+          "placed_calls": {
+            "$ref": "#/components/schemas/DashboardPlacedCalls"
+          },
+          "chats": {
+            "$ref": "#/components/schemas/DashboardChats"
+          },
+          "days": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string",
+                  "format": "date"
+                },
+                "calls": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "chats": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "date",
+                "calls",
+                "chats"
+              ]
+            },
+            "description": "Answered incoming calls and chats of every day of the period, oldest first."
+          },
+          "busiest": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "weekday": {
+                  "type": "string",
+                  "enum": [
+                    "mon",
+                    "tue",
+                    "wed",
+                    "thu",
+                    "fri",
+                    "sat",
+                    "sun"
+                  ]
+                },
+                "morning": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "afternoon": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "evening": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "night": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "weekday",
+                "morning",
+                "afternoon",
+                "evening",
+                "night"
+              ]
+            },
+            "description": "The same calls and chats by weekday, Monday first, and time of day: morning 6 to 12, afternoon 12 to 17, evening 17 to 22, night 22 to 6 (each weekday’s own hours before 6 and after 22)."
+          },
+          "appointments": {
+            "$ref": "#/components/schemas/DashboardAppointments"
+          },
+          "messages": {
+            "$ref": "#/components/schemas/DashboardMessages"
+          },
+          "contacts": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "added": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "total",
+              "added"
+            ]
+          },
+          "agents": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/DashboardAgent"
+            },
+            "description": "The busiest first."
+          },
+          "setup": {
+            "$ref": "#/components/schemas/DashboardSetup"
+          },
+          "documents": {
+            "$ref": "#/components/schemas/DashboardDocuments"
+          }
+        },
+        "required": [
+          "period",
+          "calls",
+          "placed_calls",
+          "chats",
+          "days",
+          "busiest",
+          "appointments",
+          "messages",
+          "contacts",
+          "agents",
+          "setup",
+          "documents"
+        ],
+        "description": "A section is null when the token may not read what it counts."
+      },
+      "DashboardPeriod": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "time_zone": {
+            "type": "string",
+            "example": "America/Toronto"
+          },
+          "first_day": {
+            "type": "string",
+            "format": "date"
+          },
+          "last_day": {
+            "type": "string",
+            "format": "date",
+            "description": "Today in the organization's time zone, counted up to now."
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "previous_to": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The previous period ends at the same time of day, so a day still going on is compared fairly."
+          }
+        },
+        "required": [
+          "days",
+          "time_zone",
+          "first_day",
+          "last_day",
+          "from",
+          "to",
+          "previous_from",
+          "previous_to"
+        ]
+      },
+      "DashboardCalls": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "answered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Incoming calls that were answered, archived ones included."
+          },
+          "previous_answered": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time on the phone of those calls, in seconds."
+          },
+          "outside_hours": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Those that started when the organization was closed; null when it has set no opening hours."
+          },
+          "voicemails": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Voicemails callers left when the agent couldn't pick up."
+          },
+          "endings": {
+            "type": "object",
+            "properties": {
+              "finished": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "transferred": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "silence": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "call_limit": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "in_progress": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Still going on."
+              },
+              "other": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Such as a technical failure."
+              }
+            },
+            "required": [
+              "finished",
+              "transferred",
+              "silence",
+              "call_limit",
+              "in_progress",
+              "other"
+            ]
+          },
+          "callers": {
+            "type": "object",
+            "properties": {
+              "once": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Calls from numbers that called once in the period."
+              },
+              "repeat": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Calls from numbers that called more than once in the period."
+              },
+              "hidden": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Calls that withheld their number."
+              }
+            },
+            "required": [
+              "once",
+              "repeat",
+              "hidden"
+            ]
+          }
+        },
+        "required": [
+          "answered",
+          "previous_answered",
+          "seconds",
+          "outside_hours",
+          "voicemails",
+          "endings",
+          "callers"
+        ],
+        "description": "Incoming calls (listCalls) and voicemails (listMessages)."
+      },
+      "DashboardPlacedCalls": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "reached": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "voicemail": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "no_answer": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_connected": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Busy, or couldn't be connected."
+          },
+          "scheduled": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Waiting to be made now, whatever the period."
+          }
+        },
+        "required": [
+          "reached",
+          "voicemail",
+          "no_answer",
+          "not_connected",
+          "scheduled"
+        ],
+        "description": "Call tasks whose last attempt was in the period, by their outcome (listCallTasks)."
+      },
+      "DashboardChats": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chats that began in the period and in which the visitor wrote something."
+          },
+          "previous_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "waiting_now": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Visitors waiting for a person now, whatever the period."
+          },
+          "staff_joined": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chats the organization's own people wrote in."
+          },
+          "left_contact": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chats whose visitor left a name, phone number or email address."
+          },
+          "helpful": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Replies visitors rated helpful."
+          },
+          "unhelpful": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "replies": {
+            "type": "object",
+            "properties": {
+              "instant": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "ai": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "staff": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "none": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "instant",
+              "ai",
+              "staff",
+              "none"
+            ],
+            "description": "Replies by who wrote them: ready answers, AI, staff, and those that said no answer was found."
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "chats": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "url",
+                "chats"
+              ]
+            },
+            "description": "The pages website chats started on, without their query, the busiest first; at most 5."
+          },
+          "pages_other": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Website chats on other pages, or whose page is unknown."
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "web",
+                    "telegram"
+                  ]
+                },
+                "chats": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "channel",
+                "chats"
+              ]
+            }
+          },
+          "languages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "language": {
+                  "type": "string",
+                  "enum": [
+                    "en",
+                    "fr"
+                  ]
+                },
+                "chats": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "language",
+                "chats"
+              ]
+            }
+          },
+          "unanswered": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Chats with a question no answer was found for."
+          },
+          "latest_unanswered": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "channel": {
+                  "type": "string",
+                  "enum": [
+                    "web",
+                    "telegram"
+                  ]
+                },
+                "started_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "first_message": {
+                  "type": "string",
+                  "description": "The visitor's first message, cut to 200 characters."
+                }
+              },
+              "required": [
+                "id",
+                "channel",
+                "started_at",
+                "first_message"
+              ]
+            },
+            "description": "The latest 3 of them."
+          }
+        },
+        "required": [
+          "total",
+          "previous_total",
+          "waiting_now",
+          "staff_joined",
+          "left_contact",
+          "helpful",
+          "unhelpful",
+          "replies",
+          "pages",
+          "pages_other",
+          "channels",
+          "languages",
+          "unanswered",
+          "latest_unanswered"
+        ],
+        "description": "Chats on websites and in messaging apps (listChatConversations)."
+      },
+      "DashboardAppointments": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Appointments made in the period, whatever became of them."
+          },
+          "previous_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "statuses": {
+            "type": "object",
+            "properties": {
+              "confirmed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "booked": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "requested": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cancelled": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "confirmed",
+              "booked",
+              "requested",
+              "cancelled"
+            ]
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "service_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "appointments": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "service_id",
+                "name",
+                "appointments"
+              ]
+            },
+            "description": "The most booked first; at most 5. The name is null when the service was deleted."
+          },
+          "services_other": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to_approve_now": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Requests that no one approved and whose time is still ahead."
+          }
+        },
+        "required": [
+          "total",
+          "previous_total",
+          "statuses",
+          "services",
+          "services_other",
+          "to_approve_now"
+        ],
+        "description": "Appointments by when they were made (listAppointments)."
+      },
+      "DashboardMessages": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "by_phone": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Taken on a call or left as a voicemail."
+          },
+          "by_chat": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "handled": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "urgent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "callbacks": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The person asked to be called back."
+          },
+          "new_now": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "urgent": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "callbacks": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "total",
+              "urgent",
+              "callbacks"
+            ],
+            "description": "Every message not handled yet, whatever the period."
+          }
+        },
+        "required": [
+          "total",
+          "previous_total",
+          "by_phone",
+          "by_chat",
+          "handled",
+          "urgent",
+          "callbacks",
+          "new_now"
+        ],
+        "description": "Messages and voicemails (listMessages)."
+      },
+      "DashboardAgent": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Null for chats answered under the chat's own instructions."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chats": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Time on the phone, in seconds."
+          },
+          "messages": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Messages it took on calls and in chats; voicemails are no agent’s."
+          },
+          "handed_over": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Calls it transferred, and chats staff wrote in."
+          }
+        },
+        "required": [
+          "agent_id",
+          "name",
+          "calls",
+          "chats",
+          "seconds",
+          "messages",
+          "handed_over"
+        ]
+      },
+      "DashboardSetup": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "numbers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "numbers_without_agent": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chat_widgets": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chat_widgets_on": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "chat_websites": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Websites that may show a chat window that is on."
+          },
+          "chat_channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "telegram"
+                  ]
+                },
+                "name": {
+                  "type": "string"
+                },
+                "failing": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "name",
+                "failing"
+              ]
+            },
+            "description": "The connected messaging apps."
+          },
+          "faqs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "services": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "numbers",
+          "numbers_without_agent",
+          "chat_widgets",
+          "chat_widgets_on",
+          "chat_websites",
+          "chat_channels",
+          "faqs",
+          "services"
+        ],
+        "description": "What is set up now (listNumbers, listChatWidgets, listFaqs…)."
+      },
+      "DashboardDocuments": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "ready": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "latest_failed": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title"
+              ]
+            },
+            "description": "At most 3."
+          }
+        },
+        "required": [
+          "ready",
+          "failed",
+          "latest_failed"
+        ],
+        "description": "Knowledge documents now (listKnowledgeDocuments)."
+      },
       "OpsUsage": {
         "type": "object",
         "properties": {
@@ -25383,6 +26267,131 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AuditEntryPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/dashboard": {
+      "get": {
+        "operationId": "getDashboard",
+        "tags": [
+          "Dashboard"
+        ],
+        "summary": "Totals for the dashboard: calls, chats, bookings, messages and setup",
+        "description": "Counts the last `days` days, today included, in the organization's time zone, and the same span before them. The Voice UI's dashboard shows these figures as they are. The month's usage is in `getUsage` and `getChatUsage`, and the coming appointments in `listAppointments`.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "dashboard",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage",
+              "voice.outbound.manage",
+              "voice.agents.manage",
+              "voice.knowledge.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 90,
+              "default": 7,
+              "description": "How many days, 7 by default."
+            },
+            "required": false,
+            "description": "How many days, 7 by default.",
+            "name": "days",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The totals.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
                 }
               }
             }

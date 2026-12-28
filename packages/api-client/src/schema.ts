@@ -1264,6 +1264,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Totals for the dashboard: calls, chats, bookings, messages and setup
+         * @description Counts the last `days` days, today included, in the organization's time zone, and the same span before them. The Voice UI's dashboard shows these figures as they are. The month's usage is in `getUsage` and `getChatUsage`, and the coming appointments in `listAppointments`.
+         */
+        get: operations["getDashboard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/deletions/{id}": {
         parameters: {
             query?: never;
@@ -3685,6 +3705,234 @@ export type components = {
             reason: string;
             seconds: number;
         };
+        /** @description A section is null when the token may not read what it counts. */
+        Dashboard: {
+            /** @description The busiest first. */
+            agents: components["schemas"]["DashboardAgent"][] | null;
+            appointments: components["schemas"]["DashboardAppointments"];
+            /** @description The same calls and chats by weekday, Monday first, and time of day: morning 6 to 12, afternoon 12 to 17, evening 17 to 22, night 22 to 6 (each weekday’s own hours before 6 and after 22). */
+            busiest: {
+                afternoon: number;
+                evening: number;
+                morning: number;
+                night: number;
+                /** @enum {string} */
+                weekday: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+            }[] | null;
+            calls: components["schemas"]["DashboardCalls"];
+            chats: components["schemas"]["DashboardChats"];
+            contacts: {
+                added: number;
+                total: number;
+            } | null;
+            /** @description Answered incoming calls and chats of every day of the period, oldest first. */
+            days: {
+                calls: number;
+                chats: number;
+                /** Format: date */
+                date: string;
+            }[] | null;
+            documents: components["schemas"]["DashboardDocuments"];
+            messages: components["schemas"]["DashboardMessages"];
+            period: components["schemas"]["DashboardPeriod"];
+            placed_calls: components["schemas"]["DashboardPlacedCalls"];
+            setup: components["schemas"]["DashboardSetup"];
+        };
+        DashboardAgent: {
+            /** @description Null for chats answered under the chat's own instructions. */
+            agent_id: string | null;
+            calls: number;
+            chats: number;
+            /** @description Calls it transferred, and chats staff wrote in. */
+            handed_over: number;
+            /** @description Messages it took on calls and in chats; voicemails are no agent’s. */
+            messages: number;
+            name: string | null;
+            /** @description Time on the phone, in seconds. */
+            seconds: number;
+        };
+        /** @description Appointments by when they were made (listAppointments). */
+        DashboardAppointments: {
+            previous_total: number;
+            /** @description The most booked first; at most 5. The name is null when the service was deleted. */
+            services: {
+                appointments: number;
+                name: string | null;
+                service_id: string;
+            }[];
+            services_other: number;
+            statuses: {
+                booked: number;
+                cancelled: number;
+                confirmed: number;
+                requested: number;
+            };
+            /** @description Requests that no one approved and whose time is still ahead. */
+            to_approve_now: number;
+            /** @description Appointments made in the period, whatever became of them. */
+            total: number;
+        } | null;
+        /** @description Incoming calls (listCalls) and voicemails (listMessages). */
+        DashboardCalls: {
+            /** @description Incoming calls that were answered, archived ones included. */
+            answered: number;
+            callers: {
+                /** @description Calls that withheld their number. */
+                hidden: number;
+                /** @description Calls from numbers that called once in the period. */
+                once: number;
+                /** @description Calls from numbers that called more than once in the period. */
+                repeat: number;
+            };
+            endings: {
+                call_limit: number;
+                finished: number;
+                /** @description Still going on. */
+                in_progress: number;
+                /** @description Such as a technical failure. */
+                other: number;
+                silence: number;
+                transferred: number;
+            };
+            /** @description Those that started when the organization was closed; null when it has set no opening hours. */
+            outside_hours: number | null;
+            previous_answered: number;
+            /** @description Time on the phone of those calls, in seconds. */
+            seconds: number;
+            /** @description Voicemails callers left when the agent couldn't pick up. */
+            voicemails: number;
+        } | null;
+        /** @description Chats on websites and in messaging apps (listChatConversations). */
+        DashboardChats: {
+            channels: {
+                /** @enum {string} */
+                channel: "web" | "telegram";
+                chats: number;
+            }[];
+            /** @description Replies visitors rated helpful. */
+            helpful: number;
+            languages: {
+                chats: number;
+                /** @enum {string} */
+                language: "en" | "fr";
+            }[];
+            /** @description The latest 3 of them. */
+            latest_unanswered: {
+                /** @enum {string} */
+                channel: "web" | "telegram";
+                /** @description The visitor's first message, cut to 200 characters. */
+                first_message: string;
+                id: string;
+                /** Format: date-time */
+                started_at: string;
+            }[];
+            /** @description Chats whose visitor left a name, phone number or email address. */
+            left_contact: number;
+            /** @description The pages website chats started on, without their query, the busiest first; at most 5. */
+            pages: {
+                chats: number;
+                url: string;
+            }[];
+            /** @description Website chats on other pages, or whose page is unknown. */
+            pages_other: number;
+            previous_total: number;
+            /** @description Replies by who wrote them: ready answers, AI, staff, and those that said no answer was found. */
+            replies: {
+                ai: number;
+                instant: number;
+                none: number;
+                staff: number;
+            };
+            /** @description Chats the organization's own people wrote in. */
+            staff_joined: number;
+            /** @description Chats that began in the period and in which the visitor wrote something. */
+            total: number;
+            /** @description Chats with a question no answer was found for. */
+            unanswered: number;
+            unhelpful: number;
+            /** @description Visitors waiting for a person now, whatever the period. */
+            waiting_now: number;
+        } | null;
+        /** @description Knowledge documents now (listKnowledgeDocuments). */
+        DashboardDocuments: {
+            failed: number;
+            /** @description At most 3. */
+            latest_failed: {
+                id: string;
+                title: string | null;
+            }[];
+            ready: number;
+        } | null;
+        /** @description Messages and voicemails (listMessages). */
+        DashboardMessages: {
+            by_chat: number;
+            /** @description Taken on a call or left as a voicemail. */
+            by_phone: number;
+            /** @description The person asked to be called back. */
+            callbacks: number;
+            handled: number;
+            /** @description Every message not handled yet, whatever the period. */
+            new_now: {
+                callbacks: number;
+                total: number;
+                urgent: number;
+            };
+            previous_total: number;
+            total: number;
+            urgent: number;
+        } | null;
+        DashboardPeriod: {
+            days: number;
+            /** Format: date */
+            first_day: string;
+            /** Format: date-time */
+            from: string;
+            /**
+             * Format: date
+             * @description Today in the organization's time zone, counted up to now.
+             */
+            last_day: string;
+            /** Format: date-time */
+            previous_from: string;
+            /**
+             * Format: date-time
+             * @description The previous period ends at the same time of day, so a day still going on is compared fairly.
+             */
+            previous_to: string;
+            /** @example America/Toronto */
+            time_zone: string;
+            /** Format: date-time */
+            to: string;
+        };
+        /** @description Call tasks whose last attempt was in the period, by their outcome (listCallTasks). */
+        DashboardPlacedCalls: {
+            no_answer: number;
+            /** @description Busy, or couldn't be connected. */
+            not_connected: number;
+            reached: number;
+            /** @description Waiting to be made now, whatever the period. */
+            scheduled: number;
+            voicemail: number;
+        } | null;
+        /** @description What is set up now (listNumbers, listChatWidgets, listFaqs…). */
+        DashboardSetup: {
+            /** @description The connected messaging apps. */
+            chat_channels: {
+                failing: boolean;
+                id: string;
+                /** @enum {string} */
+                kind: "telegram";
+                name: string;
+            }[];
+            /** @description Websites that may show a chat window that is on. */
+            chat_websites: number;
+            chat_widgets: number;
+            chat_widgets_on: number;
+            faqs: number;
+            numbers: number;
+            numbers_without_agent: number;
+            services: number;
+        } | null;
         Deletion: {
             actor: string;
             id: string;
@@ -11668,6 +11916,77 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Credential"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getDashboard: {
+        parameters: {
+            query?: {
+                /** @description How many days, 7 by default. */
+                days?: number;
+            };
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The totals. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Dashboard"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
