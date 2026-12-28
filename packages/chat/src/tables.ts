@@ -83,6 +83,7 @@ export interface ChatConversationsTable {
   channel_id: string | null;
   channel_conversation: string | null;
   answered_seq: Defaulted<number>;
+  contact_id: string | null;
 }
 
 export interface ChatMessagesTable {

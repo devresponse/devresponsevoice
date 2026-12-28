@@ -139,6 +139,7 @@ export interface CallsTable {
   updated_at: TimestampDefault;
   // Added after the first migration, so after the timestamps (contracts Q252).
   archived_at: Timestamp | null;
+  contact_id: string | null;
 }
 
 export interface CallAttemptLegsTable {

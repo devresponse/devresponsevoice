@@ -3,8 +3,10 @@
 
 import type { ChatPublicMessages, ChatSession } from '@devresponse/voice-contracts';
 import { chatPhone } from '@devresponse/voice-contracts';
+import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import type { ChatTables } from '../src/tables.ts';
 import { sendStaffEmail, staffEmailJob, WAITING_EMAIL_AFTER_MS, wantedRequest } from '../src/team.ts';
 import { WORDS } from '../src/texts.ts';
 import { clearChats, type Harness, harness, infoOf, ORG_A, ORG_B, textOf } from './helpers.ts';
@@ -126,6 +128,38 @@ describe('POST /chat/v1/requests', () => {
     expect(JSON.stringify(mail)).not.toMatch(/Ana|416|Friday/);
     // The assistant goes on answering until the team writes.
     expect(textOf(await h.say(session, 'Do you sell gift cards?'))).not.toBe('');
+  });
+
+  it("links the conversation to the organization's own contact, by number and then by address", async () => {
+    const add = (org: typeof ORG_A, id: string, e164: string | null, address: string | null) =>
+      withOrg(database.db, org, (tx) =>
+        orgDb(tx).insertInto('contacts').values({ id, org_id: org, e164, email: address }).execute(),
+      );
+    await add(ORG_A, 'con_link_phone', '+14165550100', null);
+    await add(ORG_A, 'con_link_email', '+14165550101', 'Ana@Example.test');
+    await add(ORG_B, 'con_link_other', '+14165550109', 'other@example.test');
+    const linked = async (session: ChatSession) =>
+      (
+        await withOrg(database.db, ORG_A, (tx) =>
+          orgDb<ChatTables & VoiceDatabase>(tx)
+            .selectFrom('chat_conversations')
+            .select('contact_id')
+            .where('id', '=', session.conversation_id)
+            .executeTakeFirstOrThrow(),
+        )
+      ).contact_id;
+    const { key } = await h.widget();
+    const known = await h.start(key);
+    expect(await linked(known)).toBeNull();
+    await request(known);
+    expect(await linked(known)).toBe('con_link_email');
+    // The number decides when the two belong to different contacts.
+    const sent = await request(known, { phone: '(416) 555-0100' });
+    expect(await linked(known)).toBe('con_link_phone');
+    expect(JSON.stringify(sent.body)).not.toContain('con_link');
+    const stranger = await h.start(key);
+    await request(stranger, { phone: '(416) 555-0109', email: 'other@example.test' });
+    expect(await linked(stranger)).toBeNull();
   });
 
   it('refuses one without a way to reach the visitor or without words, one sent twice, and the sixth', async () => {

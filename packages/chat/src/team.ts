@@ -138,6 +138,7 @@ export async function takeRequest(
       },
     ])
     .execute();
+  const visitor = { phone: phone ?? row.visitor_phone, email: email ?? row.visitor_email };
   await db
     .updateTable('chat_conversations')
     .set({
@@ -146,13 +147,33 @@ export async function takeRequest(
       request_count: row.request_count + 1,
       waiting_since: row.waiting_since ?? now,
       visitor_name: input.name,
-      visitor_phone: phone ?? row.visitor_phone,
-      visitor_email: email ?? row.visitor_email,
+      visitor_phone: visitor.phone,
+      visitor_email: visitor.email,
+      contact_id: await contactOf(tx, visitor),
     })
     .where('id', '=', id)
     .execute();
   await queueStaffEmail(s, tx, id, { why: input.kind, at: now });
   return row.message_count;
+}
+
+/**
+ * The contact with the visitor's number, or else with their address, for the inbox. The visitor only
+ * typed them, so the link is never proof of who writes, and nothing of the contact is shown to them.
+ */
+async function contactOf(
+  tx: OrgTransaction,
+  visitor: { phone: string | null; email: string | null },
+): Promise<string | null> {
+  const contacts = orgDb<Db>(tx).selectFrom('contacts').select('id');
+  const byPhone =
+    visitor.phone === null ? undefined : await contacts.where('e164', '=', visitor.phone).executeTakeFirst();
+  if (byPhone !== undefined) return byPhone.id;
+  const byEmail =
+    visitor.email === null
+      ? undefined
+      : await contacts.where(sql`lower(email)`, '=', sql`lower(btrim(${visitor.email}))`).executeTakeFirst();
+  return byEmail?.id ?? null;
 }
 
 // The team's side ----------------------------------------------------------------------------------

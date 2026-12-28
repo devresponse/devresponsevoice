@@ -220,9 +220,11 @@ async function decide(
 
   const now = s.now();
   const from = E164Schema.safeParse(call.from).success ? call.from : null;
+  const contact = from === null ? null : await domain(s, 'contacts').findByNumber(tx, from);
   const row = {
     org_id: tx.orgId,
     agent_id: agentId,
+    contact_id: contact?.id ?? null,
     direction: 'inbound' as const,
     from_number: from,
     to_number: to,
@@ -247,10 +249,7 @@ async function decide(
     return { kind: 'refused', status };
   };
 
-  if (from !== null) {
-    const contact = await domain(s, 'contacts').findByNumber(tx, from);
-    if (contact?.blockedAt != null) return refuse(SIP_REJECT_STATUS.BLOCKED_CALLER, 'blocked');
-  }
+  if (contact?.blockedAt != null) return refuse(SIP_REJECT_STATUS.BLOCKED_CALLER, 'blocked');
   const limits = domain(s, 'limits');
   const check = await limits.checkInbound(tx, { paidBy: paidByOf(hook.credential) });
   if (!check.allowed) return refuse(SIP_REJECT_STATUS.PASS_ON, check.reason);

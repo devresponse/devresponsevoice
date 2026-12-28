@@ -277,6 +277,25 @@ export async function seedOrgs(database: TestDatabaseHandle): Promise<void> {
   }
 }
 
+/** The caller as a contact, in the fake service and in the table that a call's `contact_id` points at. */
+export async function seedCaller(
+  database: TestDatabaseHandle,
+  setup: { contacts: FakeContactService },
+  orgId: OrgId,
+  options: { blocked?: boolean } = {},
+): Promise<void> {
+  const id = `con_${orgId}`;
+  const blockedAt = options.blocked === true ? new Date('2026-12-01T00:00:00Z') : null;
+  setup.contacts.seedContact(orgId, { id, phone: CALLER, name: 'Sam', blockedAt });
+  await withOrg(database.db, orgId, (tx) =>
+    orgDb(tx)
+      .insertInto('contacts')
+      .values({ id, org_id: orgId, e164: CALLER, name: 'Sam' })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute(),
+  );
+}
+
 /** The call rows of an organization, oldest first. */
 export async function callsOf(database: TestDatabaseHandle, orgId: OrgId) {
   return withOrg(database.db, orgId, (tx) =>
