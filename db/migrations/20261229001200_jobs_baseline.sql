@@ -2,7 +2,8 @@
 --
 -- pg-boss creates and upgrades its own tables inside schema pgboss on first start, connected as
 -- voice_jobs. This migration only gives it the schema and the role, so a worker never needs rights
--- on any module's tables to use the queue. Each module's worker role is granted voice_jobs.
+-- on any module's tables to use the queue. The foundation makes the role and makes every module's roles
+-- members of it.
 
 DO $$
 BEGIN
@@ -32,7 +33,8 @@ CREATE TABLE voice.relay_state (
 );
 SELECT voice.track_updated_at('voice.relay_state');
 
--- Which consumer listens to which event types ('calls.call.*.v1' style patterns).
+-- Which consumer listens to which event types ('calls.call.*.v1' style patterns). Each module declares
+-- what it consumes in its code, and the relay writes those declarations here when it starts.
 CREATE TABLE voice.subscriptions (
   consumer text NOT NULL CHECK (consumer ~ '^[a-z][a-z0-9_]*$'),
   pattern text NOT NULL CHECK (pattern ~ '^[a-z0-9_*]+(\.[a-z0-9_*]+)*$'),
@@ -40,12 +42,9 @@ CREATE TABLE voice.subscriptions (
   PRIMARY KEY (consumer, pattern)
 );
 
-INSERT INTO voice.subscriptions (consumer, pattern) VALUES
-  ('inbox', 'calls.call.*'), ('inbox', 'calls.voicemail.*'), ('inbox', 'calls.callback_request.*'),
-  ('inbox', 'chat.conversation.*'), ('inbox', 'chat.message.*'), ('inbox', 'chat.handoff_request.*'),
-  ('inbox', 'sms.message.*'), ('inbox', 'email.message.*'),
-  ('inbox', 'core.contact.*'), ('inbox', 'core.contact_identity.*'),
-  ('billing', 'calls.call.ended.*'), ('billing', 'sms.message.sent.*'), ('billing', 'email.message.sent.*'),
-  ('billing', 'chat.message.ai_replied.*'),
-  ('webhooks', '*'),
-  ('knowledge', 'calls.call.ended.*'), ('knowledge', 'chat.conversation.closed.*');
+-- The relay runs as each module's platform role in turn, and every module role is a member of
+-- voice_jobs, so the bookkeeping is open to voice_jobs.
+GRANT USAGE ON SCHEMA voice TO voice_jobs;
+GRANT SELECT, INSERT, UPDATE ON voice.relay_state TO voice_jobs;
+GRANT SELECT, INSERT, DELETE ON voice.subscriptions TO voice_jobs;
+GRANT SELECT ON voice.modules TO voice_jobs;

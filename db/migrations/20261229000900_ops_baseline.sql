@@ -83,6 +83,25 @@ CREATE TABLE ops.vendor_bindings (
 SELECT voice.track_updated_at('ops.vendor_bindings');
 SELECT voice.platform_table('ops.vendor_bindings');
 
+-- The starting binding of every dependency (design 15.4): the order adapters are tried in, how far each
+-- is built ('live' or only 'coded'), and the live one in use. Without a row, a dependency has no adapter.
+INSERT INTO ops.vendor_bindings (dependency, adapter_order, levels, mode, active) VALUES
+  ('voice.inbound', ARRAY['gpt-live', 'ultravox', 'elevenlabs'],
+    '{"gpt-live": "live", "ultravox": "coded", "elevenlabs": "coded"}', 'auto', 'gpt-live'),
+  ('voice.outbound', ARRAY['gpt-live', 'ultravox', 'elevenlabs'],
+    '{"gpt-live": "live", "ultravox": "coded", "elevenlabs": "coded"}', 'auto', 'gpt-live'),
+  ('carrier', ARRAY['twilio', 'telnyx'], '{"twilio": "live", "telnyx": "coded"}', 'auto', 'twilio'),
+  ('carrier.numbers', ARRAY['twilio', 'telnyx'], '{"twilio": "live", "telnyx": "coded"}', 'manual', 'twilio'),
+  ('email', ARRAY['ses', 'postmark'], '{"ses": "live", "postmark": "coded"}', 'auto', 'ses'),
+  ('llm.jobs', ARRAY['openai', 'anthropic'], '{"openai": "live", "anthropic": "coded"}', 'auto', 'openai'),
+  ('llm.chat', ARRAY['openai', 'anthropic'], '{"openai": "live", "anthropic": "coded"}', 'auto', 'openai'),
+  ('embeddings', ARRAY['openai', 'cohere', 'voyage'],
+    '{"openai": "live", "cohere": "coded", "voyage": "coded"}', 'auto', 'openai'),
+  ('search.index', ARRAY['postgres', 'turbopuffer', 'kosha'],
+    '{"postgres": "live", "turbopuffer": "coded", "kosha": "coded"}', 'auto', 'postgres'),
+  ('storage', ARRAY['r2', 's3'], '{"r2": "live", "s3": "coded"}', 'auto', 'r2'),
+  ('document.extraction', ARRAY['local', 'azure_di'], '{"local": "live", "azure_di": "coded"}', 'auto', 'local');
+
 CREATE TABLE ops.vendor_health (
   id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   dependency text NOT NULL,
@@ -156,6 +175,26 @@ CREATE TABLE ops.volume_reports (
   reported_at timestamptz NOT NULL DEFAULT now()
 );
 SELECT voice.platform_table('ops.volume_reports');
+
+-- Saves one volume report (bytes in use, below 0 counts as 0; the volume's size, null when unknown),
+-- timed by the database's clock. Called by the ops platform role, or by the Postgres image's backup
+-- loop as the superuser (infra/postgres/voice-volume-report.sql).
+CREATE FUNCTION ops.report_volume(volume_name text, volume_used_bytes bigint, volume_size_bytes bigint DEFAULT NULL)
+  RETURNS void
+  LANGUAGE sql SET search_path = pg_catalog
+  AS $$
+    INSERT INTO ops.volume_reports (volume, used_bytes, size_bytes, reported_at)
+    VALUES (
+      volume_name,
+      greatest(coalesce(volume_used_bytes, 0), 0),
+      CASE WHEN volume_size_bytes > 0 THEN volume_size_bytes END,
+      now()
+    )
+    ON CONFLICT (volume) DO UPDATE
+      SET used_bytes = excluded.used_bytes, size_bytes = excluded.size_bytes, reported_at = excluded.reported_at
+  $$;
+REVOKE ALL ON FUNCTION ops.report_volume(text, bigint, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION ops.report_volume(text, bigint, bigint) TO voice_ops_platform;
 
 CREATE TABLE ops.metric_points (
   period_start timestamptz NOT NULL,

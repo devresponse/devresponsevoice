@@ -256,3 +256,11 @@ CREATE INDEX deletions_org_requested ON core.deletions (org_id, requested_at DES
 SELECT voice.track_updated_at('core.deletions');
 SELECT voice.org_table('core.deletions');
 REVOKE DELETE ON core.deletions FROM voice_core;
+
+-- Every other module may read core (db/README.md, "Rules"); only core writes it.
+SELECT voice.core_readable('core.orgs', 'id');
+SELECT voice.core_readable(t)
+FROM unnest(ARRAY[
+  'core.uploads', 'core.agents', 'core.trunks', 'core.phone_numbers', 'core.staff', 'core.contacts',
+  'core.contact_identities', 'core.consents', 'core.audit_log', 'core.deletions'
+]::regclass[]) AS t;

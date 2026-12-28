@@ -21,6 +21,31 @@ EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
 
+-- The job queue's role (pg-boss, schema pgboss, made by the jobs migration). Every module's roles
+-- are members, so a module queues a job in the same transaction as its change.
+DO $$
+BEGIN
+  CREATE ROLE voice_jobs NOLOGIN;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+END
+$$;
+
+-- core is the one module every other module may read (db/README.md, "Rules"). Every other module's
+-- org role is a member of voice_core_reader, which reads one organization's core rows; its platform
+-- role is a member of voice_core_reader_platform, which reads them all. Neither may write.
+DO $$
+BEGIN
+  CREATE ROLE voice_core_reader NOLOGIN;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+END
+$$;
+DO $$
+BEGIN
+  CREATE ROLE voice_core_reader_platform NOLOGIN;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+END
+$$;
+
 -- Applied migrations, one row per file, per database.
 CREATE TABLE IF NOT EXISTS voice.migrations (
   name text PRIMARY KEY,
@@ -115,6 +140,11 @@ BEGIN
   EXECUTE format('GRANT USAGE ON SCHEMA voice TO %I, %I', org_role, platform_role);
   EXECUTE format('GRANT EXECUTE ON FUNCTION voice.current_org() TO %I, %I', org_role, platform_role);
   INSERT INTO voice.modules (name) VALUES (module);
+  EXECUTE format('GRANT voice_jobs TO %I, %I', org_role, platform_role);
+  IF module <> 'core' THEN
+    EXECUTE format('GRANT voice_core_reader TO %I', org_role);
+    EXECUTE format('GRANT voice_core_reader_platform TO %I', platform_role);
+  END IF;
 
   -- The module's events, written in the same transaction as the change they describe
   -- (db/README.md, "Events"). The relay publishes and marks them; published rows go after 14 days.
@@ -203,6 +233,22 @@ BEGIN
   EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', t);
   EXECUTE format('CREATE POLICY platform_all ON %s TO %I USING (true) WITH CHECK (true)', t, platform_role);
   EXECUTE format('GRANT %s ON %s TO %I', privileges, t, platform_role);
+END
+$$;
+
+-- A core table other modules may read: one organization's rows for voice_core_reader, all rows for
+-- voice_core_reader_platform. Called by the core module for each of its tables.
+CREATE FUNCTION voice.core_readable(t regclass, org_column name DEFAULT 'org_id') RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  EXECUTE format(
+    'CREATE POLICY core_reader ON %s FOR SELECT TO voice_core_reader USING (%I = voice.current_org())',
+    t, org_column
+  );
+  EXECUTE format('CREATE POLICY core_reader_platform ON %s FOR SELECT TO voice_core_reader_platform USING (true)', t);
+  EXECUTE format('GRANT USAGE ON SCHEMA %I TO voice_core_reader, voice_core_reader_platform', voice.module_of(t));
+  EXECUTE format('GRANT SELECT ON %s TO voice_core_reader, voice_core_reader_platform', t);
 END
 $$;
 

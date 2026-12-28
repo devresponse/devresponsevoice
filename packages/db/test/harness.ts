@@ -9,7 +9,7 @@
 //
 // `useTestDatabase()` registers a beforeAll that creates a database of its own for the test file,
 // named voice_test_<random>, on the server in DATABASE_URL (CI gives Postgres 18 with pgvector), and
-// applies every package's migrations; and an afterAll that drops it. Files can therefore run at the
+// applies db/migrations; and an afterAll that drops it. Files can therefore run at the
 // same time, as on Node, without seeing each other's rows. `driver` is the contracts'
 // TransactionDriver for domain service suites: each call opens its own transaction, on its own
 // connection, as the organization.
@@ -21,19 +21,19 @@ import type { Kysely } from 'kysely';
 import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
 import { discoverMigrations, type Migration, migrate } from '../src/migrations.ts';
-import type { VoiceDatabase } from '../src/tables.ts';
-import { platformDb, withOrg, withPlatform } from '../src/transactions.ts';
+import type { AllTables } from '../src/schema/index.ts';
+import { inModule, withOrg, withPlatform } from '../src/transactions.ts';
 
 export interface TestDatabase {
   /** The new database's URL, as its owner (the user in DATABASE_URL). */
   url: string;
   /** Kysely on the new database. Run work through withOrg and withPlatform, never on it directly. */
-  db: Kysely<VoiceDatabase>;
+  db: Kysely<AllTables>;
   /** The contracts' driver: each call is its own transaction as the organization. */
   driver: TransactionDriver;
   /** The migrations applied. */
   migrations: Migration[];
-  /** Inserts an `orgs` row as the platform, the way the operator enables Voice for an organization. */
+  /** Inserts a `core.orgs` row as the platform, the way the operator enables Voice for an organization. */
   seedOrg(id: OrgId, fields?: { name?: string; timezone?: string; locale?: string }): Promise<void>;
   /** Closes the pool and drops the database. */
   dispose(): Promise<void>;
@@ -81,17 +81,19 @@ export async function createTestDatabase(options: { migrations?: readonly Migrat
       inTransaction: <T>(orgId: OrgId, work: (tx: OrgTransaction) => Promise<T>) => withOrg(db, orgId, work),
     },
     async seedOrg(id, fields = {}) {
-      await withPlatform(db, async (tx) => {
-        await platformDb(tx)
-          .insertInto('orgs')
-          .values({
-            id,
-            name: fields.name ?? `Organization ${id}`,
-            timezone: fields.timezone ?? 'America/Toronto',
-            locale: fields.locale ?? 'en-CA',
-          })
-          .execute();
-      });
+      await withPlatform(db, (tx) =>
+        inModule(tx, 'core', async (trx) => {
+          await trx
+            .insertInto('core.orgs')
+            .values({
+              id,
+              name: fields.name ?? `Organization ${id}`,
+              timezone: fields.timezone ?? 'America/Toronto',
+              locale: fields.locale ?? 'en-CA',
+            })
+            .execute();
+        }),
+      );
     },
     async dispose() {
       await db.destroy();
