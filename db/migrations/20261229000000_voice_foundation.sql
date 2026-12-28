@@ -1,0 +1,232 @@
+-- Foundation for every DevResponse Voice database (db/README.md, "Foundation").
+--
+-- Runs first in every database that holds any Voice module, so a module moved to its own database
+-- gets the same helpers. It creates no business tables.
+--
+-- Roles. Every module has two NOLOGIN roles, created by voice.create_module:
+--   voice_<module>           runs one organization's work: sees only rows whose org_id equals the
+--                            transaction-local setting voice.org_id (forced row-level security).
+--   voice_<module>_platform  runs work outside any organization (operator routes, cross-org jobs).
+-- voice_none holds no privilege at all; every pooled connection starts in it, and each transaction
+-- switches with SET LOCAL ROLE. Roles belong to the cluster, so creating them tolerates a repeat.
+
+CREATE SCHEMA IF NOT EXISTS voice;
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS vector;
+
+DO $$
+BEGIN
+  CREATE ROLE voice_none NOLOGIN;
+EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+END
+$$;
+
+-- Applied migrations, one row per file, per database.
+CREATE TABLE IF NOT EXISTS voice.migrations (
+  name text PRIMARY KEY,
+  module text NOT NULL,
+  checksum text NOT NULL,
+  applied_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- The modules this database holds.
+CREATE TABLE voice.modules (
+  name text PRIMARY KEY CHECK (name ~ '^[a-z][a-z0-9_]*$'),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- The organization a transaction runs as, set with set_config('voice.org_id', id, true).
+CREATE FUNCTION voice.current_org() RETURNS text
+  LANGUAGE sql STABLE PARALLEL SAFE
+  SET search_path = pg_catalog
+  AS $$ SELECT nullif(current_setting('voice.org_id', true), '') $$;
+
+-- updated_at on every update.
+CREATE FUNCTION voice.touch_updated_at() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  NEW.updated_at := now();
+  RETURN NEW;
+END
+$$;
+
+CREATE FUNCTION voice.track_updated_at(t regclass) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  EXECUTE format(
+    'CREATE TRIGGER touch_updated_at BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION voice.touch_updated_at()', t
+  );
+END
+$$;
+
+-- version goes up by one on every update. Events carry it, so a consumer can ignore an older event
+-- that arrives after a newer one (db/README.md, "Events").
+CREATE FUNCTION voice.bump_version() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  NEW.version := OLD.version + 1;
+  RETURN NEW;
+END
+$$;
+
+CREATE FUNCTION voice.track_version(t regclass) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  EXECUTE format(
+    'CREATE TRIGGER bump_version BEFORE UPDATE ON %s FOR EACH ROW EXECUTE FUNCTION voice.bump_version()', t
+  );
+END
+$$;
+
+-- The module a table belongs to is its schema.
+CREATE FUNCTION voice.module_of(t regclass) RETURNS text
+  LANGUAGE sql STABLE SET search_path = pg_catalog
+  AS $$ SELECT n.nspname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.oid = t $$;
+
+-- Creates a module: its schema, its two roles, the schema grants, and its outbox and consumer tables.
+CREATE FUNCTION voice.create_module(module text) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+DECLARE
+  org_role text := 'voice_' || module;
+  platform_role text := 'voice_' || module || '_platform';
+BEGIN
+  IF module !~ '^[a-z][a-z0-9_]*$' THEN
+    RAISE EXCEPTION 'voice.create_module: bad module name %', module;
+  END IF;
+  BEGIN
+    EXECUTE format('CREATE ROLE %I NOLOGIN', org_role);
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+  END;
+  BEGIN
+    EXECUTE format('CREATE ROLE %I NOLOGIN', platform_role);
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
+  END;
+  IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    EXECUTE format('GRANT %I, %I TO %I', org_role, platform_role, current_user);
+  END IF;
+
+  EXECUTE format('CREATE SCHEMA %I', module);
+  EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I, %I', module, org_role, platform_role);
+  EXECUTE format('GRANT USAGE ON SCHEMA voice TO %I, %I', org_role, platform_role);
+  EXECUTE format('GRANT EXECUTE ON FUNCTION voice.current_org() TO %I, %I', org_role, platform_role);
+  INSERT INTO voice.modules (name) VALUES (module);
+
+  -- The module's events, written in the same transaction as the change they describe
+  -- (db/README.md, "Events"). The relay publishes and marks them; published rows go after 14 days.
+  EXECUTE format($sql$
+    CREATE TABLE %1$I.outbox (
+      id uuid PRIMARY KEY DEFAULT uuidv7(),
+      org_id text,
+      type text NOT NULL CHECK (type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.v[0-9]+$'),
+      aggregate_type text NOT NULL,
+      aggregate_id text NOT NULL,
+      aggregate_version bigint NOT NULL CHECK (aggregate_version >= 1),
+      occurred_at timestamptz NOT NULL DEFAULT now(),
+      payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
+      published_at timestamptz,
+      CONSTRAINT outbox_type_is_module CHECK (split_part(type, '.', 1) = %2$L)
+    )$sql$, module, module);
+  EXECUTE format('CREATE INDEX outbox_unpublished ON %I.outbox (id) WHERE published_at IS NULL', module);
+  EXECUTE format('CREATE INDEX outbox_published ON %I.outbox (published_at) WHERE published_at IS NOT NULL', module);
+  EXECUTE format('CREATE INDEX outbox_aggregate ON %I.outbox (aggregate_type, aggregate_id, aggregate_version)', module);
+  EXECUTE format(
+    'CREATE TRIGGER outbox_notify AFTER INSERT ON %I.outbox FOR EACH STATEMENT EXECUTE FUNCTION voice.notify_outbox()',
+    module
+  );
+  PERFORM voice.org_table(format('%I.outbox', module)::regclass, append_only => true);
+  EXECUTE format('GRANT UPDATE (published_at), DELETE ON %I.outbox TO %I', module, platform_role);
+
+  -- Events from other modules this module has applied: a repeat is skipped (at-least-once delivery).
+  EXECUTE format($sql$
+    CREATE TABLE %I.consumed_events (
+      consumer text NOT NULL,
+      event_id uuid NOT NULL,
+      applied_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (consumer, event_id)
+    )$sql$, module);
+  EXECUTE format('CREATE INDEX consumed_events_applied ON %I.consumed_events (applied_at)', module);
+  PERFORM voice.platform_table(format('%I.consumed_events', module)::regclass);
+END
+$$;
+
+-- Wakes the relay. The payload is the module, so one LISTEN covers every module in this database.
+CREATE FUNCTION voice.notify_outbox() RETURNS trigger
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  PERFORM pg_notify('voice_outbox', TG_TABLE_SCHEMA);
+  RETURN NULL;
+END
+$$;
+
+-- An organization table: forced row-level security; voice_<module> reads and writes only its
+-- organization's rows; voice_<module>_platform reads and writes all. A null org_id is the operator's.
+CREATE FUNCTION voice.org_table(t regclass, append_only boolean DEFAULT false, org_column name DEFAULT 'org_id')
+  RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+DECLARE
+  module text := voice.module_of(t);
+  org_role text := 'voice_' || module;
+  platform_role text := 'voice_' || module || '_platform';
+  privileges text := CASE WHEN append_only THEN 'SELECT, INSERT' ELSE 'SELECT, INSERT, UPDATE, DELETE' END;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = t AND attname = org_column AND NOT attisdropped) THEN
+    RAISE EXCEPTION 'voice.org_table: % has no column %', t, org_column;
+  END IF;
+  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', t);
+  EXECUTE format(
+    'CREATE POLICY org_isolation ON %s TO %I USING (%I = voice.current_org()) WITH CHECK (%I = voice.current_org())',
+    t, org_role, org_column, org_column
+  );
+  EXECUTE format('CREATE POLICY platform_all ON %s TO %I USING (true) WITH CHECK (true)', t, platform_role);
+  EXECUTE format('GRANT %s ON %s TO %I, %I', privileges, t, org_role, platform_role);
+END
+$$;
+
+-- A platform table: only voice_<module>_platform reaches it.
+CREATE FUNCTION voice.platform_table(t regclass, append_only boolean DEFAULT false)
+  RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+DECLARE
+  platform_role text := 'voice_' || voice.module_of(t) || '_platform';
+  privileges text := CASE WHEN append_only THEN 'SELECT, INSERT' ELSE 'SELECT, INSERT, UPDATE, DELETE' END;
+BEGIN
+  EXECUTE format('ALTER TABLE %s ENABLE ROW LEVEL SECURITY', t);
+  EXECUTE format('ALTER TABLE %s FORCE ROW LEVEL SECURITY', t);
+  EXECUTE format('CREATE POLICY platform_all ON %s TO %I USING (true) WITH CHECK (true)', t, platform_role);
+  EXECUTE format('GRANT %s ON %s TO %I', privileges, t, platform_role);
+END
+$$;
+
+-- An append-only organization table still needs its retention purge, done by the platform role.
+CREATE FUNCTION voice.platform_may_purge(t regclass) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  EXECUTE format('GRANT DELETE ON %s TO %I', t, 'voice_' || voice.module_of(t) || '_platform');
+END
+$$;
+
+-- Every foreign key that crosses from one module into another. Only links into core are allowed
+-- (db/README.md, "Rules"); each becomes a plain ID if the module moves to its own database.
+CREATE VIEW voice.cross_module_links AS
+SELECT
+  fn.nspname::text AS from_module,
+  fc.relname::text AS from_table,
+  tn.nspname::text AS to_module,
+  tc.relname::text AS to_table,
+  con.conname::text AS constraint_name
+FROM pg_constraint con
+JOIN pg_class fc ON fc.oid = con.conrelid
+JOIN pg_namespace fn ON fn.oid = fc.relnamespace
+JOIN pg_class tc ON tc.oid = con.confrelid
+JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+WHERE con.contype = 'f' AND fn.nspname <> tn.nspname;

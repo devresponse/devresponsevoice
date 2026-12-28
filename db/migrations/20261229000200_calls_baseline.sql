@@ -1,0 +1,404 @@
+-- calls: phone calls in and out, voicemails, callback requests, outbound call tasks and caller
+-- verification (db/README.md, "calls"). Worker role: runner.
+--
+-- Links out of this module: org_id into core.orgs; contact_id into core.contacts; agent_id and
+-- phone_number_id into core. Nothing outside calls points in here: other modules keep a call as
+-- source_module = 'calls' and source_id = the call's ID.
+--
+-- Events (calls.outbox): calls.call.started.v1, calls.call.updated.v1, calls.call.ended.v1,
+-- calls.voicemail.received.v1, calls.callback.requested.v1, calls.callback.handled.v1,
+-- calls.task.updated.v1, calls.call.deleted.v1.
+
+SELECT voice.create_module('calls');
+
+-- An organization's settings for calls.
+CREATE TABLE calls.org_settings (
+  org_id text PRIMARY KEY REFERENCES core.orgs (id),
+  auto_callback boolean NOT NULL DEFAULT true,
+  backup_number text CHECK (backup_number ~ '^\+[1-9][0-9]{1,14}$'),
+  safety_net_mode text NOT NULL DEFAULT 'voicemail' CHECK (safety_net_mode IN ('forward', 'voicemail', 'message')),
+  recording_retention_days integer CHECK (recording_retention_days > 0),
+  transcript_retention_days integer CHECK (transcript_retention_days > 0),
+  outbound_enabled_at timestamptz,
+  outbound_terms_version text,
+  outbound_route_order text[],
+  outbound_window jsonb CHECK (outbound_window IS NULL OR jsonb_typeof(outbound_window) = 'object'),
+  outbound_calls_at_once integer CHECK (outbound_calls_at_once > 0),
+  outbound_calls_per_day integer CHECK (outbound_calls_per_day > 0),
+  outbound_minutes_percent double precision CHECK (outbound_minutes_percent BETWEEN 0 AND 100),
+  outbound_leave_voicemail boolean NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT org_settings_forward_needs_backup_number CHECK (safety_net_mode <> 'forward' OR backup_number IS NOT NULL)
+);
+SELECT voice.track_updated_at('calls.org_settings');
+SELECT voice.org_table('calls.org_settings');
+
+-- Outbound call tasks: a call to make, with its attempts. Created before its calls.
+CREATE TABLE calls.tasks (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  contact_id text NOT NULL,
+  phone text NOT NULL CHECK (phone ~ '^\+[1-9][0-9]{1,14}$'),
+  purpose text NOT NULL,
+  goal text NOT NULL CHECK (length(btrim(goal)) > 0),
+  subject_ref jsonb CHECK (subject_ref IS NULL OR jsonb_typeof(subject_ref) = 'object'),
+  source_module text,
+  source_id text,
+  campaign_id text,
+  not_before timestamptz NOT NULL,
+  not_after timestamptz,
+  allow_transfer boolean NOT NULL DEFAULT false,
+  status text NOT NULL CHECK (status IN ('held', 'scheduled', 'in_progress', 'done', 'expired', 'not_callable', 'cancelled')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  route_failures integer NOT NULL DEFAULT 0 CHECK (route_failures >= 0),
+  next_attempt_at timestamptz,
+  last_attempt_at timestamptz,
+  last_attempt_outcome text,
+  last_reason text,
+  last_call_id text,
+  agent_outcome text,
+  agent_call_id text,
+  claimed_at timestamptz,
+  note text,
+  outcome text,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id),
+  CONSTRAINT tasks_scheduled_has_time CHECK ((status = 'scheduled') = (next_attempt_at IS NOT NULL)),
+  CONSTRAINT tasks_claim_only_in_progress CHECK (
+    status = 'in_progress' OR (claimed_at IS NULL AND agent_outcome IS NULL AND agent_call_id IS NULL)
+  ),
+  CONSTRAINT tasks_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL))
+);
+CREATE INDEX tasks_due ON calls.tasks (next_attempt_at) WHERE status = 'scheduled';
+CREATE INDEX tasks_org_created ON calls.tasks (org_id, created_at DESC, id DESC);
+CREATE INDEX tasks_open_phone ON calls.tasks (org_id, phone) WHERE status IN ('held', 'scheduled', 'in_progress');
+SELECT voice.track_updated_at('calls.tasks');
+SELECT voice.track_version('calls.tasks');
+SELECT voice.org_table('calls.tasks');
+
+-- Calls -----------------------------------------------------------------------------------------------
+-- A call is deleted for good when its retention ends or on request: its legs, turns, state, commands,
+-- engine events and verification go with it, and calls.call.deleted.v1 tells every other module.
+
+CREATE TABLE calls.calls (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  agent_id text NOT NULL,
+  contact_id text,
+  direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  from_number text CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$'),
+  to_number text NOT NULL CHECK (to_number ~ '^\+[1-9][0-9]{1,14}$'),
+  phone_number_id text,
+  task_id text,
+  engine text NOT NULL,
+  engine_call_id text,
+  carrier text,
+  carrier_call_id text,
+  route text,
+  credential_id text,
+  credential_version integer,
+  status text NOT NULL CHECK (status ~ '^[a-z][a-z0-9_]*$'),
+  outcome text CHECK (outcome ~ '^[a-z][a-z0-9_]*$'),
+  started_at timestamptz NOT NULL DEFAULT now(),
+  answered_at timestamptz,
+  ended_at timestamptz,
+  billed_seconds integer NOT NULL DEFAULT 0 CHECK (billed_seconds >= 0),
+  recording_key text,
+  summary text,
+  archived_at timestamptz,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, agent_id) REFERENCES core.agents (org_id, id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
+  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id),
+  FOREIGN KEY (org_id, task_id) REFERENCES calls.tasks (org_id, id),
+  CONSTRAINT calls_outbound_has_task CHECK (direction = 'inbound' OR task_id IS NOT NULL),
+  CONSTRAINT calls_inbound_has_no_task_or_route CHECK (direction = 'outbound' OR (task_id IS NULL AND route IS NULL)),
+  CONSTRAINT calls_credential_with_version CHECK ((credential_id IS NULL) = (credential_version IS NULL))
+);
+CREATE INDEX calls_org_started ON calls.calls (org_id, started_at DESC, id DESC);
+CREATE INDEX calls_org_contact ON calls.calls (org_id, contact_id, started_at DESC) WHERE contact_id IS NOT NULL;
+CREATE UNIQUE INDEX calls_engine_call ON calls.calls (engine, engine_call_id) WHERE engine_call_id IS NOT NULL;
+CREATE INDEX calls_carrier_call ON calls.calls (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
+CREATE INDEX calls_org_task ON calls.calls (org_id, task_id) WHERE task_id IS NOT NULL;
+SELECT voice.track_updated_at('calls.calls');
+SELECT voice.track_version('calls.calls');
+SELECT voice.org_table('calls.calls');
+
+CREATE TABLE calls.legs (
+  id text PRIMARY KEY,
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  seq integer NOT NULL CHECK (seq >= 1),
+  route text NOT NULL,
+  credential_id text,
+  credential_version integer,
+  engine_call_id text,
+  carrier_call_id text,
+  failure_class text CHECK (failure_class IN ('pre_ring', 'config', 'auth', 'rate_limited')),
+  failure_kind text CHECK (
+    failure_kind IN ('unavailable', 'timeout', 'quota', 'rate_limited', 'auth', 'invalid_request', 'not_found')
+  ),
+  detail text,
+  started_at timestamptz NOT NULL DEFAULT now(),
+  ended_at timestamptz,
+  UNIQUE (call_id, seq),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE,
+  CONSTRAINT legs_credential_with_version CHECK ((credential_id IS NULL) = (credential_version IS NULL))
+);
+SELECT voice.org_table('calls.legs');
+
+CREATE TABLE calls.turns (
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  seq integer NOT NULL CHECK (seq >= 0),
+  speaker text NOT NULL CHECK (speaker IN ('caller', 'agent', 'staff')),
+  text text NOT NULL,
+  at_ms integer NOT NULL CHECK (at_ms >= 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (call_id, seq),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+SELECT voice.org_table('calls.turns', true);
+SELECT voice.platform_may_purge('calls.turns');
+
+CREATE TABLE calls.state (
+  call_id text PRIMARY KEY,
+  org_id text NOT NULL,
+  holder text,
+  epoch bigint NOT NULL DEFAULT 0 CHECK (epoch >= 0),
+  lease_until timestamptz,
+  state jsonb NOT NULL DEFAULT '{}',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX state_lease ON calls.state (lease_until) WHERE holder IS NOT NULL;
+SELECT voice.track_updated_at('calls.state');
+SELECT voice.org_table('calls.state');
+
+CREATE TABLE calls.commands (
+  id text PRIMARY KEY,
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  kind text NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_]*$'),
+  payload jsonb NOT NULL DEFAULT '{}',
+  status text NOT NULL DEFAULT 'pending' CHECK (status ~ '^[a-z][a-z0-9_]*$'),
+  handled_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX commands_pending ON calls.commands (call_id, created_at) WHERE status = 'pending';
+SELECT voice.track_updated_at('calls.commands');
+SELECT voice.org_table('calls.commands');
+
+-- What the voice engine reported, in order, for replay and debugging.
+CREATE TABLE calls.engine_events (
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  event_id text NOT NULL,
+  seq bigint NOT NULL,
+  event jsonb NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (call_id, event_id),
+  UNIQUE (call_id, seq),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+SELECT voice.org_table('calls.engine_events', true);
+SELECT voice.platform_may_purge('calls.engine_events');
+
+-- Voicemails, from the agent or from the carrier's safety net when Voice can't answer.
+CREATE TABLE calls.voicemails (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  call_id text,
+  contact_id text,
+  phone_number_id text,
+  source text NOT NULL CHECK (source IN ('agent', 'safety_net')),
+  from_number text CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$'),
+  carrier text,
+  carrier_call_id text,
+  recording_key text,
+  duration_seconds integer CHECK (duration_seconds >= 0),
+  transcript text,
+  received_at timestamptz NOT NULL,
+  handled_at timestamptz,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
+  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id)
+);
+CREATE UNIQUE INDEX voicemails_carrier_call ON calls.voicemails (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
+CREATE INDEX voicemails_org_received ON calls.voicemails (org_id, received_at DESC);
+SELECT voice.track_updated_at('calls.voicemails');
+SELECT voice.track_version('calls.voicemails');
+SELECT voice.org_table('calls.voicemails');
+
+-- A message a caller left for the team: who to call back and why. Shown in the inbox as needing action
+-- until handled (handled from the inbox arrives as inbox.conversation.closed.v1 or a direct command).
+CREATE TABLE calls.callback_requests (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  call_id text,
+  voicemail_id text,
+  contact_id text,
+  from_number text CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$'),
+  name text,
+  callback_number text CHECK (callback_number ~ '^\+[1-9][0-9]{1,14}$'),
+  email text,
+  body text NOT NULL,
+  urgent boolean NOT NULL DEFAULT false,
+  callback text NOT NULL DEFAULT 'none' CHECK (callback IN ('none', 'requested', 'scheduled', 'done', 'failed')),
+  callback_task_id text,
+  handled_at timestamptz,
+  handled_by text,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
+  FOREIGN KEY (org_id, voicemail_id) REFERENCES calls.voicemails (org_id, id) ON DELETE SET NULL (voicemail_id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
+  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id)
+);
+CREATE INDEX callback_requests_open ON calls.callback_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
+SELECT voice.track_updated_at('calls.callback_requests');
+SELECT voice.track_version('calls.callback_requests');
+SELECT voice.org_table('calls.callback_requests');
+
+-- Caller verification ------------------------------------------------------------------------------------
+
+CREATE TABLE calls.contact_pins (
+  org_id text NOT NULL,
+  contact_id text NOT NULL,
+  pin_hash text NOT NULL,
+  wrong_entries integer NOT NULL DEFAULT 0 CHECK (wrong_entries >= 0),
+  locked_at timestamptz,
+  set_by text NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, contact_id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE CASCADE
+);
+SELECT voice.track_updated_at('calls.contact_pins');
+SELECT voice.org_table('calls.contact_pins');
+
+CREATE TABLE calls.verifications (
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  attempts_left integer NOT NULL CHECK (attempts_left >= 0),
+  subject_confirmed boolean NOT NULL DEFAULT false,
+  proof text,
+  pending_method text CHECK (pending_method IN ('pin', 'text_code')),
+  pending_contact_id text,
+  pending_since timestamptz,
+  pending_code_hash text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, call_id),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE,
+  CHECK ((pending_method IS NULL) = (pending_contact_id IS NULL)),
+  CHECK ((pending_method IS NULL) = (pending_since IS NULL)),
+  CHECK ((pending_code_hash IS NOT NULL) = (pending_method IS NOT DISTINCT FROM 'text_code'))
+);
+SELECT voice.track_updated_at('calls.verifications');
+SELECT voice.org_table('calls.verifications');
+
+CREATE TABLE calls.verified_contacts (
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  contact_id text NOT NULL,
+  method text NOT NULL CHECK (method IN ('pin', 'text_code', 'confirm_subject')),
+  verified_at timestamptz NOT NULL,
+  seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
+  PRIMARY KEY (org_id, call_id, contact_id, method),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.verifications (org_id, call_id) ON DELETE CASCADE
+);
+SELECT voice.org_table('calls.verified_contacts');
+
+-- Texted verification codes, for the rate limit. The text itself is sent by the sms module.
+CREATE TABLE calls.verification_codes (
+  id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  org_id text NOT NULL,
+  contact_id text NOT NULL,
+  call_id text NOT NULL,
+  sent_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX verification_codes_contact ON calls.verification_codes (org_id, contact_id, sent_at DESC);
+SELECT voice.org_table('calls.verification_codes');
+
+-- The summary email sent to staff after a call (sent by the email module).
+CREATE TABLE calls.staff_notices (
+  org_id text NOT NULL,
+  call_id text NOT NULL,
+  messages integer NOT NULL DEFAULT 0 CHECK (messages >= 0),
+  bookings integer NOT NULL DEFAULT 0 CHECK (bookings >= 0),
+  changes integer NOT NULL DEFAULT 0 CHECK (changes >= 0),
+  outcome text NOT NULL,
+  sent_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, call_id),
+  FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
+);
+SELECT voice.track_updated_at('calls.staff_notices');
+SELECT voice.org_table('calls.staff_notices');
+
+-- Do-not-call ------------------------------------------------------------------------------------------
+
+CREATE TABLE calls.do_not_call (
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  e164_hmac bytea NOT NULL CHECK (length(e164_hmac) = 32),
+  key_id text NOT NULL,
+  source_module text NOT NULL,
+  source_id text NOT NULL,
+  at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL,
+  PRIMARY KEY (org_id, e164_hmac),
+  CHECK (expires_at > at)
+);
+CREATE INDEX do_not_call_expires ON calls.do_not_call (expires_at);
+SELECT voice.org_table('calls.do_not_call');
+
+CREATE TABLE calls.dncl_scrubs (
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  e164_hmac bytea NOT NULL CHECK (length(e164_hmac) = 32),
+  key_id text NOT NULL,
+  checked_at timestamptz NOT NULL,
+  result boolean NOT NULL,
+  PRIMARY KEY (org_id, e164_hmac, checked_at)
+);
+SELECT voice.org_table('calls.dncl_scrubs');
+
+-- The carrier's safety net (answers when Voice can't): one row per carrier account.
+CREATE TABLE calls.safety_net_accounts (
+  credential_id text PRIMARY KEY,
+  sync_service_sid text,
+  service_sid text,
+  environment_sid text,
+  function_sid text,
+  domain_name text,
+  url text,
+  function_hash text,
+  deployed_at timestamptz,
+  map_item_hashes jsonb NOT NULL DEFAULT '{}',
+  map_checked_at timestamptz,
+  map_rewritten_at timestamptz,
+  calls_counted_through bigint,
+  reported_through bigint,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+SELECT voice.track_updated_at('calls.safety_net_accounts');
+SELECT voice.platform_table('calls.safety_net_accounts');

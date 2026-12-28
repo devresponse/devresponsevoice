@@ -1,0 +1,189 @@
+-- chat: the website chat widget and messaging channels such as Telegram (db/README.md, "chat").
+-- Worker role: chat.
+--
+-- Links out of this module: org_id into core.orgs; contact_id into core.contacts; agent_id into
+-- core.agents. Nothing outside chat points in here.
+--
+-- Events (chat.outbox): chat.conversation.started.v1, chat.conversation.updated.v1 (contact linked,
+-- visitor details, staff answering), chat.message.created.v1, chat.message.updated.v1 (delivery),
+-- chat.handoff.requested.v1, chat.handoff.handled.v1, chat.conversation.deleted.v1.
+
+SELECT voice.create_module('chat');
+
+CREATE TABLE chat.widgets (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  public_key text NOT NULL UNIQUE,
+  agent_id text,
+  name text NOT NULL,
+  websites text[] NOT NULL DEFAULT '{}',
+  color text NOT NULL,
+  texts jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(texts) = 'object'),
+  answer_level text NOT NULL CHECK (answer_level IN ('instant', 'ai')),
+  enabled boolean NOT NULL DEFAULT true,
+  deleted_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, agent_id) REFERENCES core.agents (org_id, id) ON DELETE SET NULL (agent_id)
+);
+SELECT voice.track_updated_at('chat.widgets');
+SELECT voice.org_table('chat.widgets');
+
+-- A messaging account connected to a widget, such as a Telegram bot. Secrets are encrypted.
+CREATE TABLE chat.channels (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  widget_id text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('telegram', 'whatsapp')),
+  account_id text NOT NULL,
+  name text NOT NULL,
+  url text NOT NULL,
+  secrets_ciphertext bytea NOT NULL,
+  key_last4 text NOT NULL,
+  route_token text NOT NULL UNIQUE,
+  secret_hash bytea NOT NULL,
+  failed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  UNIQUE (kind, account_id),
+  FOREIGN KEY (org_id, widget_id) REFERENCES chat.widgets (org_id, id)
+);
+CREATE INDEX channels_widget ON chat.channels (org_id, widget_id);
+SELECT voice.track_updated_at('chat.channels');
+SELECT voice.org_table('chat.channels');
+
+CREATE TABLE chat.conversations (
+  id text PRIMARY KEY,
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  widget_id text NOT NULL,
+  channel text NOT NULL DEFAULT 'web' CHECK (channel IN ('web', 'telegram', 'whatsapp')),
+  channel_id text,
+  channel_conversation text,
+  session_hash bytea UNIQUE,
+  session_expires_at timestamptz NOT NULL,
+  contact_id text,
+  visitor_name text,
+  visitor_phone text CHECK (visitor_phone ~ '^\+[1-9][0-9]{1,14}$'),
+  visitor_email text,
+  language text NOT NULL CHECK (language IN ('en', 'fr')),
+  page_url text,
+  answering text NOT NULL DEFAULT 'agent' CHECK (answering IN ('agent', 'staff')),
+  answering_until timestamptz,
+  staff_at timestamptz,
+  waiting_since timestamptz,
+  message_count integer NOT NULL DEFAULT 0 CHECK (message_count >= 0),
+  request_count integer NOT NULL DEFAULT 0 CHECK (request_count >= 0),
+  answered_seq integer NOT NULL DEFAULT 0 CHECK (answered_seq >= 0),
+  last_message_at timestamptz NOT NULL DEFAULT now(),
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, widget_id) REFERENCES chat.widgets (org_id, id),
+  FOREIGN KEY (org_id, channel_id) REFERENCES chat.channels (org_id, id) ON DELETE SET NULL (channel_id),
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
+  CONSTRAINT conversations_web_has_session CHECK ((channel = 'web') = (session_hash IS NOT NULL))
+);
+CREATE INDEX conversations_latest ON chat.conversations (org_id, last_message_at DESC, id DESC);
+CREATE INDEX conversations_retention ON chat.conversations (last_message_at);
+CREATE INDEX conversations_widget ON chat.conversations (org_id, widget_id);
+CREATE INDEX conversations_contact ON chat.conversations (org_id, contact_id, last_message_at DESC) WHERE contact_id IS NOT NULL;
+CREATE INDEX conversations_waiting ON chat.conversations (org_id, waiting_since) WHERE waiting_since IS NOT NULL;
+CREATE INDEX conversations_channel ON chat.conversations (org_id, channel_id, channel_conversation, created_at DESC)
+  WHERE channel_id IS NOT NULL;
+SELECT voice.track_updated_at('chat.conversations');
+SELECT voice.track_version('chat.conversations');
+SELECT voice.org_table('chat.conversations');
+
+CREATE TABLE chat.messages (
+  id text PRIMARY KEY,
+  org_id text NOT NULL,
+  conversation_id text NOT NULL,
+  seq integer NOT NULL CHECK (seq >= 0),
+  sender text NOT NULL CHECK (sender IN ('visitor', 'agent', 'staff')),
+  author_id text,
+  text text NOT NULL,
+  client_id text,
+  answered_by text CHECK (answered_by IN ('instant', 'ai', 'none')),
+  sources jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(sources) = 'array'),
+  model text,
+  paid_by text CHECK (paid_by IN ('deployment', 'org')),
+  input_tokens integer CHECK (input_tokens >= 0),
+  cached_input_tokens integer CHECK (cached_input_tokens >= 0),
+  output_tokens integer CHECK (output_tokens >= 0),
+  helpful boolean,
+  delivery text CHECK (delivery IN ('waiting', 'sent', 'failed')),
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  UNIQUE (org_id, conversation_id, seq),
+  UNIQUE (org_id, conversation_id, client_id),
+  FOREIGN KEY (org_id, conversation_id) REFERENCES chat.conversations (org_id, id) ON DELETE CASCADE
+);
+CREATE INDEX messages_unanswered ON chat.messages (org_id, conversation_id) WHERE answered_by = 'none';
+CREATE INDEX messages_waiting ON chat.messages (org_id, conversation_id, seq) WHERE delivery = 'waiting';
+SELECT voice.track_version('chat.messages');
+SELECT voice.org_table('chat.messages');
+
+-- A visitor asked for a person: name, how to reach them and what about. Needs action in the inbox
+-- until handled.
+CREATE TABLE chat.handoff_requests (
+  id text PRIMARY KEY,
+  org_id text NOT NULL,
+  conversation_id text NOT NULL,
+  contact_id text,
+  name text,
+  phone text CHECK (phone ~ '^\+[1-9][0-9]{1,14}$'),
+  email text,
+  body text NOT NULL,
+  urgent boolean NOT NULL DEFAULT false,
+  handled_at timestamptz,
+  handled_by text,
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (org_id, id),
+  FOREIGN KEY (org_id, conversation_id) REFERENCES chat.conversations (org_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id)
+);
+CREATE INDEX handoff_requests_open ON chat.handoff_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
+SELECT voice.track_updated_at('chat.handoff_requests');
+SELECT voice.track_version('chat.handoff_requests');
+SELECT voice.org_table('chat.handoff_requests');
+
+-- AI reply limits and counts ----------------------------------------------------------------------------
+
+CREATE TABLE chat.org_settings (
+  org_id text PRIMARY KEY REFERENCES core.orgs (id),
+  monthly_ai_replies integer CHECK (monthly_ai_replies >= 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+SELECT voice.track_updated_at('chat.org_settings');
+SELECT voice.org_table('chat.org_settings');
+
+CREATE TABLE chat.usage (
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  month text NOT NULL CHECK (month ~ '^[0-9]{4}-[0-9]{2}$'),
+  ai_replies integer NOT NULL DEFAULT 0 CHECK (ai_replies >= 0),
+  PRIMARY KEY (org_id, month)
+);
+SELECT voice.org_table('chat.usage');
+
+CREATE TABLE chat.platform_settings (
+  id boolean PRIMARY KEY DEFAULT true CHECK (id),
+  monthly_ai_replies integer NOT NULL CHECK (monthly_ai_replies >= 0),
+  daily_ai_replies integer NOT NULL CHECK (daily_ai_replies >= 0),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+SELECT voice.track_updated_at('chat.platform_settings');
+SELECT voice.platform_table('chat.platform_settings');
+
+CREATE TABLE chat.platform_usage (
+  day date PRIMARY KEY,
+  ai_replies integer NOT NULL DEFAULT 0 CHECK (ai_replies >= 0)
+);
+SELECT voice.platform_table('chat.platform_usage');
