@@ -1126,7 +1126,7 @@ Keys and constraints:
 - `FOREIGN KEY (org_id, staff_id) REFERENCES staff (org_id, id) ON DELETE CASCADE`
 - `CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_from <= valid_to)`
 - `CHECK (slot_minutes > 0)`
-- `CHECK (weekday >= 0 AND weekday <= 6 AND start_time < end_time)`
+- `CHECK (weekday BETWEEN 0 AND 6 AND start_time < end_time)`
 - `INDEX (org_id, weekday)`
 
 ### `messages`
