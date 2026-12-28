@@ -4,15 +4,13 @@
 import { EVENT_DELIVERY, type EventEnvelope } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES, eventSinkContract } from '@devresponse/voice-contracts/suites';
-import { orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type PlatformTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { addOperatorWebhook } from '../src/operator.ts';
-import { createEventSink } from '../src/sink.ts';
-import type { EventsDatabase } from '../src/tables.ts';
 import { createWebhookService } from '../src/webhooks.ts';
-import { ORG_A, ORG_B, publicLookup } from './helpers.ts';
+import { asOrgWebhooks, asPlatformWebhooks, emittingSink, ORG_A, ORG_B, publicLookup } from './helpers.ts';
 
 const database = useTestDatabase();
 
@@ -23,19 +21,18 @@ beforeAll(async () => {
 });
 
 async function clear(): Promise<void> {
-  await withPlatform(database.db, async (tx) => {
-    const trx = platformDb<EventsDatabase>(tx);
-    await trx.deleteFrom('webhook_endpoints').execute();
-    await trx.deleteFrom('events').execute();
+  await asPlatformWebhooks(database.db, async (trx) => {
+    await trx.deleteFrom('webhooks.endpoints').execute();
+    await trx.deleteFrom('webhooks.events').execute();
   });
 }
 
 async function readEvents(): Promise<EventEnvelope[]> {
-  return withPlatform(database.db, async (tx) => {
-    const rows = await platformDb<EventsDatabase>(tx)
-      .selectFrom('events')
+  return asPlatformWebhooks(database.db, async (trx) => {
+    const rows = await trx
+      .selectFrom('webhooks.events')
       .select([sql<string>`id::text`.as('id_text'), 'type', 'org_id', 'payload', 'at'])
-      .orderBy(sql`events.id`)
+      .orderBy(sql`webhooks.events.id`)
       .execute();
     return rows.map(
       (row) =>
@@ -55,7 +52,7 @@ eventSinkContract<PlatformTransaction>('postgres', {
     await database.ready();
     await clear();
     return {
-      subject: createEventSink(),
+      subject: emittingSink(),
       driver: {
         inTransaction: (orgId, work) => withOrg(database.db, orgId, work),
         inOperatorTransaction: (work) => withPlatform(database.db, work),
@@ -72,7 +69,7 @@ describe('emit', () => {
 
   it('sends one wake-up notification per transaction, not per event (10.9 "Wake-up")', async () => {
     let notifications = 0;
-    const sink = createEventSink({
+    const sink = emittingSink({
       notify: async (trx) => {
         notifications += 1;
         await sql`select pg_notify('events', '')`.execute(trx);
@@ -91,7 +88,7 @@ describe('emit', () => {
   });
 
   it('refuses a handle that is not an open transaction', async () => {
-    const sink = createEventSink();
+    const sink = emittingSink();
     let kept: unknown;
     await withOrg(database.db, ORG_A, async (tx) => {
       kept = tx;
@@ -120,7 +117,7 @@ describe('emit', () => {
       { url: 'https://ops.example.com/hook' },
     );
 
-    const sink = createEventSink();
+    const sink = emittingSink();
     const id = await withOrg(database.db, ORG_A, async (tx) => {
       await sink.emit(tx, { type: 'call.turn', data: EVENT_PAYLOAD_SAMPLES['call.turn'] }); // stream only
       return sink.emit(tx, { type: 'message.created', data: EVENT_PAYLOAD_SAMPLES['message.created'] });
@@ -129,9 +126,9 @@ describe('emit', () => {
       sink.emit(tx, { type: 'job.dead', data: EVENT_PAYLOAD_SAMPLES['job.dead'] }),
     );
 
-    const rows = await withPlatform(database.db, (tx) =>
-      platformDb<EventsDatabase>(tx)
-        .selectFrom('webhook_deliveries')
+    const rows = await asPlatformWebhooks(database.db, (trx) =>
+      trx
+        .selectFrom('webhooks.deliveries')
         .select([
           'endpoint_id',
           'org_id',
@@ -166,18 +163,20 @@ describe('emit', () => {
   it('keeps the delivery and the event together: both roll back with the change (10.9 "Source")', async () => {
     const service = createWebhookService({ keyWrapper: new FakeKeyWrapper(), lookup: publicLookup });
     await withOrg(database.db, ORG_A, (tx) => service.create(tx, { url: 'https://a.example.com/all' }));
-    const sink = createEventSink();
+    const sink = emittingSink();
     await expect(
       withOrg(database.db, ORG_A, async (tx) => {
         await sink.emit(tx, { type: 'message.created', data: EVENT_PAYLOAD_SAMPLES['message.created'] });
         throw new Error('the change failed');
       }),
     ).rejects.toThrow('the change failed');
-    const counts = await withOrg(database.db, ORG_A, async (tx) => {
-      const trx = orgDb<EventsDatabase>(tx);
-      const events = await trx.selectFrom('events').select(sql<string>`count(*)::text`.as('n')).executeTakeFirst();
+    const counts = await asOrgWebhooks(database.db, ORG_A, async (trx) => {
+      const events = await trx
+        .selectFrom('webhooks.events')
+        .select(sql<string>`count(*)::text`.as('n'))
+        .executeTakeFirst();
       const deliveries = await trx
-        .selectFrom('webhook_deliveries')
+        .selectFrom('webhooks.deliveries')
         .select(sql<string>`count(*)::text`.as('n'))
         .executeTakeFirst();
       return [events?.n, deliveries?.n];

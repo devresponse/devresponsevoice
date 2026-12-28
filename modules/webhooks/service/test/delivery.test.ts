@@ -5,7 +5,7 @@
 import { EVENT_DELIVERY, STANDARD_WEBHOOK_HEADERS } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { collectJobs } from '@devresponse/voice-jobs';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -22,15 +22,13 @@ import { deliverWebhook, jobs, purgeExpired } from '../src/jobs.ts';
 import { addOperatorWebhook } from '../src/operator.ts';
 import { newSigningSecret, SECRET_PREFIX } from '../src/secrets.ts';
 import { signWebhook, verifyWebhook } from '../src/signing.ts';
-import { createEventSink } from '../src/sink.ts';
-import type { EventsDatabase } from '../src/tables.ts';
 import { checkWebhookUrl, isInternalAddress } from '../src/url-guard.ts';
 import { createWebhookService } from '../src/webhooks.ts';
-import { ORG_A, ORG_B, publicLookup, silentLogger, testServices } from './helpers.ts';
+import { asPlatformWebhooks, emittingSink, ORG_A, ORG_B, publicLookup, silentLogger, testServices } from './helpers.ts';
 
 const database = useTestDatabase();
 const keyWrapper = new FakeKeyWrapper();
-const sink = createEventSink();
+const sink = emittingSink();
 
 beforeAll(async () => {
   await database.ready();
@@ -39,9 +37,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    await platformDb<EventsDatabase>(tx).deleteFrom('webhook_endpoints').execute();
-    await platformDb<EventsDatabase>(tx).deleteFrom('events').execute();
+  await asPlatformWebhooks(database.db, async (trx) => {
+    await trx.deleteFrom('webhooks.endpoints').execute();
+    await trx.deleteFrom('webhooks.events').execute();
   });
 });
 
@@ -72,9 +70,9 @@ async function endpointFor(orgId: string, events?: string[]) {
 }
 
 async function deliveries() {
-  return withPlatform(database.db, (tx) =>
-    platformDb<EventsDatabase>(tx)
-      .selectFrom('webhook_deliveries')
+  return asPlatformWebhooks(database.db, (trx) =>
+    trx
+      .selectFrom('webhooks.deliveries')
       .selectAll()
       .select(sql<string>`event_id::text`.as('event_text'))
       .orderBy('created_at')
@@ -154,7 +152,7 @@ describe('delivery', () => {
     await withOrg(database.db, ORG_A, (tx) =>
       sink.emit(tx, { type: 'message.created', data: EVENT_PAYLOAD_SAMPLES['message.created'] }),
     );
-    await withPlatform(database.db, (tx) => platformDb<EventsDatabase>(tx).deleteFrom('events').execute());
+    await asPlatformWebhooks(database.db, (trx) => trx.deleteFrom('webhooks.events').execute());
     const receiver = recordingFetch([200]);
     const [due] = await takeDueDeliveries(database.db);
     expect((await deliverOnce(options(receiver.fetch), due as never)).kind).toBe('delivered');
@@ -227,11 +225,8 @@ describe('delivery', () => {
     // Leased: not handed out again while its job runs.
     expect(await takeDueDeliveries(database.db)).toEqual([]);
 
-    await withPlatform(database.db, (tx) =>
-      platformDb<EventsDatabase>(tx)
-        .updateTable('webhook_deliveries')
-        .set({ retry_until: sql<Date>`now() - interval '1 second'` })
-        .execute(),
+    await asPlatformWebhooks(database.db, (trx) =>
+      trx.updateTable('webhooks.deliveries').set({ retry_until: sql<Date>`now() - interval '1 second'` }).execute(),
     );
     await takeDueDeliveries(database.db);
     const rows = await deliveries();
@@ -373,12 +368,8 @@ describe('jobs', () => {
     const second = await withOrg(database.db, ORG_A, (tx) =>
       sink.emit(tx, { type: 'call.ended', data: EVENT_PAYLOAD_SAMPLES['call.ended'] }),
     );
-    await withPlatform(database.db, (tx) =>
-      platformDb<EventsDatabase>(tx)
-        .updateTable('webhook_deliveries')
-        .set({ status: 'delivered' })
-        .where('event_id', '=', first)
-        .execute(),
+    await asPlatformWebhooks(database.db, (trx) =>
+      trx.updateTable('webhooks.deliveries').set({ status: 'delivered' }).where('event_id', '=', first).execute(),
     );
     const hour = 3_600_000;
     expect(await purgeExpired(database.db)).toEqual({ events: 0, deliveries: 0 });

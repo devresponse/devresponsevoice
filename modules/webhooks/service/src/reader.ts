@@ -19,9 +19,8 @@ import {
   isEventType,
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
-import { orgDb, type PlatformTransaction, platformDb } from '@devresponse/voice-db';
+import { type AllTables, inModule, type PlatformTransaction } from '@devresponse/voice-db';
 import { sql, type Transaction } from 'kysely';
-import type { EventsDatabase } from './tables.ts';
 
 /** A place in the (xid, id) order: rows strictly after it are still to read. Decimal strings. */
 export interface StreamPosition {
@@ -49,7 +48,7 @@ function asDigits(value: string, what: string): string {
 }
 
 /** The first position of a stream opened now: everything already below the horizon is behind it. */
-export async function horizonPosition(trx: Transaction<EventsDatabase>): Promise<StreamPosition> {
+export async function horizonPosition(trx: Transaction<AllTables>): Promise<StreamPosition> {
   const { rows } = await sql<{ xmin: string }>`select pg_snapshot_xmin(pg_current_snapshot())::text as xmin`.execute(
     trx,
   );
@@ -63,17 +62,20 @@ export async function horizonPosition(trx: Transaction<EventsDatabase>): Promise
  * valid event ID, or is above every ID this scope can see, resumes from now, like no Last-Event-ID:
  * a floor above every row would keep the stream silent.
  */
-export async function resumePosition(trx: Transaction<EventsDatabase>, lastEventId: EventId): Promise<StreamPosition> {
+export async function resumePosition(trx: Transaction<AllTables>, lastEventId: EventId): Promise<StreamPosition> {
   const parsed = EventIdSchema.safeParse(lastEventId);
   if (!parsed.success) return horizonPosition(trx);
   const id = parsed.data;
   const row = await trx
-    .selectFrom('events')
+    .selectFrom('webhooks.events')
     .select([sql<string>`xid::text`.as('xid')])
     .where('id', '=', id as never)
     .executeTakeFirst();
   if (row !== undefined) return { xid: row.xid, id };
-  const newest = await trx.selectFrom('events').select(sql<string | null>`max(id)::text`.as('id')).executeTakeFirst();
+  const newest = await trx
+    .selectFrom('webhooks.events')
+    .select(sql<string | null>`max(id)::text`.as('id'))
+    .executeTakeFirst();
   if (newest?.id == null || BigInt(newest.id) <= BigInt(id)) return horizonPosition(trx);
   return { xid: '0', id: '0', floorId: id };
 }
@@ -112,14 +114,14 @@ export interface ReadOptions {
  * build doesn't know comes back with a null envelope, so the cursor still moves past it.
  */
 export async function readAfter(
-  trx: Transaction<EventsDatabase>,
+  trx: Transaction<AllTables>,
   position: StreamPosition,
   options: ReadOptions,
 ): Promise<ReadEvent[]> {
   const xid = asDigits(position.xid, 'xid');
   const id = asDigits(position.id, 'id');
   let query = trx
-    .selectFrom('events')
+    .selectFrom('webhooks.events')
     .select([
       sql<string>`id::text`.as('id_text'),
       sql<string>`xid::text`.as('xid_text'),
@@ -136,7 +138,11 @@ export async function readAfter(
     query = query.where('org_id', 'in', [...options.orgIds]);
   }
   // Ordered by the columns, not the text copies: '10' sorts before '9' as text.
-  const rows = await query.orderBy(sql`events.xid`).orderBy(sql`events.id`).limit(options.limit).execute();
+  const rows = await query
+    .orderBy(sql`webhooks.events.xid`)
+    .orderBy(sql`webhooks.events.id`)
+    .limit(options.limit)
+    .execute();
   const out: ReadEvent[] = [];
   for (const row of rows) {
     const rowPosition = { xid: row.xid_text, id: row.id_text };
@@ -159,7 +165,10 @@ export async function readAfter(
   return out;
 }
 
-/** The Kysely transaction behind either handle. */
-export function trxOf(tx: OrgTransaction | PlatformTransaction): Transaction<EventsDatabase> {
-  return 'orgId' in tx ? orgDb<EventsDatabase>(tx as OrgTransaction) : platformDb<EventsDatabase>(tx);
+/** Runs `work` as the webhooks module in either handle's transaction (its RLS scope stays the handle's). */
+export function asWebhooks<T>(
+  tx: OrgTransaction | PlatformTransaction,
+  work: (trx: Transaction<AllTables>) => Promise<T>,
+): Promise<T> {
+  return inModule(tx, 'webhooks', work);
 }

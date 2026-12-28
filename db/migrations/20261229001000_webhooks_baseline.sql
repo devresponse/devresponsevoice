@@ -1,9 +1,14 @@
 -- webhooks: the organization's public event log, its live stream and webhook deliveries
 -- (db/README.md, "webhooks"). Worker role: runner.
 --
--- Every module's outbox is internal. This module consumes the events meant for customers and writes
--- them once into webhooks.events, which gives each organization one ordered stream (by id) for the
--- live events stream and for webhooks, whatever module the event came from.
+-- Every module's outbox is internal. An event meant for customers (the contracts' catalog) is also
+-- written here, in the emitting transaction, by the event sink (modules/webhooks): the module emits
+-- into its own outbox and then, nested, into webhooks.events, so the public log commits or rolls back
+-- with the change it reports. That gives each organization one ordered stream for the live events
+-- stream and for webhooks, whatever module the event came from. Its order is by transaction, then id:
+-- a reader takes only rows whose transaction is older than every running one (xid below the
+-- snapshot's xmin), so a later-committing lower id is never skipped. When a module moves to a database
+-- of its own, it hands this module its events through the relay instead.
 --
 -- Links out of this module: org_id into core.orgs.
 
@@ -16,9 +21,11 @@ CREATE TABLE webhooks.events (
   type text NOT NULL CHECK (type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$'),
   payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
   occurred_at timestamptz NOT NULL,
-  at timestamptz NOT NULL DEFAULT now()
+  at timestamptz NOT NULL DEFAULT now(),
+  xid xid8 NOT NULL DEFAULT pg_current_xact_id()
 );
-CREATE INDEX events_org_id ON webhooks.events (org_id, id);
+CREATE INDEX events_order ON webhooks.events (xid, id);
+CREATE INDEX events_org_order ON webhooks.events (org_id, xid, id);
 CREATE INDEX events_at ON webhooks.events (at);
 SELECT voice.org_table('webhooks.events', true);
 SELECT voice.platform_may_purge('webhooks.events');
@@ -42,7 +49,10 @@ CREATE TABLE webhooks.deliveries (
   id text PRIMARY KEY,
   org_id text,
   endpoint_id text NOT NULL REFERENCES webhooks.endpoints (id) ON DELETE CASCADE,
-  event_id bigint NOT NULL REFERENCES webhooks.events (id) ON DELETE CASCADE,
+  -- The event's id, not a reference: the public log keeps 24 hours and a delivery keeps its own
+  -- copy of the envelope for its 72 hours of retries and for a replay within 30 days.
+  event_id bigint NOT NULL,
+  payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'delivered', 'failed', 'abandoned')),
   attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   next_attempt_at timestamptz,

@@ -1,7 +1,11 @@
-// emit(tx, event) (design 20.6; 10.9 "Source"; contracts `EventSink`, Q40): writes the event as an
-// `events` row in the caller's own transaction, queues one webhook delivery with its own payload copy
-// per endpoint that wants it (10.5), and sends one wake-up notification per transaction (10.9
-// "Wake-up"). Everything rolls back with the change it reports.
+// emit(tx, event) (design 20.6; 10.9 "Source"; contracts `EventSink`, Q40), on the module database
+// (db/README.md, "Events"). Called inside the emitting module's `inModule`, it writes:
+//   1. the event into that module's own outbox, as `<module>.<type>.v1` (for instance
+//      `calls.call.ended.v1`), for the other modules that consume it through the relay (the inbox);
+//   2. nested as the webhooks module, the public `webhooks.events` row the stream and webhooks read,
+//      one delivery with its own copy of the envelope per endpoint that wants it (10.5), and one
+//      wake-up notification per transaction (10.9 "Wake-up").
+// Everything rolls back with the change it reports.
 //
 // An organization's event is emitted in `withOrg`'s OrgTransaction and takes its organization from
 // it; an operator event in `withPlatform`'s PlatformTransaction, with a null org_id (contracts Q31).
@@ -19,9 +23,15 @@ import {
   parseEventData,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { isOpenTransaction, orgDb, type PlatformTransaction, platformDb } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  currentModule,
+  emit as emitToOutbox,
+  inModule,
+  isOpenTransaction,
+  type PlatformTransaction,
+} from '@devresponse/voice-db';
 import { sql, type Transaction } from 'kysely';
-import type { EventsDatabase } from './tables.ts';
 
 /** The channel of the wake-up notification (10.9 "Wake-up"). Its payload is empty: nobody depends on it. */
 export const EVENTS_NOTIFY_CHANNEL = 'events';
@@ -34,10 +44,10 @@ export interface EventSinkOptions {
    * Sends the wake-up notification in `trx`. Default: `pg_notify('events', '')`. Tests wrap it to
    * count notifications; it runs at most once per transaction.
    */
-  notify?: (trx: Transaction<EventsDatabase>) => Promise<void>;
+  notify?: (trx: Transaction<AllTables>) => Promise<void>;
 }
 
-async function pgNotify(trx: Transaction<EventsDatabase>): Promise<void> {
+async function pgNotify(trx: Transaction<AllTables>): Promise<void> {
   await sql`select pg_notify(${EVENTS_NOTIFY_CHANNEL}, '')`.execute(trx);
 }
 
@@ -81,50 +91,87 @@ export function createEventSink(options: EventSinkOptions = {}): VoiceEventSink 
     if (definition.audience === 'operator' && orgId !== null) {
       throw new TypeError(`${type} is an operator event: emit it in withPlatform's transaction (20.6)`);
     }
-    const trx =
-      orgId === null
-        ? platformDb<EventsDatabase>(tx as PlatformTransaction)
-        : orgDb<EventsDatabase>(tx as OrgTransaction);
-
-    const row = await trx
-      .insertInto('events')
-      .values({ org_id: orgId, type, payload: JSON.stringify(parsed) })
-      .returning(['id', 'at'])
-      .executeTakeFirstOrThrow();
-    const id = String(row.id);
-
-    if (definition.webhook) {
-      const envelope = {
-        id,
-        type,
-        timestamp: row.at.toISOString(),
-        org_id: orgId,
-        data: parsed,
-      } as EventEnvelope;
-      await queueDeliveries(trx, orgId, envelope);
+    const module = currentModule(tx);
+    if (module === null) {
+      throw new TypeError(`emit ${type} inside the emitting module's inModule, so it goes to that module's outbox`);
     }
+    const aggregate = aggregateOf(type, parsed as Record<string, unknown>);
+    const sourceEventId = await emitToOutbox(tx, {
+      type: `${module}.${type}.v1`,
+      aggregateType: aggregate.type,
+      aggregateId: aggregate.id,
+      aggregateVersion: aggregate.version,
+      payload: parsed as Record<string, unknown>,
+    });
 
-    if (!notified.has(tx)) {
-      notified.add(tx);
-      await notify(trx);
-    }
-    return id;
+    return inModule(tx, 'webhooks', async (trx) => {
+      const row = await trx
+        .insertInto('webhooks.events')
+        .values({
+          org_id: orgId,
+          source_event_id: sourceEventId,
+          type,
+          payload: JSON.stringify(parsed),
+          occurred_at: sql<Date>`now()`,
+        })
+        .returning([sql<string>`id::text`.as('id'), 'at'])
+        .executeTakeFirstOrThrow();
+      const id = row.id;
+
+      if (definition.webhook) {
+        const envelope = {
+          id,
+          type,
+          timestamp: row.at.toISOString(),
+          org_id: orgId,
+          data: parsed,
+        } as EventEnvelope;
+        await queueDeliveries(trx, orgId, envelope);
+      }
+
+      if (!notified.has(tx)) {
+        notified.add(tx);
+        await notify(trx);
+      }
+      return id;
+    });
   };
 
   return { emit } as unknown as VoiceEventSink;
 }
 
 /**
- * One `webhook_deliveries` row per enabled endpoint of the event's scope that wants it, each with its
+ * What an event is about, for its outbox row: `call.ended` is about the call in `data.call_id`;
+ * `knowledge_document.ready` about `data.document_id` or `data.id`. Version: the data's own
+ * `version` when it has one, else 1, so a consumer that needs order goes by the event's time.
+ */
+export function aggregateOf(
+  type: string,
+  data: Record<string, unknown>,
+): { type: string; id: string; version: number } {
+  const kind = type.slice(0, type.lastIndexOf('.'));
+  const short = kind.includes('_') ? kind.slice(kind.lastIndexOf('_') + 1) : kind;
+  for (const key of [`${kind}_id`, `${short}_id`, 'id']) {
+    const value = data[key];
+    if (typeof value === 'string' && value !== '') {
+      const version = Number(data.version);
+      return { type: kind, id: value, version: Number.isSafeInteger(version) && version >= 1 ? version : 1 };
+    }
+  }
+  return { type: kind, id: kind, version: 1 };
+}
+
+/**
+ * One `webhooks.deliveries` row per enabled endpoint of the event's scope that wants it, each with its
  * own copy of the envelope (10.5). In an organization's transaction, row-level security shows only its
  * endpoints; operator events go only to the operator's, whose org_id is null (contracts Q31).
  */
 async function queueDeliveries(
-  trx: Transaction<EventsDatabase>,
+  trx: Transaction<AllTables>,
   orgId: string | null,
   envelope: EventEnvelope,
 ): Promise<void> {
-  let query = trx.selectFrom('webhook_endpoints').select(['id', 'event_types']).where('enabled', '=', true);
+  let query = trx.selectFrom('webhooks.endpoints').select(['id', 'event_types']).where('enabled', '=', true);
   query = orgId === null ? query.where('org_id', 'is', null) : query.where('org_id', '=', orgId);
   // Key-share locks: a concurrent DELETE of an endpoint waits for this transaction, so the deliveries'
   // foreign keys can't fail and roll back the change that emitted.
@@ -133,7 +180,7 @@ async function queueDeliveries(
   if (wanted.length === 0) return;
   const retryUntil = sql<Date>`now() + make_interval(secs => ${EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS / 1000})`;
   await trx
-    .insertInto('webhook_deliveries')
+    .insertInto('webhooks.deliveries')
     .values(
       wanted.map((endpoint) => ({
         id: newId('webhookDelivery'),

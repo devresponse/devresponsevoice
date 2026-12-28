@@ -3,17 +3,27 @@
 // (contracts Q242), If-Match, the delivery log and replay, and the operator's own endpoints.
 
 import type { Services } from '@devresponse/voice-api-kit';
-import type { KitCaller, OrgTransaction } from '@devresponse/voice-contracts';
+import type { KitCaller } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addOperatorWebhook, listOperatorWebhooks } from '../src/operator.ts';
 import { openSecret, SECRET_PREFIX } from '../src/secrets.ts';
-import { createEventSink } from '../src/sink.ts';
-import type { EventsDatabase } from '../src/tables.ts';
-import { caller, eventsApp, OPERATOR_ORG, ORG_A, ORG_B, publicLookup, request, testServices } from './helpers.ts';
+import {
+  asOrgWebhooks,
+  asPlatformWebhooks,
+  caller,
+  emittingSink,
+  eventsApp,
+  OPERATOR_ORG,
+  ORG_A,
+  ORG_B,
+  publicLookup,
+  request,
+  testServices,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const keyWrapper = new FakeKeyWrapper();
@@ -26,10 +36,6 @@ const callers: Record<string, KitCaller> = {
 let services: Services;
 const app = () => eventsApp(callers, services).app;
 
-function orgTrx(tx: OrgTransaction) {
-  return orgDb<EventsDatabase>(tx);
-}
-
 beforeAll(async () => {
   await database.ready();
   for (const org of [ORG_A, ORG_B, OPERATOR_ORG]) await database.seedOrg(org);
@@ -37,7 +43,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   services = testServices(database.db, { keys: keyWrapper, overrides: { lookup: publicLookup } });
-  await withPlatform(database.db, (tx) => platformDb<EventsDatabase>(tx).deleteFrom('webhook_endpoints').execute());
+  await asPlatformWebhooks(database.db, (trx) => trx.deleteFrom('webhooks.endpoints').execute());
 });
 
 async function create(token: string, body: unknown) {
@@ -67,8 +73,8 @@ describe('/v1/webhooks', () => {
     expect(read.secret_last4).toBe(secret.slice(-4));
 
     // At rest: an envelope that holds no trace of the secret and opens only for its own row.
-    const row = await withOrg(database.db, ORG_A, (tx) =>
-      orgTrx(tx).selectFrom('webhook_endpoints').select(['secret_ciphertext']).executeTakeFirstOrThrow(),
+    const row = await asOrgWebhooks(database.db, ORG_A, (trx) =>
+      trx.selectFrom('webhooks.endpoints').select(['secret_ciphertext']).executeTakeFirstOrThrow(),
     );
     const stored = Buffer.from(row.secret_ciphertext);
     expect(stored.includes(Buffer.from(secret))).toBe(false);
@@ -197,13 +203,13 @@ describe('/v1/webhooks', () => {
 
   it("lists an endpoint's deliveries and replays one with a fresh window (QUESTIONS.md Q6)", async () => {
     const created = (await (await create('a', { url: 'https://a.example.com/hook' })).json()) as { id: string };
-    const sink = createEventSink();
+    const sink = emittingSink();
     const eventId = await withOrg(database.db, ORG_A, (tx) =>
       sink.emit(tx, { type: 'call.ended', data: EVENT_PAYLOAD_SAMPLES['call.ended'] }),
     );
-    await withPlatform(database.db, (tx) =>
-      platformDb<EventsDatabase>(tx)
-        .updateTable('webhook_deliveries')
+    await asPlatformWebhooks(database.db, (trx) =>
+      trx
+        .updateTable('webhooks.deliveries')
         .set({ status: 'failed', attempts: 7, last_status: 500, next_attempt_at: null })
         .execute(),
     );
@@ -250,15 +256,15 @@ describe("the operator's endpoints (QUESTIONS.md Q5)", () => {
     expect(
       (await listOperatorWebhooks({ db: database.db, keyWrapper, lookup: publicLookup })).map((item) => item.id),
     ).toEqual([endpoint.id]);
-    const seenByOrg = await withOrg(database.db, ORG_A, (tx) =>
-      orgTrx(tx).selectFrom('webhook_endpoints').select('id').execute(),
+    const seenByOrg = await asOrgWebhooks(database.db, ORG_A, (trx) =>
+      trx.selectFrom('webhooks.endpoints').select('id').execute(),
     );
     expect(seenByOrg).toEqual([]);
     // An organization can't write one with a null org_id either.
     await expect(
-      withOrg(database.db, ORG_A, (tx) =>
-        orgTrx(tx)
-          .insertInto('webhook_endpoints')
+      asOrgWebhooks(database.db, ORG_A, (trx) =>
+        trx
+          .insertInto('webhooks.endpoints')
           .values({
             id: 'whe_forged',
             org_id: null,

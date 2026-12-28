@@ -3,13 +3,12 @@
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { EVENT_DELIVERY } from '@devresponse/voice-contracts';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import { z } from 'zod';
 import { eventsOverrides, keyWrapperOf } from './context.ts';
 import { deliverOnce, takeDueDeliveries } from './delivery.ts';
-import type { EventsDatabase } from './tables.ts';
 
 /** Finished deliveries stay in the log this long (QUESTIONS.md Q10). */
 export const DELIVERY_LOG_RETENTION_MS = 30 * 86_400_000;
@@ -68,19 +67,20 @@ export async function purgeExpired(
   db: Kysely<VoiceDatabase>,
   now: Date = new Date(),
 ): Promise<{ events: number; deliveries: number }> {
-  return withPlatform(db, async (tx) => {
-    const trx = platformDb<EventsDatabase>(tx);
-    const events = await trx
-      .deleteFrom('events')
-      .where('at', '<', new Date(now.getTime() - EVENT_DELIVERY.EVENTS_RETENTION_MS))
-      .executeTakeFirst();
-    const deliveries = await trx
-      .deleteFrom('webhook_deliveries')
-      .where('status', '<>', 'pending')
-      .where('updated_at', '<', new Date(now.getTime() - DELIVERY_LOG_RETENTION_MS))
-      .executeTakeFirst();
-    return { events: Number(events.numDeletedRows), deliveries: Number(deliveries.numDeletedRows) };
-  });
+  return withPlatform(db, (tx) =>
+    inModule(tx, 'webhooks', async (trx) => {
+      const events = await trx
+        .deleteFrom('webhooks.events')
+        .where('at', '<', new Date(now.getTime() - EVENT_DELIVERY.EVENTS_RETENTION_MS))
+        .executeTakeFirst();
+      const deliveries = await trx
+        .deleteFrom('webhooks.deliveries')
+        .where('status', '<>', 'pending')
+        .where('updated_at', '<', new Date(now.getTime() - DELIVERY_LOG_RETENTION_MS))
+        .executeTakeFirst();
+      return { events: Number(events.numDeletedRows), deliveries: Number(deliveries.numDeletedRows) };
+    }),
+  );
 }
 
 export const purgeEvents = defineJob({

@@ -1,4 +1,4 @@
-// Outgoing webhook delivery (design 10.5): each `webhook_deliveries` row is sent from its own payload
+// Outgoing webhook delivery (design 10.5): each `webhooks.deliveries` row is sent from its own payload
 // copy, signed with Standard Webhooks headers, and retried with backoff until 72 hours have passed
 // (`EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS`); then it is marked failed. The row is the schedule:
 // `next_attempt_at` says when to try next, so pg-boss only carries IDs (QUESTIONS.md Q9).
@@ -9,11 +9,10 @@
 
 import type { KeyWrapper, OrgId } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type AllTables, inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import { openSecret } from './secrets.ts';
 import { webhookHeaders } from './signing.ts';
-import type { EventsDatabase } from './tables.ts';
 import { checkWebhookUrl, defaultLookup, type HostLookup } from './url-guard.ts';
 
 /** One attempt may take this long, the response included; then it counts as failed (QUESTIONS.md Q7). */
@@ -46,28 +45,29 @@ export async function takeDueDeliveries(
   db: Kysely<VoiceDatabase>,
   limit: number = WEBHOOK_DISPATCH_BATCH,
 ): Promise<DueDelivery[]> {
-  return withPlatform(db, async (tx) => {
-    const trx = platformDb<EventsDatabase>(tx);
-    await trx
-      .updateTable('webhook_deliveries')
-      .set({ status: 'failed', next_attempt_at: null })
-      .where('status', '=', 'pending')
-      .where('retry_until', '<', sql<Date>`now()`)
-      .execute();
-    const { rows } = await sql<{ id: string; org_id: string | null }>`
-      update webhook_deliveries d
+  return withPlatform(db, (tx) =>
+    inModule(tx, 'webhooks', async (trx) => {
+      await trx
+        .updateTable('webhooks.deliveries')
+        .set({ status: 'failed', next_attempt_at: null })
+        .where('status', '=', 'pending')
+        .where('retry_until', '<', sql<Date>`now()`)
+        .execute();
+      const { rows } = await sql<{ id: string; org_id: string | null }>`
+      update webhooks.deliveries d
          set next_attempt_at = now() + make_interval(secs => ${WEBHOOK_LEASE_MS / 1000})
        where d.id in (
          select d2.id
-           from webhook_deliveries d2
-           join webhook_endpoints e on e.id = d2.endpoint_id
+           from webhooks.deliveries d2
+           join webhooks.endpoints e on e.id = d2.endpoint_id
           where d2.status = 'pending' and d2.next_attempt_at <= now() and e.enabled
           order by d2.next_attempt_at
           limit ${limit}
           for update of d2 skip locked)
       returning d.id, d.org_id`.execute(trx);
-    return rows.map((row) => ({ deliveryId: row.id, orgId: row.org_id }));
-  });
+      return rows.map((row) => ({ deliveryId: row.id, orgId: row.org_id }));
+    }),
+  );
 }
 
 export interface DeliverOptions {
@@ -96,11 +96,11 @@ export const KEY_OUTAGE_RETRY_MS = 60_000;
 function inScope<T>(
   db: Kysely<VoiceDatabase>,
   orgId: OrgId | null,
-  work: (trx: Transaction<EventsDatabase>) => Promise<T>,
+  work: (trx: Transaction<AllTables>) => Promise<T>,
 ): Promise<T> {
   return orgId === null
-    ? withPlatform(db, (tx) => work(platformDb<EventsDatabase>(tx)))
-    : withOrg(db, orgId, (tx) => work(orgDb<EventsDatabase>(tx)));
+    ? withPlatform(db, (tx) => inModule(tx, 'webhooks', work))
+    : withOrg(db, orgId, (tx) => inModule(tx, 'webhooks', work));
 }
 
 /** Makes one attempt at one delivery and records its outcome. */
@@ -112,8 +112,8 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
 
   const found = await inScope(options.db, orgId, (trx) =>
     trx
-      .selectFrom('webhook_deliveries as d')
-      .innerJoin('webhook_endpoints as e', 'e.id', 'd.endpoint_id')
+      .selectFrom('webhooks.deliveries as d')
+      .innerJoin('webhooks.endpoints as e', 'e.id', 'd.endpoint_id')
       .select([
         'd.id',
         'd.payload',
@@ -145,7 +145,7 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
     const nextAttemptAt = new Date(now().getTime() + KEY_OUTAGE_RETRY_MS);
     await inScope(options.db, orgId, (trx) =>
       trx
-        .updateTable('webhook_deliveries')
+        .updateTable('webhooks.deliveries')
         .set({ next_attempt_at: nextAttemptAt })
         .where('id', '=', deliveryId)
         .where('status', '=', 'pending')
@@ -169,7 +169,7 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
       headers: {
         'content-type': 'application/json',
         'user-agent': 'DevResponse-Voice-Webhooks/1',
-        ...webhookHeaders(secret, String(found.payload.id), timestamp, body),
+        ...webhookHeaders(secret, String((found.payload as { id: unknown }).id), timestamp, body),
       },
     });
     status = response.status;
@@ -198,7 +198,7 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
 
   await inScope(options.db, orgId, (trx) =>
     trx
-      .updateTable('webhook_deliveries')
+      .updateTable('webhooks.deliveries')
       .set({
         attempts,
         last_status: status,

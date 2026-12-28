@@ -16,9 +16,10 @@ import {
   type OrgId,
 } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import {
+  asWebhooks,
   earlierOf,
   horizonPosition,
   isAfter,
@@ -26,9 +27,7 @@ import {
   readAfter,
   resumePosition,
   type StreamPosition,
-  trxOf,
 } from './reader.ts';
-import type { EventsDatabase } from './tables.ts';
 
 /**
  * Wake-ups from `LISTEN events` (10.9 "Wake-up"): `subscribe` calls `onWake` for each notification
@@ -132,11 +131,12 @@ export class EventHub {
    */
   async open(scope: StreamScope, lastEventId: EventId | undefined, listener: HubListener): Promise<HubSubscription> {
     if (this.#stopped) throw new Error('the event hub has stopped');
-    const start = async (tx: Parameters<typeof trxOf>[0]) => {
-      const horizon = await horizonPosition(trxOf(tx));
-      if (lastEventId === undefined) return { position: horizon };
-      return { position: await resumePosition(trxOf(tx), lastEventId), replayUntil: horizon };
-    };
+    const start = (tx: Parameters<typeof asWebhooks>[0]) =>
+      asWebhooks(tx, async (trx): Promise<{ position: StreamPosition; replayUntil?: StreamPosition }> => {
+        const horizon = await horizonPosition(trx);
+        if (lastEventId === undefined) return { position: horizon };
+        return { position: await resumePosition(trx, lastEventId), replayUntil: horizon };
+      });
     const { position, replayUntil } =
       scope.kind === 'org' ? await withOrg(this.#db, scope.orgId, start) : await withPlatform(this.#db, start);
     const subscriber: Subscriber = {
@@ -230,13 +230,17 @@ export class EventHub {
       ? undefined
       : [...new Set(subscribers.map((subscriber) => (subscriber.scope as { orgId: OrgId }).orgId))];
 
-    const { rows, horizon } = await withPlatform(this.#db, async (tx) => {
-      const trx = platformDb<EventsDatabase>(tx);
-      // The horizon before the read: every row below it is in this read unless the batch is full.
-      const before = await horizonPosition(trx);
-      const read = await readAfter(trx, from, { ...(orgIds === undefined ? {} : { orgIds }), limit: this.#batchSize });
-      return { rows: read, horizon: before };
-    });
+    const { rows, horizon } = await withPlatform(this.#db, (tx) =>
+      inModule(tx, 'webhooks', async (trx) => {
+        // The horizon before the read: every row below it is in this read unless the batch is full.
+        const before = await horizonPosition(trx);
+        const read = await readAfter(trx, from, {
+          ...(orgIds === undefined ? {} : { orgIds }),
+          limit: this.#batchSize,
+        });
+        return { rows: read, horizon: before };
+      }),
+    );
 
     for (const row of rows) {
       for (const subscriber of subscribers) {

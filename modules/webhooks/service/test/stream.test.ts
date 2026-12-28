@@ -13,17 +13,17 @@ import {
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
 import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, orgDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { eventHubFor, stopEventHub } from '../src/context.ts';
 import { EventHub } from '../src/hub.ts';
-import { createEventSink } from '../src/sink.ts';
 import { eventStreamResponse } from '../src/stream.ts';
-import type { EventsDatabase } from '../src/tables.ts';
 import {
+  asPlatformWebhooks,
   caller,
+  emittingSink,
   eventsApp,
   OPERATOR_ORG,
   ORG_A,
@@ -36,7 +36,7 @@ import {
 } from './helpers.ts';
 
 const database = useTestDatabase();
-const sink = createEventSink();
+const sink = emittingSink();
 
 beforeAll(async () => {
   await database.ready();
@@ -47,7 +47,7 @@ let hub: EventHub;
 let readers: SseReader[] = [];
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb<EventsDatabase>(tx).deleteFrom('events').execute());
+  await asPlatformWebhooks(database.db, (trx) => trx.deleteFrom('webhooks.events').execute());
   hub = new EventHub({ db: database.db, pollIntervalMs: 50 });
 });
 
@@ -197,10 +197,10 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000): Promise<voi
 async function belowHorizon(id: EventId, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const passed = await withPlatform(database.db, async (tx) => {
+    const passed = await asPlatformWebhooks(database.db, async (trx) => {
       const { rows } = await sql<{ passed: boolean }>`
-        select xid < pg_snapshot_xmin(pg_current_snapshot()) as passed from events where id = ${id}::bigint
-      `.execute(platformDb<EventsDatabase>(tx));
+        select xid < pg_snapshot_xmin(pg_current_snapshot()) as passed from webhooks.events where id = ${id}::bigint
+      `.execute(trx);
       return rows[0]?.passed === true;
     });
     if (passed) return;

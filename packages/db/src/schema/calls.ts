@@ -86,7 +86,7 @@ export interface CallsContactPinsTable {
 
 export interface CallsDnclScrubsTable {
   org_id: string;
-  e164_hmac: Buffer;
+  e164_hmac: Uint8Array;
   key_id: string;
   checked_at: Date;
   result: boolean;
@@ -94,7 +94,7 @@ export interface CallsDnclScrubsTable {
 
 export interface CallsDoNotCallTable {
   org_id: string;
-  e164_hmac: Buffer;
+  e164_hmac: Uint8Array;
   key_id: string;
   source_module: string;
   source_id: string;

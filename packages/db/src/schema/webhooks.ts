@@ -14,6 +14,7 @@ export interface WebhooksDeliveriesTable {
   org_id: string | null;
   endpoint_id: string;
   event_id: string;
+  payload: Json;
   status: Generated<string>;
   attempts: Generated<number>;
   next_attempt_at: Date | null;
@@ -28,7 +29,7 @@ export interface WebhooksEndpointsTable {
   id: string;
   org_id: string | null;
   url: string;
-  secret_ciphertext: Buffer;
+  secret_ciphertext: Uint8Array;
   secret_last4: string;
   event_types: Generated<string[]>;
   enabled: Generated<boolean>;
@@ -44,6 +45,7 @@ export interface WebhooksEventsTable {
   payload: Json;
   occurred_at: Date;
   at: Generated<Date>;
+  xid: Generated<string>;
 }
 
 export interface WebhooksOutboxTable {

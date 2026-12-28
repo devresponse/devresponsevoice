@@ -37,10 +37,10 @@ export interface OpsCredentialsTable {
   org_id: string;
   vendor: string;
   public_fields: Generated<Json>;
-  secret_ciphertext: Buffer;
-  wrapped_data_key: Buffer;
+  secret_ciphertext: Uint8Array;
+  wrapped_data_key: Uint8Array;
   key_ref: string;
-  webhook_secret_ciphertext: Buffer | null;
+  webhook_secret_ciphertext: Uint8Array | null;
   route_token: string;
   status: Generated<string>;
   validated_at: Date | null;
@@ -122,8 +122,8 @@ export interface OpsTerminationCredentialsTable {
   trunk_id: string;
   version: number;
   username: string;
-  password_ciphertext: Buffer | null;
-  wrapped_data_key: Buffer | null;
+  password_ciphertext: Uint8Array | null;
+  wrapped_data_key: Uint8Array | null;
   key_ref: string | null;
   issued_at: Date;
   activated_at: Date | null;

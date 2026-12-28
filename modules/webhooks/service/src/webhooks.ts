@@ -12,10 +12,10 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type PlatformTransaction, platformDb } from '@devresponse/voice-db';
+import { type AllTables, inModule, type PlatformTransaction } from '@devresponse/voice-db';
 import { sql, type Transaction } from 'kysely';
 import { lastFour, newSigningSecret, sealSecret } from './secrets.ts';
-import type { EventsDatabase, WebhookDeliveriesTable, WebhookEndpointsTable } from './tables.ts';
+import type { WebhookDeliveriesTable, WebhookEndpointsTable } from './tables.ts';
 import { checkWebhookUrl, type HostLookup, WebhookUrlError } from './url-guard.ts';
 
 /** An endpoint as `/v1/webhooks` shows it (catalog `WebhookSchema`). */
@@ -106,14 +106,13 @@ async function checkedUrl(url: string, lookup: HostLookup | undefined): Promise<
   }
 }
 
-function trxOf(tx: OrgTransaction | PlatformTransaction): {
-  trx: Transaction<EventsDatabase>;
-  orgId: string | null;
-} {
+/** Runs `work` as the webhooks module, with the transaction's organization (null for the operator's). */
+function scoped<T>(
+  tx: OrgTransaction | PlatformTransaction,
+  work: (trx: Transaction<AllTables>, orgId: string | null) => Promise<T>,
+): Promise<T> {
   const orgId = (tx as { orgId?: unknown }).orgId;
-  return typeof orgId === 'string'
-    ? { trx: orgDb<EventsDatabase>(tx as OrgTransaction), orgId }
-    : { trx: platformDb<EventsDatabase>(tx as PlatformTransaction), orgId: null };
+  return inModule(tx, 'webhooks', (trx) => work(trx, typeof orgId === 'string' ? orgId : null));
 }
 
 /** The rows of a transaction's scope: its organization's, or the operator's (org_id null). */
@@ -132,9 +131,9 @@ export function createWebhookService(options: WebhookServiceOptions) {
   const { keyWrapper, lookup } = options;
 
   /** One endpoint of the scope; `forUpdate` locks it, so an If-Match check holds until the change commits. */
-  async function findEndpoint(trx: Transaction<EventsDatabase>, orgId: string | null, id: string, forUpdate = false) {
+  async function findEndpoint(trx: Transaction<AllTables>, orgId: string | null, id: string, forUpdate = false) {
     let query = trx
-      .selectFrom('webhook_endpoints')
+      .selectFrom('webhooks.endpoints')
       .select([...ENDPOINT_COLUMNS])
       .where(inScope(orgId))
       .where('id', '=', id);
@@ -150,49 +149,52 @@ export function createWebhookService(options: WebhookServiceOptions) {
       tx: OrgTransaction | PlatformTransaction,
       input: EndpointInput,
     ): Promise<{ endpoint: WebhookJson; secret: string }> {
-      const { trx, orgId } = trxOf(tx);
-      const url = await checkedUrl(input.url, lookup);
-      const id = newId('webhookEndpoint');
-      const secret = newSigningSecret();
-      const row = await trx
-        .insertInto('webhook_endpoints')
-        .values({
-          id,
-          org_id: orgId,
-          url,
-          secret_ciphertext: await sealSecret(keyWrapper, id, secret),
-          secret_last4: lastFour(secret),
-          event_types: [...new Set(input.events ?? [])],
-          enabled: input.enabled ?? true,
-        })
-        .returning([...ENDPOINT_COLUMNS])
-        .executeTakeFirstOrThrow();
-      return { endpoint: endpointJson(row as EndpointRow), secret };
+      return scoped(tx, async (trx, orgId) => {
+        const url = await checkedUrl(input.url, lookup);
+        const id = newId('webhookEndpoint');
+        const secret = newSigningSecret();
+        const row = await trx
+          .insertInto('webhooks.endpoints')
+          .values({
+            id,
+            org_id: orgId,
+            url,
+            secret_ciphertext: await sealSecret(keyWrapper, id, secret),
+            secret_last4: lastFour(secret),
+            event_types: [...new Set(input.events ?? [])],
+            enabled: input.enabled ?? true,
+          })
+          .returning([...ENDPOINT_COLUMNS])
+          .executeTakeFirstOrThrow();
+        return { endpoint: endpointJson(row as EndpointRow), secret };
+      });
     },
 
     async list(
       tx: OrgTransaction | PlatformTransaction,
       page: PageInput,
     ): Promise<{ items: WebhookJson[]; next: { id: string } | null }> {
-      const { trx, orgId } = trxOf(tx);
-      let query = trx
-        .selectFrom('webhook_endpoints')
-        .select([...ENDPOINT_COLUMNS])
-        .where(inScope(orgId));
-      if (page.cursor !== undefined) query = query.where('id', '>', page.cursor.id);
-      const rows = (await query
-        .orderBy('id')
-        .limit(page.limit + 1)
-        .execute()) as EndpointRow[];
-      const items = rows.slice(0, page.limit);
-      const last = items.at(-1);
-      const next = rows.length > page.limit && last !== undefined ? { id: last.id } : null;
-      return { items: items.map(endpointJson), next };
+      return scoped(tx, async (trx, orgId) => {
+        let query = trx
+          .selectFrom('webhooks.endpoints')
+          .select([...ENDPOINT_COLUMNS])
+          .where(inScope(orgId));
+        if (page.cursor !== undefined) query = query.where('id', '>', page.cursor.id);
+        const rows = (await query
+          .orderBy('id')
+          .limit(page.limit + 1)
+          .execute()) as EndpointRow[];
+        const items = rows.slice(0, page.limit);
+        const last = items.at(-1);
+        const next = rows.length > page.limit && last !== undefined ? { id: last.id } : null;
+        return { items: items.map(endpointJson), next };
+      });
     },
 
     async get(tx: OrgTransaction | PlatformTransaction, id: string): Promise<WebhookJson> {
-      const { trx, orgId } = trxOf(tx);
-      return endpointJson(await findEndpoint(trx, orgId, id));
+      return scoped(tx, async (trx, orgId) => {
+        return endpointJson(await findEndpoint(trx, orgId, id));
+      });
     },
 
     /**
@@ -205,21 +207,22 @@ export function createWebhookService(options: WebhookServiceOptions) {
       changes: Partial<EndpointInput>,
       check: (current: WebhookJson) => void = () => {},
     ): Promise<WebhookJson> {
-      const { trx, orgId } = trxOf(tx);
-      check(endpointJson(await findEndpoint(trx, orgId, id, true)));
-      const values: { url?: string; event_types?: string[]; enabled?: boolean } = {};
-      if (changes.url !== undefined) values.url = await checkedUrl(changes.url, lookup);
-      if (changes.events !== undefined) values.event_types = [...new Set(changes.events)];
-      if (changes.enabled !== undefined) values.enabled = changes.enabled;
-      if (Object.keys(values).length === 0) return endpointJson(await findEndpoint(trx, orgId, id));
-      const row = await trx
-        .updateTable('webhook_endpoints')
-        .set(values)
-        .where(inScope(orgId))
-        .where('id', '=', id)
-        .returning([...ENDPOINT_COLUMNS])
-        .executeTakeFirstOrThrow();
-      return endpointJson(row as EndpointRow);
+      return scoped(tx, async (trx, orgId) => {
+        check(endpointJson(await findEndpoint(trx, orgId, id, true)));
+        const values: { url?: string; event_types?: string[]; enabled?: boolean } = {};
+        if (changes.url !== undefined) values.url = await checkedUrl(changes.url, lookup);
+        if (changes.events !== undefined) values.event_types = [...new Set(changes.events)];
+        if (changes.enabled !== undefined) values.enabled = changes.enabled;
+        if (Object.keys(values).length === 0) return endpointJson(await findEndpoint(trx, orgId, id));
+        const row = await trx
+          .updateTable('webhooks.endpoints')
+          .set(values)
+          .where(inScope(orgId))
+          .where('id', '=', id)
+          .returning([...ENDPOINT_COLUMNS])
+          .executeTakeFirstOrThrow();
+        return endpointJson(row as EndpointRow);
+      });
     },
 
     /** Removes an endpoint and its delivery log; deliveries still waiting are not sent. */
@@ -228,9 +231,10 @@ export function createWebhookService(options: WebhookServiceOptions) {
       id: string,
       check: (current: WebhookJson) => void = () => {},
     ): Promise<void> {
-      const { trx, orgId } = trxOf(tx);
-      check(endpointJson(await findEndpoint(trx, orgId, id, true)));
-      await trx.deleteFrom('webhook_endpoints').where(inScope(orgId)).where('id', '=', id).execute();
+      return scoped(tx, async (trx, orgId) => {
+        check(endpointJson(await findEndpoint(trx, orgId, id, true)));
+        await trx.deleteFrom('webhooks.endpoints').where(inScope(orgId)).where('id', '=', id).execute();
+      });
     },
 
     /** An endpoint's delivery log, newest first. */
@@ -239,31 +243,32 @@ export function createWebhookService(options: WebhookServiceOptions) {
       endpointId: string,
       page: PageInput,
     ): Promise<{ items: WebhookDeliveryJson[]; next: { id: string } | null }> {
-      const { trx, orgId } = trxOf(tx);
-      await findEndpoint(trx, orgId, endpointId);
-      let query = trx
-        .selectFrom('webhook_deliveries')
-        .select([
-          'id',
-          sql<string>`event_id::text`.as('event_id'),
-          'payload',
-          'status',
-          'attempts',
-          'last_status',
-          'next_attempt_at',
-          'created_at',
-        ])
-        .where(inScope(orgId))
-        .where('endpoint_id', '=', endpointId);
-      if (page.cursor !== undefined) query = query.where('id', '<', page.cursor.id);
-      const rows = (await query
-        .orderBy('id', 'desc')
-        .limit(page.limit + 1)
-        .execute()) as DeliveryRow[];
-      const items = rows.slice(0, page.limit);
-      const last = items.at(-1);
-      const next = rows.length > page.limit && last !== undefined ? { id: last.id } : null;
-      return { items: items.map(deliveryJson), next };
+      return scoped(tx, async (trx, orgId) => {
+        await findEndpoint(trx, orgId, endpointId);
+        let query = trx
+          .selectFrom('webhooks.deliveries')
+          .select([
+            'id',
+            sql<string>`event_id::text`.as('event_id'),
+            'payload',
+            'status',
+            'attempts',
+            'last_status',
+            'next_attempt_at',
+            'created_at',
+          ])
+          .where(inScope(orgId))
+          .where('endpoint_id', '=', endpointId);
+        if (page.cursor !== undefined) query = query.where('id', '<', page.cursor.id);
+        const rows = (await query
+          .orderBy('id', 'desc')
+          .limit(page.limit + 1)
+          .execute()) as DeliveryRow[];
+        const items = rows.slice(0, page.limit);
+        const last = items.at(-1);
+        const next = rows.length > page.limit && last !== undefined ? { id: last.id } : null;
+        return { items: items.map(deliveryJson), next };
+      });
     },
 
     /**
@@ -275,33 +280,34 @@ export function createWebhookService(options: WebhookServiceOptions) {
       endpointId: string,
       deliveryId: string,
     ): Promise<WebhookDeliveryJson> {
-      const { trx, orgId } = trxOf(tx);
-      await findEndpoint(trx, orgId, endpointId);
-      const row = await trx
-        .updateTable('webhook_deliveries')
-        .set({
-          status: 'pending',
-          attempts: 0,
-          next_attempt_at: sql<Date>`now()`,
-          retry_until: sql<Date>`now() + make_interval(secs => ${EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS / 1000})`,
-          delivered_at: null,
-        })
-        .where(inScope(orgId))
-        .where('id', '=', deliveryId)
-        .where('endpoint_id', '=', endpointId)
-        .returning([
-          'id',
-          sql<string>`event_id::text`.as('event_id'),
-          'payload',
-          'status',
-          'attempts',
-          'last_status',
-          'next_attempt_at',
-          'created_at',
-        ])
-        .executeTakeFirst();
-      if (row === undefined) throw new DomainError('not_found', 'This endpoint has no delivery with this ID.');
-      return deliveryJson(row as DeliveryRow);
+      return scoped(tx, async (trx, orgId) => {
+        await findEndpoint(trx, orgId, endpointId);
+        const row = await trx
+          .updateTable('webhooks.deliveries')
+          .set({
+            status: 'pending',
+            attempts: 0,
+            next_attempt_at: sql<Date>`now()`,
+            retry_until: sql<Date>`now() + make_interval(secs => ${EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS / 1000})`,
+            delivered_at: null,
+          })
+          .where(inScope(orgId))
+          .where('id', '=', deliveryId)
+          .where('endpoint_id', '=', endpointId)
+          .returning([
+            'id',
+            sql<string>`event_id::text`.as('event_id'),
+            'payload',
+            'status',
+            'attempts',
+            'last_status',
+            'next_attempt_at',
+            'created_at',
+          ])
+          .executeTakeFirst();
+        if (row === undefined) throw new DomainError('not_found', 'This endpoint has no delivery with this ID.');
+        return deliveryJson(row as DeliveryRow);
+      });
     },
   };
 }

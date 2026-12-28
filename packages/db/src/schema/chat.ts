@@ -11,10 +11,10 @@ export interface ChatChannelsTable {
   account_id: string;
   name: string;
   url: string;
-  secrets_ciphertext: Buffer;
+  secrets_ciphertext: Uint8Array;
   key_last4: string;
   route_token: string;
-  secret_hash: Buffer;
+  secret_hash: Uint8Array;
   failed_at: Date | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
@@ -33,7 +33,7 @@ export interface ChatConversationsTable {
   channel: Generated<string>;
   channel_id: string | null;
   channel_conversation: string | null;
-  session_hash: Buffer | null;
+  session_hash: Uint8Array | null;
   session_expires_at: Date;
   contact_id: string | null;
   visitor_name: string | null;

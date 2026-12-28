@@ -1,7 +1,7 @@
 // Webhook signing secrets (design 10.5; brief W1-EVT "Signing secrets"; QUESTIONS.md Q3).
 //
 // A secret is Standard Webhooks' form, `whsec_` and 32 random bytes in base64, shown once when the
-// endpoint is created. `webhook_endpoints.secret_ciphertext` keeps it sealed for its row, by the API
+// endpoint is created. `webhooks.endpoints.secret_ciphertext` keeps it sealed for its row, by the API
 // kit's envelope (`sealRowSecret`, whose layout is Q3's).
 
 import { openRowSecret, type SecretRow, sealRowSecret } from '@devresponse/voice-api-kit';
@@ -12,7 +12,7 @@ const SECRET_BYTES = 32;
 
 /** The KeyWrapper context of an endpoint's data key: it binds the key to that row. */
 export function secretContext(endpointId: string): SecretRow {
-  return { table: 'webhook_endpoints', id: endpointId };
+  return { table: 'webhooks.endpoints', id: endpointId };
 }
 
 /** A new signing secret. */

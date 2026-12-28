@@ -2,13 +2,31 @@
 // lookup that resolves every name to a public documentation-free address.
 
 import { type ApiAppOptions, createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
-import type { EventEnvelope, KeyWrapper, KitCaller, VoicePermission } from '@devresponse/voice-contracts';
+import type {
+  EventEnvelope,
+  EventSink,
+  KeyWrapper,
+  KitCaller,
+  OrgTransaction,
+  VoicePermission,
+} from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
+import {
+  type AllTables,
+  FakeNotifications,
+  inModule,
+  isOpenTransaction,
+  type ModuleName,
+  type PlatformTransaction,
+  type VoiceDatabase,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
+import type { Kysely, Transaction } from 'kysely';
 import { type EventsOverrides, overrideEvents } from '../src/context.ts';
 import { routes } from '../src/routes.ts';
+import { createEventSink, type EventSinkOptions } from '../src/sink.ts';
 import type { HostLookup } from '../src/url-guard.ts';
 
 export const silentLogger: Logger = createLogger({ write: () => {} });
@@ -192,3 +210,35 @@ export class SseReader {
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+/**
+ * `createEventSink(options)` as a module's code calls it: inside that module's `inModule` (here
+ * calls, whose outbox takes the event). A handle that isn't an open transaction goes straight to the
+ * sink, which refuses it.
+ */
+export function emittingSink(options?: EventSinkOptions, module: ModuleName = 'calls'): EventSink<AnyTx> {
+  const sink = createEventSink(options);
+  return {
+    emit: (tx, event) =>
+      isOpenTransaction(tx) ? inModule(tx, module, () => sink.emit(tx as never, event as never)) : sink.emit(tx as never, event as never),
+  } as EventSink<AnyTx>;
+}
+
+/** Runs `work` as the webhooks module, as the platform: for a test's own reads and clean-ups. */
+export function asPlatformWebhooks<T>(
+  db: Kysely<VoiceDatabase>,
+  work: (trx: Transaction<AllTables>) => Promise<T>,
+): Promise<T> {
+  return withPlatform(db, (tx) => inModule(tx, 'webhooks', work));
+}
+
+/** Runs `work` as the webhooks module, as `orgId`. */
+export function asOrgWebhooks<T>(
+  db: Kysely<VoiceDatabase>,
+  orgId: string,
+  work: (trx: Transaction<AllTables>) => Promise<T>,
+): Promise<T> {
+  return withOrg(db, orgId, (tx) => inModule(tx, 'webhooks', work));
+}
+
+type AnyTx = OrgTransaction | PlatformTransaction;

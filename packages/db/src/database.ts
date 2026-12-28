@@ -59,3 +59,6 @@ export function createDatabase<DB = AllTables>(options: DatabaseOptions = {}): K
   });
   return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 }
+
+/** Every table of every module: what a `Kysely` handed to a module's code is typed with. */
+export type VoiceDatabase = AllTables;

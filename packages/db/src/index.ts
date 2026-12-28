@@ -2,7 +2,7 @@
 // (withOrg, withPlatform, inModule), the outbox, and the generated table types of every module.
 // The test harness is `@devresponse/voice-db/testing`.
 
-export { createDatabase, type DatabaseOptions, IDLE_CONNECTION_LOST } from './database.ts';
+export { createDatabase, type DatabaseOptions, IDLE_CONNECTION_LOST, type VoiceDatabase } from './database.ts';
 export { env as dbEnv } from './env.ts';
 export type { Json } from './json.ts';
 export * from './migrations.ts';
