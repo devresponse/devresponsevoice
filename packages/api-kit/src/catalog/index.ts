@@ -9,6 +9,7 @@ import { OPS_PLATFORM_ROUTES } from './ops/platform.ts';
 import { BILLING_ROUTES } from './v1/billing.ts';
 import { CALL_ROUTES } from './v1/calls.ts';
 import { CHAT_ROUTES } from './v1/chat.ts';
+import { DASHBOARD_ROUTES } from './v1/dashboard.ts';
 import { FILE_ROUTES } from './v1/files.ts';
 import { ME_ROUTES } from './v1/me.ts';
 import { ORG_ROUTES } from './v1/org.ts';
@@ -20,6 +21,7 @@ export * as opsPlatform from './ops/platform.ts';
 export * as billing from './v1/billing.ts';
 export * as calls from './v1/calls.ts';
 export * as chat from './v1/chat.ts';
+export * as dashboard from './v1/dashboard.ts';
 export * as files from './v1/files.ts';
 export * as me from './v1/me.ts';
 export * as org from './v1/org.ts';
@@ -31,6 +33,7 @@ export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...ORG_ROUTES,
   ...FILE_ROUTES,
   ...CALL_ROUTES,
+  ...DASHBOARD_ROUTES,
   ...OUTBOUND_ROUTES,
   ...CHAT_ROUTES,
   ...BILLING_ROUTES,

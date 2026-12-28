@@ -532,6 +532,7 @@ describe("an organization's connector", () => {
 
   it('shows usage and who changed what, with the approval as the source', async () => {
     await run('get_usage_and_audit', 'getUsage');
+    expect((await run('get_dashboard', 'getDashboard', { days: 30 })).data.period.days).toBe(30);
     const audit = await run('get_usage_and_audit', 'listAudit', { limit: 5 });
     expect(JSON.stringify(audit.data)).toContain('connected_app');
     const overview = await ask(client, 'get_overview');

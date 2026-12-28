@@ -151,6 +151,7 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['DELETE', '/v1/appointments/{id}', 'appointments'],
   ['GET', '/v1/messages', 'messages'],
   ['PATCH', '/v1/messages/{id}', 'messages'],
+  ['GET', '/v1/dashboard', 'dashboard'],
   ['GET', '/v1/usage', 'usage'],
   ['GET', '/v1/webhooks', 'webhooks'],
   ['POST', '/v1/webhooks', 'webhooks'],

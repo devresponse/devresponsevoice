@@ -47,6 +47,16 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     outsideWords: true,
   },
   {
+    name: 'get_dashboard',
+    title: 'Totals and trends',
+    description:
+      "The same figures the Voice dashboard shows: how many calls, chats, appointments and messages in the last days (days: 7 or 30, up to 90) against the days before, how calls ended, busiest times, results per agent, what waits for the team now, and the setup. Use it for any 'how many' or 'how are we doing' question instead of counting lists. Without steps it covers 7 days.",
+    kind: 'read',
+    actions: ['getDashboard'],
+    defaults: [{ action: 'getDashboard' }],
+    outsideWords: true,
+  },
+  {
     name: 'search_calls',
     title: 'List calls',
     description:
