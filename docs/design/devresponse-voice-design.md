@@ -186,6 +186,7 @@ Every fallback is Coded by the end of phase 3, except payments, which arrive wit
 | NF-18 | **Pluggable knowledge search.** Keyword and vector search over organizations' knowledge sit behind one `SearchIndex` interface, with adapters for Postgres, turbopuffer and Kosha (7.6). Postgres stays the system of record, so any index can be rebuilt from it without re-embedding |
 | NF-19 | **Uploaded files are hostile until checked.** Their type comes from their bytes, not the declared type, and they are opened only in a separate container with no secrets, each file under time and memory limits (7.7) |
 | NF-20 | **Deletion reaches every copy.** Deleting a document removes it from Postgres, the search index and both object stores, with a record that proves it. Backups expire within 30 days, and a restore re-applies deletions before service resumes (7.7) |
+| NF-21 | **Screens, API and MCP show the same data.** Every Voice screen and mockup shows only data that a `/v1` or `/v1/ops` operation returns and the matching MCP tool (10.11) can reach, and the same figure is identical in all three. A figure the API can't return is added to the API and to an MCP tool before it goes on a screen. Not negotiable (Yuri, December 28, 2026). It sharpens NF-11 |
 
 ---
 
