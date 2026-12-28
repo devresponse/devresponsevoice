@@ -6,9 +6,10 @@ function code(error: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-/** 23505: a unique constraint refused the row. */
-export function isUniqueViolation(error: unknown): boolean {
-  return code(error) === '23505';
+/** 23505: a unique constraint refused the row; the named one or index, when given. */
+export function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  if (code(error) !== '23505') return false;
+  return constraint === undefined || (error as { constraint?: unknown }).constraint === constraint;
 }
 
 /** 23503: a foreign key refused the change. */

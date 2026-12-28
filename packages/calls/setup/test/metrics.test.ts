@@ -7,7 +7,7 @@ import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/tes
 import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { AGENT_A, CALLER, NUMBER_A, newSetup, ORG_A, type Setup, seedOrgs } from './harness.ts';
+import { AGENT_A, CALLER, NUMBER_A, newSetup, ORG_A, type Setup, seedCaller, seedOrgs } from './harness.ts';
 
 const database = useTestDatabase();
 
@@ -63,7 +63,7 @@ describe('call setup duration', () => {
 
   it('records rejected for a number not served, a blocked caller and an organization out of minutes', async () => {
     await ring('+15145550199');
-    setup.contacts.seedContact(ORG_A, { phone: CALLER, name: 'Sam', blockedAt: new Date('2026-12-01T00:00:00Z') });
+    await seedCaller(database, setup, ORG_A, { blocked: true });
     await ring();
     setup = newSetup(database);
     setup.limits.updateAccount(ORG_A, { suspended: true });

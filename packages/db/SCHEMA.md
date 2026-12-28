@@ -136,7 +136,9 @@ Keys and constraints:
 - `CHECK (outbound_calls_at_once >= 0)`
 - `CHECK (outbound_calls_per_day >= 0)`
 - `CHECK (outbound_minutes_percent BETWEEN 0 AND 100)`
-- `CHECK (recording_retention_days > 0 AND transcript_retention_days > 0)`
+- `CHECK (length(id) BETWEEN 1 AND 128)`
+- `CHECK (recording_retention_days > 0)`
+- `CHECK (transcript_retention_days > 0)`
 
 ### `agents`
 
@@ -164,6 +166,8 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (jsonb_typeof(transfer_targets) = 'array')`
+- `CHECK (jsonb_typeof(voices) = 'object')`
 
 ### `trunks`
 
@@ -193,6 +197,7 @@ Keys and constraints:
 - `UNIQUE (carrier, credential_id, name)`
 - `UNIQUE (carrier, credential_id, termination_credential_ref)`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (jsonb_typeof(origination) = 'array')`
 
 ### `phone_numbers`
 
@@ -237,7 +242,7 @@ A person the organization talks to, shared by appointments, messages, tasks, con
 | `org_id` | `text` | no |  | The kit's organization ID (6.4). References `orgs`; row-level security filters on it. |
 | `e164` | `text` | yes |  | Their number, unique within the organization. |
 | `name` | `text` | yes |  |  |
-| `email` | `text` | yes |  |  |
+| `email` | `text` | yes |  | Unique within the organization, whatever its capitals. |
 | `timezone` | `text` | yes |  | Their zone when known; outbound calling windows use it before the organization's (L-3). |
 | `locale` | `text` | yes |  | BCP 47 tag of the language they speak. |
 | `blocked_at` | `timestamptz` | yes |  | When staff blocked them: their calls are refused (IN-7). |
@@ -249,6 +254,7 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `UNIQUE (org_id, e164) WHERE e164 IS NOT NULL`
+- `UNIQUE INDEX (org_id, lower(email)) WHERE email IS NOT NULL`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (e164 ~ '^\+[1-9][0-9]{1,14}$')`
 
@@ -286,6 +292,7 @@ One row per call, inbound or outbound. `status` and `outcome` use the vocabulary
 | `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `updated_at` | `timestamptz` | no | `now()` | When the row last changed; kept by the `voice_touch_updated_at` trigger. |
 | `archived_at` | `timestamptz` | yes |  | When the organization archived the call (10.4 "Calls": archive): it leaves the default list and keeps everything else; null while not archived. |
+| `contact_id` | `text` | yes |  | The contact whose number called or was called, for the inbox. A caller ID proves nobody: `call_verified_contacts` says who did. A contact added or given the number later takes the calls without one (`voice_link_contact_calls`). Null once the contact is deleted. |
 
 Keys and constraints:
 
@@ -294,16 +301,21 @@ Keys and constraints:
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, agent_id) REFERENCES agents (org_id, id)`
 - `FOREIGN KEY (org_id, phone_number_id) REFERENCES phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id)`
+- `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id) ON DELETE SET NULL (contact_id)`
 - `CHECK (direction IN ('inbound', 'outbound'))`
 - `CHECK (direction = 'inbound' OR task_id IS NOT NULL)`
 - `CHECK (direction = 'outbound' OR (task_id IS NULL AND route IS NULL))`
 - `CHECK ((credential_id IS NULL) = (credential_version IS NULL))`
 - `CHECK (billed_seconds >= 0)`
-- `CHECK (status ~ '^[a-z][a-z0-9_]*$' AND outcome ~ '^[a-z][a-z0-9_]*$')`
+- `CHECK (outcome ~ '^[a-z][a-z0-9_]*$')`
+- `CHECK (status ~ '^[a-z][a-z0-9_]*$')`
 - `INDEX (org_id, started_at DESC)`
+- `INDEX (org_id, contact_id, started_at DESC) WHERE contact_id IS NOT NULL`
+- `INDEX (org_id, (CASE direction WHEN 'inbound' THEN from_number ELSE to_number END)) WHERE contact_id IS NULL`
 - `UNIQUE INDEX (engine, engine_call_id) WHERE engine_call_id IS NOT NULL`
 - `INDEX (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL`
 - `INDEX (org_id, task_id) WHERE task_id IS NOT NULL`
+- `INDEX (org_id, started_at DESC) WHERE archived_at IS NULL`
 
 ### `call_attempt_legs`
 
@@ -359,7 +371,8 @@ Keys and constraints:
 - `PRIMARY KEY (call_id, seq)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (speaker IN ('caller', 'agent'))`
-- `CHECK (seq >= 0 AND at_ms >= 0)`
+- `CHECK (at_ms >= 0)`
+- `CHECK (seq >= 0)`
 
 ### `call_state`
 
@@ -407,8 +420,9 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
-- `CHECK (kind ~ '^[a-z][a-z0-9_]*$' AND status ~ '^[a-z][a-z0-9_]*$')`
 - `CHECK (status IN ('queued', 'running', 'done', 'failed'))`
+- `CHECK (kind ~ '^[a-z][a-z0-9_]*$')`
+- `CHECK (status ~ '^[a-z][a-z0-9_]*$')`
 - `INDEX (call_id, created_at) WHERE status IN ('queued', 'running')`
 
 ### `usage`
@@ -664,6 +678,9 @@ Keys and constraints:
 
 - `PRIMARY KEY (id, version)`
 - `UNIQUE (org_id, id, version)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (jsonb_typeof(public_fields) = 'object')`
+- `CHECK (version >= 1)`
 - `UNIQUE (org_id, vendor) WHERE superseded_at IS NULL AND removed_at IS NULL`
 - `UNIQUE (route_token) WHERE superseded_at IS NULL AND removed_at IS NULL`
 - `INDEX (route_token)`
@@ -772,6 +789,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `UNIQUE (org_id) WHERE kind = 'hours'`
 - `CHECK (kind IN ('hours', 'closure', 'service', 'faq'))`
 - `CHECK (jsonb_typeof(payload) = 'object')`
@@ -810,6 +828,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (type IN ('pdf', 'docx', 'txt', 'md'))`
 - `CHECK (status IN ('queued', 'processing', 'ready', 'failed', 'deleting'))`
 - `CHECK (stage IN ('extracting', 'chunking', 'embedding', 'indexing'))`
@@ -846,6 +865,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, doc_id) REFERENCES kb_docs (org_id, id)`
 - `FOREIGN KEY (org_id, fact_id) REFERENCES org_facts (org_id, id) ON DELETE CASCADE`
 - `CHECK (kind IN ('document', 'faq', 'service'))`
@@ -876,6 +896,7 @@ One row per chunk and index generation, with the generation's embedding model fi
 Keys and constraints:
 
 - `PRIMARY KEY (chunk_id, generation)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, chunk_id) REFERENCES kb_chunks (org_id, id) ON DELETE CASCADE`
 - `CHECK (generation >= 1)`
 - `INDEX (org_id, generation)`
@@ -902,7 +923,9 @@ Each organization's index spaces by adapter and generation.
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, adapter, generation)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (status IN ('building', 'active', 'retired'))`
+- `CHECK (generation >= 1)`
 
 ### `kb_index_outbox`
 
@@ -925,6 +948,7 @@ Writes for the external indexes, in the transaction of the chunk change: one row
 Keys and constraints:
 
 - `PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (operation IN ('upsert', 'remove', 'drop_space'))`
 - `INDEX (created_at) WHERE applied_at IS NULL`
 - `INDEX (org_id, adapter, id) WHERE applied_at IS NULL`
@@ -965,6 +989,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (length(question) BETWEEN 1 AND 500)`
 - `INDEX (org_id, created_at, id)`
@@ -998,8 +1023,16 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (kind IN ('knowledge_document', 'greeting'))`
 - `CHECK (status IN ('pending', 'ready', 'rejected', 'attached'))`
+- `CHECK (((status IN ('ready', 'attached')) = (checked_type IS NOT NULL)) AND ((checked_type IS NULL) = (size_bytes IS NULL)) AND ((checked_type IS NULL) = (final_key IS NULL)))`
+- `CHECK (checked_type IN ('pdf', 'docx', 'txt', 'md', 'wav', 'mp3'))`
+- `CHECK (declared_size_bytes > 0)`
+- `CHECK (length(btrim(file_name)) > 0)`
+- `CHECK (size_bytes > 0)`
+- `INDEX (expires_at) WHERE status <> 'attached'`
+- `INDEX (org_id, status)`
 
 ### `staff`
 
@@ -1019,6 +1052,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (char_length(btrim(name)) BETWEEN 1 AND 120)`
 - `INDEX (org_id, lower(btrim(name)))`
 
@@ -1050,6 +1084,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
 - `FOREIGN KEY (org_id, staff_id) REFERENCES staff (org_id, id) ON DELETE SET NULL (staff_id)`
@@ -1088,10 +1123,11 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, staff_id) REFERENCES staff (org_id, id) ON DELETE CASCADE`
-- `CHECK (weekday BETWEEN 0 AND 6 AND start_time < end_time)`
 - `CHECK (valid_from IS NULL OR valid_to IS NULL OR valid_from <= valid_to)`
 - `CHECK (slot_minutes > 0)`
+- `CHECK (weekday BETWEEN 0 AND 6 AND start_time < end_time)`
 - `INDEX (org_id, weekday)`
 
 ### `messages`
@@ -1124,6 +1160,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE SET NULL (call_id)`
 - `CHECK (callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged'))`
 - `CHECK ((callback_task_id IS NOT NULL) = (callback IN ('automatic', 'staff_will_call')))`
@@ -1156,6 +1193,7 @@ A contact's keypad PIN and its lock, counted over all calls (the lock can't live
 Keys and constraints:
 
 - `PRIMARY KEY (contact_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id) ON DELETE CASCADE`
 - `CHECK (wrong_entries >= 0)`
 
@@ -1176,6 +1214,7 @@ When each code was texted to a contact, to cap codes over all calls in 24 hours.
 Keys and constraints:
 
 - `PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `INDEX (contact_id, sent_at)`
 
@@ -1200,6 +1239,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (seq) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id) ON DELETE CASCADE`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (action IN ('cancel', 'reschedule', 'confirm'))`
@@ -1227,6 +1267,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id) GENERATED ALWAYS AS IDENTITY`
 - `UNIQUE (org_id, call_id, appointment_id, input_key)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, appointment_id) REFERENCES appointments (org_id, id) ON DELETE CASCADE`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (result IN ('cancelled', 'rescheduled', 'confirmed', 'requested'))`
@@ -1254,6 +1295,7 @@ What one call has verified so far: its attempts left, the check waiting for its 
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (attempts_left >= 0)`
 - `CHECK (pending_method IN ('pin', 'text_code'))`
@@ -1280,6 +1322,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (org_id, call_id, contact_id, method)`
 - `UNIQUE (seq) GENERATED ALWAYS AS IDENTITY`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES call_verifications (org_id, call_id) ON DELETE CASCADE`
 - `CHECK (method IN ('pin', 'text_code', 'confirm_subject'))`
 
@@ -1304,9 +1347,12 @@ What a call's staff email has already told, as counts, so a later run for the sa
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
-- `CHECK (messages >= 0 AND bookings >= 0 AND changes >= 0)`
 - `CHECK (outcome IN ('sent', 'no_recipients'))`
+- `CHECK (bookings >= 0)`
+- `CHECK (changes >= 0)`
+- `CHECK (messages >= 0)`
 
 ### `call_engine_events`
 
@@ -1326,6 +1372,7 @@ Call events an engine sent by webhook, kept for the runner that follows the call
 Keys and constraints:
 
 - `PRIMARY KEY (call_id, event_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `seq GENERATED ALWAYS AS IDENTITY`
 - `FOREIGN KEY (org_id, call_id) REFERENCES calls (org_id, id) ON DELETE CASCADE`
 - `CHECK (jsonb_typeof(event) = 'object')`
@@ -1353,6 +1400,8 @@ Keys and constraints:
 - `CHECK (metric ~ '^[a-z][a-z0-9_.]{0,127}$')`
 - `CHECK (value >= 0)`
 - `CHECK ((sum IS NULL) = (buckets IS NULL))`
+- `CHECK (jsonb_typeof(attributes) = 'object')`
+- `CHECK (period_start = date_trunc(CASE WHEN span_seconds = 60 THEN 'minute' ELSE 'hour' END, period_start, 'UTC'))`
 - `INDEX (metric, period_start)`
 - `INDEX (span_seconds, period_start)`
 
@@ -1466,6 +1515,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id)`
 - `CHECK (phone ~ '^\+[1-9][0-9]{1,14}$')`
 - `CHECK (attempts >= 0 AND route_failures >= 0)`
@@ -1563,6 +1613,7 @@ A visitor's conversation. Deleted with its messages 90 days after its last messa
 | `message_count` | `int` | no | `0` | The last message's `seq`; 0 before the first. |
 | `answering_until` | `timestamptz` | yes |  | Set while an answer is being written, so a conversation has one at a time; past, it no longer counts. |
 | `last_message_at` | `timestamptz` | no |  | When the last message was stored; at first, when it started. |
+| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `answering` | `text` | no | `'agent'` | Who answers: `agent`, or `staff` once one of the team has written. |
 | `staff_at` | `timestamptz` | yes |  | The last time the team wrote or took over; 24 hours later the agent answers again. |
 | `waiting_since` | `timestamptz` | yes |  | Set while a visitor waits for the team: since a request, or a message staff has to answer. |
@@ -1570,16 +1621,20 @@ A visitor's conversation. Deleted with its messages 90 days after its last messa
 | `visitor_phone` | `text` | yes |  |  |
 | `visitor_email` | `text` | yes |  |  |
 | `request_count` | `int` | no | `0` | The visitor's requests so far. |
-| `created_at` | `timestamptz` | no | `now()` | When the row was inserted. |
 | `channel_id` | `text` | yes |  | Messaging apps only: the account; null once it is disconnected. |
 | `channel_conversation` | `text` | yes |  | Messaging apps only: the app's ID of the conversation, to answer to. |
 | `answered_seq` | `int` | no | `0` | Messaging apps only: the visitor's messages up to this `seq` need no automated answer any more. |
+| `contact_id` | `text` | yes |  | The contact with the number, or else the address, that the visitor gave, for the inbox. Never verified. A contact added or corrected later takes the conversations without one (`voice_link_contact_chats`). Null once the contact is deleted. |
 
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `UNIQUE (session_hash)`
+- `FOREIGN KEY (org_id, contact_id) REFERENCES contacts (org_id, id) ON DELETE SET NULL (contact_id)`
+- `INDEX (org_id, contact_id, last_message_at DESC) WHERE contact_id IS NOT NULL`
+- `INDEX (org_id, visitor_phone) WHERE contact_id IS NULL AND visitor_phone IS NOT NULL`
+- `INDEX (org_id, lower(btrim(visitor_email))) WHERE contact_id IS NULL AND visitor_email IS NOT NULL`
 - `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, widget_id) REFERENCES chat_widgets (org_id, id)`
 - `CHECK (channel IN ('web', 'telegram'))`
@@ -1735,6 +1790,7 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `seq GENERATED ALWAYS AS IDENTITY`
 - `CHECK (channel IN ('voice', 'sms'))`
 - `CHECK (status IN ('granted', 'withdrawn'))`
@@ -1763,6 +1819,7 @@ Numbers never to call, by HMAC only, with no link to contacts so it survives the
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, e164_hmac)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (length(e164_hmac) = 32)`
 - `CHECK (source_kind IN ('call', 'message', 'api', 'import'))`
 - `CHECK (expires_at > at)`
@@ -1785,6 +1842,7 @@ National do-not-call list checks, by HMAC, under the same keys as `do_not_call`.
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, e164_hmac, checked_at)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (length(e164_hmac) = 32)`
 
 ### `campaigns`
@@ -1845,6 +1903,7 @@ An organization's plan state; used from phase 1 for managed plans. Opened as `fr
 Keys and constraints:
 
 - `PRIMARY KEY (org_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (state IN ('free', 'managed', 'active', 'past_due', 'canceled'))`
 - `CHECK (currency ~ '^[A-Z]{3}$')`
 - `CHECK (cycle_end > cycle_start)`
@@ -1855,7 +1914,9 @@ Keys and constraints:
 - `CHECK ((state = 'managed') = (managed_allowances IS NOT NULL))`
 - `CHECK (state IN ('free', 'managed') OR plan_allowances IS NOT NULL)`
 - `CHECK (outbound IN ('off', 'callbacks_and_reminders', 'all'))`
-- `CHECK (jsonb_typeof(managed_allowances) = 'object'), and the same on plan_allowances and overage_prices`
+- `CHECK (jsonb_typeof(managed_allowances) = 'object')`
+- `CHECK (jsonb_typeof(overage_prices) = 'object')`
+- `CHECK (jsonb_typeof(plan_allowances) = 'object')`
 - `INDEX (cycle_end)`
 
 ### `billing_periods`
@@ -1888,9 +1949,19 @@ Each allowance cycle's allowance and counters (14.4). Ended cycles are kept as t
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, cycle_start)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (cycle_end > cycle_start)`
 - `CHECK (currency ~ '^[A-Z]{3}$')`
-- `CHECK (included_seconds >= 0), and the same on every other counter`
+- `CHECK (included_seconds >= 0)`
+- `CHECK (outbound_seconds >= 0)`
+- `CHECK (overage_minor >= 0)`
+- `CHECK (overage_seconds >= 0)`
+- `CHECK (own_key_seconds >= 0)`
+- `CHECK (own_key_segments >= 0)`
+- `CHECK (reserved_seconds >= 0)`
+- `CHECK (segments >= 0)`
+- `CHECK (transfers >= 0)`
+- `CHECK (used_seconds >= 0)`
 
 ### `billing_live_calls`
 
@@ -1912,9 +1983,11 @@ Each call in progress, with its outbound reservation and its latest reading; del
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (direction IN ('inbound', 'outbound'))`
 - `CHECK (paid_by IN ('deployment', 'org'))`
-- `CHECK (reserved_seconds >= 0 AND connected_seconds >= 0)`
+- `CHECK (connected_seconds >= 0)`
+- `CHECK (reserved_seconds >= 0)`
 
 ### `billing_counted_calls`
 
@@ -1939,11 +2012,15 @@ What `countCall` counted for each call, so a second count answers what the first
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, call_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, cycle_start) REFERENCES billing_periods (org_id, cycle_start)`
 - `CHECK (direction IN ('inbound', 'outbound'))`
 - `CHECK (paid_by IN ('deployment', 'org'))`
-- `CHECK (allowance_seconds >= 0 AND overage_seconds >= 0 AND own_key_seconds >= 0 AND transfers >= 0)`
 - `CHECK (free IN ('rejected', 'unanswered', 'under_10_seconds'))`
+- `CHECK (allowance_seconds >= 0)`
+- `CHECK (overage_seconds >= 0)`
+- `CHECK (own_key_seconds >= 0)`
+- `CHECK (transfers >= 0)`
 
 ### `billing_text_counts`
 
@@ -1963,6 +2040,7 @@ Each text's last settled segment count, so a correction moves the cycle's counte
 Keys and constraints:
 
 - `PRIMARY KEY (org_id, carrier_message_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (length(carrier_message_id) BETWEEN 1 AND 200)`
 - `CHECK (segments >= 0)`
 - `CHECK (paid_by IN ('deployment', 'org'))`
@@ -1989,6 +2067,7 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (org_id, id)`
 - `UNIQUE (org_id, cycle_start, kind)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `FOREIGN KEY (org_id, cycle_start) REFERENCES billing_periods (org_id, cycle_start)`
 - `CHECK (kind IN ('voice_80', 'voice_100', 'text_segments_80', 'text_segments_100', 'transfers_80', 'transfers_100', 'cap_reached'))`
 - `CHECK (jsonb_typeof(data) = 'object')`
@@ -2198,6 +2277,11 @@ Where outgoing webhooks go; `org_id` null for the operator's own endpoints.
 Keys and constraints:
 
 - `PRIMARY KEY (id)`
+- `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `CHECK (url ~ '^https://' AND char_length(url) <= 2000)`
+- `CHECK (char_length(secret_last4) = 4)`
+- `INDEX (org_id, id)`
 
 ### `webhook_deliveries`
 
@@ -2225,6 +2309,14 @@ Keys and constraints:
 
 - `PRIMARY KEY (id)`
 - `UNIQUE (endpoint_id, event_id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
+- `FOREIGN KEY (endpoint_id) REFERENCES webhook_endpoints (id) ON DELETE CASCADE`
+- `FOREIGN KEY (org_id, endpoint_id) REFERENCES webhook_endpoints (org_id, id) ON DELETE CASCADE`
+- `CHECK (attempts >= 0)`
+- `CHECK (status IN ('pending', 'delivered', 'failed'))`
+- `INDEX (endpoint_id, id)`
+- `INDEX (next_attempt_at) WHERE status = 'pending'`
+- `INDEX (updated_at) WHERE status <> 'pending'`
 
 ### `safety_net_accounts`
 
@@ -2282,6 +2374,7 @@ Keys and constraints:
 - `PRIMARY KEY (id)`
 - `UNIQUE (carrier, carrier_call_id)`
 - `UNIQUE (org_id, id)`
+- `FOREIGN KEY (org_id) REFERENCES orgs (id)`
 - `CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$')`
 - `CHECK (duration_seconds >= 0)`
 - `INDEX (org_id, received_at) WHERE recording_key IS NOT NULL`

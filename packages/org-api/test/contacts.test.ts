@@ -162,6 +162,23 @@ describe('/v1/contacts', () => {
     expect((await call('GET', `/v1/contacts/${jane.body.id}`, 'outbound')).body.phone).toBe('+15145550101');
   });
 
+  it('refuses an email address another contact has, in any capitals, and says so', async () => {
+    const taken = 'The organization already has a contact with that email address.';
+    await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101', email: 'jane@example.test' });
+    const second = await call('POST', '/v1/contacts', 'outbound', {
+      phone: '+15145550102',
+      email: 'Jane@Example.test',
+    });
+    expect(second.status).toBe(409);
+    expect(second.body.detail).toBe(taken);
+    const john = await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550102' });
+    const moved = await call('PATCH', `/v1/contacts/${john.body.id}`, 'outbound', { email: 'JANE@example.test' });
+    expect(moved.status).toBe(409);
+    expect(moved.body.detail).toBe(taken);
+    const other = await call('POST', '/v1/contacts', 'other', { phone: '+15145550101', email: 'jane@example.test' });
+    expect(other.status).toBe(201);
+  });
+
   it('pages newest first (by ID, which sorts by creation time), and filters by blocked', async () => {
     const ids: string[] = [];
     for (let i = 0; i < 5; i += 1) {

@@ -147,7 +147,7 @@ export class PgContactService implements ContactService {
     return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
   }
 
-  /** A new contact; `conflict` when the organization already has the number. */
+  /** A new contact; `conflict` when the organization already has the number or the email address. */
   async create(tx: OrgTransaction, fields: ContactFields): Promise<StoredContact> {
     const now = this.#now();
     try {
@@ -168,12 +168,13 @@ export class PgContactService implements ContactService {
         .executeTakeFirstOrThrow();
       return storedContact(row);
     } catch (error) {
+      if (isUniqueViolation(error, 'contacts_org_email')) throw emailTaken();
       if (isUniqueViolation(error)) throw numberTaken();
       throw error;
     }
   }
 
-  /** Changes the fields given; `not_found`, or `conflict` when the number belongs to another contact. */
+  /** Changes the fields given; `not_found`, or `conflict` when the number or address belongs to another contact. */
   async update(tx: OrgTransaction, id: ContactId, fields: Partial<ContactFields>): Promise<StoredContact> {
     const changes: Partial<Record<'e164' | 'name' | 'email' | 'timezone' | 'locale', string | null>> = {};
     if (fields.phone !== undefined) changes.e164 = fields.phone;
@@ -192,6 +193,7 @@ export class PgContactService implements ContactService {
       if (row === undefined) throw contactNotFound();
       return storedContact(row);
     } catch (error) {
+      if (isUniqueViolation(error, 'contacts_org_email')) throw emailTaken();
       if (isUniqueViolation(error)) throw numberTaken();
       throw error;
     }
@@ -252,4 +254,8 @@ function contactNotFound(): DomainError {
 
 function numberTaken(): DomainError {
   return new DomainError('conflict', 'The organization already has a contact with that number.');
+}
+
+function emailTaken(): DomainError {
+  return new DomainError('conflict', 'The organization already has a contact with that email address.');
 }

@@ -5,7 +5,18 @@
 import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { CALLER, callsOf, NUMBER_A, NUMBER_B, newSetup, ORG_A, ORG_B, type Setup, seedOrgs } from './harness.ts';
+import {
+  CALLER,
+  callsOf,
+  NUMBER_A,
+  NUMBER_B,
+  newSetup,
+  ORG_A,
+  ORG_B,
+  type Setup,
+  seedCaller,
+  seedOrgs,
+} from './harness.ts';
 
 const database = useTestDatabase();
 
@@ -61,7 +72,7 @@ describe('isolation between organizations', () => {
   });
 
   it("answers A's call by A's rows alone: B's block and B's limits change nothing", async () => {
-    setup.contacts.seedContact(ORG_B, { phone: CALLER, name: 'Sam', blockedAt: new Date('2026-12-01T00:00:00Z') });
+    await seedCaller(database, setup, ORG_B, { blocked: true });
     setup.limits.updateAccount(ORG_B, { suspended: true });
     const { request, engineCallId } = await setup.engine.signedIncomingCall({
       routeToken: 'rt_env_openai',
@@ -70,6 +81,7 @@ describe('isolation between organizations', () => {
     });
     await setup.send(request);
     expect(setup.engine.call(engineCallId)?.state).toBe('answered');
+    expect((await callsOf(database, ORG_A)).map((row) => row.contact_id)).toEqual([null]);
     expect(await callsOf(database, ORG_B)).toEqual([]);
     expect(setup.events.forOrg(ORG_B)).toEqual([]);
     expect(setup.events.forOrg(ORG_A).map((event) => event.type)).toEqual(['call.started']);

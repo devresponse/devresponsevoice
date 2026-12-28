@@ -17,6 +17,7 @@ import {
   ORG_A,
   ORG_B,
   type Setup,
+  seedCaller,
   seedOrgs,
 } from './harness.ts';
 
@@ -279,13 +280,24 @@ describe('an inbound call that is refused', () => {
     expect(await allCalls()).toEqual([]);
   });
 
+  it("links the call to the caller's contact, and an earlier call once they are on file", async () => {
+    const contacts = async () => (await callsOf(database, ORG_A)).map((row) => row.contact_id);
+    await ring();
+    expect(await contacts()).toEqual([null]);
+    await seedCaller(database, setup, ORG_A);
+    expect(await contacts()).toEqual([`con_${ORG_A}`]);
+    await ring();
+    expect(await contacts()).toEqual([`con_${ORG_A}`, `con_${ORG_A}`]);
+  });
+
   it('rejects a blocked caller with 603, and leaves an ended row with call.ended', async () => {
-    setup.contacts.seedContact(ORG_A, { phone: CALLER, name: 'Sam', blockedAt: new Date('2026-12-01T00:00:00Z') });
+    await seedCaller(database, setup, ORG_A, { blocked: true });
     const { engineCallId } = await ring();
     expect(setup.engine.call(engineCallId)?.rejectedWith).toBe(603);
     const [row] = await callsOf(database, ORG_A);
     expect(row?.status).toBe('ended');
     expect(row?.outcome).toBe('blocked');
+    expect(row?.contact_id).toBe(`con_${ORG_A}`);
     expect(row?.billed_seconds).toBe(0);
     expect(row?.ended_at?.getTime()).toBe(row?.started_at.getTime());
     const events = setup.events.forOrg(ORG_A);
