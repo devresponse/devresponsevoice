@@ -185,6 +185,7 @@ export const ROUTE_GROUPS = [
   'chat.channels',
   'chat.conversations',
   'chat.usage',
+  'dashboard',
   'usage',
   'billing.plans',
   'billing.account',
@@ -375,6 +376,23 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     api: 'v1',
     paths: ['/v1/chat/usage'],
     read: anyOf('voice.agents.manage', 'voice.billing.read', 'voice.billing.manage'),
+    write: null,
+    actAs: 'read_only',
+  },
+  /**
+   * 10.4 "Dashboard" (NF-21): totals of what other groups list. Any key that reads one of those opens it,
+   * and the handler answers only the sections whose own group the token may read (`isRequestAllowed`).
+   */
+  dashboard: {
+    api: 'v1',
+    paths: ['/v1/dashboard'],
+    read: anyOf(
+      'voice.calls.read',
+      'voice.calls.manage',
+      'voice.outbound.manage',
+      'voice.agents.manage',
+      'voice.knowledge.manage',
+    ),
     write: null,
     actAs: 'read_only',
   },
