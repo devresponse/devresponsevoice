@@ -9,7 +9,7 @@ Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts 
 and QUESTIONS.md entries listed under "The contracts W1-FAIL reads" in docs/briefs/W1-FAIL.md; and
 design sections 7.2, 7.3, 7.4 and 13.1 in docs/design/devresponse-voice-design.md. Read nothing
 else of the design unless a question forces you to.
-You own: packages/failover/. Write nowhere else. Need a contract change? Open a contract change request.
+You own: modules/ops/failover/. Write nowhere else. Need a contract change? Open a contract change request.
 Build: withFailover; breakers per adapter and account (the rate rule with its minimum volume,
 three failed probes in a row on the platform's account, 429s treated as capacity); the capacity
 check before switching; the automatic switch; an organization's own carrier account that can't be
@@ -18,7 +18,7 @@ contracts' Failover, HealthRecorder and BreakerState, and pass failoverContract 
 Done when: every rule in 7.3 has a test, and one organization's failing account never moves the
 platform binding, plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/failover/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/ops/failover/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -40,7 +40,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 
 ## Notes for this repository as it is today
 
-- `packages/failover/` doesn't exist yet. Its name, kind and allowed imports are in `workspace-layout.json`: `@devresponse/voice-failover`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API.
+- `modules/ops/failover/` doesn't exist yet. Its name, kind and allowed imports are in `workspace-layout.json`: `@devresponse/voice-failover`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API.
 - Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every query runs inside `withOrg` or `withPlatform`; a pooled connection starts with no privilege at all.
 - **F5's lookup is merged.** `createAdapterLookup` in `packages/jobs` reads `vendor_bindings` with a 5-second cache, so a switch you write reaches every process within one cache lifetime plus one read (`packages/jobs/QUESTIONS.md` Q6). Your `withFailover` runs on that lookup; don't keep a second copy of the bindings. Breakers are yours (the F5 card says "breakers come in W1-FAIL").
 - **Tables.** `vendor_bindings` and `vendor_health` are F2's platform tables (`packages/db/SCHEMA.md`): read and write them inside `withPlatform`. An organization's transaction can't reach them. The first binding rows are the integrator's (`docs/briefs/QUESTIONS.md` Q8), so your routes must answer sensibly for a dependency that has no row yet, and your tests write their own rows. A new table of your own needs your own migration, named and placed as AGENTS.md rule 5 says; CI refuses one that sorts before or with the latest on `main`.

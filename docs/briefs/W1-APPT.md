@@ -10,7 +10,7 @@ and QUESTIONS.md entries listed under "The contracts W1-APPT reads" in docs/brie
 design sections 2.1, 7.5 ("Resolution"), 10.3, 10.4 (the Appointments, Messages and Contacts rows,
 "Act as an organization" and "Staff emails") and 10.5, in docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
-You own: packages/appointments/. Write nowhere else. Need a contract change? Open a contract change
+You own: modules/appointments/service/. Write nowhere else. Need a contract change? Open a contract change
 request.
 Build: availability rules and staff; findOpenings, booking, reschedule and cancel; changes that wait
 for the staff, with their change requests and appointment.change_requested; messages, with callback
@@ -23,7 +23,7 @@ Done when: the time zone and DST tests pass (openings and bookings across both c
 more than one time zone); the three services pass their interface tests; plus the definition of
 done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/appointments/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/appointments/service/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -47,7 +47,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w1-appt-<slug>` (AGENTS.md rule 8). A suggested order, by who waits: availability rules, staff and `findOpenings`, with the time zone and DST tests; then booking, `findMyAppointment`, changes and change requests, with the appointment routes; then messages and callbacks, with the message routes; then caller verification; then the staff emails. The tool server (W1-TOOLS) and the dialer (W2-DIAL) call your services, so export each factory as soon as its suite passes.
-- **The folder doesn't exist yet.** `packages/appointments/` is `@devresponse/voice-appointments`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
+- **The folder doesn't exist yet.** `modules/appointments/service/` is `@devresponse/voice-appointments`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
 - **The tables are yours.** `appointments`, `availability_rules`, `messages`, `contact_pins`, `contact_text_codes` and `appointment_change_requests` are listed in `packages/db/SCHEMA.md` with W1-APPT as their owner and every column; your own migrations create them with `voice_org_table(...)`. SCHEMA.md has no table for staff, nor for a call's verification (the pending code, attempts left, contacts verified and the proof words: Q134), so add your own, the second deleted with its call (`ON DELETE CASCADE` from `calls`), and name them in your `QUESTIONS.md`: the integrator adds them to SCHEMA.md. A code is kept only as a hash, and a PIN only as a slow hash. CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **Other packages' data.** Contacts are F2's table, reached through `ContactService` (`domain(services, 'contacts')`; W1-API, merged): `findOrCreate` for a booking under the caller's number or the one they spoke (Q135). A service is one of W1-KNOW's facts (`appointments.service_id`): find it with `KnowledgeService.findService`, never by reading `org_facts`. Whether a closure (W1-KNOW's facts, through `openingHours`) closes the openings on its days isn't in the contract: the conservative reading is that it does; record it.
 - **Routes.** Yours are declared in `packages/api-kit/src/catalog/v1/calls.ts`: `listAppointments`, `createAppointment`, `getAppointment` (with `change_requests`, from `AppointmentService.changeRequests`: Q241), `patchAppointment` and `deleteAppointment`, and `listMessages` and `patchMessage`. Pass the catalog's own route objects to `createRouter` in your `src/routes.ts`. Setting `reminder_call` to true needs `voice.outbound.manage` as well, and is refused under `DR-Act-As`: check it with `extraPermissionAllowed`, as the catalog's `extraPermissions` says. Yuri added routes for staff, availability rules and a contact's PIN on 9 December (briefs QUESTIONS.md Q17): `staff` and `availabilityRules` in `catalog/v1/org.ts` (list, create, get, patch and delete each, in the facts group) and `putContactPin` and `deleteContactPin` in `catalog/v1/outbound.ts`. Implement them in your `src/routes.ts` with your own functions in `src/availability.ts` and `src/verification.ts`.

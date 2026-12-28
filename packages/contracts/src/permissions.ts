@@ -140,7 +140,7 @@ const KNOWLEDGE = anyOf('voice.knowledge.manage');
 const OUTBOUND = anyOf('voice.outbound.manage');
 /**
  * Call tasks are read by the staff who read messages too, so they see the callbacks held for them
- * (Yuri, 9 December 2026; packages/outbound/tasks QUESTIONS.md Q5).
+ * (Yuri, 9 December 2026; modules/calls/tasks QUESTIONS.md Q5).
  */
 const CALL_TASKS_READ = anyOf('voice.outbound.manage', 'voice.calls.read', 'voice.calls.manage');
 const CREDENTIALS = anyOf('voice.credentials.manage');

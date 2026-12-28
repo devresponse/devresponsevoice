@@ -85,7 +85,7 @@ export type InboundAnsweredBy = (typeof INBOUND_ANSWERED_BY)[number];
 
 /**
  * The metrics other packages record (13.4 "SLOs"). One data point per event, as each description
- * says; W1-OPS's own metrics (probes, its evaluator's heartbeat) stay in packages/observability.
+ * says; W1-OPS's own metrics (probes, its evaluator's heartbeat) stay in modules/ops/observability.
  */
 export const METRICS = {
   INBOUND_CALLS: {

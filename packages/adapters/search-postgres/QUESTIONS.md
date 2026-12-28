@@ -1,6 +1,6 @@
 # Questions: Postgres search index
 
-The tables and their readings are packages/knowledge's (QUESTIONS.md Q7 to Q9). This adapter adds:
+The tables and their readings are modules/knowledge/service's (QUESTIONS.md Q7 to Q9). This adapter adds:
 
 ### Q1. Which text search configuration does a query use?
 

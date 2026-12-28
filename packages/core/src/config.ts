@@ -109,7 +109,7 @@ export const ENV_FILE = 'src/env.ts';
  * The folders whose packages the server is built from. The phase 0 scripts and the toolchain read
  * their own environment and are never part of a role (QUESTIONS.md Q1).
  */
-export const SERVICE_FOLDERS = ['apps/', 'packages/'] as const;
+export const SERVICE_FOLDERS = ['apps/', 'packages/', 'modules/'] as const;
 
 /**
  * Every package's declaration: each workspace package under SERVICE_FOLDERS with a `src/env.ts` must

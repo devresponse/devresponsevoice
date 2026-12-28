@@ -1,6 +1,6 @@
 # Runbook: a probe call failed twice in a row
 
-**Page:** `[DevResponse Voice] probe:<engine>:<carrier>` (rule `probe_failed`, packages/observability `src/rules.ts`). Design 13.4 "Detection" and "Paging and response"; docs/briefs QUESTIONS.md Q32, Q33.
+**Page:** `[DevResponse Voice] probe:<engine>:<carrier>` (rule `probe_failed`, modules/ops/observability `src/rules.ts`). Design 13.4 "Detection" and "Paging and response"; docs/briefs QUESTIONS.md Q32, Q33.
 
 ## What fired
 
@@ -26,7 +26,7 @@ Probably what the probe met: calls not reaching Voice (`not_placed`, `not_answer
 
 1. `GET /v1/ops/probes`: the last 24 hours of probes, newest first, with each failure. One kind of failure, or several?
 2. `GET /v1/ops/vendors`: the API checks run every minute on every Ready and Live adapter. A failing API check on the engine or the carrier points at the vendor; passing API checks with failing probes point at Voice itself (the edge, call setup, the runner, the tool server or the knowledge search). A probe call can't tell the engine's fault from Voice's own; the engine's API check can.
-3. For `no_call`, `no_greeting`, `no_tool_answer`, `no_hangup`: open the probe's call (`call_id` in `observability_probes`, or the test organization's newest calls) and read its turns and events. The call setup and runner runbooks cover what they record ([packages/calls/setup/runbook.md](../../packages/calls/setup/runbook.md), [packages/calls/runner/runbook.md](../../packages/calls/runner/runbook.md)).
+3. For `no_call`, `no_greeting`, `no_tool_answer`, `no_hangup`: open the probe's call (`call_id` in `observability_probes`, or the test organization's newest calls) and read its turns and events. The call setup and runner runbooks cover what they record ([modules/calls/setup/runbook.md](../../modules/calls/setup/runbook.md), [modules/calls/runner/runbook.md](../../modules/calls/runner/runbook.md)).
 4. Has the test organization changed? Its agent, its number, its knowledge document (the passphrase) and its terms must stay as set up below. A changed passphrase fails every probe with `no_tool_answer`.
 5. Did a deploy go out in the last 15 minutes? Compare with the time of the first failed probe.
 
@@ -46,7 +46,7 @@ Organizations whose calls were affected, if callers met the fault: the status pa
 
 ## Setting up the probes
 
-Probes are off until all four settings are set on the runner (packages/observability README.md, "Settings"):
+Probes are off until all four settings are set on the runner (modules/ops/observability README.md, "Settings"):
 
 1. In the kit, create the test organization. In Voice, through the API: an agent, a number on the live carrier (`OBSERVABILITY_PROBE_TO`), a knowledge document that holds the passphrase, safety-net mode `message`, and managed terms that cover the probes' minutes.
 2. On the operator's own carrier account, a number no organization holds, to call from (`OBSERVABILITY_PROBE_FROM`).

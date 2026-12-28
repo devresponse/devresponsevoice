@@ -4,7 +4,7 @@
 
 ## What fired
 
-The evaluator (packages/observability `src/evaluator.ts`) runs every minute in one runner copy and requests the heartbeat URL after each run in which every rule evaluated and every page it owed went out. A quiet heartbeat means one of:
+The evaluator (modules/ops/observability `src/evaluator.ts`) runs every minute in one runner copy and requests the heartbeat URL after each run in which every rule evaluated and every page it owed went out. A quiet heartbeat means one of:
 
 - no runner copy is running, or none can reach the database (the evaluator needs it for its lease);
 - a rule fails to evaluate (`observability.rule_failed` in the runner's log);

@@ -77,7 +77,7 @@ const CALLER = '+15145550120' as E164;
 const SECOND_CALLER = '+15145550121' as E164;
 const THIRD_CALLER = '+15145550122' as E164;
 const FOURTH_CALLER = '+15145550123' as E164;
-/** The operator's default OpenAI credential's route token (packages/credentials, defaults.ts). */
+/** The operator's default OpenAI credential's route token (modules/ops/credentials, defaults.ts). */
 const ROUTE_TOKEN = 'env_openai';
 const EDGE = TELEPHONY_FAKE_EDGE_ORIGIN;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;

@@ -10,7 +10,7 @@ and QUESTIONS.md entries listed under "The contracts W1-RUN reads" in docs/brief
 design sections 4.4, 6.2 (the "Call runner" row), 9.1, 9.3, 10.2 (the GPT-Live sideband) and 14.5
 ("During a call"), and requirements IN-4, IN-6 and IN-8, in docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
-You own: packages/calls/runner/. Write nowhere else. Need a contract change? Open a contract change
+You own: modules/calls/runner/. Write nowhere else. Need a contract change? Open a contract change
 request.
 Build: CallHandoff (call setup and the dialer hand calls over) and CallCommands (the transferCall
 and endCall tools queue commands); leases with epochs in call_state, and a sweeper on every copy that
@@ -22,7 +22,7 @@ Done when: a crashed runner's calls are taken over within 10 s; a drained runner
 takes no new ones; the loop works against the GPT-Live fake; CallHandoff passes callHandoffContract
 and CallCommands callCommandsContract on Bun and Node 24; plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/calls/runner/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/calls/runner/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -47,7 +47,7 @@ Also read `packages/adapters/engine-gptlive/QUESTIONS.md`, entries Q2, Q12, Q19 
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w1-run-<slug>` (AGENTS.md rule 8). A suggested order: the CallHandoff and CallCommands with their suites, which call setup, the dialer and the tool server wait for; then leases, the sweeper and following, with crash takeover; then turns, the nudge and the hang-ups; then commands, the keypad and the clock; then the finish and its jobs; then drain mode.
-- **The folder doesn't exist yet.** `packages/calls/runner/` is `@devresponse/voice-calls-runner`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. You can't import another domain package: W1-LIM's `wrapUpFor` shows the wrap-up rule, but write your own from `CALL_TIMING.NO_MINUTES_WRAP_UP_MS`.
+- **The folder doesn't exist yet.** `modules/calls/runner/` is `@devresponse/voice-calls-runner`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. You can't import another domain package: W1-LIM's `wrapUpFor` shows the wrap-up rule, but write your own from `CALL_TIMING.NO_MINUTES_WRAP_UP_MS`.
 - **The tables.** `call_state`, `call_commands`, `call_turns` and `usage` are F2's (packages/db SCHEMA.md), written by you, and you update `calls` at the answer, the finish and in between. `call_commands.status` takes the contract's statuses, `queued`, `running`, `done` and `failed` (briefs QUESTIONS.md Q22). Keep the events delivered by webhook in a table of your own, deleted with its call (`ON DELETE CASCADE`), and name it in your `QUESTIONS.md` for SCHEMA.md. CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **The hand-over** (Q258). `handOff` sends your own job in the caller's transaction (`jobs.send(job, { orgId, callId }, { tx, singletonKey: callId })`, packages/jobs README), so the runners see it once that commits; a copy then takes the call's lease. The dialer also hands over its Out-A calls, so the same path follows an outbound call's legs and reports their progress with `domain(services, 'dialer').report` (W2-DIAL's fake until then), with the SIP code as received and `failure` null for now (briefs QUESTIONS.md Q23).
 - **Leases** (4.4; 9.3). One holder per call in `call_state`: `holder`, `epoch` and `lease_until`, renewed well inside `CALL_TIMING.LEASE_LAPSE_MS`. A new holder raises the epoch, and every write the runner makes for a call checks its epoch, so an old holder that wakes up changes nothing. A sweeper on every copy takes over leases that lapsed and calls `follow` again to re-attach (W1-OA Q19, Q20: the replay repeats IDs, so de-duplicate by event ID). Test it: kill a runner mid-call, and another takes the call within 10 s.

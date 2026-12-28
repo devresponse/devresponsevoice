@@ -33,7 +33,7 @@ describe('the typecheck', () => {
   }
 
   /** Packages that run in a browser: they have the DOM's types, in a project of their own that `typecheck` runs too. */
-  const BROWSER = ['packages/chat-widget'];
+  const BROWSER = ['modules/chat/widget'];
 
   /** The files `tsc -p <project>/tsconfig.json` would check in a repository that holds exactly `files`. */
   function typechecked(files: readonly string[], project = '.'): string[] {
@@ -88,8 +88,8 @@ describe('the typecheck', () => {
   });
 
   it('leaves out installed packages and the one Bun-only file, which has its own project', () => {
-    const files = ['packages/events/node_modules/x/index.ts', 'toolchain/testing/src/bun.ts'];
-    expect(typechecked([...files, 'packages/events/src/a.ts'])).toEqual(['packages/events/src/a.ts']);
+    const files = ['modules/webhooks/service/node_modules/x/index.ts', 'toolchain/testing/src/bun.ts'];
+    expect(typechecked([...files, 'modules/webhooks/service/src/a.ts'])).toEqual(['modules/webhooks/service/src/a.ts']);
   });
 });
 

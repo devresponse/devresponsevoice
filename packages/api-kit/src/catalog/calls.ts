@@ -113,7 +113,7 @@ export const chatChannelHook = defineCallRoute(
     tags: ['Webhooks'],
     summary: 'What somebody wrote in a messaging app',
     description:
-      "A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (packages/chat).",
+      "A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (modules/chat/service).",
     request: { params: z.object({ routeToken: RouteTokenParamSchema }) },
     responses: handled('Stored, or nothing the chat answers.'),
   },

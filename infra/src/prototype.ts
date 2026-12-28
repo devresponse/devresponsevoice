@@ -154,7 +154,7 @@ export const PROTOTYPE_SECRETS: readonly PrototypeSecret[] = [
     kind: 'key-ring',
     templateValue: `proto:\${{secret(44, "${B64}")}}`,
   },
-  // packages/credentials: the local key wrapper's key, 32 bytes in base64 (43 characters and `=`).
+  // modules/ops/credentials: the local key wrapper's key, 32 bytes in base64 (43 characters and `=`).
   { service: 'edge', name: 'CREDENTIALS_LOCAL_KEY', kind: 'base64-32', templateValue: `\${{secret(42, "${B64}")}}A=` },
 ];
 
@@ -600,7 +600,7 @@ function voiceVariables(
   const own: Record<string, VariableSpec> = {
     ROLE: lit(role),
     PORT: lit(String(PORT)),
-    // packages/credentials refuses its local key wrapper only where NODE_ENV is `production`, and
+    // modules/ops/credentials refuses its local key wrapper only where NODE_ENV is `production`, and
     // nothing else in Voice reads NODE_ENV. The prototype holds test data only, so it uses the local
     // wrapper and needs no AWS account (infra/QUESTIONS.md Q15).
     NODE_ENV: lit('prototype'),

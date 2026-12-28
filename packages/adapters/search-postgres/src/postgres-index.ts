@@ -6,7 +6,7 @@
 // and `dropSpace` only check the space, and W1-KNOW's own writes to `kb_chunks` and `kb_vectors` are
 // what it finds. A chunk is in a space (an organization at one generation) exactly when it has a
 // `kb_vectors` row for that generation; the row's embedding is null while the chunk is there by
-// keyword only, during a re-embed (packages/knowledge QUESTIONS.md Q8).
+// keyword only, during a re-embed (modules/knowledge/service QUESTIONS.md Q8).
 //
 // Every query runs in its own transaction as the space's organization (`withOrg`), so forced
 // row-level security drops anything another organization owns, whatever IDs a query names (7.6

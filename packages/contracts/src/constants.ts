@@ -366,7 +366,7 @@ export const TOLL_FRAUD_CONTROLS = {
    * How long a waiting termination version holds off another `issue` of the same trunk
    * (TerminationSecrets; QUESTIONS.md Q249): younger, another rotation is in progress and `issue` throws
    * TerminationRotationBusyError; this old or older, it is a rotation that crashed between `issue` and
-   * `activate`, and is replaced. 7.3 and 12 give none: W1-CRED's choice (packages/credentials
+   * `activate`, and is replaced. 7.3 and 12 give none: W1-CRED's choice (modules/ops/credentials
    * QUESTIONS.md Q16), much longer than `ensureTrunk` takes and short enough that a crash delays the
    * next rotation only briefly.
    */

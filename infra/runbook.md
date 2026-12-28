@@ -42,10 +42,10 @@ The edge and the runner don't start without these.
 | Variable | What to set |
 | --- | --- |
 | `CALL_TOKEN_KEYS` | A kid such as `2026-12`, a colon, then a new secret from `openssl rand -base64 32`, a different one in each environment (docs/briefs/QUESTIONS.md Q39, decided 9 December 2026). Rotation: packages/api-kit runbook, "Rotating the call token keys". |
-| `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (packages/outbound/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
+| `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (modules/calls/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
 | `KIT_URL` | DevResponse Kit's public origin, which is also the `iss` of its tokens (kit `docs/configuration.md`, "Connecting Voice, step by step", step 2): the one kit's in both environments until staging has a kit of its own (below, "One kit, then a kit for staging"). |
-| `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; packages/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
-| `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (packages/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
+| `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; modules/ops/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
+| `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (modules/ops/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | From the environment's own Twilio account or subaccount: its `AC…` SID, an API key made in it (`SK…` and its secret), and its auth token, which checks Twilio's webhook signatures. Each environment needs its own account, since the safety net keeps one Function and one map per account under fixed names (apps/server QUESTIONS.md Q12). |
 
 ### Before Check 1 on staging
@@ -57,14 +57,14 @@ The roles start without these, but the part named fails until they are set.
 | `VOICE_PUBLIC_ORIGIN` | `https://staging.voice.devresponse.com`, or `https://api.voice.devresponse.com` in production: the edge's domain (step 6), with no path or trailing slash. Vendors send webhooks there and engines reach the tools there; buying a number refuses without it. The kit's own `VOICE_PUBLIC_ORIGIN` names the same origin. |
 | `VOICE_PLATFORM_TRUNK_NAME` | `voice-staging`, or `voice-production` in production. The runner makes the operator's trunk at the carrier under that name within a minute, which buying a number needs (apps/server runbook, "Buying a number answers 503, or the runner logs "platform trunk: ...""). |
 | `VOICE_OPERATOR_ORG_ID` | The kit ID of DevResponse's own organization, the same UUID as the kit's `VOICE_OPERATOR_ORG_ID`. The operator keys count only on its tokens, so `/v1/ops` refuses everyone without it. |
-| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (packages/org-api runbook). The kit allows one active platform client, so until staging has a kit of its own (below), staging holds it and production waits. |
+| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (modules/core/org-api runbook). The kit allows one active platform client, so until staging has a kit of its own (below), staging holds it and production waits. |
 | `VOICE_UI_ORIGIN` | The Voice UI's origin, once `app-voice` is deployed: a browser origin the API allows (10.8). |
 | `API_BROWSER_ORIGINS` | Unset. Other products' sites that call `/v1` from their own pages, separated by commas, such as `https://www.allopages.com`. The text chat's widget doesn't need it. |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The Cloudflare account ID, `voice-files-<env>`, and an R2 token with Object Read & Write on that bucket only (step 1): uploads, documents, greetings and recordings. |
 | `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | `voice-deletion-log-<env>` and a second token with Object Read & Write on that bucket only (step 1): the deletion log a restore replays. |
 | `SES_FROM`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, `SES_REGION`, `SES_CONFIGURATION_SET` | Email's live adapter: a sender on a verified SES identity, such as `DevResponse <alerts@voice.devresponse.com>`, and the access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity`. The region defaults to `ca-central-1`; the configuration set is optional. An account still in SES's sandbox sends only to verified addresses, which is enough for staging; production needs SES's production access. |
 | `KMS_AWS_ACCESS_KEY_ID`, `KMS_AWS_SECRET_ACCESS_KEY`, `KMS_REGION` | The access key of an IAM user allowed only `kms:Encrypt` and `kms:Decrypt` on that key, since Railway has no AWS role to take. The region defaults to `ca-central-1`. |
-| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated: for the pilot, Yuri's own address in both, on staging and production (packages/observability QUESTIONS.md Q5, decided 9 December 2026). Unset, pages and the digest are off (packages/observability runbook). |
+| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated: for the pilot, Yuri's own address in both, on staging and production (modules/ops/observability QUESTIONS.md Q5, decided 9 December 2026). Unset, pages and the digest are off (modules/ops/observability runbook). |
 
 ### Before production takes calls
 
@@ -74,8 +74,8 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | --- | --- |
 | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL`, `ANTHROPIC_CHAT_MODEL` | The fallback of the LLM jobs and of text chat answers: the platform's Anthropic key. Both models default to `claude-haiku-5-5`. |
-| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
-| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (packages/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
+| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (modules/ops/observability runbook, "Probe calls and API checks"). |
+| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (modules/ops/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
 
 ### Later
 
@@ -84,7 +84,7 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | `COHERE_API_KEY`, `VOYAGE_API_KEY` | The embeddings' fallbacks, Coded in phase 1 (7.4): a key when one is made Ready. |
 | `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Storage's fallback, Coded in phase 1: the AWS bucket and an IAM user limited to it. The region defaults to `ca-central-1`. |
 | `ULTRAVOX_API_KEY`, `ULTRAVOX_WEBHOOK_SECRET`, `ELEVENLABS_API_KEY`, `ELEVENLABS_WEBHOOK_SECRET`, `TELNYX_API_KEY`, `TELNYX_WEBHOOK_SECRET` | The phase 3 voice engines and carrier, once their adapters are Ready. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Export to a monitoring provider, if one is used: Voice keeps its own metric store either way (packages/observability runbook, "The OTLP export"). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Export to a monitoring provider, if one is used: Voice keeps its own metric store either way (modules/ops/observability runbook, "The OTLP export"). |
 
 ### Leave as they are
 
@@ -104,7 +104,7 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `CHAT_ON_EDGE` | On: the edge serves the text chat too. Set `false` on `edge` once the `chat` service answers on its own domain and every website's script tag names that domain (QUESTIONS.md Q16). |
 | `CHAT_CLIENT_IP_HEADER` | `x-real-ip`, which Railway's proxy sets: the visitor's address, for the text chat's limits. |
 | `CHAT_WIDGET_DIR` | Unset: the image has the built widget in its default folder. |
-| `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (packages/chat runbook). |
+| `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (modules/chat/service runbook). |
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 

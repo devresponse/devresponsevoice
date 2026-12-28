@@ -1,5 +1,5 @@
-// Migration order (AGENTS.md rule 5; design 9.3): every package's migrations run in the order of the
-// UTC time that starts their names, and the runner in packages/db refuses to start when a file it
+// Migration order (AGENTS.md rule 5; db/README.md): the migrations in db/migrations run in the order of
+// the UTC time that starts their names, and the runner in packages/db refuses to start when a file it
 // applied changed or disappeared, or when a new file sorts before one it already applied. Staging
 // applies main on every merge, so a pull request that adds a migration older than one on main, or
 // changes or removes one that is on main, would merge cleanly and then stop staging. This check fails
@@ -11,18 +11,16 @@
 import { spawnSync } from 'node:child_process';
 
 /**
- * A migration's file name: `<14-digit UTC time>_<rest>.sql` (AGENTS.md rule 5), in a folder named
- * `migrations` of a package under `apps/` or `packages/`. The time is the first group. The runner
- * checks the rest of the name.
+ * A migration's file name: `<14-digit UTC time>_<rest>.sql` (AGENTS.md rule 5), in db/migrations.
+ * The time is the first group. The runner checks the rest of the name.
  */
 export const MIGRATION_NAME = /^(\d{14})_[^/]+\.sql$/;
 
 /** The time a migration's name starts with, or null for a path that isn't a migration. */
 export function migrationTime(path: string): string | null {
   const segments = path.split('/');
-  if (segments.length < 4 || (segments[0] !== 'apps' && segments[0] !== 'packages')) return null;
-  if (segments.includes('node_modules') || segments.at(-2) !== 'migrations') return null;
-  return MIGRATION_NAME.exec(segments.at(-1) ?? '')?.[1] ?? null;
+  if (segments.length !== 3 || segments[0] !== 'db' || segments[1] !== 'migrations') return null;
+  return MIGRATION_NAME.exec(segments[2] ?? '')?.[1] ?? null;
 }
 
 export interface MigrationChanges {

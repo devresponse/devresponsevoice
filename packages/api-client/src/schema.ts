@@ -165,7 +165,7 @@ export type paths = {
         put?: never;
         /**
          * What somebody wrote in a messaging app
-         * @description A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (packages/chat).
+         * @description A message to an account an organization connected to its text chat (21.7), checked with that connection's secret. It is stored before the answer; the reply goes out by itself (modules/chat/service).
          */
         post: operations["chatChannelHook"];
         delete?: never;
@@ -2439,7 +2439,7 @@ export type paths = {
         put?: never;
         /**
          * Check the uploaded file and mark it ready
-         * @description Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write. A refused file is marked rejected and answered 422 with the reason; start a new upload for it. Completing a ready upload again answers it unchanged (packages/uploads QUESTIONS.md Q8).
+         * @description Reads the real size and first bytes, refuses an empty or oversized file or one whose bytes don't match its type, and moves it to a key no signed URL can write. A refused file is marked rejected and answered 422 with the reason; start a new upload for it. Completing a ready upload again answers it unchanged (modules/core/uploads QUESTIONS.md Q8).
          */
         post: operations["completeUpload"];
         delete?: never;
@@ -4606,7 +4606,7 @@ export type components = {
                 at: string;
                 carrier: string;
                 engine: string;
-                /** @description The first check the probe call failed, as a code (packages/observability QUESTIONS.md); null when it passed. */
+                /** @description The first check the probe call failed, as a code (modules/ops/observability QUESTIONS.md); null when it passed. */
                 failure: string | null;
                 latency_ms: number | null;
                 ok: boolean;

@@ -94,7 +94,7 @@ async function withServices(which: 'edge' | 'runner' | 'chat'): Promise<RolePart
 async function parser(): Promise<RoleParts> {
   const { createParserApp } = await import('@devresponse/voice-parser');
   const parserApp = createParserApp({ logger });
-  // `/healthz` stays the server's; the parser's own check is `/check` (packages/parser README).
+  // `/healthz` stays the server's; the parser's own check is `/check` (modules/knowledge/parser README).
   const health = buildHealthOnlyApp('parser');
   return {
     fetch: (request) =>

@@ -135,7 +135,7 @@ Each run's summary lists the digests and the `PROMOTE_IMAGE` value for the Bun i
 
 ## The device check
 
-`.github/workflows/devices.yml` opens the website chat widget on phones, tablets and windows in Chromium, WebKit and Firefox (packages/chat `README.md`, "Devices"). It runs only on pull requests that touch the widget, so it can't be a required check: look at it before merging one.
+`.github/workflows/devices.yml` opens the website chat widget on phones, tablets and windows in Chromium, WebKit and Firefox (modules/chat/service `README.md`, "Devices"). It runs only on pull requests that touch the widget, so it can't be a required check: look at it before merging one.
 
 ## Security checks
 

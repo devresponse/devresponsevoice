@@ -111,7 +111,7 @@ Questions the design doesn't answer, with the reading W1-INFRA took (AGENTS.md r
 
 **Reading.**
 - Two databases on one server, `voice` and `kit`, each owned by its own non-superuser role and closed to `PUBLIC` (`postgres/initdb/20-kit.sh`, which does nothing where `KIT_DB_PASSWORD` is unset, so staging and production are unchanged). No connection crosses them, so design 6.4 and NF-15 hold; CI checks that `voice` can't open `kit`.
-- `NODE_ENV=prototype` with `CREDENTIALS_KEY_WRAPPER=local`: packages/credentials refuses the local wrapper only where `NODE_ENV` is `production`, and nothing else in Voice reads `NODE_ENV`. The prototype holds test keys only, so it needs no AWS account. `KMS_KEY_ID` gets a placeholder because the edge requires it to start.
+- `NODE_ENV=prototype` with `CREDENTIALS_KEY_WRAPPER=local`: modules/ops/credentials refuses the local wrapper only where `NODE_ENV` is `production`, and nothing else in Voice reads `NODE_ENV`. The prototype holds test keys only, so it needs no AWS account. `KMS_KEY_ID` gets a placeholder because the edge requires it to start.
 - `VOICE_BACKUPS=off`, with the `wal_archive` and `backups` switches off: a prototype has nothing worth restoring and no R2 bucket.
 - The kit reads the client's address from `x-real-ip` (`CLIENT_IP_SOURCE`), which Railway's proxy sets.
 - The kit's two daily jobs (the email outbox drain and the agent registrations' reaper) run as a Railway cron service on the kit's image at 08:00 UTC, calling the kit's own routes with `CRON_SECRET`.

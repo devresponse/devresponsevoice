@@ -13,7 +13,7 @@ describe('the design (docs/design)', () => {
     const find = (path: string, source: string) => folders.find((f) => f.path === path && f.source === source);
     expect(find('packages/contracts', '20.2')?.owner).toBe('F3');
     expect(find('apps/server', '20.2')?.owner).toBe('F4');
-    expect(find('packages/calls/runner', '20.2')?.owner).toBe('W1-RUN');
+    expect(find('modules/calls/runner', '20.2')?.owner).toBe('W1-RUN');
     expect(find('packages/api-client', '20.2')?.owner).toBe('CI');
     expect(find('phase0', '20.2')?.owner).toBe('P0-1');
     expect(find('infra', '20.2')?.owner).toBe('W1-INFRA');

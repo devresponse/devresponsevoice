@@ -9,7 +9,7 @@ Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts 
 and QUESTIONS.md entries listed under "The contracts W1-EVT reads" in docs/briefs/W1-EVT.md; and
 design sections 8 (the `events` row), 10.5 and 10.9 (the live events stream) in
 docs/design/devresponse-voice-design.md. Read nothing else of the design unless a question forces you to.
-You own: packages/events/. Write nowhere else. Need a contract change? Open a contract change request.
+You own: modules/webhooks/service/. Write nowhere else. Need a contract change? Open a contract change request.
 Build: emit(tx, event); the safe-horizon reader; one wake-up NOTIFY per transaction plus 1-second
 polling; GET /v1/events/stream and the ops stream; outgoing webhooks with Standard Webhooks
 signatures, 72-hour retries and a payload copy per delivery. emit is the contracts' EventSink and
@@ -18,7 +18,7 @@ docs/briefs/W1-EVT.md say why).
 Done when: the out-of-order commit test passes; one organization never sees another's events;
 replay from Last-Event-ID works, plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/events/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/webhooks/service/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -39,7 +39,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 
 ## Notes for this repository as it is today
 
-- `packages/events/` doesn't exist yet. Its name, kind and allowed imports are in `workspace-layout.json`: `@devresponse/voice-events`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API.
+- `modules/webhooks/service/` doesn't exist yet. Its name, kind and allowed imports are in `workspace-layout.json`: `@devresponse/voice-events`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API.
 - Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every query runs inside `withOrg` or `withPlatform`; a pooled connection starts with no privilege at all.
 - **Tables.** `events` is F2's (`packages/db/SCHEMA.md`, "events"; migration `20261208220100_db_shared_tables.sql`): `xid` defaults to the writing transaction's `pg_current_xact_id()`, `org_id` is null for operator events, organizations may only read and insert, and the platform may delete (the 24-hour purge is yours, as a job). `webhook_endpoints` and `webhook_deliveries` are yours: SCHEMA.md lists their columns, and your own migrations create them with `voice_org_table(...)`, which forces row-level security and keeps a null `org_id` (the operator's endpoints) out of every organization's reach. CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **emit.** Domain services take an `EventSink<OrgTransaction>` and pass the transaction `withOrg` gives them. Operator events (`vendor.*`, `job.dead`, `credential.invalid`) are emitted in `withPlatform`'s `PlatformTransaction` (`packages/db`): F5's `startJobs` already takes `events: EventSink<PlatformTransaction>` for `job.dead`. The runner role doesn't start jobs until your sink exists; the integrator wires it into `apps/server` after your merge (STATUS.md, F5's row). Your pull request says what the edge and the runner must call.

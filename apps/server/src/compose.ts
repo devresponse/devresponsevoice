@@ -13,7 +13,7 @@
 // W1-OPS's telemetry starts first in `start()`, before any work, since core's metric and span helpers
 // do nothing until it runs; it stops last but the database, so the last minute reaches the metric
 // store. The runner's evaluator starts once the jobs run (it reads their metrics and pages through
-// `failover`) and stops first (packages/observability README, "What the server wires").
+// `failover`) and stops first (modules/ops/observability README, "What the server wires").
 
 import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
 import { createR2Store, r2DeletionLogSettingsFromEnv } from '@devresponse/voice-adapter-storage-r2';

@@ -1,6 +1,6 @@
 # Runbook: a dead man's switch fired
 
-**Page:** `[DevResponse Voice] switch:<name>` (rule `dead_mans_switch`, packages/observability `src/rules.ts`). Design 13.4 "Dead man's switches"; contracts `DEAD_MANS_SWITCHES`.
+**Page:** `[DevResponse Voice] switch:<name>` (rule `dead_mans_switch`, modules/ops/observability `src/rules.ts`). Design 13.4 "Dead man's switches"; contracts `DEAD_MANS_SWITCHES`.
 
 ## What fired
 
@@ -36,7 +36,7 @@ Depends on the switch, below. Most are invisible to callers at first; `job_queue
 `lease_sweeper` (W1-RUN): a beat after each runner copy's sweep of call leases. Stale after 5 minutes.
 
 - **Callers notice:** a call whose runner copy died is not picked up by another, so it can lose its tools, transcript or hang-up.
-- **Checks and fix:** [packages/calls/runner/runbook.md, "The lease_sweeper switch went stale"](../../packages/calls/runner/runbook.md#the-lease_sweeper-switch-went-stale).
+- **Checks and fix:** [modules/calls/runner/runbook.md, "The lease_sweeper switch went stale"](../../modules/calls/runner/runbook.md#the-lease_sweeper-switch-went-stale).
 
 ## WAL archive
 
@@ -51,28 +51,28 @@ Depends on the switch, below. Most are invisible to callers at first; `job_queue
 `safety_net_map` (W1-SAFE): the age of the oldest Twilio account's map confirmed at Twilio. Stale after 5 minutes; fires past 10 minutes.
 
 - **Callers notice:** if Voice goes down now, the safety net may forward a number to an old backup, or take a voicemail where it should forward.
-- **Checks and fix:** [packages/safety-net/runbook.md, "The map is stale"](../../packages/safety-net/runbook.md#the-map-is-stale).
+- **Checks and fix:** [modules/calls/safety-net/runbook.md, "The map is stale"](../../modules/calls/safety-net/runbook.md#the-map-is-stale).
 
 ## Search outbox
 
 `search_outbox` (W1-KNOW): the age of the search index outbox's oldest row. Stale after 5 minutes; fires past 15 minutes.
 
 - **Callers notice:** an external search index answers with old knowledge; deleted documents can still be found there.
-- **Checks and fix:** [packages/knowledge/runbook.md, "A dead man's switch pages"](../../packages/knowledge/runbook.md#a-dead-mans-switch-pages).
+- **Checks and fix:** [modules/knowledge/service/runbook.md, "A dead man's switch pages"](../../modules/knowledge/service/runbook.md#a-dead-mans-switch-pages).
 
 ## Queued document
 
 `queued_document` (W1-KNOW): the wait of the oldest document queued for processing. Stale after 5 minutes; fires past 30 minutes.
 
 - **Callers notice:** the agent doesn't know what was uploaded; staff see documents stuck in processing.
-- **Checks and fix:** [packages/knowledge/runbook.md, "A dead man's switch pages"](../../packages/knowledge/runbook.md#a-dead-mans-switch-pages); the parser's own runbook if documents fail ([packages/parser/runbook.md](../../packages/parser/runbook.md)).
+- **Checks and fix:** [modules/knowledge/service/runbook.md, "A dead man's switch pages"](../../modules/knowledge/service/runbook.md#a-dead-mans-switch-pages); the parser's own runbook if documents fail ([modules/knowledge/parser/runbook.md](../../modules/knowledge/parser/runbook.md)).
 
 ## Storage reconciler
 
 `storage_reconciler` (W1-KNOW): a beat after the daily drift job ran for every organization. Fires after 26 hours without one.
 
 - **Callers notice:** nothing. Orphaned files and missing objects go unnoticed.
-- **Checks and fix:** [packages/knowledge/runbook.md, "A dead man's switch pages"](../../packages/knowledge/runbook.md#a-dead-mans-switch-pages).
+- **Checks and fix:** [modules/knowledge/service/runbook.md, "A dead man's switch pages"](../../modules/knowledge/service/runbook.md#a-dead-mans-switch-pages).
 
 ## Backups
 
