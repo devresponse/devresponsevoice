@@ -3,11 +3,13 @@
 
 import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { inModule, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { routes } from '../src/routes.ts';
-import { LIMITS_CHANGED_EVENT } from '../src/service.ts';
+import { LIMITS_CHANGED_EVENT, limitsChanged } from '../src/service.ts';
+import { scoped } from '../src/tables.ts';
 import { clearLimits, ensureOrg, type Harness, harness, outboxEvents, servicesFor, silentLogger } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -270,3 +272,35 @@ async function outboxVersions(): Promise<number[]> {
   );
   return rows.map((row) => Number(row.aggregate_version));
 }
+
+describe('billing.limits.changed.v1 versions (review item 29)', () => {
+  it('a change committed later carries a higher version, whichever transaction began first', async () => {
+    // Opens the account first.
+    await database.driver.inTransaction(ORG, (tx) => h.limits.snapshot(tx));
+    let releaseFirst = (): void => {};
+    const firstMayGoOn = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let firstStarted = (): void => {};
+    const started = new Promise<void>((resolve) => {
+      firstStarted = resolve;
+    });
+    // The first transaction begins (its now() is fixed), then waits while the second commits.
+    const first = withOrg(database.db, ORG, async (tx) => {
+      await scoped(tx, (db) => sql`select now()`.execute(db));
+      firstStarted();
+      await firstMayGoOn;
+      await scoped(tx, (db) => db.updateTable('billing.accounts').set({ outbound: 'all' }).execute());
+      await limitsChanged(tx, await h.limits.snapshot(tx), 'managed_terms');
+    });
+    await started;
+    await withOrg(database.db, ORG, async (tx) => {
+      await scoped(tx, (db) => db.updateTable('billing.accounts').set({ outbound: 'off' }).execute());
+      await limitsChanged(tx, await h.limits.snapshot(tx), 'managed_terms');
+    });
+    releaseFirst();
+    await first;
+    const [second, last] = await outboxVersions();
+    expect(last).toBeGreaterThan(second ?? Number.POSITIVE_INFINITY);
+  });
+});

@@ -113,6 +113,8 @@ interface LiveCall {
   direction: 'inbound' | 'outbound';
   paidBy: PaidBy;
   reservedSeconds: number;
+  /** The cycle whose periods row counts the reservation; null with none. */
+  reservedCycleStart: Date | null;
   connectedSeconds: number;
 }
 
@@ -190,6 +192,11 @@ export class BillingLimitsService implements BillingLimits {
     return { allowed: false, reason: effect.overageAllowed ? 'cap_reached' : 'out_of_minutes' };
   }
 
+  /**
+   * The dialer's reservation (14.5 "Dialer (outbound)"). Nothing calls it yet: its caller is the
+   * dialer, W2-DIAL (Wave 2, modules/calls/dialer, not built), and today's outbound calls are placed
+   * without one. It stays, with the contract suite's tests, for that dialer.
+   */
   async reserveOutbound(tx: OrgTransaction, input: OutboundReservationInput): Promise<OutboundReservation> {
     return scoped(tx, async (db) => {
       const loaded = await this.#load(tx, true);
@@ -232,12 +239,14 @@ export class BillingLimitsService implements BillingLimits {
           direction: 'outbound',
           paid_by: input.paidBy,
           reserved_seconds: RESERVED_SECONDS,
+          reserved_cycle_start: account.cycleStart,
         })
         .onConflict((oc) =>
           oc.columns(['org_id', 'call_id']).doUpdateSet({
             direction: 'outbound',
             paid_by: input.paidBy,
             reserved_seconds: RESERVED_SECONDS,
+            reserved_cycle_start: account.cycleStart,
           }),
         )
         .execute();
@@ -355,12 +364,20 @@ export class BillingLimitsService implements BillingLimits {
           own_key_seconds: after.ownKeySeconds,
           outbound_seconds: after.outboundSeconds,
           transfers: after.transfers,
-          reserved_seconds: sql<string>`greatest(0, reserved_seconds - ${settled?.reservedSeconds ?? 0})`,
           included_seconds: balance.includedSeconds,
           overage_minor: pricedOverage(loaded, after),
         })
         .where('cycle_start', '=', account.cycleStart)
         .execute();
+      // The reservation comes off the cycle that counted it, which a rollover since has ended
+      // (review item 33); the call's seconds count in the current one.
+      if (settled !== undefined && settled.reservedSeconds > 0 && settled.reservedCycleStart !== null) {
+        await db
+          .updateTable('billing.periods')
+          .set({ reserved_seconds: sql<string>`greatest(0, reserved_seconds - ${settled.reservedSeconds})` })
+          .where('cycle_start', '=', settled.reservedCycleStart)
+          .execute();
+      }
       await db
         .insertInto('billing.counted_calls')
         .values({
@@ -436,9 +453,13 @@ export class BillingLimitsService implements BillingLimits {
       const loaded = await this.#load(tx, true);
       const earlier = await db
         .selectFrom('billing.text_counts')
-        .select(['segments', 'paid_by'])
+        .select(['segments', 'paid_by', 'cycle_start'])
         .where('carrier_message_id', '=', input.carrierMessageId)
         .executeTakeFirst();
+      if (earlier !== undefined && earlier.cycle_start.getTime() !== loaded.account.cycleStart.getTime()) {
+        await this.#recountEnded(db, earlier, input);
+        return;
+      }
       const after: LimitsUsed = { ...loaded.used };
       const move = (paidBy: PaidBy, segments: number): void => {
         const counter = paidBy === 'org' ? 'ownKeyTextSegments' : 'textSegments';
@@ -453,6 +474,7 @@ export class BillingLimitsService implements BillingLimits {
           carrier_message_id: input.carrierMessageId,
           segments: input.segments,
           paid_by: input.paidBy,
+          cycle_start: loaded.account.cycleStart,
         })
         .onConflict((oc) =>
           oc.columns(['org_id', 'carrier_message_id']).doUpdateSet({ segments: input.segments, paid_by: input.paidBy }),
@@ -521,6 +543,34 @@ export class BillingLimitsService implements BillingLimits {
   }
 
   /**
+   * A later count of a text whose segments an ended cycle counts (review item 33): that cycle's
+   * counters move by the difference and the text stays in it; the current cycle is untouched. The
+   * ended cycle's overage_minor and alerts stay as they were when it ended.
+   */
+  async #recountEnded(
+    db: Db,
+    earlier: { segments: number; paid_by: string; cycle_start: Date },
+    input: CountableTextSegments,
+  ): Promise<void> {
+    const delta = { textSegments: 0, ownKeyTextSegments: 0 };
+    delta[earlier.paid_by === 'org' ? 'ownKeyTextSegments' : 'textSegments'] -= earlier.segments;
+    delta[input.paidBy === 'org' ? 'ownKeyTextSegments' : 'textSegments'] += input.segments;
+    await db
+      .updateTable('billing.text_counts')
+      .set({ segments: input.segments, paid_by: input.paidBy })
+      .where('carrier_message_id', '=', input.carrierMessageId)
+      .execute();
+    await db
+      .updateTable('billing.periods')
+      .set({
+        sms_segments: sql<string>`greatest(0, sms_segments + ${delta.textSegments})`,
+        own_key_sms_segments: sql<string>`greatest(0, own_key_sms_segments + ${delta.ownKeyTextSegments})`,
+      })
+      .where('cycle_start', '=', earlier.cycle_start)
+      .execute();
+  }
+
+  /**
    * Reads the organization's account (opened as `free` when it has none), the cycle it names, its
    * calls in progress and its `orgs` row; with `lock`, under the organization's lock.
    */
@@ -570,6 +620,7 @@ export class BillingLimitsService implements BillingLimits {
         direction: call.direction as LiveCall['direction'],
         paidBy: call.paid_by as PaidBy,
         reservedSeconds: call.reserved_seconds,
+        reservedCycleStart: call.reserved_cycle_start,
         connectedSeconds: call.connected_seconds,
       }),
     );
@@ -660,17 +711,19 @@ export class BillingLimitsService implements BillingLimits {
 
 /**
  * Publishes LIMITS_CHANGED_EVENT with the terms that apply after a change, in the transaction of the
- * change, as the billing module. `snapshot` is read after the change. The account has no version
- * column, so the event's aggregate version is its `updated_at` in microseconds since the epoch: a
- * later transaction's change always carries a higher one.
+ * change, as the billing module. `snapshot` is read after the change. The event's aggregate version
+ * is the account's `version`, taken up by one for each event.
  */
 export async function limitsChanged(tx: OrgTransaction, snapshot: LimitsSnapshot, change: LimitsChange): Promise<void> {
   const { account, effect, allowances, now } = snapshot;
   await scoped(tx, async (db) => {
+    // The next version under the row's lock: a later commit always carries a higher one (review item
+    // 29; updated_at, the transaction's start, could go backwards).
     const row = await db
-      .selectFrom('billing.accounts')
-      .select(sql<string>`(extract(epoch from updated_at) * 1000000)::bigint`.as('version'))
+      .updateTable('billing.accounts')
+      .set({ version: sql<string>`version + 1` })
       .where('org_id', '=', tx.orgId)
+      .returning('version')
       .executeTakeFirstOrThrow();
     await emit(tx, {
       type: LIMITS_CHANGED_EVENT,

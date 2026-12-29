@@ -36,6 +36,9 @@ CREATE TABLE billing.accounts (
   overage_allowed boolean NOT NULL DEFAULT false,
   past_due_since timestamptz,
   paid_until timestamptz,
+  -- The aggregate version of billing.limits.changed.v1: each event takes the next one under the row's
+  -- lock, so a later commit always carries a higher version (limits service.ts, limitsChanged).
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CHECK (cycle_start < cycle_end),
@@ -100,10 +103,14 @@ CREATE TABLE billing.live_calls (
   direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   paid_by text NOT NULL CHECK (paid_by IN ('deployment', 'org')),
   reserved_seconds integer NOT NULL DEFAULT 0 CHECK (reserved_seconds >= 0),
+  -- The cycle whose periods row counts the reservation (periods.reserved_seconds), so the call's count
+  -- takes it off that cycle, even after a rollover.
+  reserved_cycle_start timestamptz,
   connected_seconds integer NOT NULL DEFAULT 0 CHECK (connected_seconds >= 0),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (org_id, call_id)
+  PRIMARY KEY (org_id, call_id),
+  CHECK ((reserved_seconds > 0) = (reserved_cycle_start IS NOT NULL))
 );
 SELECT voice.track_updated_at('billing.live_calls');
 SELECT voice.org_table('billing.live_calls');
@@ -133,9 +140,13 @@ CREATE TABLE billing.text_counts (
   carrier_message_id text NOT NULL CHECK (length(carrier_message_id) BETWEEN 1 AND 200),
   segments integer NOT NULL CHECK (segments >= 0),
   paid_by text NOT NULL CHECK (paid_by IN ('deployment', 'org')),
+  -- The cycle that counts the text's segments: a later count moves that cycle's counter, never the
+  -- one current by then.
+  cycle_start timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (org_id, carrier_message_id)
+  PRIMARY KEY (org_id, carrier_message_id),
+  FOREIGN KEY (org_id, cycle_start) REFERENCES billing.periods (org_id, cycle_start)
 );
 SELECT voice.track_updated_at('billing.text_counts');
 SELECT voice.org_table('billing.text_counts');
