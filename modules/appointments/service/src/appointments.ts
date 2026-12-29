@@ -341,14 +341,17 @@ export class PostgresAppointmentService implements AppointmentService {
     const inputKey = JSON.stringify([input.action, input.slot ?? null, input.mode]);
     const retry = await db
       .selectFrom('appointments.tool_changes')
-      .select(['version', 'result'])
+      .select('result')
       .where('org_id', '=', tx.orgId)
       .where('source_module', '=', 'calls')
       .where('source_id', '=', ctx.callId)
       .where('appointment_id', '=', row.id)
       .where('input_key', '=', inputKey)
       .executeTakeFirst();
-    if (retry !== undefined && Number(retry.version) === Number(row.version)) {
+    // A retry of a change this call made is answered with its result while the appointment still
+    // shows that change (review item 25): comparing versions missed retries after any other update
+    // of the row, since every update bumps it. A change undone since (moved back, say) is made again.
+    if (retry !== undefined && (await this.#stillShows(tx, ctx, row, input, retry.result))) {
       return { result: retry.result as ChangeAppointmentOutput['result'], reason: null };
     }
     const now = this.#deps.now();
@@ -440,6 +443,40 @@ export class PostgresAppointmentService implements AppointmentService {
 
   async changeRequests(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
     return scoped(tx, () => changeRequestsOf(tx, id));
+  }
+
+  /** Whether the appointment still shows the change this call made with the same input. */
+  async #stillShows(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    row: AppointmentRow,
+    input: ChangeAppointmentInput,
+    result: string,
+  ): Promise<boolean> {
+    switch (result) {
+      case 'cancelled':
+        return row.status === 'cancelled';
+      case 'confirmed':
+        return row.status === 'confirmed';
+      case 'rescheduled':
+        return row.status !== 'cancelled' && input.slot !== undefined && row.slot_key === input.slot;
+      case 'requested': {
+        let waiting = apptDb(tx)
+          .selectFrom('appointments.change_requests')
+          .select('id')
+          .where('org_id', '=', tx.orgId)
+          .where('appointment_id', '=', row.id)
+          .where('source_module', '=', 'calls')
+          .where('source_id', '=', ctx.callId)
+          .where('action', '=', input.action)
+          .where('handled_at', 'is', null);
+        waiting =
+          input.slot === undefined ? waiting.where('slot_id', 'is', null) : waiting.where('slot_id', '=', input.slot);
+        return (await waiting.executeTakeFirst()) !== undefined;
+      }
+      default:
+        return false;
+    }
   }
 
   /** Makes the change at once and answers its result (10.3 changeAppointment; Q137). */

@@ -130,7 +130,9 @@ CREATE INDEX change_requests_appointment ON appointments.change_requests (org_id
 CREATE INDEX change_requests_source ON appointments.change_requests (org_id, source_module, source_id);
 SELECT voice.org_table('appointments.change_requests');
 
--- Each change the agent made through a tool, keyed by its input, so a retried tool call changes once.
+-- Each change the agent made through a tool, keyed by its input, so a retried tool call changes once:
+-- a repeat of the same input on the same call is answered with `result` while the appointment still
+-- shows that change (appointments.ts). `version` is the row's version after the change, for the record.
 CREATE TABLE appointments.tool_changes (
   id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   org_id text NOT NULL,

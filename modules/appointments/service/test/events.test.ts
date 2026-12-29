@@ -173,6 +173,87 @@ describe('appointment events', () => {
   });
 });
 
+describe('a retried change (review item 25)', () => {
+  /** An update that has nothing to do with the tool call, which still bumps the row's version. */
+  async function touch(id: string): Promise<void> {
+    await withOrg(database.db, ORG, (tx) =>
+      scoped(tx, (db) =>
+        db.updateTable('appointments.appointments').set({ reminder_call: true }).where('id', '=', id).execute(),
+      ),
+    );
+  }
+
+  async function change(
+    id: string,
+    input: { action: 'cancel' | 'reschedule'; slot?: string; mode: 'book' | 'request' },
+  ) {
+    return withOrg(database.db, ORG, (tx) =>
+      h.appointments.changeAppointment(tx, ctx, { appointment_id: id, ...input }),
+    );
+  }
+
+  async function lastSlot(): Promise<string> {
+    const openings = await withOrg(database.db, ORG, (tx) =>
+      h.appointments.findOpenings(tx, ctx, { service: 'Haircut', date_from: TUE, date_to: TUE }),
+    );
+    return openings.slots.at(-1)?.id ?? '';
+  }
+
+  it('answers a retried reschedule and cancel with their results, once, after another update of the row', async () => {
+    const id = await bookOnCall();
+    const contact = await withOrg(database.db, ORG, async (tx) => (await h.contacts.findByNumber(tx, PHONE))?.id ?? '');
+    await verifyOnCall(database, h, ORG, ctx.callId, contact, 'pin');
+    const later = await lastSlot();
+    expect((await change(id, { action: 'reschedule', slot: later, mode: 'book' })).result).toBe('rescheduled');
+    await touch(id);
+    expect((await change(id, { action: 'reschedule', slot: later, mode: 'book' })).result).toBe('rescheduled');
+    expect((await change(id, { action: 'cancel', mode: 'book' })).result).toBe('cancelled');
+    await touch(id);
+    expect(await change(id, { action: 'cancel', mode: 'book' })).toEqual({ result: 'cancelled', reason: null });
+    expect((await eventsOf(ORG, id)).map((e) => e.type)).toEqual([
+      'appointments.appointment.booked.v1',
+      'appointments.appointment.updated.v1',
+    ]);
+    expect(h.events.emitted.map((e) => e.type)).toEqual([
+      'appointment.created',
+      'appointment.changed',
+      'appointment.cancelled',
+    ]);
+  });
+
+  it('does not ask the staff twice for a retried request, and moves back when asked to after a move', async () => {
+    const id = await bookOnCall();
+    const first = (await withOrg(database.db, ORG, (tx) => h.appointments.get(tx, id)))?.startsAt;
+    const contact = await withOrg(database.db, ORG, async (tx) => (await h.contacts.findByNumber(tx, PHONE))?.id ?? '');
+    await verifyOnCall(database, h, ORG, ctx.callId, contact, 'pin');
+    expect((await change(id, { action: 'cancel', mode: 'request' })).result).toBe('requested');
+    await touch(id);
+    expect((await change(id, { action: 'cancel', mode: 'request' })).result).toBe('requested');
+    const requested = (await eventsOf(ORG, id)).filter((e) => e.type === 'appointments.change.requested.v1');
+    expect(requested).toHaveLength(1);
+
+    // Moved to the last slot, then to the first again: the second move is made, though its input
+    // matches an earlier change of this call.
+    const openings = await withOrg(database.db, ORG, (tx) =>
+      h.appointments.findOpenings(tx, ctx, { service: 'Haircut', date_from: TUE, date_to: TUE }),
+    );
+    const firstSlot = (
+      await withOrg(database.db, ORG, (tx) =>
+        scoped(tx, (db) =>
+          db.selectFrom('appointments.appointments').select('slot_key').where('id', '=', id).executeTakeFirst(),
+        ),
+      )
+    )?.slot_key as string;
+    const later = openings.slots.at(-1)?.id ?? '';
+    expect((await change(id, { action: 'reschedule', slot: later, mode: 'book' })).result).toBe('rescheduled');
+    expect((await change(id, { action: 'reschedule', slot: firstSlot, mode: 'book' })).result).toBe('rescheduled');
+    expect((await change(id, { action: 'reschedule', slot: later, mode: 'book' })).result).toBe('rescheduled');
+    const now = await withOrg(database.db, ORG, (tx) => h.appointments.get(tx, id));
+    expect(now?.startsAt.getTime()).not.toBe(first?.getTime());
+    expect((await eventsOf(ORG, id)).filter((e) => e.type === 'appointments.appointment.updated.v1')).toHaveLength(3);
+  });
+});
+
 describe('consumer appointments_call_deleted', () => {
   it('keeps the call’s appointments with no call named, and drops its change requests and tool changes', async () => {
     expect(consumers.map((c) => c.consumer)).toEqual(['appointments_call_messages', 'appointments_call_deleted']);
