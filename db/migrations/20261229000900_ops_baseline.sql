@@ -27,6 +27,10 @@ CREATE TABLE ops.credentials (
   carrier_told_at timestamptz,
   superseded_at timestamptz,
   removed_at timestamptz,
+  -- The aggregate version of the credential's last ops.credential.updated.v1, across its versions: a
+  -- new version's row starts one past the one it replaces, and each later event takes it up by one
+  -- under the row's lock (credentials service.ts, credentialUpdated). `version` is the secret's.
+  event_version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (id, version),
@@ -76,6 +80,8 @@ CREATE TABLE ops.vendor_bindings (
   switched_at timestamptz,
   switched_by text,
   reason text,
+  -- Taken up by every change (voice.track_version); a switch's event carries it as its version.
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT vendor_bindings_manual_only CHECK (dependency NOT IN ('carrier.numbers', 'payments') OR mode = 'manual'),
@@ -83,6 +89,7 @@ CREATE TABLE ops.vendor_bindings (
   CONSTRAINT vendor_bindings_active_is_live CHECK (jsonb_typeof(levels) = 'object' AND levels ->> active = 'live')
 );
 SELECT voice.track_updated_at('ops.vendor_bindings');
+SELECT voice.track_version('ops.vendor_bindings');
 SELECT voice.platform_table('ops.vendor_bindings');
 
 -- The starting binding of every dependency (design 15.4): the order adapters are tried in, how far each

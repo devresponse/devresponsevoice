@@ -338,6 +338,7 @@ export class OrgCredentials implements CredentialResolver {
             webhook_secret_ciphertext: webhookCiphertext,
             route_token: routeToken,
             status: 'unverified',
+            event_version: previous === undefined ? 1 : Number(previous.event_version) + 1,
           })
           .execute();
       } catch (error) {
@@ -349,7 +350,14 @@ export class OrgCredentials implements CredentialResolver {
         throw error;
       }
       await notifyChanged(db, input.orgId);
-      await credentialUpdated(tx, { id, version, vendor: input.vendor, status: 'unverified', change: 'saved' });
+      await credentialUpdated(tx, {
+        id,
+        version,
+        eventVersion: previous === undefined ? 1 : Number(previous.event_version) + 1,
+        vendor: input.vendor,
+        status: 'unverified',
+        change: 'saved',
+      });
       return { id, version, key };
     });
     // Remembered only once committed: a save that failed after wrapping leaves no key behind (review item 5).
@@ -463,11 +471,11 @@ export class OrgCredentials implements CredentialResolver {
     const removed = await this.#org(orgId, async (db, tx) => {
       const rows = await db
         .updateTable('ops.credentials')
-        .set({ removed_at: this.#now() })
+        .set({ removed_at: this.#now(), event_version: sql`event_version + 1` })
         .where('org_id', '=', orgId)
         .where('vendor', '=', vendor)
         .where('removed_at', 'is', null)
-        .returning(['id', 'version', 'status', 'superseded_at'])
+        .returning(['id', 'version', 'status', 'superseded_at', 'event_version'])
         .execute();
       if (rows.length > 0) await notifyChanged(db, orgId);
       const current = rows.find((row) => row.superseded_at === null) ?? rows[0];
@@ -475,6 +483,7 @@ export class OrgCredentials implements CredentialResolver {
         await credentialUpdated(tx, {
           id: current.id,
           version: current.version,
+          eventVersion: Number(current.event_version),
           vendor,
           status: CredentialStatusSchema.parse(current.status),
           change: 'removed',
@@ -796,21 +805,34 @@ export class OrgCredentials implements CredentialResolver {
         .forUpdate()
         .executeTakeFirst();
       if (row === undefined) return null;
-      await db
+      const changed = status !== row.status;
+      const { event_version } = await db
         .updateTable('ops.credentials')
-        .set({ status, ...(checkedAt === null ? {} : { validated_at: checkedAt }) })
+        .set({
+          status,
+          ...(checkedAt === null ? {} : { validated_at: checkedAt }),
+          ...(changed ? { event_version: sql`event_version + 1` } : {}),
+        })
         .where('id', '=', id)
         .where('version', '=', version)
-        .execute();
+        .returning('event_version')
+        .executeTakeFirstOrThrow();
       if (options.event && status === 'invalid' && row.status !== 'invalid') {
         await this.#events.emit(tx, {
           type: 'credential.invalid',
           data: { credential_id: id, vendor: VendorSchema.parse(row.vendor) },
         });
       }
-      if (status !== row.status) {
+      if (changed) {
         await notifyChanged(db, orgId);
-        await credentialUpdated(tx, { id, version, vendor: VendorSchema.parse(row.vendor), status, change: 'status' });
+        await credentialUpdated(tx, {
+          id,
+          version,
+          eventVersion: Number(event_version),
+          vendor: VendorSchema.parse(row.vendor),
+          status,
+          change: 'status',
+        });
       }
       return CredentialStatusSchema.parse(row.status);
     });
@@ -863,7 +885,10 @@ async function credentialUpdated(
   tx: AnyTransaction,
   change: {
     id: CredentialId;
+    /** The secret's version (the payload's `version`). */
     version: number;
+    /** The aggregate version: the credential's event_version after this change (review item 29). */
+    eventVersion: number;
     vendor: Vendor;
     status: CredentialStatus;
     change: 'saved' | 'status' | 'removed';
@@ -874,7 +899,7 @@ async function credentialUpdated(
       type: CREDENTIAL_UPDATED_EVENT,
       aggregateType: 'credential',
       aggregateId: change.id,
-      aggregateVersion: change.version,
+      aggregateVersion: change.eventVersion,
       payload: {
         credential_id: change.id,
         version: change.version,

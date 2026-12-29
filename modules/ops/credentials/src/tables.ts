@@ -23,6 +23,8 @@ export interface CredentialsTable {
   carrier_told_at: Generated<Date | null>;
   superseded_at: Date | null;
   removed_at: Date | null;
+  /** bigint: pg answers it as a string. */
+  event_version: ColumnType<string, number | string | undefined, number | string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
