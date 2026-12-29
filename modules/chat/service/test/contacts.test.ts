@@ -137,7 +137,7 @@ describe('the chat_contacts consumer', () => {
     expect(await updates(id)).toHaveLength(3);
   });
 
-  it('links a visitor who gives a number and an address to the number\'s contact, even when the address\'s contact came first', async () => {
+  it("links a visitor who gives a number and an address to the number's contact, even when the address's contact came first", async () => {
     const byAddress: TestIdentity[] = [{ kind: 'email', value: email(6) }];
     const byNumber: TestIdentity[] = [{ kind: 'phone', value: phone(6) }];
     await addContact(database, ORG_A, `con_e${n}`, byAddress);
