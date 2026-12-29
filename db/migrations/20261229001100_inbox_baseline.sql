@@ -25,7 +25,10 @@ SELECT voice.create_module('inbox');
 -- Conversations ------------------------------------------------------------------------------------
 -- One conversation per contact while it is open or snoozed; when it is done, the next item from that
 -- contact starts a new one. Before a contact is known, items group by identity_key: 'phone:+1...',
--- 'email:name@example.com' or 'chat:<chat conversation id>'.
+-- 'email:name@example.com', 'telegram:<account>', 'whatsapp:<account>' or 'chat:<chat conversation id>'.
+-- A conversation with a contact keeps no identity_key, so when core deletes the contact (the foreign key
+-- sets contact_id to null) no unique index can refuse the delete; the core.contact.deleted.v1 consumer
+-- then gives it back the identity of its threads where no other open conversation holds it.
 
 CREATE TABLE inbox.conversations (
   id text PRIMARY KEY,
@@ -49,7 +52,6 @@ CREATE TABLE inbox.conversations (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
-  CONSTRAINT conversations_has_key CHECK (contact_id IS NOT NULL OR identity_key IS NOT NULL),
   CONSTRAINT conversations_snooze CHECK ((status = 'snoozed') = (snoozed_until IS NOT NULL))
 );
 CREATE UNIQUE INDEX conversations_one_active_per_contact ON inbox.conversations (org_id, contact_id)
@@ -130,10 +132,12 @@ SELECT voice.track_updated_at('inbox.items');
 SELECT voice.org_table('inbox.items');
 
 -- Creates the monthly partitions from from_month through months_ahead months after it. A daily job
--- calls it with the current month and 3, so the default partition stays empty.
+-- (inbox.partitions) calls it with the current month and 3, so the default partition stays empty.
+-- Creating a partition needs the parent's owner, so it runs as its definer; only
+-- voice_inbox_platform may call it.
 CREATE FUNCTION inbox.ensure_partitions(from_month date DEFAULT current_date, months_ahead integer DEFAULT 3)
   RETURNS integer
-  LANGUAGE plpgsql SET search_path = pg_catalog
+  LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
   AS $$
 DECLARE
   first_month date := date_trunc('month', from_month)::date;
@@ -305,6 +309,9 @@ END
 $$;
 
 -- Recomputes a conversation's summary from its items, so the result is the same in any arrival order.
+-- The preview is the latest message's (not a note's or an activity's).
+-- needs_action: an item that asks for it (an unhandled voicemail, callback request or hand-off), or a
+-- conversation in a messaging channel whose latest message is the other party's (nobody answered yet).
 CREATE FUNCTION inbox.refresh_conversation(p_org_id text, p_conversation_id text) RETURNS void
   LANGUAGE plpgsql SET search_path = pg_catalog
   AS $$
@@ -315,7 +322,7 @@ BEGIN
     last_item_at = s.last_item_at,
     last_incoming_at = s.last_incoming_at,
     channels = s.channels,
-    needs_action = s.needs_action,
+    needs_action = s.flagged OR coalesce(s.last_message_kind = 'incoming', false),
     preview = s.preview,
     subject = coalesce(c.subject, s.subject)
   FROM (
@@ -325,13 +332,45 @@ BEGIN
       max(occurred_at) AS last_item_at,
       max(occurred_at) FILTER (WHERE kind = 'incoming') AS last_incoming_at,
       coalesce(array_agg(DISTINCT channel) FILTER (WHERE channel NOT IN ('note', 'system')), '{}') AS channels,
-      coalesce(bool_or(needs_action), false) AS needs_action,
-      (array_agg(preview ORDER BY occurred_at DESC, id DESC) FILTER (WHERE kind <> 'activity'))[1] AS preview,
+      coalesce(bool_or(needs_action), false) AS flagged,
+      (array_agg(kind ORDER BY occurred_at DESC, id DESC) FILTER (
+        WHERE kind IN ('incoming', 'outgoing') AND channel IN ('chat', 'telegram', 'whatsapp', 'sms', 'email')
+      ))[1] AS last_message_kind,
+      (array_agg(preview ORDER BY occurred_at DESC, id DESC) FILTER (WHERE kind IN ('incoming', 'outgoing')))[1] AS preview,
       (array_agg(subject ORDER BY occurred_at) FILTER (WHERE subject IS NOT NULL))[1] AS subject
     FROM inbox.items
     WHERE org_id = p_org_id AND conversation_id = p_conversation_id
   ) s
   WHERE c.org_id = p_org_id AND c.id = p_conversation_id;
+END
+$$;
+
+-- Moves everything of conversation p_from into p_into (items, threads, labels, read state, an assignee
+-- p_into lacks) and deletes p_from. Used when two conversations turn out to be one contact's.
+CREATE FUNCTION inbox.merge_conversation(p_org_id text, p_from text, p_into text) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  IF p_from = p_into THEN
+    RETURN;
+  END IF;
+  UPDATE inbox.items SET conversation_id = p_into WHERE org_id = p_org_id AND conversation_id = p_from;
+  UPDATE inbox.source_threads SET conversation_id = p_into WHERE org_id = p_org_id AND conversation_id = p_from;
+  INSERT INTO inbox.conversation_labels (org_id, conversation_id, label_id, added_by, added_at)
+  SELECT org_id, p_into, label_id, added_by, added_at FROM inbox.conversation_labels
+  WHERE org_id = p_org_id AND conversation_id = p_from
+  ON CONFLICT DO NOTHING;
+  INSERT INTO inbox.read_state AS r (org_id, user_id, conversation_id, last_read_at, starred)
+  SELECT org_id, user_id, p_into, last_read_at, starred FROM inbox.read_state
+  WHERE org_id = p_org_id AND conversation_id = p_from
+  ON CONFLICT (org_id, user_id, conversation_id) DO UPDATE
+    SET last_read_at = greatest(r.last_read_at, excluded.last_read_at), starred = r.starred OR excluded.starred;
+  UPDATE inbox.conversations i SET assignee_id = f.assignee_id
+  FROM inbox.conversations f
+  WHERE i.org_id = p_org_id AND i.id = p_into AND i.assignee_id IS NULL
+    AND f.org_id = p_org_id AND f.id = p_from AND f.assignee_id IS NOT NULL;
+  DELETE FROM inbox.conversations WHERE org_id = p_org_id AND id = p_from;
+  PERFORM inbox.refresh_conversation(p_org_id, p_into);
 END
 $$;
 
@@ -406,28 +445,87 @@ BEGIN
 END
 $$;
 
--- Removes a source record's item (deleted at the source for retention or on request).
+-- Drops a thread's routing once none of its items is left, and a conversation once it holds no item
+-- and no thread.
+CREATE FUNCTION inbox.drop_if_empty(p_org_id text, p_source_module text, p_source_thread_id text, p_conversation_id text)
+  RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+BEGIN
+  DELETE FROM inbox.source_threads st
+  WHERE st.org_id = p_org_id AND st.source_module = p_source_module AND st.source_thread_id = p_source_thread_id
+    AND NOT EXISTS (
+      SELECT 1 FROM inbox.items i
+      WHERE i.org_id = p_org_id AND i.source_module = p_source_module AND i.source_thread_id = p_source_thread_id
+    );
+  DELETE FROM inbox.conversations c
+  WHERE c.org_id = p_org_id AND c.id = p_conversation_id
+    AND NOT EXISTS (SELECT 1 FROM inbox.items i WHERE i.org_id = p_org_id AND i.conversation_id = p_conversation_id)
+    AND NOT EXISTS (SELECT 1 FROM inbox.source_threads st WHERE st.org_id = p_org_id AND st.conversation_id = p_conversation_id);
+END
+$$;
+
+-- Removes a source record's item (deleted at the source for retention or on request). A thread left
+-- with no item, and a conversation left with nothing, go with it.
 CREATE FUNCTION inbox.delete_item(p_org_id text, p_source_module text, p_source_id text) RETURNS integer
   LANGUAGE plpgsql SET search_path = pg_catalog
   AS $$
 DECLARE
   removed integer := 0;
-  conversation text;
+  gone record;
 BEGIN
-  FOR conversation IN
+  FOR gone IN
     DELETE FROM inbox.items
     WHERE org_id = p_org_id AND source_module = p_source_module AND source_id = p_source_id
-    RETURNING conversation_id
+    RETURNING conversation_id, source_thread_id
   LOOP
     removed := removed + 1;
-    PERFORM inbox.refresh_conversation(p_org_id, conversation);
+    PERFORM inbox.refresh_conversation(p_org_id, gone.conversation_id);
+    PERFORM inbox.drop_if_empty(p_org_id, p_source_module, gone.source_thread_id, gone.conversation_id);
   END LOOP;
   RETURN removed;
 END
 $$;
 
--- A channel thread got its contact (a visitor gave a phone number, a caller was matched): its items
--- move to the contact's open conversation, and an emptied conversation is removed.
+-- Removes every item of a channel thread (a chat conversation erased, an SMS or email thread deleted)
+-- and the thread's routing; a conversation left with nothing goes too.
+CREATE FUNCTION inbox.delete_thread(p_org_id text, p_source_module text, p_source_thread_id text) RETURNS integer
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+DECLARE
+  removed integer := 0;
+  touched text[];
+  conversation text;
+BEGIN
+  SELECT array_agg(DISTINCT s.conversation_id) INTO touched FROM (
+    SELECT conversation_id FROM inbox.items
+    WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id
+    UNION
+    SELECT conversation_id FROM inbox.source_threads
+    WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id
+  ) s;
+  DELETE FROM inbox.items
+  WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
+  GET DIAGNOSTICS removed = ROW_COUNT;
+  DELETE FROM inbox.source_threads
+  WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
+  FOREACH conversation IN ARRAY coalesce(touched, '{}') LOOP
+    PERFORM inbox.refresh_conversation(p_org_id, conversation);
+    PERFORM inbox.drop_if_empty(p_org_id, p_source_module, p_source_thread_id, conversation);
+  END LOOP;
+  RETURN removed;
+END
+$$;
+
+-- A channel thread's contact changed: a visitor gave a number, a caller was matched, a contact was
+-- merged or deleted. p_contact_id is the contact the thread names now (null: none). Returns the
+-- conversation the thread feeds afterwards, or null for a thread the inbox doesn't know.
+--   * With a contact: an open or snoozed conversation that holds only that contact's threads takes the
+--     contact (or is merged into the contact's open one); one shared with other threads gives this
+--     thread's items to the contact's open conversation. A done, spam or trash conversation keeps its
+--     items and takes the contact when nothing else in it names another.
+--   * Without one: when no thread of the conversation names its contact any more, the conversation
+--     goes back to the thread's identity, unless another open conversation already holds it.
 CREATE FUNCTION inbox.link_contact(
   p_org_id text,
   p_source_module text,
@@ -439,25 +537,87 @@ CREATE FUNCTION inbox.link_contact(
   AS $$
 DECLARE
   old_conversation text;
+  old_status text;
+  old_contact text;
+  old_identity text;
+  thread_identity text;
+  others integer;
   target text;
 BEGIN
-  SELECT conversation_id INTO old_conversation FROM inbox.source_threads
+  SELECT st.conversation_id, st.identity_key, c.status, c.contact_id, c.identity_key
+    INTO old_conversation, thread_identity, old_status, old_contact, old_identity
+  FROM inbox.source_threads st
+  JOIN inbox.conversations c ON c.org_id = st.org_id AND c.id = st.conversation_id
+  WHERE st.org_id = p_org_id AND st.source_module = p_source_module AND st.source_thread_id = p_source_thread_id
+  FOR UPDATE OF c;
+  IF old_conversation IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE inbox.source_threads SET contact_id = p_contact_id
   WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
 
-  DELETE FROM inbox.source_threads
-  WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
-  target := inbox.resolve_conversation(p_org_id, p_source_module, p_source_thread_id, p_contact_id, NULL, p_new_id);
+  IF p_contact_id IS NULL THEN
+    IF (old_contact IS NOT NULL OR old_identity IS NULL) AND thread_identity IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM inbox.source_threads
+      WHERE org_id = p_org_id AND conversation_id = old_conversation AND contact_id IS NOT NULL
+        AND contact_id = old_contact
+    ) THEN
+      UPDATE inbox.conversations c SET
+        contact_id = NULL,
+        identity_key = CASE
+          WHEN c.status NOT IN ('open', 'snoozed') OR NOT EXISTS (
+            SELECT 1 FROM inbox.conversations o
+            WHERE o.org_id = p_org_id AND o.contact_id IS NULL AND o.identity_key = thread_identity
+              AND o.status IN ('open', 'snoozed') AND o.id <> old_conversation
+          ) THEN thread_identity
+        END
+      WHERE c.org_id = p_org_id AND c.id = old_conversation;
+    END IF;
+    RETURN old_conversation;
+  END IF;
 
-  IF old_conversation IS NOT NULL AND old_conversation <> target THEN
+  IF old_contact IS NOT DISTINCT FROM p_contact_id THEN
+    RETURN old_conversation;
+  END IF;
+
+  SELECT count(*) INTO others FROM inbox.source_threads
+  WHERE org_id = p_org_id AND conversation_id = old_conversation
+    AND NOT (source_module = p_source_module AND source_thread_id = p_source_thread_id)
+    AND contact_id IS DISTINCT FROM p_contact_id;
+
+  IF old_status NOT IN ('open', 'snoozed') THEN
+    IF others = 0 THEN
+      UPDATE inbox.conversations SET contact_id = p_contact_id, identity_key = NULL
+      WHERE org_id = p_org_id AND id = old_conversation;
+    END IF;
+    RETURN old_conversation;
+  END IF;
+
+  SELECT id INTO target FROM inbox.conversations
+  WHERE org_id = p_org_id AND contact_id = p_contact_id AND status IN ('open', 'snoozed') AND id <> old_conversation;
+
+  IF target IS NULL THEN
+    IF others = 0 THEN
+      UPDATE inbox.conversations SET contact_id = p_contact_id, identity_key = NULL
+      WHERE org_id = p_org_id AND id = old_conversation;
+      RETURN old_conversation;
+    END IF;
+    INSERT INTO inbox.conversations (id, org_id, contact_id) VALUES (p_new_id, p_org_id, p_contact_id)
+    RETURNING id INTO target;
+  END IF;
+
+  IF others = 0 THEN
+    PERFORM inbox.merge_conversation(p_org_id, old_conversation, target);
+  ELSE
     UPDATE inbox.items SET conversation_id = target
     WHERE org_id = p_org_id AND conversation_id = old_conversation
       AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
+    UPDATE inbox.source_threads SET conversation_id = target
+    WHERE org_id = p_org_id AND source_module = p_source_module AND source_thread_id = p_source_thread_id;
     PERFORM inbox.refresh_conversation(p_org_id, old_conversation);
-    DELETE FROM inbox.conversations c
-    WHERE c.org_id = p_org_id AND c.id = old_conversation AND c.item_count = 0
-      AND NOT EXISTS (SELECT 1 FROM inbox.source_threads st WHERE st.org_id = p_org_id AND st.conversation_id = old_conversation);
+    PERFORM inbox.refresh_conversation(p_org_id, target);
   END IF;
-  PERFORM inbox.refresh_conversation(p_org_id, target);
   RETURN target;
 END
 $$;
