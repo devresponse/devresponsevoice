@@ -1292,7 +1292,7 @@ export type paths = {
             cookie?: never;
         };
         /**
-         * Totals for the dashboard: calls, chats, bookings, messages and setup
+         * Totals for the dashboard: calls, chats, texts, emails, the inbox, bookings, messages and setup
          * @description Counts the last `days` days, today included, in the organization's time zone, and the same span before them. The Voice UI's dashboard shows these figures as they are. The month's usage is in `getUsage` and `getChatUsage`, and the coming appointments in `listAppointments`.
          */
         get: operations["getDashboard"];
@@ -4189,10 +4189,13 @@ export type components = {
                 date: string;
             }[] | null;
             documents: components["schemas"]["DashboardDocuments"];
+            emails: components["schemas"]["DashboardEmails"];
+            inbox: components["schemas"]["DashboardInbox"];
             messages: components["schemas"]["DashboardMessages"];
             period: components["schemas"]["DashboardPeriod"];
             placed_calls: components["schemas"]["DashboardPlacedCalls"];
             setup: components["schemas"]["DashboardSetup"];
+            texts: components["schemas"]["DashboardTexts"];
         };
         DashboardAgent: {
             /** @description Null for chats answered under the chat's own instructions. */
@@ -4319,6 +4322,25 @@ export type components = {
             }[];
             ready: number;
         } | null;
+        /** @description Emails of the period (listEmailThreadMessages). */
+        DashboardEmails: {
+            previous_received: number;
+            /** @description Emails people sent to the organization's addresses, without spam. */
+            received: number;
+            /** @description Emails that went out, without those that failed or bounced. */
+            sent: number;
+        } | null;
+        /** @description The unified inbox now (listInboxConversations). */
+        DashboardInbox: {
+            /** @description Open conversations that wait for the team, whatever the period: what `listInboxConversations` lists with `needs_action=true`. The others wait because of a voicemail, a message or a chat, which `messages.new_now` and `chats.waiting_now` count too, so never add these figures up. */
+            needs_action_now: {
+                /** @description Those whose latest message is an email nobody answered. */
+                emails: number;
+                /** @description Those whose latest message is a text nobody answered. */
+                texts: number;
+                total: number;
+            };
+        } | null;
         /** @description Messages and voicemails (listMessages). */
         DashboardMessages: {
             by_chat: number;
@@ -4388,6 +4410,14 @@ export type components = {
             numbers: number;
             numbers_without_agent: number;
             services: number;
+        } | null;
+        /** @description Text messages of the period (listSmsThreadMessages). */
+        DashboardTexts: {
+            previous_received: number;
+            /** @description Texts people sent to the organization's numbers. */
+            received: number;
+            /** @description Texts that went out, without verification codes and those that failed. */
+            sent: number;
         } | null;
         /** @description An event that one consumer kept failing and gave up on, while the consumer went on with the next ones. The relay replays it once by itself 5 minutes on; after that the operator replays or discards it. */
         DeadLetter: {

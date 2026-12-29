@@ -5078,6 +5078,15 @@
             },
             "description": "The same calls and chats by weekday, Monday first, and time of day: morning 6 to 12, afternoon 12 to 17, evening 17 to 22, night 22 to 6 (each weekday’s own hours before 6 and after 22)."
           },
+          "texts": {
+            "$ref": "#/components/schemas/DashboardTexts"
+          },
+          "emails": {
+            "$ref": "#/components/schemas/DashboardEmails"
+          },
+          "inbox": {
+            "$ref": "#/components/schemas/DashboardInbox"
+          },
           "appointments": {
             "$ref": "#/components/schemas/DashboardAppointments"
           },
@@ -5128,6 +5137,9 @@
           "chats",
           "days",
           "busiest",
+          "texts",
+          "emails",
+          "inbox",
           "appointments",
           "messages",
           "contacts",
@@ -5529,6 +5541,99 @@
           "latest_unanswered"
         ],
         "description": "Chats on websites and in messaging apps (listChatConversations)."
+      },
+      "DashboardTexts": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Texts people sent to the organization's numbers."
+          },
+          "previous_received": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Texts that went out, without verification codes and those that failed."
+          }
+        },
+        "required": [
+          "received",
+          "previous_received",
+          "sent"
+        ],
+        "description": "Text messages of the period (listSmsThreadMessages)."
+      },
+      "DashboardEmails": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "received": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Emails people sent to the organization's addresses, without spam."
+          },
+          "previous_received": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sent": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Emails that went out, without those that failed or bounced."
+          }
+        },
+        "required": [
+          "received",
+          "previous_received",
+          "sent"
+        ],
+        "description": "Emails of the period (listEmailThreadMessages)."
+      },
+      "DashboardInbox": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "needs_action_now": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "texts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those whose latest message is a text nobody answered."
+              },
+              "emails": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those whose latest message is an email nobody answered."
+              }
+            },
+            "required": [
+              "total",
+              "texts",
+              "emails"
+            ],
+            "description": "Open conversations that wait for the team, whatever the period: what `listInboxConversations` lists with `needs_action=true`. The others wait because of a voicemail, a message or a chat, which `messages.new_now` and `chats.waiting_now` count too, so never add these figures up."
+          }
+        },
+        "required": [
+          "needs_action_now"
+        ],
+        "description": "The unified inbox now (listInboxConversations)."
       },
       "DashboardAppointments": {
         "type": [
@@ -24367,7 +24472,7 @@
         "tags": [
           "Dashboard"
         ],
-        "summary": "Totals for the dashboard: calls, chats, bookings, messages and setup",
+        "summary": "Totals for the dashboard: calls, chats, texts, emails, the inbox, bookings, messages and setup",
         "description": "Counts the last `days` days, today included, in the organization's time zone, and the same span before them. The Voice UI's dashboard shows these figures as they are. The month's usage is in `getUsage` and `getChatUsage`, and the coming appointments in `listAppointments`.",
         "security": [
           {
