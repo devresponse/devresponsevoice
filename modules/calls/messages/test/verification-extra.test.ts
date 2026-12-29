@@ -238,7 +238,9 @@ describe("a call's records", () => {
     });
     // The PIN is the contact's, not the call's.
     expect(
-      await inOrg((tx) => inModule(tx, 'calls', (db) => db.selectFrom('calls.contact_pins').select('contact_id').execute())),
+      await inOrg((tx) =>
+        inModule(tx, 'calls', (db) => db.selectFrom('calls.contact_pins').select('contact_id').execute()),
+      ),
     ).toHaveLength(1);
   });
 });

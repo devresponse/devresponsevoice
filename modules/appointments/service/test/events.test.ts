@@ -126,7 +126,12 @@ describe('appointment events', () => {
     );
     const later = openings.slots.at(-1)?.id ?? '';
     const moved = await withOrg(database.db, ORG, (tx) =>
-      h.appointments.changeAppointment(tx, ctx, { appointment_id: id, action: 'reschedule', slot: later, mode: 'book' }),
+      h.appointments.changeAppointment(tx, ctx, {
+        appointment_id: id,
+        action: 'reschedule',
+        slot: later,
+        mode: 'book',
+      }),
     );
     expect(moved.result).toBe('rescheduled');
     const events = await eventsOf(ORG, id);

@@ -172,7 +172,11 @@ export class PostgresAppointmentService implements AppointmentService {
     return scoped(tx, () => this.#bookAppointment(tx, ctx, input));
   }
 
-  async #bookAppointment(tx: OrgTransaction, ctx: CallContext, input: BookAppointmentInput): Promise<BookAppointmentOutput> {
+  async #bookAppointment(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    input: BookAppointmentInput,
+  ): Promise<BookAppointmentOutput> {
     const service = await this.#bookableService(tx, input.service);
     const phone = bookingPhone(ctx, input);
     const timeZone = await orgTimeZone(tx);
@@ -606,11 +610,7 @@ export function requireSameOrg(tx: OrgTransaction, ctx: CallContext): void {
 
 /** The organization's time zone (8 `orgs.timezone`; Q22). */
 export async function orgTimeZone(tx: OrgTransaction): Promise<TimeZone> {
-  const row = await apptDb(tx)
-    .selectFrom('core.orgs')
-    .select('timezone')
-    .where('id', '=', tx.orgId)
-    .executeTakeFirst();
+  const row = await apptDb(tx).selectFrom('core.orgs').select('timezone').where('id', '=', tx.orgId).executeTakeFirst();
   if (row === undefined) throw new DomainError('not_found', 'Voice is not enabled for this organization.');
   return row.timezone;
 }

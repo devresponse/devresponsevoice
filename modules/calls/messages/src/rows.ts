@@ -11,8 +11,8 @@ import {
   type MessageSource,
   voicemailMessageBody,
 } from '@devresponse/voice-contracts';
-import type { Selectable } from 'kysely';
 import type { AllTables } from '@devresponse/voice-db';
+import type { Selectable } from 'kysely';
 
 export interface MessageRow {
   id: string;

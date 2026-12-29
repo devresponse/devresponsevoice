@@ -268,7 +268,11 @@ export class PostgresCallerVerification implements CallerVerification {
     }
     let pending: PendingVerification | null = null;
     if (call.pending_method !== null && call.pending_contact_id !== null && call.pending_since !== null) {
-      pending = { method: call.pending_method as PendingVerification['method'], contactId: call.pending_contact_id, since: call.pending_since };
+      pending = {
+        method: call.pending_method as PendingVerification['method'],
+        contactId: call.pending_contact_id,
+        since: call.pending_since,
+      };
     }
     return {
       callId,
@@ -486,12 +490,7 @@ export class PostgresCallerVerification implements CallerVerification {
       .executeTakeFirstOrThrow();
   }
 
-  async #update(
-    db: Db,
-    tx: OrgTransaction,
-    callId: CallId,
-    values: Updateable<CallVerificationsTable>,
-  ): Promise<void> {
+  async #update(db: Db, tx: OrgTransaction, callId: CallId, values: Updateable<CallVerificationsTable>): Promise<void> {
     await db
       .updateTable('calls.verifications')
       .set(values)
@@ -565,11 +564,11 @@ export async function setContactPin(
 export async function requireContact(tx: OrgTransaction, contactId: ContactId): Promise<void> {
   const contact = await scoped(tx, (db) =>
     db
-    .selectFrom('core.contacts')
-    .select('id')
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', contactId)
-    .executeTakeFirst(),
+      .selectFrom('core.contacts')
+      .select('id')
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', contactId)
+      .executeTakeFirst(),
   );
   if (contact === undefined) throw new DomainError('not_found', 'There is no such contact.');
 }

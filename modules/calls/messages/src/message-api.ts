@@ -9,7 +9,13 @@
 // Marking one handled emits its table's event: calls.callback.handled.v1, calls.voicemail.handled.v1,
 // or (as the chat module) chat.handoff.handled.v1. Every function runs as the calls module (db.ts).
 
-import { DomainError, type MessageCallback, type MessageId, type MessageSource, type OrgTransaction } from '@devresponse/voice-contracts';
+import {
+  DomainError,
+  type MessageCallback,
+  type MessageId,
+  type MessageSource,
+  type OrgTransaction,
+} from '@devresponse/voice-contracts';
 import { emit } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { listChatHandoffs, setChatHandoffHandled } from './chat-handoffs.ts';
@@ -78,7 +84,11 @@ export async function listMessages(
   const take = query.limit + 1;
   const handled = query.status === undefined ? undefined : query.status === 'handled';
   const after = query.after;
-  let callbacks = db.selectFrom('calls.callback_requests').selectAll().select(POSITION.as('position')).where('org_id', '=', tx.orgId);
+  let callbacks = db
+    .selectFrom('calls.callback_requests')
+    .selectAll()
+    .select(POSITION.as('position'))
+    .where('org_id', '=', tx.orgId);
   if (handled === false) callbacks = callbacks.where('handled_at', 'is', null);
   if (handled === true) callbacks = callbacks.where('handled_at', 'is not', null);
   if (query.urgent !== undefined) callbacks = callbacks.where('urgent', '=', query.urgent);

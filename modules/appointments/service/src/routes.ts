@@ -83,13 +83,14 @@ routes.openapi(calls.listAppointments, async (c) => {
   const { db } = services(c);
   const page = await withOrg(db, c.get('orgId'), (tx) =>
     scoped(tx, () =>
-    listAppointments(tx, {
-      limit: query.limit,
-      ...(query.status === undefined ? {} : { status: query.status }),
-      ...(query.from === undefined ? {} : { from: new Date(query.from) }),
-      ...(query.to === undefined ? {} : { to: new Date(query.to) }),
-      ...(after === undefined ? {} : { after }),
-    })),
+      listAppointments(tx, {
+        limit: query.limit,
+        ...(query.status === undefined ? {} : { status: query.status }),
+        ...(query.from === undefined ? {} : { from: new Date(query.from) }),
+        ...(query.to === undefined ? {} : { to: new Date(query.to) }),
+        ...(after === undefined ? {} : { after }),
+      }),
+    ),
   );
   return c.json(
     {
@@ -106,23 +107,23 @@ routes.openapi(calls.createAppointment, async (c) => {
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, () =>
-    createAppointment(tx, depsFromServices(s), {
-      contactId: body.contact_id,
-      serviceId: body.service_id,
-      staffId: body.staff_id ?? null,
-      name: body.name,
-      startsAt: new Date(body.starts_at),
-      status: body.status ?? 'booked',
-      reminderCall: body.reminder_call ?? false,
-    })),
+      createAppointment(tx, depsFromServices(s), {
+        contactId: body.contact_id,
+        serviceId: body.service_id,
+        staffId: body.staff_id ?? null,
+        name: body.name,
+        startsAt: new Date(body.starts_at),
+        status: body.status ?? 'booked',
+        reminderCall: body.reminder_call ?? false,
+      }),
+    ),
   );
   return c.json(created, 201);
 });
 
 routes.openapi(calls.getAppointment, async (c) => {
   const { id } = c.req.valid('param');
-  const detail = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    scoped(tx, () => appointmentDetail(tx, id)));
+  const detail = await withOrg(services(c).db, c.get('orgId'), (tx) => scoped(tx, () => appointmentDetail(tx, id)));
   return c.json(detail, 200);
 });
 
@@ -133,16 +134,17 @@ routes.openapi(calls.patchAppointment, async (c) => {
   const s = services(c);
   const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    const current = await requireAppointment(tx, id, true);
-    assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
-    return patchAppointment(tx, depsFromServices(s), current, {
-      ...(body.staff_id === undefined ? {} : { staffId: body.staff_id }),
-      ...(body.name === undefined ? {} : { name: body.name }),
-      ...(body.starts_at === undefined ? {} : { startsAt: new Date(body.starts_at) }),
-      ...(body.status === undefined ? {} : { status: body.status }),
-      ...(body.reminder_call === undefined ? {} : { reminderCall: body.reminder_call }),
-    });
-  }));
+      const current = await requireAppointment(tx, id, true);
+      assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
+      return patchAppointment(tx, depsFromServices(s), current, {
+        ...(body.staff_id === undefined ? {} : { staffId: body.staff_id }),
+        ...(body.name === undefined ? {} : { name: body.name }),
+        ...(body.starts_at === undefined ? {} : { startsAt: new Date(body.starts_at) }),
+        ...(body.status === undefined ? {} : { status: body.status }),
+        ...(body.reminder_call === undefined ? {} : { reminderCall: body.reminder_call }),
+      });
+    }),
+  );
   return c.json(changed, 200);
 });
 
@@ -151,10 +153,11 @@ routes.openapi(calls.deleteAppointment, async (c) => {
   const s = services(c);
   await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    const current = await requireAppointment(tx, id, true);
-    assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
-    await deleteAppointment(tx, depsFromServices(s), current);
-  }));
+      const current = await requireAppointment(tx, id, true);
+      assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
+      await deleteAppointment(tx, depsFromServices(s), current);
+    }),
+  );
   return c.body(null, 204);
 });
 
@@ -181,8 +184,7 @@ routes.openapi(org.staff.list, async (c) => {
   const query = c.req.valid('query');
   const after = createdAfter(query.cursor);
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    scoped(tx, () =>
-    listStaffPage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
+    scoped(tx, () => listStaffPage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
   );
   return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
 });
@@ -193,16 +195,16 @@ routes.openapi(org.staff.create, async (c) => {
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    const member = await addStaff(tx, { name }, s.now());
-    return requireStaff(tx, member.id);
-  }));
+      const member = await addStaff(tx, { name }, s.now());
+      return requireStaff(tx, member.id);
+    }),
+  );
   return c.json(created, 201);
 });
 
 routes.openapi(org.staff.get, async (c) => {
   const { id } = c.req.valid('param');
-  const member = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    scoped(tx, () => requireStaff(tx, id)));
+  const member = await withOrg(services(c).db, c.get('orgId'), (tx) => scoped(tx, () => requireStaff(tx, id)));
   return c.json(member, 200);
 });
 
@@ -211,10 +213,11 @@ routes.openapi(org.staff.patch, async (c) => {
   const body = c.req.valid('json') as { name?: string };
   const changed = await withOrg(services(c).db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
-    if (body.name !== undefined) await renameStaff(tx, id as StaffId, body.name);
-    return requireStaff(tx, id);
-  }));
+      assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
+      if (body.name !== undefined) await renameStaff(tx, id as StaffId, body.name);
+      return requireStaff(tx, id);
+    }),
+  );
   return c.json(changed, 200);
 });
 
@@ -223,9 +226,10 @@ routes.openapi(org.staff.delete, async (c) => {
   const { id } = c.req.valid('param');
   await withOrg(services(c).db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
-    await removeStaff(tx, id as StaffId);
-  }));
+      assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
+      await removeStaff(tx, id as StaffId);
+    }),
+  );
   return c.body(null, 204);
 });
 
@@ -233,8 +237,7 @@ routes.openapi(org.availabilityRules.list, async (c) => {
   const query = c.req.valid('query');
   const after = createdAfter(query.cursor);
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    scoped(tx, () =>
-    listRulePage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
+    scoped(tx, () => listRulePage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
   );
   return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
 });
@@ -243,14 +246,14 @@ routes.openapi(org.availabilityRules.create, async (c) => {
   const body = c.req.valid('json') as unknown as AvailabilityRuleBody;
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
-    scoped(tx, () => createRule(tx, depsFromServices(s), body, s.now())));
+    scoped(tx, () => createRule(tx, depsFromServices(s), body, s.now())),
+  );
   return c.json(created, 201);
 });
 
 routes.openapi(org.availabilityRules.get, async (c) => {
   const { id } = c.req.valid('param');
-  const rule = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    scoped(tx, () => requireRule(tx, id)));
+  const rule = await withOrg(services(c).db, c.get('orgId'), (tx) => scoped(tx, () => requireRule(tx, id)));
   return c.json(rule, 200);
 });
 
@@ -260,10 +263,11 @@ routes.openapi(org.availabilityRules.patch, async (c) => {
   const s = services(c);
   const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    const current = await requireRule(tx, id, true);
-    assertIfMatch(c, etagOf(current));
-    return patchRule(tx, depsFromServices(s), current, body);
-  }));
+      const current = await requireRule(tx, id, true);
+      assertIfMatch(c, etagOf(current));
+      return patchRule(tx, depsFromServices(s), current, body);
+    }),
+  );
   return c.json(changed, 200);
 });
 
@@ -271,9 +275,10 @@ routes.openapi(org.availabilityRules.delete, async (c) => {
   const { id } = c.req.valid('param');
   await withOrg(services(c).db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
-    assertIfMatch(c, etagOf(await requireRule(tx, id, true)));
-    await removeAvailabilityRule(tx, id);
-  }));
+      assertIfMatch(c, etagOf(await requireRule(tx, id, true)));
+      await removeAvailabilityRule(tx, id);
+    }),
+  );
   return c.body(null, 204);
 });
 

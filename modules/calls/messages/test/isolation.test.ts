@@ -58,7 +58,10 @@ beforeAll(async () => {
         .insertInto('calls.verified_contacts')
         .values({ org_id: ORG_A, call_id: CALL, contact_id: contact, method: 'pin', verified_at: new Date() })
         .execute();
-      await db.insertInto('calls.verification_codes').values({ org_id: ORG_A, contact_id: contact, call_id: CALL }).execute();
+      await db
+        .insertInto('calls.verification_codes')
+        .values({ org_id: ORG_A, contact_id: contact, call_id: CALL })
+        .execute();
       await db.insertInto('calls.staff_notices').values({ org_id: ORG_A, call_id: CALL, outcome: 'waiting' }).execute();
     }),
   );
@@ -99,7 +102,10 @@ describe('tenant isolation of the calls messages tables (12)', () => {
   it('the calls role writes no table of another module', async () => {
     const attempt = withOrg(database.db, ORG_A, (tx) =>
       scoped(tx, (db) =>
-        db.insertInto('appointments.services').values({ id: 'svc_iso_direct', org_id: ORG_A, name: 'Direct' }).execute(),
+        db
+          .insertInto('appointments.services')
+          .values({ id: 'svc_iso_direct', org_id: ORG_A, name: 'Direct' })
+          .execute(),
       ),
     );
     await expect(attempt).rejects.toThrow();

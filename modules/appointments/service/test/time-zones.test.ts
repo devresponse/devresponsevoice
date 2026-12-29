@@ -10,8 +10,7 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import { instantsOf, localDateOf, slotSpan, startOfDay, wallClock, weekdayNumber } from '../src/time.ts';
-import { appointmentDriver, clearAppointments, type Harness, harness, startCall } from './helpers.ts';
-import { addService } from './helpers.ts';
+import { addService, appointmentDriver, clearAppointments, type Harness, harness, startCall } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_appointments_tz';
@@ -30,14 +29,16 @@ async function world(timeZone: TimeZone, now: string): Promise<{ service: string
   h.clock.set(now);
   const driver = appointmentDriver(database, h);
   await driver.setTimeZone(ORG, timeZone);
-  const service = (await addService(database, h, ORG, {
-    name: 'Haircut',
-    description: null,
-    durationMinutes: 30,
-    price: null,
-    priceNote: null,
-    booking: 'book',
-  })).id;
+  const service = (
+    await addService(database, h, ORG, {
+      name: 'Haircut',
+      description: null,
+      durationMinutes: 30,
+      price: null,
+      priceNote: null,
+      booking: 'book',
+    })
+  ).id;
   const staff = await withOrg(database.db, ORG, async (tx) => (await addStaff(tx, { name: 'Alex Martin' })).id);
   const call: CallContext = {
     orgId: ORG,

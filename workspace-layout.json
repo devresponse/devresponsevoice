@@ -224,7 +224,7 @@
       "name": "@devresponse/voice-calls-messages",
       "owner": "W1-APPT",
       "kind": "domain",
-      "note": "Messages (callbacks, safety-net voicemails, the chat hand-offs listed with them), caller verification and the staff notices' voicemail email, in the calls schema."
+      "note": "Messages (callbacks, safety-net voicemails, the chat hand-offs listed with them), caller verification, the voicemail email and message retention, in the calls schema."
     },
     {
       "path": "modules/calls/setup",

@@ -67,11 +67,7 @@ export async function insertChatHandoff(
 /** One chat hand-off, read as the chat module; `lock` takes it for an update. */
 export async function readChatHandoff(tx: OrgTransaction, id: string, lock = false): Promise<HandoffRow | undefined> {
   return inModule(tx, 'chat', (db) => {
-    let select = db
-      .selectFrom('chat.handoff_requests')
-      .selectAll()
-      .where('org_id', '=', tx.orgId)
-      .where('id', '=', id);
+    let select = db.selectFrom('chat.handoff_requests').selectAll().where('org_id', '=', tx.orgId).where('id', '=', id);
     if (lock) select = select.forUpdate();
     return select.executeTakeFirst();
   });

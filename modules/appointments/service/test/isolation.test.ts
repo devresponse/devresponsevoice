@@ -129,7 +129,9 @@ describe('tenant isolation of the appointments tables (12)', () => {
 
   it('the appointments role writes no table of another module', async () => {
     const attempt = withOrg(database.db, ORG_A, (tx) =>
-      scoped(tx, (db) => db.insertInto('core.staff').values({ id: 'stf_iso_direct', org_id: ORG_A, name: 'Direct' }).execute()),
+      scoped(tx, (db) =>
+        db.insertInto('core.staff').values({ id: 'stf_iso_direct', org_id: ORG_A, name: 'Direct' }).execute(),
+      ),
     );
     await expect(attempt).rejects.toThrow();
   });

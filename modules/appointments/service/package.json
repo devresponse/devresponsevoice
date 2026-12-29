@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Appointments, messages and caller verification: availability rules and staff, findOpenings, booking, changes and the changes that wait for the staff, messages with callbacks, PIN and texted-code verification, the staff emails and the appointment and message endpoints (W1-APPT, design 2.1, 7.5, 10.3 to 10.5).",
+  "description": "The appointments module: the service catalogue, availability rules and staff, findOpenings, booking, changes and the changes that wait for the staff, the staff email after a call, and the appointment, service, staff and rule endpoints (W1-APPT, design 2.1, 7.5, 10.3 to 10.5).",
   "exports": {
     ".": "./src/index.ts"
   },

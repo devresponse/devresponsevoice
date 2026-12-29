@@ -36,7 +36,9 @@ async function outbox(module: 'calls' | 'chat', aggregateId: string) {
 }
 
 function handle(id: string, handled: boolean) {
-  return inOrg((tx) => inModule(tx, 'calls', () => setMessageStatus(tx, id, handled ? 'handled' : 'new', h.clock.now())));
+  return inOrg((tx) =>
+    inModule(tx, 'calls', () => setMessageStatus(tx, id, handled ? 'handled' : 'new', h.clock.now())),
+  );
 }
 
 async function call(callId: string): Promise<CallContext> {
@@ -81,7 +83,7 @@ describe('calls messages events', () => {
     const after = await outbox('calls', output.message_id);
     expect(after.map((event) => event.type)).toEqual(['calls.callback.requested.v1', 'calls.callback.handled.v1']);
     expect(after[1]?.payload).toMatchObject({ message_id: output.message_id, call_id: ctx.callId });
-    expect(typeof (after[1]?.payload as { handled_at: unknown }).handled_at).toBe('string');
+    expect(typeof (after[1]?.payload as { handled_at?: unknown } | undefined)?.handled_at).toBe('string');
     await handle(output.message_id, false);
     const reopened = await outbox('calls', output.message_id);
     expect(reopened[2]).toMatchObject({ type: 'calls.callback.handled.v1', payload: { handled_at: null } });

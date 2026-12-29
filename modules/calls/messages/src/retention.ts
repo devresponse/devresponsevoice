@@ -14,7 +14,14 @@
 
 import { RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { type AllTables, inModule, type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  inModule,
+  type PlatformTransaction,
+  platformDb,
+  type VoiceDatabase,
+  withPlatform,
+} from '@devresponse/voice-db';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import { purgeChatHandoffs } from './chat-handoffs.ts';
 

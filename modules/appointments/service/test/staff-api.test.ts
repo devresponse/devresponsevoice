@@ -10,8 +10,15 @@ import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import { scoped } from '../src/db.ts';
 import { caller, OPERATOR, servicesFor, type TestApi, testApi } from './api-harness.ts';
-import { clearAppointments, ensureOrg, type Harness, harness, seedAppointment, seedContact } from './helpers.ts';
-import { addService } from './helpers.ts';
+import {
+  addService,
+  clearAppointments,
+  ensureOrg,
+  type Harness,
+  harness,
+  seedAppointment,
+  seedContact,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_staff_api_a';
@@ -28,14 +35,16 @@ beforeEach(async () => {
   h.clock.set('2026-12-07T14:00:00Z');
   await ensureOrg(database, ORG);
   await ensureOrg(database, OTHER);
-  haircut = (await addService(database, h, ORG, {
-    name: 'Haircut',
-    description: null,
-    durationMinutes: 30,
-    price: null,
-    priceNote: null,
-    booking: 'book',
-  })).id;
+  haircut = (
+    await addService(database, h, ORG, {
+      name: 'Haircut',
+      description: null,
+      durationMinutes: 30,
+      price: null,
+      priceNote: null,
+      booking: 'book',
+    })
+  ).id;
   const now = h.clock.now();
   api = testApi(servicesFor(database, h), {
     manager: caller(['voice.agents.manage', 'voice.calls.read'], ORG, now),
@@ -125,11 +134,9 @@ describe('/v1/staff', () => {
     expect((await api.call('GET', `/v1/staff/${alex}`, 'manager')).status).toBe(404);
     expect((await api.call('GET', '/v1/availability-rules', 'manager')).body.items).toEqual([]);
     const row = await withOrg(database.db, ORG, (tx) =>
-      scoped(tx, (db) => db
-        .selectFrom('appointments.appointments')
-        .select('staff_id')
-        .where('id', '=', appointment)
-        .executeTakeFirst()),
+      scoped(tx, (db) =>
+        db.selectFrom('appointments.appointments').select('staff_id').where('id', '=', appointment).executeTakeFirst(),
+      ),
     );
     expect(row).toEqual({ staff_id: null });
   });
@@ -166,11 +173,13 @@ describe('/v1/availability-rules', () => {
       slot_minutes: 30,
     });
     const stored = await withOrg(database.db, ORG, (tx) =>
-      scoped(tx, (db) => db
-        .selectFrom('appointments.availability_rules')
-        .select(['weekday', 'end_time'])
-        .where('id', '=', made.body.id)
-        .executeTakeFirst()),
+      scoped(tx, (db) =>
+        db
+          .selectFrom('appointments.availability_rules')
+          .select(['weekday', 'end_time'])
+          .where('id', '=', made.body.id)
+          .executeTakeFirst(),
+      ),
     );
     expect(stored).toEqual({ weekday: 2, end_time: '24:00:00' });
 
@@ -291,6 +300,5 @@ describe("another organization's rows (12)", () => {
     expect((await api.call('PATCH', `/v1/availability-rules/${rule}`, 'other', { day: 'fri' })).status).toBe(404);
     expect((await api.call('DELETE', `/v1/availability-rules/${rule}`, 'other')).status).toBe(404);
     expect((await api.call('GET', '/v1/availability-rules', 'other')).body.items).toEqual([]);
-
   });
 });

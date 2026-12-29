@@ -16,7 +16,7 @@
 // idempotency key.
 //
 // A voicemail the safety net recorded (IN-10) has no call: its email is the calls module's
-// (`appointments.voicemail_email` in @devresponse/voice-calls-messages).
+// (`calls.voicemail_email` in @devresponse/voice-calls-messages).
 
 import { env as apiKitEnv, domain, jobServices, type Services } from '@devresponse/voice-api-kit';
 import type { CallId, Mail, OrgId, OrgTransaction, PeopleDirectory } from '@devresponse/voice-contracts';

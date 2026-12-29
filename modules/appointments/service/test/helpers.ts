@@ -95,11 +95,17 @@ export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber' |
   }
 }
 
+/** The join builder contactQuery's untyped transaction hands its join. */
+interface JoinOn {
+  onRef(left: string, op: string, right: string): JoinOn;
+  on(column: string, op: string, value: unknown): JoinOn;
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: the core module's Kysely transaction, as inModule gives it
 function contactQuery(db: any, orgId: OrgId) {
   return db
     .selectFrom('core.contacts')
-    .innerJoin('core.contact_identities as i', (join: any) =>
+    .innerJoin('core.contact_identities as i', (join: JoinOn) =>
       join.onRef('i.contact_id', '=', 'core.contacts.id').on('i.kind', '=', 'phone').on('i.is_primary', '=', true),
     )
     .select([
@@ -513,7 +519,12 @@ export async function setServiceBooking(
 ): Promise<void> {
   await withOrg(database.db, orgId, (tx) =>
     scoped(tx, (db) =>
-      db.updateTable('appointments.services').set({ booking }).where('org_id', '=', orgId).where('id', '=', service).execute(),
+      db
+        .updateTable('appointments.services')
+        .set({ booking })
+        .where('org_id', '=', orgId)
+        .where('id', '=', service)
+        .execute(),
     ),
   );
 }

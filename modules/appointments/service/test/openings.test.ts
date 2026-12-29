@@ -9,8 +9,15 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addAvailabilityRule, addStaff, removeAvailabilityRule } from '../src/availability.ts';
 import { weekdayNumber } from '../src/time.ts';
-import { appointmentDriver, clearAppointments, type Harness, harness, startCall, verifyOnCall } from './helpers.ts';
-import { addService } from './helpers.ts';
+import {
+  addService,
+  appointmentDriver,
+  clearAppointments,
+  type Harness,
+  harness,
+  startCall,
+  verifyOnCall,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_appointments_openings';
@@ -32,14 +39,16 @@ beforeEach(async () => {
   h.clock.set('2026-12-07T14:00:00Z');
   await appointmentDriver(database, h).setTimeZone(ORG, 'America/Toronto');
   const add = async (name: string, durationMinutes: number | null) =>
-    (await addService(database, h, ORG, {
-      name,
-      description: null,
-      durationMinutes,
-      price: null,
-      priceNote: null,
-      booking: 'book',
-    })).id;
+    (
+      await addService(database, h, ORG, {
+        name,
+        description: null,
+        durationMinutes,
+        price: null,
+        priceNote: null,
+        booking: 'book',
+      })
+    ).id;
   service = await add('Haircut', 30);
   colour = await add('Colour', 90);
   await withOrg(database.db, ORG, async (tx) => {

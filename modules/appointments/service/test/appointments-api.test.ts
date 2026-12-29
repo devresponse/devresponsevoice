@@ -10,6 +10,7 @@ import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import { weekdayNumber } from '../src/time.ts';
 import { caller, OPERATOR, servicesFor, type TestApi, testApi } from './api-harness.ts';
 import {
+  addService,
   appointmentDriver,
   clearAppointments,
   type Harness,
@@ -18,7 +19,6 @@ import {
   startCall,
   verifyOnCall,
 } from './helpers.ts';
-import { addService } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_appointments_api_a';
@@ -40,22 +40,26 @@ beforeEach(async () => {
   const driver = appointmentDriver(database, h);
   await driver.setTimeZone(ORG, 'America/Toronto');
   await driver.setTimeZone(OTHER, 'America/Toronto');
-  haircut = (await addService(database, h, ORG, {
-    name: 'Haircut',
-    description: null,
-    durationMinutes: 30,
-    price: null,
-    priceNote: null,
-    booking: 'book',
-  })).id;
-  untimed = (await addService(database, h, ORG, {
-    name: 'Consultation',
-    description: null,
-    durationMinutes: null,
-    price: null,
-    priceNote: null,
-    booking: 'request',
-  })).id;
+  haircut = (
+    await addService(database, h, ORG, {
+      name: 'Haircut',
+      description: null,
+      durationMinutes: 30,
+      price: null,
+      priceNote: null,
+      booking: 'book',
+    })
+  ).id;
+  untimed = (
+    await addService(database, h, ORG, {
+      name: 'Consultation',
+      description: null,
+      durationMinutes: null,
+      price: null,
+      priceNote: null,
+      booking: 'request',
+    })
+  ).id;
   alex = await withOrg(database.db, ORG, async (tx) => (await addStaff(tx, { name: 'Alex Martin' })).id);
   jane = await seedContact(database, ORG, { phone: '+15145550151', name: 'Jane Doe' });
   const now = h.clock.now();

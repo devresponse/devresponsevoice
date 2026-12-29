@@ -164,7 +164,9 @@ describe('/v1/services', () => {
     const ids: string[] = [];
     for (const name of ['A', 'B', 'C']) {
       h.clock.advance(1000);
-      ids.push((await api.call('POST', '/v1/services', 'manager', { name, duration_minutes: 30, booking: 'book' })).body.id);
+      ids.push(
+        (await api.call('POST', '/v1/services', 'manager', { name, duration_minutes: 30, booking: 'book' })).body.id,
+      );
     }
     const first = await api.call('GET', '/v1/services?limit=2', 'manager');
     expect(first.body.items.map((s: { name: string }) => s.name)).toEqual(['A', 'B']);
@@ -172,14 +174,28 @@ describe('/v1/services', () => {
     expect(second.body.items.map((s: { name: string }) => s.name)).toEqual(['C']);
     expect(second.body.next_cursor).toBeNull();
     const got = await api.call('GET', `/v1/services/${ids[0]}`, 'manager');
-    const stale = await api.call('PATCH', `/v1/services/${ids[0]}`, 'manager', { name: 'Z' }, { 'if-match': '"stale"' });
+    const stale = await api.call(
+      'PATCH',
+      `/v1/services/${ids[0]}`,
+      'manager',
+      { name: 'Z' },
+      { 'if-match': '"stale"' },
+    );
     expect(stale.status).toBe(412);
-    const ok = await api.call('PATCH', `/v1/services/${ids[0]}`, 'manager', { name: 'Z' }, { 'if-match': got.etag ?? '' });
+    const ok = await api.call(
+      'PATCH',
+      `/v1/services/${ids[0]}`,
+      'manager',
+      { name: 'Z' },
+      { 'if-match': got.etag ?? '' },
+    );
     expect(ok.status).toBe(200);
     expect((await api.call('GET', `/v1/services/${ids[0]}`, 'other')).status).toBe(404);
     expect((await api.call('DELETE', `/v1/services/${ids[0]}`, 'other')).status).toBe(404);
     expect((await api.call('GET', '/v1/services', 'other')).body.items).toEqual([]);
-    expect((await api.call('POST', '/v1/services', 'reader', { name: 'X', duration_minutes: 5, booking: 'book' })).status).toBe(403);
+    expect(
+      (await api.call('POST', '/v1/services', 'reader', { name: 'X', duration_minutes: 5, booking: 'book' })).status,
+    ).toBe(403);
     expect((await api.call('DELETE', `/v1/services/${ids[0]}`, 'manager')).status).toBe(204);
     expect((await api.call('GET', `/v1/services/${ids[0]}`, 'manager')).status).toBe(404);
     expect((await api.call('GET', '/v1/services', 'manager')).body.items.map((s: { name: string }) => s.name)).toEqual([
@@ -191,7 +207,11 @@ describe('/v1/services', () => {
 
 describe('service events', () => {
   it('emits created, updated and deleted with the service as GET /v1/services/{id} answers it', async () => {
-    const created = await api.call('POST', '/v1/services', 'manager', { name: 'Haircut', duration_minutes: 30, booking: 'book' });
+    const created = await api.call('POST', '/v1/services', 'manager', {
+      name: 'Haircut',
+      duration_minutes: 30,
+      booking: 'book',
+    });
     const id = created.body.id as string;
     const afterCreate = (await api.call('GET', `/v1/services/${id}`, 'manager')).body;
     await api.call('PATCH', `/v1/services/${id}`, 'manager', { booking: 'request' });

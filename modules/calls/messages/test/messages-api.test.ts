@@ -3,8 +3,8 @@
 // organization's messages (12). The list merges messages taken on calls (`calls.callback_requests`),
 // safety-net voicemails (`calls.voicemails`) and the chat module's hand-offs (`chat.handoff_requests`).
 
-import type { CallContext } from '@devresponse/voice-contracts';
 import { encodeCursor } from '@devresponse/voice-api-kit';
+import type { CallContext } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';

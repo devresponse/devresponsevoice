@@ -23,7 +23,10 @@ export async function callTimes(
 }
 
 /** How many messages (and urgent ones) the call left, counted as the calls module. */
-export async function callMessageCounts(tx: OrgTransaction, callId: CallId): Promise<{ total: number; urgent: number }> {
+export async function callMessageCounts(
+  tx: OrgTransaction,
+  callId: CallId,
+): Promise<{ total: number; urgent: number }> {
   const row = await inModule(tx, 'calls', (db) =>
     db
       .selectFrom('calls.callback_requests')

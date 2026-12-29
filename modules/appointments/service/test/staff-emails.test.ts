@@ -121,11 +121,15 @@ describe('queueing', () => {
     // A message with no call queues nothing.
     await withOrg(database.db, ORG, (tx) =>
       scoped(tx, (trx) =>
-        callMessagesConsumer.handle(trx, { ...event, payload: { message_id: 'msg_2', call_id: null } }, {
-          tx,
-          // biome-ignore lint/suspicious/noExplicitAny: the consumer reads only the job's send
-          job: h.deps.jobs() as any,
-        }),
+        callMessagesConsumer.handle(
+          trx,
+          { ...event, payload: { message_id: 'msg_2', call_id: null } },
+          {
+            tx,
+            // biome-ignore lint/suspicious/noExplicitAny: the consumer reads only the job's send
+            job: h.deps.jobs() as any,
+          },
+        ),
       ),
     );
     expect(callMessagesConsumer.patterns).toEqual(['calls.callback.requested.v1']);

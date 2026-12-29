@@ -100,11 +100,17 @@ export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber' |
   }
 }
 
+/** The join builder contactQuery's untyped transaction hands its join. */
+interface JoinOn {
+  onRef(left: string, op: string, right: string): JoinOn;
+  on(column: string, op: string, value: unknown): JoinOn;
+}
+
 // biome-ignore lint/suspicious/noExplicitAny: the core module's Kysely transaction, as inModule gives it
 function contactQuery(db: any, orgId: OrgId) {
   return db
     .selectFrom('core.contacts')
-    .innerJoin('core.contact_identities as i', (join: any) =>
+    .innerJoin('core.contact_identities as i', (join: JoinOn) =>
       join.onRef('i.contact_id', '=', 'core.contacts.id').on('i.kind', '=', 'phone').on('i.is_primary', '=', true),
     )
     .select([
@@ -419,7 +425,19 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     onCallbackFailure: (error, report) => callbackFailures.push({ orgId: report.orgId, error }),
   });
   holder.messages = messages;
-  return { clock, contacts, events, tasks, appointments, deps, messages, callbacks, callbackFailures, texting, sentJobs };
+  return {
+    clock,
+    contacts,
+    events,
+    tasks,
+    appointments,
+    deps,
+    messages,
+    callbacks,
+    callbackFailures,
+    texting,
+    sentJobs,
+  };
 }
 
 const orgNumbers = new Map<OrgId, E164>();
@@ -621,7 +639,9 @@ export async function startConversation(database: TestDatabaseHandle, orgId: Org
         values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '{}', 'instant')
         on conflict do nothing`.execute(db);
       await sql`insert into chat.conversations (id, org_id, widget_id, session_hash, session_expires_at, language, last_message_at)
-        values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(db);
+        values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(
+        db,
+      );
     }),
   );
 }
