@@ -9,7 +9,10 @@
 //   a fact of kind `service` with the service's ID and the payload the facts have always had, its one
 //   chunk rewritten and its embedding queued, so searchKnowledge, the FAQ and service passages and the
 //   tools getServices and findService answer as before. A deletion deletes the fact, its chunk with it,
-//   and queues its removal from the external indexes.
+//   and queues its removal from the external indexes. Each service's newest version applied is kept
+//   (knowledge.service_versions, after a deletion too): an older event, or one that arrives after the
+//   deletion, changes nothing. An organization deleted takes no event, so a late one never brings back
+//   facts its purge removed (review item 30).
 // - calls.call.deleted.v1: the unanswered questions noted on the call go with it, as the old foreign
 //   key to the call did (ON DELETE CASCADE).
 
@@ -17,6 +20,7 @@ import { jobServices, org } from '@devresponse/voice-api-kit';
 import { moneyFromJson, type OrgTransaction } from '@devresponse/voice-contracts';
 import type { VoiceEvent } from '@devresponse/voice-db';
 import { type ConsumerContext, defineConsumer, type JobSender } from '@devresponse/voice-jobs';
+import { sql } from 'kysely';
 import type { z } from 'zod';
 import { scoped } from './db.ts';
 import { indexFact } from './fact-routes.ts';
@@ -62,7 +66,25 @@ export async function applyServiceEvent(
 ): Promise<'written' | 'deleted' | 'skipped'> {
   const serviceId = serviceIdOf(event);
   const store = new FactStore({ now: deps.now });
-  return scoped(tx, async () => {
+  return scoped(tx, async (db) => {
+    const owner = await db.selectFrom('core.orgs').select('kit_status').where('id', '=', tx.orgId).executeTakeFirst();
+    if (owner === undefined || owner.kit_status === 'deleted') return 'skipped';
+    // The newest version wins, under the row's lock; an older or repeated one is skipped.
+    const claimed = await db
+      .insertInto('knowledge.service_versions')
+      .values({ org_id: tx.orgId, service_id: serviceId, source_version: String(event.aggregateVersion) })
+      .onConflict((conflict) =>
+        conflict
+          .columns(['org_id', 'service_id'])
+          .doUpdateSet({ source_version: (eb) => eb.ref('excluded.source_version'), applied_at: sql`now()` })
+          .where('knowledge.service_versions.source_version', '<', (eb) => eb.ref('excluded.source_version')),
+      )
+      .returning('service_id')
+      .executeTakeFirst();
+    if (claimed === undefined) {
+      deps.warn?.('knowledge.service_event_stale', { event_id: event.id, service_id: serviceId });
+      return 'skipped';
+    }
     if (event.type === 'appointments.service.deleted.v1') {
       const gone = await store.remove(tx, 'service', serviceId);
       // Its chunk went with it (ON DELETE CASCADE); external indexes drop it through the index queue.

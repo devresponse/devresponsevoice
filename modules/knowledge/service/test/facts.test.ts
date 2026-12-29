@@ -19,6 +19,7 @@ import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { applyCallDeleted, applyServiceEvent, consumers, SERVICE_EVENTS } from '../src/consumers.ts';
 import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { checkedClosure, checkedService, checkedWeekly, FactStore } from '../src/facts.ts';
@@ -513,9 +514,11 @@ describe('the service copy from appointments.service.*.v1', () => {
     };
   }
 
-  const apply = (orgId: OrgId, type: string, id: string, service: unknown) =>
+  // Each event a version past the last, as the catalog's row versions go; `version` sends an older one.
+  let lastVersion = 0;
+  const apply = (orgId: OrgId, type: string, id: string, service: unknown, version = ++lastVersion) =>
     withKnowledge(database.db, orgId, (tx) =>
-      applyServiceEvent(tx, eventOf(orgId, type, id, { service_id: id, service }), deps),
+      applyServiceEvent(tx, eventOf(orgId, type, id, { service_id: id, service }, version), deps),
     );
 
   it('a created service is what getServices and findService show, searchable, with its embedding queued', async () => {
@@ -595,6 +598,50 @@ describe('the service copy from appointments.service.*.v1', () => {
     // With no external index there is no removal to queue (outbox.test.ts covers the queue).
     // A second deletion finds nothing to do.
     expect(await apply(ORG_A, 'appointments.service.deleted.v1', 'svc_colour', null)).toBe('skipped');
+  });
+
+  it('an event older than one applied, or one after the deletion, changes nothing (review item 30)', async () => {
+    const service = createKnowledgeService({ now: () => NOW });
+    const names = async () =>
+      (await withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}))).services.map(
+        (s) => s.name,
+      );
+    await apply(ORG_A, 'appointments.service.created.v1', 'svc_late', serviceJson('svc_late', { name: 'First' }), 10);
+    await apply(ORG_A, 'appointments.service.updated.v1', 'svc_late', serviceJson('svc_late', { name: 'Third' }), 12);
+    // Version 11 arrives last: the copy keeps version 12.
+    expect(
+      await apply(
+        ORG_A,
+        'appointments.service.updated.v1',
+        'svc_late',
+        serviceJson('svc_late', { name: 'Second' }),
+        11,
+      ),
+    ).toBe('skipped');
+    expect(await names()).toEqual(['Third']);
+    expect(await apply(ORG_A, 'appointments.service.deleted.v1', 'svc_late', null, 13)).toBe('deleted');
+    // An update from before the deletion, arriving after it, doesn't bring the service back.
+    expect(
+      await apply(ORG_A, 'appointments.service.updated.v1', 'svc_late', serviceJson('svc_late', { name: 'Third' }), 12),
+    ).toBe('skipped');
+    expect(await names()).toEqual([]);
+  });
+
+  it('an organization deleted takes no event, so a late one brings back nothing its purge removed (review item 30)', async () => {
+    const DELETED = 'org_knowledge_deleted' as OrgId;
+    await database.db.transaction().execute(async (trx) => {
+      await sql`set local role none`.execute(trx);
+      await sql`insert into core.orgs (id, name, timezone, locale, kit_status)
+        values (${DELETED}, 'Gone', 'America/Toronto', 'en-CA', 'deleted')
+        on conflict (id) do update set kit_status = 'deleted'`.execute(trx);
+    });
+    expect(await apply(DELETED, 'appointments.service.created.v1', 'svc_gone', serviceJson('svc_gone'))).toBe(
+      'skipped',
+    );
+    const facts = await withKnowledge(database.db, DELETED, (tx) =>
+      kdb(tx).selectFrom('knowledge.facts').select('id').execute(),
+    );
+    expect(facts).toEqual([]);
   });
 
   it('a service the catalog or the tools refuse, or whose ID another fact holds, is logged and left as it was', async () => {
