@@ -43,7 +43,7 @@ import {
   type VoiceEvent,
   withPlatform,
 } from '@devresponse/voice-db';
-import { type Kysely, sql } from 'kysely';
+import { type Kysely, sql, type Transaction } from 'kysely';
 import { z } from 'zod';
 import { defineJob, type JobContext, type JobDefinition } from './definition.ts';
 

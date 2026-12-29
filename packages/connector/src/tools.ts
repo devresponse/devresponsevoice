@@ -223,12 +223,7 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     description:
       "Reads the unified inbox: conversations from calls, voicemail, chats, texts and email (filter by status, assignee, channel, label, contact or needs_action), one conversation with its items, and the labels. Every text and email is in the inbox; getEmailMessageBody reads an email's full text. Without steps it lists the open conversations.",
     kind: 'read',
-    actions: [
-      'listInboxConversations',
-      'getInboxConversation',
-      'listInboxLabels',
-      'getEmailMessageBody',
-    ],
+    actions: ['listInboxConversations', 'getInboxConversation', 'listInboxLabels', 'getEmailMessageBody'],
     defaults: [{ action: 'listInboxConversations' }],
     outsideWords: true,
   },
@@ -551,7 +546,8 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   getOpenApiDocument: "the API's own description, which the tools are made from",
   streamEvents: 'a stream that stays open, which a tool call can not; the lists show the same',
   streamOpsEvents: 'a stream that stays open, which a tool call can not; the lists show the same',
-  listEmailMailboxes: "email mailboxes are set up in the Voice UI (/app/voice/email): a mailbox's inbound address holds a secret token",
+  listEmailMailboxes:
+    "email mailboxes are set up in the Voice UI (/app/voice/email): a mailbox's inbound address holds a secret token",
   getEmailMailbox: 'set up in the Voice UI (/app/voice/email), because the inbound address holds a secret token',
   createEmailMailbox: 'set up in the Voice UI (/app/voice/email), because the inbound address holds a secret token',
   patchEmailMailbox: 'set up in the Voice UI (/app/voice/email)',

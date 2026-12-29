@@ -77,7 +77,7 @@ async function linkUnlinked(
  * The contact `id` now is: its merged_into_id followed until a contact not merged itself. Null when a
  * contact on the way is gone (or the chain doesn't end, which core's merges never leave).
  */
-export async function survivorOf(trx: Transaction<AllTables>, id: string): Promise<string | null> {
+export async function survivorOf(trx: ModuleTransaction<'calls'>, id: string): Promise<string | null> {
   let current = id;
   for (let step = 0; step < 16; step += 1) {
     const row = await trx
@@ -93,7 +93,7 @@ export async function survivorOf(trx: Transaction<AllTables>, id: string): Promi
 }
 
 /** Moves what this module keeps for contact `from` to contact `to` (a merge; see the header). */
-async function moveContact(trx: Transaction<AllTables>, from: string, to: string): Promise<void> {
+async function moveContact(trx: ModuleTransaction<'calls'>, from: string, to: string): Promise<void> {
   for (const table of [
     'calls.calls',
     'calls.voicemails',

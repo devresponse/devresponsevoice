@@ -12,7 +12,6 @@
 import type { CallId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { ModuleTransaction, VoiceEvent } from '@devresponse/voice-db';
 import { defineConsumer } from '@devresponse/voice-jobs';
-import type { Transaction } from 'kysely';
 import { z } from 'zod';
 import { APPOINTMENT_COLUMNS, type AppointmentRow, emitAppointment } from './appointments.ts';
 import { queueStaffEmail } from './staff-emails.ts';
@@ -88,7 +87,7 @@ const MergedPayload = z.object({ contact_id: z.string().min(1), merged_into_id: 
  * The contact a merged one now is: its merged_into_id followed to a contact not merged itself
  * (core keeps chains one step long, but an event can arrive after a later merge). Null when gone.
  */
-export async function survivorOf(trx: Transaction<AllTables>, id: string): Promise<string | null> {
+export async function survivorOf(trx: ModuleTransaction<'appointments'>, id: string): Promise<string | null> {
   let current = id;
   for (let step = 0; step < 16; step += 1) {
     const row = await trx

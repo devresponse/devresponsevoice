@@ -9,8 +9,8 @@
 
 import type { KeyWrapper, OrgId } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { type AllTables, inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 import { pinnedFetch, type WebhookFetch } from './pinned-fetch.ts';
 import { openSecret } from './secrets.ts';
 import { webhookHeaders } from './signing.ts';
