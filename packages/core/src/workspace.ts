@@ -60,7 +60,7 @@ export function findRepoRoot(from: string = dirname(fileURLToPath(import.meta.ur
 function expandGlob(root: string, glob: string): string[] {
   if (!glob.includes('*')) return isDirectory(join(root, glob)) ? [glob] : [];
   const parts = glob.split('/');
-  const fixed = parts.findIndex((part) => part === '*');
+  const fixed = parts.indexOf('*');
   if (
     fixed < 1 ||
     parts.slice(fixed).some((part) => part !== '*') ||
