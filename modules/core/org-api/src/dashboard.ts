@@ -1,5 +1,5 @@
 // The totals of `GET /v1/dashboard` (design 10.4 "Dashboard"; NF-21; QUESTIONS.md Q35). It counts rows of
-// the calls, chat, appointments, knowledge and core modules in the organization's own transaction, so
+// the calls, chat, sms, email, inbox, appointments, knowledge and core modules in the organization's own transaction, so
 // row-level security keeps every figure to one organization. No statement touches two modules' schemas:
 // each module's figures come from statements run as that module (`inModule`), one module after another
 // in the same transaction (one snapshot: the route opens it `repeatable read`), and figures that span
@@ -297,6 +297,40 @@ async function busiestTimes(as: As, p: Period) {
   });
 }
 
+/** Texts (as the sms module) or emails (as the email module) that came in and went out in the period. */
+async function mailTotals(rows: Rows, module: 'sms' | 'email', p: Period) {
+  // A spam email has a status of its own, so `received` leaves it out. A verification code is Voice's
+  // own text, not the team's or an agent's words.
+  const table = module === 'sms' ? sql`sms.messages` : sql`email.messages`;
+  const counted = module === 'sms' ? sql<boolean>`m.purpose IS DISTINCT FROM 'verification'` : sql<boolean>`true`;
+  const [row] = await rows(sql<Numbers<'received' | 'previous_received' | 'sent'>>`
+    SELECT ${count(sql`m.status = 'received' AND ${within(sql`m.occurred_at`, p)}`)} AS received,
+      ${count(sql`m.status = 'received' AND ${before(sql`m.occurred_at`, p)}`)} AS previous_received,
+      ${count(sql`m.status IN ('sent', 'delivered') AND ${within(sql`m.occurred_at`, p)}`)} AS sent
+    FROM ${table} m WHERE m.occurred_at >= ${p.previousFrom} AND m.occurred_at <= ${p.to} AND ${counted}`);
+  if (row === undefined) throw new Error('the text or email totals answered no row');
+  return row;
+}
+
+/**
+ * The open conversations that need action, as the inbox lists them, and which of them wait on a text or
+ * an email: their latest message, by the rule of `inbox.refresh_conversation`, is an incoming one.
+ */
+async function inboxNow(rows: Rows) {
+  const [row] = await rows(sql<Numbers<'total' | 'texts' | 'emails'>>`
+    SELECT count(*)::int AS total,
+      ${count(sql`latest.kind = 'incoming' AND latest.channel = 'sms'`)} AS texts,
+      ${count(sql`latest.kind = 'incoming' AND latest.channel = 'email'`)} AS emails
+    FROM inbox.conversations c LEFT JOIN LATERAL (
+      SELECT i.kind, i.channel FROM inbox.items i
+      WHERE i.org_id = c.org_id AND i.conversation_id = c.id AND i.kind IN ('incoming', 'outgoing')
+        AND i.channel IN ('chat', 'telegram', 'whatsapp', 'sms', 'email')
+      ORDER BY i.occurred_at DESC, i.id DESC LIMIT 1) latest ON true
+    WHERE c.status = 'open' AND c.needs_action`);
+  if (row === undefined) throw new Error('the inbox totals answered no row');
+  return { needs_action_now: row };
+}
+
 async function appointmentTotals(rows: Rows, p: Period) {
   // As the appointments module. A service deleted since shows no name, as a deleted service fact did.
   const [row] = await rows(sql<
@@ -505,6 +539,9 @@ export async function dashboardTotals(tx: OrgTransaction, options: DashboardOpti
     chats: may('chat.conversations') ? await chatTotals(as('chat'), p) : null,
     days: conversationsToo ? await perDay(as, p) : null,
     busiest: conversationsToo ? await busiestTimes(as, p) : null,
+    texts: may('sms') ? await mailTotals(as('sms'), 'sms', p) : null,
+    emails: may('email.threads') ? await mailTotals(as('email'), 'email', p) : null,
+    inbox: may('inbox') ? await inboxNow(as('inbox')) : null,
     appointments: may('appointments') ? await appointmentTotals(as('appointments'), p) : null,
     messages: may('messages') ? await messageTotals(as, p) : null,
     contacts: may('contacts') ? await contactTotals(as('core'), p) : null,

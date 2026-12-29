@@ -99,6 +99,37 @@ const DashboardChatsSchema = z
   })
   .meta({ id: 'DashboardChats', description: 'Chats on websites and in messaging apps (listChatConversations).' });
 
+const DashboardTextsSchema = z
+  .object({
+    received: Count.meta({ description: "Texts people sent to the organization's numbers." }),
+    previous_received: Count,
+    sent: Count.meta({ description: 'Texts that went out, without verification codes and those that failed.' }),
+  })
+  .meta({ id: 'DashboardTexts', description: 'Text messages of the period (listSmsThreadMessages).' });
+
+const DashboardEmailsSchema = z
+  .object({
+    received: Count.meta({ description: "Emails people sent to the organization's addresses, without spam." }),
+    previous_received: Count,
+    sent: Count.meta({ description: 'Emails that went out, without those that failed or bounced.' }),
+  })
+  .meta({ id: 'DashboardEmails', description: 'Emails of the period (listEmailThreadMessages).' });
+
+const DashboardInboxSchema = z
+  .object({
+    needs_action_now: z
+      .object({
+        total: Count,
+        texts: Count.meta({ description: 'Those whose latest message is a text nobody answered.' }),
+        emails: Count.meta({ description: 'Those whose latest message is an email nobody answered.' }),
+      })
+      .meta({
+        description:
+          'Open conversations that wait for the team, whatever the period: what `listInboxConversations` lists with `needs_action=true`. The others wait because of a voicemail, a message or a chat, which `messages.new_now` and `chats.waiting_now` count too, so never add these figures up.',
+      }),
+  })
+  .meta({ id: 'DashboardInbox', description: 'The unified inbox now (listInboxConversations).' });
+
 const DashboardAppointmentsSchema = z
   .object({
     total: Count.meta({ description: 'Appointments made in the period, whatever became of them.' }),
@@ -179,6 +210,9 @@ export const DashboardSchema = z
         description:
           'The same calls and chats by weekday, Monday first, and time of day: morning 6 to 12, afternoon 12 to 17, evening 17 to 22, night 22 to 6 (each weekday’s own hours before 6 and after 22).',
       }),
+    texts: DashboardTextsSchema.nullable(),
+    emails: DashboardEmailsSchema.nullable(),
+    inbox: DashboardInboxSchema.nullable(),
     appointments: DashboardAppointmentsSchema.nullable(),
     messages: DashboardMessagesSchema.nullable(),
     contacts: z.object({ total: Count, added: Count }).nullable(),
@@ -195,7 +229,7 @@ export const getDashboard = defineRoute(
     path: '/v1/dashboard',
     operationId: 'getDashboard',
     tags: ['Dashboard'],
-    summary: 'Totals for the dashboard: calls, chats, bookings, messages and setup',
+    summary: 'Totals for the dashboard: calls, chats, texts, emails, the inbox, bookings, messages and setup',
     description:
       "Counts the last `days` days, today included, in the organization's time zone, and the same span before them. The Voice UI's dashboard shows these figures as they are. The month's usage is in `getUsage` and `getChatUsage`, and the coming appointments in `listAppointments`.",
     request: {
