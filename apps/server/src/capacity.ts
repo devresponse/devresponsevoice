@@ -5,7 +5,7 @@
 // have no limit of calls at once that matters, so their fallbacks always fit (QUESTIONS.md Q8).
 
 import type { Dependency } from '@devresponse/voice-contracts';
-import { platformDb } from '@devresponse/voice-db';
+import { inModule } from '@devresponse/voice-db';
 import { type CapacityCheck, headroomCapacityCheck } from '@devresponse/voice-failover';
 
 /**
@@ -40,12 +40,14 @@ export function callCapacity(): CapacityCheck {
     async callsAtOnce(dependency, tx) {
       const direction = DIRECTION_OF[dependency];
       if (direction === undefined) return 0;
-      const row = await platformDb(tx)
-        .selectFrom('calls')
-        .select((eb) => eb.fn.countAll<string>().as('calls'))
-        .where('direction', '=', direction)
-        .where('ended_at', 'is', null)
-        .executeTakeFirst();
+      const row = await inModule(tx, 'calls', (trx) =>
+        trx
+          .selectFrom('calls.calls')
+          .select((eb) => eb.fn.countAll<string>().as('calls'))
+          .where('direction', '=', direction)
+          .where('ended_at', 'is', null)
+          .executeTakeFirst(),
+      );
       return Number(row?.calls ?? 0);
     },
     limitOf: engineCallLimit,

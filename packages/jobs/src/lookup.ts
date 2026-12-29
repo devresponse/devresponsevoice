@@ -1,5 +1,5 @@
 // The adapter lookup (design 7.2, 10.6; contracts AdapterLookup, QUESTIONS.md Q4): `adapterFor`,
-// `adapter` and `adapters` over the `vendor_bindings` rows, read with a 5-second cache.
+// `adapter` and `adapters` over the `ops.vendor_bindings` rows, read with a 5-second cache.
 //
 // The interface is synchronous, because code asks for an adapter on every piece of work and must not
 // wait on the database to do it. So the lookup holds a snapshot of every binding and refreshes it
@@ -24,7 +24,7 @@ import {
   type Dependency,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 
 /**
@@ -37,29 +37,31 @@ export type AdapterFactory<K extends Dependency> = (bind: CredentialBinding | un
 /** The adapters this build codes (7.4): for each dependency, a factory per adapter ID. */
 export type AdapterFactories = { readonly [K in Dependency]?: Readonly<Record<string, AdapterFactory<K>>> };
 
-/** Where the bindings are read from: `vendor_bindings` in production (bindingStore), memory in tests. */
+/** Where the bindings are read from: `ops.vendor_bindings` in production (bindingStore), memory in tests. */
 export interface BindingStore {
   /** Every binding, one per dependency, in one read. Rows are returned as stored, not yet checked. */
   readAll(): Promise<readonly unknown[]>;
 }
 
-/** The `vendor_bindings` table (8, 7.2) as a BindingStore, read as the platform (`withPlatform`). */
+/** The `ops.vendor_bindings` table (8, 7.2) as a BindingStore, read as the platform (`withPlatform`). */
 export function bindingStore(db: Kysely<VoiceDatabase>): BindingStore {
   return {
     readAll: () =>
-      withPlatform(db, async (tx) => {
-        const rows = await platformDb(tx).selectFrom('vendor_bindings').selectAll().execute();
-        return rows.map((row) => ({
-          dependency: row.dependency,
-          order: row.adapter_order,
-          levels: row.levels,
-          mode: row.mode,
-          active: row.active,
-          switchedAt: row.switched_at,
-          switchedBy: row.switched_by,
-          reason: row.reason,
-        }));
-      }),
+      withPlatform(db, (tx) =>
+        inModule(tx, 'ops', async (trx) => {
+          const rows = await trx.selectFrom('ops.vendor_bindings').selectAll().execute();
+          return rows.map((row) => ({
+            dependency: row.dependency,
+            order: row.adapter_order,
+            levels: row.levels,
+            mode: row.mode,
+            active: row.active,
+            switchedAt: row.switched_at,
+            switchedBy: row.switched_by,
+            reason: row.reason,
+          }));
+        }),
+      ),
   };
 }
 

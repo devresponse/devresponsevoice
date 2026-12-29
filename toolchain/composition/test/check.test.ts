@@ -3,17 +3,18 @@ import { checkRepository, includedBy, isTestFile, type Rule } from '../src/check
 import { importsOf } from '../src/imports.ts';
 import { LayoutSchema } from '../src/layout.ts';
 import { matches, packageOf } from '../src/patterns.ts';
+import { coveredByGlobs } from '../src/workspace.ts';
 import { baseLayout, C, CORE, DB, Fixture, type FixturePackage } from './fixture.ts';
 
 const contracts = { path: 'packages/contracts', name: C, owner: 'F3', kind: 'contracts' };
 const core = { path: 'packages/core', name: CORE, owner: 'F2', kind: 'platform' };
 const knowledge = {
-  path: 'modules/knowledge/service',
+  path: 'packages/knowledge',
   name: '@devresponse/voice-knowledge',
   owner: 'W1-KNOW',
   kind: 'domain',
 };
-const events = { path: 'modules/webhooks/service', name: '@devresponse/voice-events', owner: 'W1-EVT', kind: 'domain' };
+const events = { path: 'packages/events', name: '@devresponse/voice-events', owner: 'W1-EVT', kind: 'domain' };
 const twilio = {
   path: 'packages/adapters/carrier-twilio',
   name: '@devresponse/voice-adapter-carrier-twilio',
@@ -53,7 +54,7 @@ const ok: FixturePackage[] = [
     files: { 'src/index.ts': `import type { X } from '${C}';\nexport type Y = X;\n` },
   },
   {
-    path: 'modules/knowledge/service',
+    path: 'packages/knowledge',
     name: '@devresponse/voice-knowledge',
     deps: { [C]: 'workspace:*', kysely: '0.29.9' },
     files: {
@@ -86,7 +87,7 @@ describe('composition check', () => {
 
   it('finds a domain importing another domain directly', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { [knowledge.name]: 'workspace:*' },
       files: { 'src/index.ts': `import { sql } from '${knowledge.name}';\nexport { sql };\n` },
@@ -96,7 +97,7 @@ describe('composition check', () => {
 
   it('finds a vendor SDK outside an adapter', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { openai: '6.0.0' },
       files: { 'src/index.ts': "import OpenAI from 'openai';\nexport { OpenAI };\n" },
@@ -106,7 +107,7 @@ describe('composition check', () => {
 
   it('finds scoped vendor SDKs by pattern', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { '@aws-sdk/client-s3': '3.0.0' },
       files: { 'src/a.ts': "export * from '@aws-sdk/client-s3/dist';\n" },
@@ -123,7 +124,7 @@ describe('composition check', () => {
     };
     expect(rulesFor([contractsWithDb, ...ok.slice(1)])).toEqual(['imports.database']);
     const domainWithDriver: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { pg: '8.0.0' },
       files: { 'src/index.ts': "import pg from 'pg';\nexport { pg };\n" },
@@ -144,7 +145,7 @@ describe('composition check', () => {
 
   it('finds undeclared imports, including a bare node builtin', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       files: { 'src/index.ts': "import { z } from 'zod';\nimport fs from 'fs';\nexport { z, fs };\n" },
     };
@@ -153,7 +154,7 @@ describe('composition check', () => {
 
   it('finds relative imports that leave the package', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       files: { 'src/index.ts': "export * from '../../knowledge/src/index.ts';\n" },
     };
@@ -162,7 +163,7 @@ describe('composition check', () => {
 
   it('finds Bun-only modules', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       files: { 'test/a.test.ts': "import { test } from 'bun:test';\ntest('x', () => {});\n" },
     };
@@ -170,7 +171,7 @@ describe('composition check', () => {
   });
 
   it('finds internal dependencies not declared with the workspace protocol', () => {
-    const pkg: FixturePackage = { path: 'modules/webhooks/service', name: events.name, deps: { [C]: '^0.0.0' } };
+    const pkg: FixturePackage = { path: 'packages/events', name: events.name, deps: { [C]: '^0.0.0' } };
     expect(rulesFor([...ok, pkg])).toEqual(['deps.workspace-protocol']);
   });
 
@@ -188,7 +189,7 @@ describe('composition check', () => {
 
   it("finds the kit database's URL in Voice code", () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       files: { 'src/env.ts': 'export const url = process.env.KIT_DATABASE_URL;\n' },
     };
@@ -196,7 +197,7 @@ describe('composition check', () => {
   });
 
   it('finds a package without its README.md or runbook.md, except generated code', () => {
-    const undocumented: FixturePackage = { path: 'modules/webhooks/service', name: events.name, docs: false };
+    const undocumented: FixturePackage = { path: 'packages/events', name: events.name, docs: false };
     expect(rulesFor([...ok, undocumented])).toEqual(['package.docs']);
     const client = {
       path: 'packages/api-client',
@@ -210,7 +211,7 @@ describe('composition check', () => {
 
   it('finds a TODO or FIXME without an issue link on the same line', () => {
     const pkg: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       files: {
         'src/index.ts': '// TODO retry on 429\n// TODO(#12) batch the writes\nexport {};\n',
@@ -223,8 +224,8 @@ describe('composition check', () => {
     try {
       const found = checkRepository(fixture.repo).filter((v) => v.rule === 'todo.issue-link');
       expect(found.map((v) => v.file).sort()).toEqual([
-        'modules/webhooks/service/runbook.md:3',
-        'modules/webhooks/service/src/index.ts:1',
+        'packages/events/runbook.md:3',
+        'packages/events/src/index.ts:1',
       ]);
     } finally {
       fixture.dispose();
@@ -233,7 +234,7 @@ describe('composition check', () => {
 
   it('finds a fake imported by product code, and lets tests import it', () => {
     const product: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { [C]: 'workspace:*' },
       files: { 'src/index.ts': `import { FakeMailer } from '${C}/fakes';\nexport const mailer = new FakeMailer();\n` },
@@ -258,7 +259,7 @@ describe('composition check', () => {
 
   it('finds product code that imports a test file, and lets tests import their helpers', () => {
     // Test code may load fakes and suites, so a product file that imports it would carry them into the image.
-    const base: FixturePackage = { path: 'modules/webhooks/service', name: events.name, deps: { [C]: 'workspace:*' } };
+    const base: FixturePackage = { path: 'packages/events', name: events.name, deps: { [C]: 'workspace:*' } };
     const helper = `export * from '${C}/fakes';\n`;
     const named: FixturePackage = {
       ...base,
@@ -267,7 +268,7 @@ describe('composition check', () => {
         'src/d.test.ts': `import '${C}/fakes';\nexport const d = 1;\n`,
       },
     };
-    expect(violationsFor([...ok, named])).toEqual([['imports.test-only', 'modules/webhooks/service/src/index.ts']]);
+    expect(violationsFor([...ok, named])).toEqual([['imports.test-only', 'packages/events/src/index.ts']]);
     const folder: FixturePackage = {
       ...base,
       files: {
@@ -278,9 +279,9 @@ describe('composition check', () => {
       },
     };
     expect(violationsFor([...ok, folder])).toEqual([
-      ['imports.test-only', 'modules/webhooks/service/routes.ts'],
-      ['imports.test-only', 'modules/webhooks/service/src/deep/lazy.ts'],
-      ['imports.test-only', 'modules/webhooks/service/src/index.ts'],
+      ['imports.test-only', 'packages/events/routes.ts'],
+      ['imports.test-only', 'packages/events/src/deep/lazy.ts'],
+      ['imports.test-only', 'packages/events/src/index.ts'],
     ]);
     const tests: FixturePackage = {
       ...base,
@@ -299,22 +300,22 @@ describe('composition check', () => {
   });
 
   it('knows a test file by its folder or its name', () => {
-    expect(isTestFile('modules/webhooks/service', 'modules/webhooks/service/test/helpers.ts')).toBe(true);
-    expect(isTestFile('modules/webhooks/service', 'modules/webhooks/service/src/a.test.ts')).toBe(true);
-    expect(isTestFile('modules/webhooks/service', 'modules/webhooks/service/src/test/a.ts')).toBe(false);
-    expect(isTestFile('modules/webhooks/service', 'modules/webhooks/service/src/testing.ts')).toBe(false);
+    expect(isTestFile('packages/events', 'packages/events/test/helpers.ts')).toBe(true);
+    expect(isTestFile('packages/events', 'packages/events/src/a.test.ts')).toBe(true);
+    expect(isTestFile('packages/events', 'packages/events/src/test/a.ts')).toBe(false);
+    expect(isTestFile('packages/events', 'packages/events/src/testing.ts')).toBe(false);
   });
 
   it('finds a third-party dependency that is not one exact version', () => {
     const exact: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: { [C]: 'workspace:*', zod: '4.6.7', hono: '5.0.0-rc.1', kysely: '0.29.9+build.5' },
     };
     expect(rulesFor([...ok, exact])).toEqual([]);
     const ranges = ['^4.0.0', '~4.6.7', 'latest', '4.x', '4.6', '>=4.6.7', '*', '', 'npm:zod@4.6.7'];
     const loose: FixturePackage = {
-      path: 'modules/webhooks/service',
+      path: 'packages/events',
       name: events.name,
       deps: {
         ...Object.fromEntries(ranges.map((range, index) => [`library-${index}`, range])),
@@ -496,7 +497,7 @@ describe('composition check', () => {
     });
 
     it('matches tsconfig include entries one path segment at a time', () => {
-      expect(includedBy(['packages/*/src'], 'modules/webhooks/service/src')).toBe(true);
+      expect(includedBy(['packages/*/src'], 'packages/events/src')).toBe(true);
       expect(includedBy(['packages/*/src'], 'packages/adapters/kms-aws/src')).toBe(false);
       expect(includedBy(['packages/*/*/src'], 'packages/adapters/kms-aws/src')).toBe(true);
       expect(includedBy(['infra'], 'infra/src')).toBe(true);
@@ -554,5 +555,14 @@ describe('helpers', () => {
     expect(matches('@aws-sdk/*', '@aws-sdk/client-kms')).toBe(true);
     expect(matches('ultravox*', 'ultravox-client')).toBe(true);
     expect(matches('pg', 'pg-boss')).toBe(false);
+  });
+});
+
+describe('module packages, one folder deep under modules/<module>/', () => {
+  it('expands and covers modules/*/* like Bun', () => {
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls/runner')).toBe(true);
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls')).toBe(false);
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls/runner/src')).toBe(false);
+    expect(coveredByGlobs(['packages/*'], 'packages/db')).toBe(true);
   });
 });

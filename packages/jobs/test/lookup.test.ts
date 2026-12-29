@@ -16,7 +16,7 @@ import {
   type AdapterLookupDriver,
   adapterLookupContract,
 } from '@devresponse/voice-contracts/suites';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { type AdapterFactories, type BindingStore, bindingStore, createAdapterLookup } from '../src/lookup.ts';
@@ -95,16 +95,20 @@ async function writeBinding(binding: Binding): Promise<void> {
       switched_by: binding.switchedBy,
       reason: binding.reason,
     };
-    await platformDb(tx)
-      .insertInto('vendor_bindings')
-      .values(row)
-      .onConflict((conflict) => conflict.column('dependency').doUpdateSet(row))
-      .execute();
+    await inModule(tx, 'ops', (trx) =>
+      trx
+        .insertInto('ops.vendor_bindings')
+        .values(row)
+        .onConflict((conflict) => conflict.column('dependency').doUpdateSet(row))
+        .execute(),
+    );
   });
 }
 
 async function clearBindings(): Promise<void> {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('vendor_bindings').execute());
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'ops', (trx) => trx.deleteFrom('ops.vendor_bindings').execute()),
+  );
 }
 
 adapterLookupContract('jobs lookup over vendor_bindings', {

@@ -40,15 +40,29 @@ function isDirectory(path: string): boolean {
   return existsSync(path) && statSync(path).isDirectory();
 }
 
+/**
+ * Expands a workspace glob as Bun does for the shapes this repository uses: a plain folder, or a
+ * folder followed by one or more whole `*` segments (packages/*, or modules/ then two stars). Anything else
+ * is unsupported (null).
+ */
 export function expandGlob(repo: string, glob: string): string[] | null {
   if (!glob.includes('*')) return isDirectory(join(repo, glob)) ? [glob] : [];
-  if (!glob.endsWith('/*') || glob.slice(0, -2).includes('*')) return null;
-  const parent = glob.slice(0, -2);
-  if (!isDirectory(join(repo, parent))) return [];
-  return readdirSync(join(repo, parent), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules')
-    .map((entry) => `${parent}/${entry.name}`)
-    .sort();
+  const parts = glob.split('/');
+  const first = parts.indexOf('*');
+  if (first <= 0 || parts.slice(first).some((part) => part !== '*') || parts.slice(0, first).some((p) => p.includes('*')))
+    return null;
+  let found = [parts.slice(0, first).join('/')];
+  for (let level = first; level < parts.length; level += 1) {
+    const next: string[] = [];
+    for (const parent of found) {
+      if (!isDirectory(join(repo, parent))) continue;
+      for (const entry of readdirSync(join(repo, parent), { withFileTypes: true })) {
+        if (entry.isDirectory() && entry.name !== 'node_modules') next.push(`${parent}/${entry.name}`);
+      }
+    }
+    found = next;
+  }
+  return found.sort();
 }
 
 export function discoverWorkspace(repo: string): Workspace {
@@ -74,12 +88,12 @@ export function discoverWorkspace(repo: string): Workspace {
 
 /** Whether a folder would be a workspace member if it held a package.json. */
 export function coveredByGlobs(globs: readonly string[], path: string): boolean {
+  const pathParts = path.split('/');
   return globs.some((glob) => {
     if (!glob.includes('*')) return glob === path;
-    if (!glob.endsWith('/*')) return false;
-    const parent = glob.slice(0, -2);
-    const rest = path.startsWith(`${parent}/`) ? path.slice(parent.length + 1) : null;
-    return rest !== null && rest.length > 0 && !rest.includes('/');
+    const parts = glob.split('/');
+    if (parts.length !== pathParts.length) return false;
+    return parts.every((part, i) => (part === '*' ? (pathParts[i] ?? '') !== '' : part === pathParts[i]));
   });
 }
 

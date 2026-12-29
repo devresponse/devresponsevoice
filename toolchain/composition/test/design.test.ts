@@ -20,10 +20,10 @@ describe('the design (docs/design)', () => {
     expect(find('infra', '20.5')?.owner).toBe('W1-INFRA');
     expect(find('infra/aws', '20.5')?.owner).toBe('W3-AWS');
     expect(find('infra/dns-2', '20.5')?.owner).toBe('W3-AWS');
-    expect(find('packages/billing', '20.2')?.umbrella).toBe(true);
+    expect(find('modules/billing/catalog', '20.2')?.owner).toBe('W4-CAT');
     expect(find('packages/adapters/email-postmark', '20.5')?.owner).toBe('W1-SUPA');
     expect(find('packages/adapters/search-postgres', '20.5')?.owner).toBe('W1-KNOW');
-    expect(find('packages/drills', '20.5')?.owner).toBe('W3-DRILL');
+    expect(find('modules/ops/drills', '20.5')?.owner).toBe('W3-DRILL');
     expect(folders.some((f) => f.path.startsWith('packages/docs') || f.path.startsWith('packages/infra'))).toBe(false);
   });
 

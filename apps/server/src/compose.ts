@@ -53,8 +53,10 @@ import { createFailoverServices } from '@devresponse/voice-failover';
 import {
   type AdapterFactories,
   bindingStore,
+  collectConsumers,
   collectJobs,
   createAdapterLookup,
+  createRelayJobs,
   type JobSender,
   type Jobs,
   startJobs,
@@ -79,7 +81,7 @@ import { type CodedAdaptersOptions, codedAdapters } from './adapters.ts';
 import { callTokensFromConfig } from './app.ts';
 import { callCapacity } from './capacity.ts';
 import { createDeletionLog } from './deletion-log.ts';
-import { discoverJobs, servicePackages } from './discovery.ts';
+import { discoverConsumers, discoverJobs, servicePackages } from './discovery.ts';
 import { platformTrunkSwitchEffect } from './jobs.ts';
 import { currentRuntime } from './role.ts';
 
@@ -297,7 +299,10 @@ export function composeServices(options: ComposeOptions): ComposedServices {
       jobs = await startJobs({
         db,
         services,
-        definitions: collectJobs(await discoverJobs(servicePackages())),
+        definitions: [
+          ...collectJobs(await discoverJobs(servicePackages())),
+          ...createRelayJobs(collectConsumers(await discoverConsumers(servicePackages()))),
+        ],
         work: role === 'runner',
         ...(role === 'runner' ? { events: platformEvents } : {}),
         logger,

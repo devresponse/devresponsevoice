@@ -93,7 +93,11 @@ CREATE TABLE core.trunks (
   disaster_recovery_url text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (carrier, carrier_trunk_id)
+  UNIQUE (carrier, carrier_trunk_id),
+  -- ensureTrunk patches a trunk by the name it was created under, unique within one carrier account.
+  UNIQUE (carrier, credential_id, name),
+  -- Each trunk has a credential list of its own: rotating a list shared by two trunks would lock one out.
+  UNIQUE (carrier, credential_id, termination_credential_ref)
 );
 SELECT voice.track_updated_at('core.trunks');
 SELECT voice.org_table('core.trunks');

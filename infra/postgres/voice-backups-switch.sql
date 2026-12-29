@@ -8,7 +8,7 @@
 -- started, by the database's clock (the one each report is timed by). A backup an operator marked
 -- permanent under a legal hold is kept on purpose and doesn't count. It prints the age it reported,
 -- or nothing when the list holds no other backup, and fails, reporting nothing, on a list it can't
--- read or before the migration that makes voice_report_dead_mans_switch.
+-- read or before the ops module (db/migrations) is applied.
 WITH kept AS (
   SELECT (b ->> 'start_time')::timestamptz AS started
     FROM json_array_elements(:'list'::json) AS b
@@ -18,4 +18,4 @@ WITH kept AS (
     FROM kept
   HAVING count(*) > 0
 )
-SELECT age_ms, voice_report_dead_mans_switch('backups', age_ms) FROM oldest;
+SELECT age_ms, ops.report_switch('backups', age_ms) FROM oldest;

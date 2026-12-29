@@ -17,8 +17,10 @@
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import {
+  currentModule,
   DB_ROLES,
   dbEnv,
+  inModule,
   type PlatformTransaction,
   transactionOf,
   type VoiceDatabase,
@@ -186,8 +188,8 @@ function inTransaction(tx: OrgTransaction | PlatformTransaction): Db {
     async executeSql(text: string, values: unknown[] = []) {
       const before = await sql<{ role: string }>`select current_setting('role') as role`.execute(trx);
       const role = before.rows[0]?.role;
-      if (role !== DB_ROLES.app && role !== DB_ROLES.platform) {
-        throw new Error(`jobs: sending in a transaction needs one withOrg or withPlatform opened, not role ${role}`);
+      if (currentModule(tx) === null || role === undefined || !role.startsWith('voice_') || role === DB_ROLES.none) {
+        throw new Error(`jobs: send in a transaction inside the sending module's inModule, not as role ${role}`);
       }
       await sql`select set_config('role', ${JOBS_ROLE}, true)`.execute(trx);
       const result = await trx.executeQuery(CompiledQuery.raw(text, values));
@@ -458,7 +460,9 @@ async function reportDead(
   const orgId = orgIdOf(dead.data);
   const attempts = (dead.sourceRetryCount ?? 0) + 1;
   await withPlatform(db, (tx) =>
-    events.emit(tx, { type: 'job.dead', data: { job_id: jobId, job_name: jobName, org_id: orgId, attempts } }),
+    inModule(tx, 'ops', () =>
+      events.emit(tx, { type: 'job.dead', data: { job_id: jobId, job_name: jobName, org_id: orgId, attempts } }),
+    ),
   );
   logger.error('job dead-lettered', {
     job: jobName,
