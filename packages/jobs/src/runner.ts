@@ -177,7 +177,7 @@ export interface Jobs {
 /**
  * pg-boss's `db` option over the caller's open transaction (`SendOptions.tx`; QUESTIONS.md Q10). Each
  * statement pg-boss runs for the send runs in that transaction as voice_jobs, the only role with rights
- * on pg-boss's schema, and the transaction's own role (voice_app or voice_platform) is put back right
+ * on pg-boss's schema, and the transaction's own role (the module's, `voice_<module>` or `voice_<module>_platform`) is put back right
  * after, so the caller's work goes on under row-level security. The organization setting is left as
  * it was. A statement that fails aborts the caller's transaction, which then rolls back with its
  * role; nothing is put back on a transaction that can't run another statement.

@@ -36,7 +36,11 @@ describe('migrationOrderRefusals', () => {
 
   it('accepts new migrations after the latest on the base, and any other change', () => {
     expect(
-      migrationOrderRefusals({ onBase, added: [KNOWLEDGE, 'modules/knowledge/service/src/x.ts'], changedOrRemoved: [] }),
+      migrationOrderRefusals({
+        onBase,
+        added: [KNOWLEDGE, 'modules/knowledge/service/src/x.ts'],
+        changedOrRemoved: [],
+      }),
     ).toEqual([]);
     expect(
       migrationOrderRefusals({ onBase, added: [], changedOrRemoved: ['packages/db/src/migrations.ts', 'README.md'] }),

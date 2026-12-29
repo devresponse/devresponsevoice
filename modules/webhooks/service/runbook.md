@@ -19,7 +19,7 @@ Owner: W1-EVT (`modules/webhooks/service`). Design 8, 10.5, 10.9.
 1. Look at the endpoint's log: `GET /v1/webhooks/{id}/deliveries` (the customer, or staff with `DR-Act-As`, which is read-only). `last_status_code` null means no HTTP answer: a timeout (10 s), a network error, or a URL refused because its host now resolves to an internal address.
 2. **Is the dispatcher running?** `events.webhook_dispatch` runs every 5 seconds on the runner. Due deliveries waiting long:
    ```sql
-   select count(*), min(next_attempt_at) from webhook_deliveries where status = 'pending' and next_attempt_at < now() - interval '1 minute';
+   select count(*), min(next_attempt_at) from webhooks.deliveries where status = 'pending' and next_attempt_at < now() - interval '1 minute';
    ```
    A count that keeps growing means the runner isn't working jobs (`GET /v1/ops/jobs`).
 3. **Key service down:** the log shows `webhook secret unavailable; deferring`. The delivery is tried again a minute later without counting an attempt, so the backoff doesn't grow during the outage; its 72-hour window still runs. Only an unwired key service (`ServiceNotWiredError`) or a database error makes a delivery job throw.

@@ -15,7 +15,7 @@ export { env } from './env.ts';
 export type { Fetch } from './http.ts';
 export { ANTHROPIC_DEFAULT_CHAT_MODEL, ANTHROPIC_DEFAULT_TEXT_MODEL } from './model.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const ANTHROPIC_TEXT_MODEL_ID = 'anthropic';
 
 /**

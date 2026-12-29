@@ -21,7 +21,7 @@ import {
   REQUIRED_WITH_API_KIT,
   runEverywhere,
 } from '../src/scripts.ts';
-import { ROLES, smokeRole } from '../src/smoke.ts';
+import { ROLES, smokeRole, staleDatabaseHint } from '../src/smoke.ts';
 
 const onBun = typeof process.versions.bun === 'string';
 
@@ -73,6 +73,18 @@ describe('smoke', () => {
     },
     { timeout: 20_000 },
   );
+});
+
+describe("the smoke's migrations", () => {
+  it('say what to do when the database holds an earlier build of the baselines, and only then', () => {
+    expect(
+      staleDatabaseHint(
+        'MigrationError: the migrations and the database disagree; nothing was applied:\n  db/migrations/20261229000700_knowledge_baseline.sql changed after it was applied',
+      ),
+    ).toContain('new, empty database');
+    expect(staleDatabaseHint('  20261201000000_gone was applied but its file is gone')).toContain('DATABASE_URL');
+    expect(staleDatabaseHint('connect ECONNREFUSED 127.0.0.1:5432')).toBeNull();
+  });
 });
 
 describe('the environment the checks give the server', () => {
@@ -187,7 +199,11 @@ describe('regenerate', () => {
 
   it('finds the generators by their script, in layout order, whatever packages define one', () => {
     withScratchRepo(
-      { 'apps/server': { generate: 'x' }, 'modules/webhooks/service': { test: 'x' }, 'packages/cli': { generate: 'y' } },
+      {
+        'apps/server': { generate: 'x' },
+        'modules/webhooks/service': { test: 'x' },
+        'packages/cli': { generate: 'y' },
+      },
       (root) => {
         expect(generators(root)).toEqual(['apps/server', 'packages/cli']);
         expect(packagesWithScript(root, 'openapi:check')).toEqual([]);

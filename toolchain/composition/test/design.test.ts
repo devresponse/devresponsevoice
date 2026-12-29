@@ -30,7 +30,13 @@ describe('the design (docs/design)', () => {
   it('counts infra/ as code, so a layout without it fails', () => {
     const layout = loadLayout(repo);
     const without = { ...layout, packages: layout.packages.filter((p) => !p.path.startsWith('infra')) };
-    expect(checkDesign(repo, without).map((v) => `${v.rule} ${v.package}`)).toEqual([
+    // Only what leaving infra/ out adds: whatever else the repository and the design disagree on is
+    // the next test's.
+    const already = new Set(checkDesign(repo, layout).map((v) => `${v.rule} ${v.package}`));
+    const added = checkDesign(repo, without)
+      .map((v) => `${v.rule} ${v.package}`)
+      .filter((violation) => !already.has(violation));
+    expect(added).toEqual([
       'design.missing-folder infra',
       'design.missing-folder infra',
       'design.missing-folder infra/aws',

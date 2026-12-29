@@ -18,7 +18,7 @@ Depends on the switch, below. Most are invisible to callers at first; `job_queue
 
 ## First checks, for every switch
 
-1. Read the switches as the platform: `select name, age_ms, reported_at, now() - reported_at as since from dead_mans_switches order by name;` (or `GET /v1/ops/health`).
+1. Read the switches as `voice_ops_platform`: `select name, age_ms, reported_at, now() - reported_at as since from ops.dead_mans_switches order by name;` (or `GET /v1/ops/health`).
 2. Is the runner up? `GET /v1/ops/health` lists the copies and when each was last seen. No runner copy: see "a deploy is stuck" in [the index](README.md).
 3. Is the database reachable and not full? A report that can't be saved leaves the switch to go stale, by design.
 4. Is this environment meant to run the switch? Local runs, CI and a staging without backups list the switches they don't run in `OBSERVABILITY_SWITCHES_OFF` (`wal_archive`, `backups`); the evaluator leaves them out.
@@ -29,7 +29,7 @@ Depends on the switch, below. Most are invisible to callers at first; `job_queue
 
 - **Callers notice:** texts, emails, the safety net's imports and document processing run late; calls themselves are not queued.
 - **Checks:** `GET /v1/ops/jobs` and the jobs runbook ([packages/jobs/runbook.md](../../packages/jobs/runbook.md)). A stale report means the evaluator itself isn't running: see [the heartbeat runbook](heartbeat-quiet.md). An old age with runner copies up means workers are stuck or too few: look for a job running past its time in the runner's log, then restart the runner.
-- **Confirm:** the age drops under 10 minutes in `dead_mans_switches`.
+- **Confirm:** the age drops under 10 minutes in `ops.dead_mans_switches`.
 
 ## Lease sweeper
 

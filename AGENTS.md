@@ -38,7 +38,7 @@ Read only what your task needs:
 ## Rules that apply everywhere
 
 - **Names.** The product is DevResponse Voice and the brand is DevResponse. CLI `drv`, packages `@devresponse/voice-*`, headers `DR-Act-As` and `X-DR-Task`. The older product is called "the current product" in code and docs.
-- **Terms.** Organization (`org`, `org_id`), never business. Agent, never receptionist. Knowledge tables use the `kb_` prefix (`kb_docs`, `kb_chunks` and so on); API paths, permissions and tools keep the full word "knowledge".
+- **Terms.** Organization (`org`, `org_id`), never business. Agent, never receptionist. Knowledge tables live in the `knowledge` schema (`knowledge.docs`, `knowledge.chunks` and so on; db/README.md); API paths, permissions and tools keep the full word "knowledge".
 - **Runtime.** TypeScript on Bun 1.4 with Hono. Node 24 runs the same code as the fallback, so use only web-standard and `node:` APIs, never `Bun.*`.
 - **API only.** The Voice UI, the CLI and every integration use `/v1` and `/v1/ops` through the generated client, `@devresponse/voice-api-client`. No UI reads the database, calls internal functions or gets a private endpoint. Every route is declared through `@hono/zod-openapi`, with a scope.
 - **No vendor lock-in.** Code never names a vendor. It asks for the active adapter with `adapterFor(dependency)`. Every vendor has a second adapter, and only one runs live.

@@ -28,7 +28,7 @@ import {
 export type { Fetch } from '@devresponse/voice-adapter-embed-http';
 
 export const OPENAI_EMBEDDING_MODEL = 'text-embedding-3-small';
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const OPENAI_EMBEDDER_ID = 'openai';
 
 /**

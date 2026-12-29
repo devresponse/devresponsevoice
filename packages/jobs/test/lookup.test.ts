@@ -1,5 +1,5 @@
 // The adapter lookup (7.2, 10.6, F5): adapterLookupContract over an in-memory store and over the
-// `vendor_bindings` table, then what the suite doesn't cover: refused rows, a failing store, and a
+// `ops.vendor_bindings` table, then what the suite doesn't cover: refused rows, a failing store, and a
 // switch reaching two processes within one cache lifetime.
 
 import {
@@ -111,7 +111,7 @@ async function clearBindings(): Promise<void> {
   );
 }
 
-adapterLookupContract('jobs lookup over vendor_bindings', {
+adapterLookupContract('jobs lookup over ops.vendor_bindings', {
   create: async () => {
     await clearBindings();
     const table = bindingStore(database.db);

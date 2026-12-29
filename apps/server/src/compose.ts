@@ -112,6 +112,13 @@ export interface ComposeOptions {
    * passes the vendors' fakes, and reads the entries a deletion logged.
    */
   deletionLogStore?: BlobStore;
+  /**
+   * How often the runner's job scheduler checks for due schedules, in seconds (packages/jobs
+   * `startJobs`). Default: pg-boss's (30). On a new database the scheduler first reads the schedules on
+   * its next check, and only then runs the event relay every second; tests that wait on a module's
+   * events pass 1.
+   */
+  cronMonitorIntervalSeconds?: number;
 }
 
 export interface ComposedServices {
@@ -304,6 +311,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
         ...(role === 'runner' ? { events: platformEvents } : {}),
         logger,
         applicationName: `voice-${role}-jobs`,
+        ...(options.cronMonitorIntervalSeconds === undefined
+          ? {}
+          : { cronMonitorIntervalSeconds: options.cronMonitorIntervalSeconds }),
         ...connection,
       });
       services.jobs = jobs;

@@ -159,21 +159,21 @@ Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2
 
 ### Alert: the `backups` dead man's switch (13.4)
 
-After each daily base backup **and** its `wal-g delete` both succeed, the loop reports the age of the oldest base backup kept, counted from its start and leaving out legal holds, to `dead_mans_switches` in the voice database (`postgres/voice-backups-switch.sql`), and logs `voice-backup: reported the backups switch: the oldest base backup kept is <ms> ms old`. W1-OPS pages when no report came for **26 hours**, or a report's age passes **32 days** (contracts `DEAD_MANS_SWITCHES.backups`; QUESTIONS.md Q14). The newest report, in the postgres service's shell:
+After each daily base backup **and** its `wal-g delete` both succeed, the loop reports the age of the oldest base backup kept, counted from its start and leaving out legal holds, to `ops.dead_mans_switches` in the voice database (`postgres/voice-backups-switch.sql`), and logs `voice-backup: reported the backups switch: the oldest base backup kept is <ms> ms old`. W1-OPS pages when no report came for **26 hours**, or a report's age passes **32 days** (contracts `DEAD_MANS_SWITCHES.backups`; QUESTIONS.md Q14). The newest report, in the postgres service's shell:
 
 ```sh
-psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FROM dead_mans_switches WHERE name = 'backups'"
+psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FROM ops.dead_mans_switches WHERE name = 'backups'"
 ```
 
 - **No report for 26 hours.** Read the last `voice-backup:` lines in `postgres`'s log; the error just above each says why.
   - `base backup failed` or `retention failed`: usually the R2 token, the bucket's lock or the network. Fix it, then take a round now: `rm /var/lib/postgresql/voice/last-backup` in the postgres shell; the loop backs up within 10 minutes, deletes and reports.
-  - `could not report the backups switch`: the backup and the delete worked, the report didn't. On a new server before its first migration this is expected: the function doesn't exist yet. Otherwise check the function is there (`psql -U postgres -d voice -c '\df voice_report_dead_mans_switch'`) and the database accepts writes, then take a round as above.
+  - `could not report the backups switch`: the backup and the delete worked, the report didn't. On a new server before its first migration this is expected: the function doesn't exist yet. Otherwise check the function is there (`psql -U postgres -d voice -c '\df ops.report_switch'`) and the database accepts writes, then take a round as above.
   - No `voice-backup:` line for a day: the loop isn't running. Redeploy `postgres`; the loop starts with the server. WAL archiving is watched apart from this, by the `wal_archive` switch.
 - **Age past 32 days.** The deletes run but keep a backup they shouldn't: `wal-g backup-list --detail` shows which. If it is held on purpose, mark it permanent (above) and write down why. Otherwise read the delete's output in the log, and ask the integrator before deleting anything by hand: only `wal-g delete` may delete, and the bucket's lock refuses anything younger than 30 days.
 
 ## The database is full (13.4)
 
-**Page:** `volume:postgres`, while the volume holds 80% of its size or more. The backup loop measures what the volume holds every 10 minutes (`du` of `/var/lib/postgresql`) and reports it with `VOICE_VOLUME_BYTES` (`volume_reports`; docs/briefs/QUESTIONS.md Q44); W1-OPS's evaluator pages from the newest report. With `VOICE_VOLUME_BYTES` unset, or no report for an hour, nothing pages and the daily digest says why: `voice-backup: could not report what the volume holds` in Postgres's log says the loop couldn't send one. Railway's own count can run ahead of `du`'s (First checks, 1): if its metrics show more than the reports do, set `VOICE_VOLUME_BYTES` lower by the difference, so the page still comes at 80% of what Railway counts. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
+**Page:** `volume:postgres`, while the volume holds 80% of its size or more. The backup loop measures what the volume holds every 10 minutes (`du` of `/var/lib/postgresql`) and reports it with `VOICE_VOLUME_BYTES` (`ops.volume_reports`; docs/briefs/QUESTIONS.md Q44); W1-OPS's evaluator pages from the newest report. With `VOICE_VOLUME_BYTES` unset, or no report for an hour, nothing pages and the daily digest says why: `voice-backup: could not report what the volume holds` in Postgres's log says the loop couldn't send one. Railway's own count can run ahead of `du`'s (First checks, 1): if its metrics show more than the reports do, set `VOICE_VOLUME_BYTES` lower by the difference, so the page still comes at 80% of what Railway counts. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
 
 Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/lib/postgresql` on `postgres`: the data with its WAL (`18/docker`, with `pg_wal` inside) and the backup loop's marker (`voice/`). The backups are in R2, not on the volume. `infra/railway/project.ts` gives the volume no size, so it has Railway's default (5 GB on Hobby, 50 GB on Pro) until someone grows it.
 
@@ -230,20 +230,20 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 
 | Job | When (UTC) | Deletes |
 | --- | --- | --- |
-| `retention.purge` | 03:17 daily | Each organization's call turns (`call_turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `usage` older than 7 years |
+| `retention.purge` | 03:17 daily | Each organization's call turns (`calls.turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `billing.usage` older than 7 years |
 | `calls.messages_retention` | 03:27 daily | Messages (calls' callback requests, safety-net voicemails with no recording kept, chat hand-offs) and proof words past each organization's transcript retention |
 | `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
 | `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
-| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
-| `chat.retention` | 04:07 daily | Text chats (`chat_conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
-| `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
+| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`calls.do_not_call`) past their `expires_at`, 1,000 per transaction |
+| `chat.retention` | 04:07 daily | Text chats (`chat.conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
+| `knowledge.drift` | 04:13 daily | Unanswered questions (`knowledge.unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
-| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`observability_metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
+| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`ops.metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
 | `uploads.cleanup` | every 15 minutes | Uploads left unattached for 24 hours |
 | pg-boss's upkeep | in each runner | Finished jobs older than 7 days (schema `pgboss`; pg-boss's default) |
 
-Tables no job trims by age, such as the knowledge tables (`kb_*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
+Tables no job trims by age, such as the knowledge module's tables (`knowledge.*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
 
 Deleted rows don't give room back to the volume: once a vacuum has passed, Postgres reuses it for the same table's new rows. So purges slow the growth; they don't lower the use, and they can't help once the volume is full. Autovacuum runs on its own; after a large purge, `VACUUM (VERBOSE) <table>` makes the room reusable at once. `VACUUM FULL <table>` copies a table to give its room back to the file system, but it blocks the table's reads and writes while it runs, it needs room for the copy, and Railway's count may not go down: use it only for a table that is mostly dead rows, once the volume has room, and with the integrator. A `CHECKPOINT` frees next to nothing. Never delete files under `/var/lib/postgresql/18/docker` (the data, with `pg_wal`) or run `pg_resetwal`: recovery and restores need that WAL.
 
@@ -253,7 +253,7 @@ Deleted rows don't give room back to the volume: once a vacuum has passed, Postg
 
 - `df -h /var/lib/postgresql` and Railway's count both show room: weeks of it at the growth per day.
 - `pg_stat_archiver` shows `last_archived_time` within the last minute and `failed_count` no longer rising; WAL is back under about 1 GB, with a file or two waiting.
-- `SELECT name, age_ms, reported_at FROM dead_mans_switches ORDER BY name` shows each switch reported within its stale time (5 minutes, or 26 hours for `storage_reconciler` and `backups`), and the pages resolve.
+- `SELECT name, age_ms, reported_at FROM ops.dead_mans_switches ORDER BY name` shows each switch reported within its stale time (5 minutes, or 26 hours for `storage_reconciler` and `backups`), and the pages resolve.
 - `GET /v1/ops/health` lists the copies and the queues drain (`queue_depth`), the paging tool hears the heartbeat again, and the safety net stops taking calls.
 
 **Who to tell.** If Postgres went down, callers got the safety net: follow the incident steps in [the runbook index](../docs/runbooks/README.md#incidents). If archiving was fixed before anything filled, nobody outside.

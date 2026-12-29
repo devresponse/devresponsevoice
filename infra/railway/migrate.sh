@@ -1,5 +1,5 @@
 #!/bin/sh
-# Railway's pre-deploy command for the edge and the runner: applies every package's pending migrations
+# Railway's pre-deploy command for the edge and the runner: applies the pending migrations of db/migrations
 # before the new copies start (packages/db runbook; an advisory lock makes a second run wait, then
 # find nothing to do). The image runs Bun, or Node 24 when built with RUNTIME=node (design 7.1).
 #

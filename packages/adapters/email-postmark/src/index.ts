@@ -11,7 +11,7 @@ export { env } from './env.ts';
 export type { Fetch } from './http.ts';
 export { SENT_KEY_LIMIT, SENT_KEY_TTL_MS } from './sent-keys.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const POSTMARK_MAILER_ID = 'postmark';
 
 /** Postmark takes at most 50 recipients a message, and a tag of at most 1,000 characters (API reference, "Email"). */
