@@ -4,6 +4,11 @@
 export const DB_ROLES = {
   /** Where every pooled connection and every transaction starts: no privilege at all. */
   none: 'voice_none',
-  /** The job queue's role (pg-boss, schema pgboss). Every module role is a member. */
+  /**
+   * The job queue's rows (pg-boss's tables) and the relay's bookkeeping, without DDL. No module role is
+   * a member: a job sent in a module's transaction switches to it for pg-boss's statements and back.
+   */
   jobs: 'voice_jobs',
+  /** Owns schema pgboss: pg-boss's own pool runs as it, since pg-boss creates its tables at run time. */
+  jobsOwner: 'voice_jobs_owner',
 } as const;

@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { findRepoRoot } from '@devresponse/voice-core';
 import { afterAll, describe, expect, it } from '@devresponse/voice-testing';
 import pg from 'pg';
 import { discoverMigrations, type Migration, MigrationError, migrate, plan, readMigration } from '../src/migrations.ts';
@@ -95,14 +97,14 @@ describe('migrate', () => {
 
   it('applies nothing twice', async () => {
     expect(database.migrations.length).toBeGreaterThanOrEqual(2);
-    expect(await migrate(database.url, discoverMigrations())).toEqual([]);
+    expect(await migrate(database.adminUrl, discoverMigrations())).toEqual([]);
   });
 
   it('rolls back a failing file and records nothing of it', async () => {
     const root = workspace({ '20991231235959_core_broken.sql': 'CREATE TABLE half_done (x int);\nSELECT nope;' });
     const broken = [...discoverMigrations(), ...discoverMigrations(root)];
-    await expect(migrate(database.url, broken)).rejects.toThrow(/20991231235959_core_broken.sql failed/);
-    const client = new pg.Client({ connectionString: database.url });
+    await expect(migrate(database.adminUrl, broken)).rejects.toThrow(/20991231235959_core_broken.sql failed/);
+    const client = new pg.Client({ connectionString: database.adminUrl });
     await client.connect();
     try {
       const tables = await client.query("select 1 from pg_class where relname = 'half_done'");
@@ -113,11 +115,60 @@ describe('migrate', () => {
     }
   });
 
+  it('reports the error that stopped a file, not the failed rollback and unlock after it', async () => {
+    // The file ends its own connection: the ROLLBACK and the unlock that follow fail too, and must not
+    // hide why it stopped.
+    const root = workspace({ '20991231235957_core_dies.sql': 'SELECT pg_terminate_backend(pg_backend_pid());' });
+    const dying = [...discoverMigrations(), ...discoverMigrations(root)];
+    const error = await migrate(database.adminUrl, dying).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(MigrationError);
+    expect(String((error as Error).message)).toMatch(/20991231235957_core_dies.sql failed: terminating connection/);
+  });
+
   it('applies two runners at once only once (advisory lock)', async () => {
     const root = workspace({ '20991231235958_core_once.sql': 'CREATE TABLE applied_once (x int);' });
     const all = [...discoverMigrations(), ...discoverMigrations(root)];
-    const [first, second] = await Promise.all([migrate(database.url, all), migrate(database.url, all)]);
+    const [first, second] = await Promise.all([migrate(database.adminUrl, all), migrate(database.adminUrl, all)]);
     expect([...(first ?? []), ...(second ?? [])].map((x) => x.name)).toEqual(['20991231235958_core_once']);
+  });
+});
+
+describe('no-transaction files', () => {
+  const database = useTestDatabase();
+
+  it('honours `-- voice:no-transaction`, which CREATE INDEX CONCURRENTLY needs', async () => {
+    const root = workspace({
+      '20991231235956_core_concurrent.sql':
+        '-- voice:no-transaction\nCREATE INDEX CONCURRENTLY IF NOT EXISTS migrations_by_module ON voice.migrations (module);',
+    });
+    const applied = await migrate(database.adminUrl, [...discoverMigrations(), ...discoverMigrations(root)]);
+    expect(applied.map((m) => m.name)).toEqual(['20991231235956_core_concurrent']);
+  });
+});
+
+describe('db/apply.sh', () => {
+  const database = useTestDatabase();
+
+  it('runs the migrate command (advisory lock, no-transaction files), and sets up APP_LOGIN', () => {
+    const run = spawnSync('bash', [join(findRepoRoot(), 'db/apply.sh')], {
+      env: { ...process.env, DATABASE_URL: database.adminUrl, APP_LOGIN: database.appLogin, APP_LOGIN_PASSWORD: '' },
+      encoding: 'utf8',
+    });
+    const out = run.stdout;
+    expect({ code: run.status, err: run.stderr }).toEqual({ code: 0, err: '' });
+    expect(out).toContain('0 migrations applied');
+    expect(out).toContain(`app login ${database.appLogin} may switch to the Voice roles`);
+  });
+
+  it('refuses to start without DATABASE_URL', () => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    delete env.DATABASE_URL;
+    const run = spawnSync('bash', [join(findRepoRoot(), 'db/apply.sh')], { env, encoding: 'utf8' });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain('set DATABASE_URL');
   });
 });
 

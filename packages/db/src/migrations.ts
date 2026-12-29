@@ -109,34 +109,106 @@ export async function migrate(
   options: MigrateOptions = {},
 ): Promise<Migration[]> {
   const client = new pg.Client({ connectionString, application_name: 'voice-migrate' });
+  // A dropped connection is reported by the query that was running; without a listener the client's
+  // own `error` event would end the process first.
+  client.on('error', () => undefined);
   await client.connect();
-  try {
-    await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
-    try {
-      await client.query(`CREATE SCHEMA IF NOT EXISTS voice;
-        CREATE TABLE IF NOT EXISTS voice.migrations (
-          name text PRIMARY KEY,
-          module text NOT NULL,
-          checksum text NOT NULL,
-          applied_at timestamptz NOT NULL DEFAULT now()
-        )`);
-      const applied = new Map(
-        (
-          await client.query<{ name: string; checksum: string }>('SELECT name, checksum FROM voice.migrations')
-        ).rows.map((row) => [row.name, row.checksum]),
+  return settle(
+    async () => {
+      await client.query('SELECT pg_advisory_lock($1)', [LOCK_KEY]);
+      return settle(
+        async () => {
+          await client.query(`CREATE SCHEMA IF NOT EXISTS voice;
+            CREATE TABLE IF NOT EXISTS voice.migrations (
+              name text PRIMARY KEY,
+              module text NOT NULL,
+              checksum text NOT NULL,
+              applied_at timestamptz NOT NULL DEFAULT now()
+            )`);
+          const applied = new Map(
+            (
+              await client.query<{ name: string; checksum: string }>('SELECT name, checksum FROM voice.migrations')
+            ).rows.map((row) => [row.name, row.checksum]),
+          );
+          const pending = plan(migrations, applied);
+          for (const migration of pending) {
+            await apply(client, migration);
+            options.onApplied?.(migration);
+          }
+          return pending;
+        },
+        () => client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]),
       );
-      const pending = plan(migrations, applied);
-      for (const migration of pending) {
-        await apply(client, migration);
-        options.onApplied?.(migration);
-      }
-      return pending;
-    } finally {
-      await client.query('SELECT pg_advisory_unlock($1)', [LOCK_KEY]);
-    }
-  } finally {
-    await client.end();
+    },
+    () => client.end(),
+  );
+}
+
+/**
+ * Runs `work`, then `cleanup` whatever happened. A failure of `cleanup` is thrown only when `work`
+ * succeeded: after a failed `work` (a dropped connection, say) the cleanup often fails too, and its
+ * error would hide the one that matters.
+ */
+async function settle<T>(work: () => Promise<T>, cleanup: () => Promise<unknown>): Promise<T> {
+  let result: T;
+  try {
+    result = await work();
+  } catch (error) {
+    await cleanup().catch(() => undefined);
+    throw error;
   }
+  await cleanup();
+  return result;
+}
+
+/** A login name APP_LOGIN may give: a plain lower-case identifier, so it needs no quoting anywhere. */
+const LOGIN_NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+
+export interface AppLoginOptions {
+  /**
+   * Creates the login with this password when it doesn't exist, or sets its password when it does.
+   * Without it, the login must exist already.
+   */
+  password?: string;
+}
+
+/**
+ * Sets up `login` as the app's login on the database at `connectionString` (db/README.md, "The app
+ * login"): creates it when asked, then grants it every role the app switches to, with SET TRUE and
+ * INHERIT FALSE (voice.grant_app_login). Run it as the user that ran the migrations, after them.
+ * Refuses a superuser, a login that bypasses row-level security and one that owns objects here.
+ */
+export async function setUpAppLogin(
+  connectionString: string,
+  login: string,
+  options: AppLoginOptions = {},
+): Promise<void> {
+  if (!LOGIN_NAME.test(login)) {
+    throw new TypeError(`APP_LOGIN: ${JSON.stringify(login)} is not a plain lower-case role name`);
+  }
+  const client = new pg.Client({ connectionString, application_name: 'voice-migrate' });
+  client.on('error', () => undefined);
+  await client.connect();
+  await settle(
+    async () => {
+      if (options.password !== undefined) {
+        const { rows } = await client.query<{ exists: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1) AS exists',
+          [login],
+        );
+        const literal = (await client.query<{ q: string }>('SELECT quote_literal($1) AS q', [options.password])).rows[0]
+          ?.q;
+        if (literal === undefined) throw new Error('setUpAppLogin: could not quote the password');
+        await client.query(
+          rows[0]?.exists === true
+            ? `ALTER ROLE ${login} WITH LOGIN PASSWORD ${literal}`
+            : `CREATE ROLE ${login} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS PASSWORD ${literal}`,
+        );
+      }
+      await client.query('SELECT voice.grant_app_login($1)', [login]);
+    },
+    () => client.end(),
+  );
 }
 
 /** The migrations to apply, or a MigrationError when the files and the database disagree. */
@@ -177,13 +249,14 @@ async function apply(client: pg.Client, migration: Migration): Promise<void> {
       return;
     }
     await client.query('BEGIN');
+    // No parameters, so pg sends the simple protocol, which runs every statement in the file. A failed
+    // ROLLBACK (the connection is gone) must not replace the error that caused it.
     try {
-      // No parameters, so pg sends the simple protocol, which runs every statement in the file.
       await client.query(migration.sql);
       await record();
       await client.query('COMMIT');
     } catch (error) {
-      await client.query('ROLLBACK');
+      await client.query('ROLLBACK').catch(() => undefined);
       throw error;
     }
   } catch (error) {

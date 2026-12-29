@@ -35,7 +35,7 @@ function open(): NotificationsHandle {
 
 /** Runs one statement on a connection of its own, as the database's owner. */
 async function run(sql: string, values: unknown[] = []): Promise<pg.QueryResult> {
-  const client = new pg.Client({ connectionString: database.url });
+  const client = new pg.Client({ connectionString: database.adminUrl });
   await client.connect();
   try {
     return await client.query(sql, values);

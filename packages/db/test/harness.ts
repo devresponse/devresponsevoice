@@ -9,7 +9,13 @@
 //
 // `useTestDatabase()` registers a beforeAll that creates a database of its own for the test file,
 // named voice_test_<random>, on the server in DATABASE_URL (CI gives Postgres 18 with pgvector), and
-// applies db/migrations; and an afterAll that drops it. Files can therefore run at the
+// applies db/migrations; and an afterAll that drops it.
+//
+// DATABASE_URL is the admin: it creates the database, runs the migrations (CREATE EXTENSION vector
+// needs a superuser) and makes the app's login for this file, voice_test_<random>_app: no superuser,
+// owning nothing, granted the Voice roles with SET only (voice.grant_app_login), as in production
+// (db/README.md, "The app login"). `db`, `driver` and `url` are that login, so every test runs the app
+// the way it runs for real; `adminUrl` is for setup and for a test that inspects as the owner. Files can therefore run at the
 // same time, as on Node, without seeing each other's rows. `driver` is the contracts'
 // TransactionDriver for domain service suites: each call opens its own transaction, on its own
 // connection, as the organization.
@@ -20,13 +26,17 @@ import { afterAll, beforeAll } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
 import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
-import { discoverMigrations, type Migration, migrate } from '../src/migrations.ts';
+import { discoverMigrations, type Migration, migrate, setUpAppLogin } from '../src/migrations.ts';
 import type { AllTables } from '../src/schema/index.ts';
 import { inModule, withOrg, withPlatform } from '../src/transactions.ts';
 
 export interface TestDatabase {
-  /** The new database's URL, as its owner (the user in DATABASE_URL). */
+  /** The new database's URL as the app's login: no superuser, owns nothing (the app's connections). */
   url: string;
+  /** The new database's URL as the admin in DATABASE_URL, its owner: setup and owner-only checks only. */
+  adminUrl: string;
+  /** The app's login for this database. */
+  appLogin: string;
   /** Kysely on the new database. Run work through withOrg and withPlatform, never on it directly. */
   db: Kysely<AllTables>;
   /** The contracts' driver: each call is its own transaction as the organization. */
@@ -50,8 +60,7 @@ function adminUrl(): string {
 }
 
 function randomName(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
-  return `voice_test_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+  return `voice_test_${randomHex(8)}`;
 }
 
 async function admin<T>(url: string, work: (client: pg.Client) => Promise<T>): Promise<T> {
@@ -64,17 +73,35 @@ async function admin<T>(url: string, work: (client: pg.Client) => Promise<T>): P
   }
 }
 
+function randomHex(bytes: number): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** Creates a fresh database with every migration applied. Prefer `useTestDatabase` in a test file. */
 export async function createTestDatabase(options: { migrations?: readonly Migration[] } = {}): Promise<TestDatabase> {
   const base = adminUrl();
   const name = randomName();
+  const appLogin = `${name}_app`;
+  const password = randomHex(16);
   await admin(base, (client) => client.query(`CREATE DATABASE ${name}`));
-  const url = new URL(base);
-  url.pathname = `/${name}`;
-  const migrations = await migrate(url.toString(), options.migrations ?? discoverMigrations());
-  const db = createDatabase({ connectionString: url.toString(), max: 4, applicationName: 'voice-test' });
+  const ownerUrl = new URL(base);
+  ownerUrl.pathname = `/${name}`;
+  const appUrl = new URL(ownerUrl);
+  appUrl.username = appLogin;
+  appUrl.password = password;
+  let migrations: Migration[];
+  try {
+    migrations = await migrate(ownerUrl.toString(), options.migrations ?? discoverMigrations());
+    await setUpAppLogin(ownerUrl.toString(), appLogin, { password });
+  } catch (error) {
+    await drop(base, name, appLogin).catch(() => undefined);
+    throw error;
+  }
+  const db = createDatabase({ connectionString: appUrl.toString(), max: 4, applicationName: 'voice-test' });
   return {
-    url: url.toString(),
+    url: appUrl.toString(),
+    adminUrl: ownerUrl.toString(),
+    appLogin,
     db,
     migrations,
     driver: {
@@ -97,9 +124,17 @@ export async function createTestDatabase(options: { migrations?: readonly Migrat
     },
     async dispose() {
       await db.destroy();
-      await admin(base, (client) => client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
+      await drop(base, name, appLogin);
     },
   };
+}
+
+/** Drops the database, then its app login (a role belongs to the cluster, not to the database). */
+async function drop(base: string, name: string, appLogin: string): Promise<void> {
+  await admin(base, async (client) => {
+    await client.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
+    await client.query(`DROP ROLE IF EXISTS ${appLogin}`);
+  });
 }
 
 export interface TestDatabaseHandle extends Omit<TestDatabase, 'dispose'> {
@@ -142,6 +177,12 @@ export function useTestDatabase(options: { migrations?: readonly Migration[] } =
     ready,
     get url() {
       return get().url;
+    },
+    get adminUrl() {
+      return get().adminUrl;
+    },
+    get appLogin() {
+      return get().appLogin;
     },
     get db() {
       return get().db;

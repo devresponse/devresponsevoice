@@ -40,7 +40,7 @@ describe('the pool', () => {
       expect(typeof first).toBe('number');
 
       // The connection now sits idle in the pool. Another session ends it, as a restart would.
-      const admin = new pg.Client({ connectionString: database.url, application_name: 'voice-pool-test-admin' });
+      const admin = new pg.Client({ connectionString: database.adminUrl, application_name: 'voice-pool-test-admin' });
       await admin.connect();
       try {
         const ended = await admin.query<{ ended: boolean }>(

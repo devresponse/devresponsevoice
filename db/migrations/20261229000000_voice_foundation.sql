@@ -21,8 +21,12 @@ EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
 
--- The job queue's role (pg-boss, schema pgboss, made by the jobs migration). Every module's roles
--- are members, so a module queues a job in the same transaction as its change.
+-- The job queue's role (pg-boss, schema pgboss, made by the jobs migration): rows in pg-boss's tables
+-- and the relay's bookkeeping, no DDL. No module role is a member, since pg-boss's tables hold every
+-- organization's jobs with no row-level security. A module queues a job in the same transaction as its
+-- change by switching the transaction to voice_jobs for the job's statements and back
+-- (packages/jobs), which the app login may do: SET ROLE is checked against the login, not against
+-- the role in force (voice.grant_app_login).
 DO $$
 BEGIN
   CREATE ROLE voice_jobs NOLOGIN;
@@ -119,6 +123,7 @@ CREATE FUNCTION voice.create_module(module text) RETURNS void
 DECLARE
   org_role text := 'voice_' || module;
   platform_role text := 'voice_' || module || '_platform';
+  g record;
 BEGIN
   IF module !~ '^[a-z][a-z0-9_]*$' THEN
     RAISE EXCEPTION 'voice.create_module: bad module name %', module;
@@ -131,8 +136,10 @@ BEGIN
     EXECUTE format('CREATE ROLE %I NOLOGIN', platform_role);
   EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
   END;
+  -- A migrating user that is not a superuser may switch to the roles (to run the app as itself in
+  -- development), without holding their rights itself.
   IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
-    EXECUTE format('GRANT %I, %I TO %I', org_role, platform_role, current_user);
+    EXECUTE format('GRANT %I, %I TO %I WITH INHERIT FALSE, SET TRUE', org_role, platform_role, current_user);
   END IF;
 
   EXECUTE format('CREATE SCHEMA %I', module);
@@ -140,7 +147,18 @@ BEGIN
   EXECUTE format('GRANT USAGE ON SCHEMA voice TO %I, %I', org_role, platform_role);
   EXECUTE format('GRANT EXECUTE ON FUNCTION voice.current_org() TO %I, %I', org_role, platform_role);
   INSERT INTO voice.modules (name) VALUES (module);
-  EXECUTE format('GRANT voice_jobs TO %I, %I', org_role, platform_role);
+  -- Roles belong to the cluster, and an earlier build made every module role a member of voice_jobs.
+  -- Take any such membership away, whoever granted it: no module role may reach the job queue.
+  FOR g IN
+    SELECT m.rolname AS member, r.rolname AS role_name, gr.rolname AS grantor
+      FROM pg_auth_members am
+      JOIN pg_roles r ON r.oid = am.roleid
+      JOIN pg_roles m ON m.oid = am.member
+      JOIN pg_roles gr ON gr.oid = am.grantor
+     WHERE r.rolname IN ('voice_jobs', 'voice_jobs_owner') AND m.rolname IN (org_role, platform_role)
+  LOOP
+    EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', g.role_name, g.member, g.grantor);
+  END LOOP;
   IF module <> 'core' THEN
     EXECUTE format('GRANT voice_core_reader TO %I', org_role);
     EXECUTE format('GRANT voice_core_reader_platform TO %I', platform_role);
@@ -276,3 +294,46 @@ JOIN pg_namespace fn ON fn.oid = fc.relnamespace
 JOIN pg_class tc ON tc.oid = con.confrelid
 JOIN pg_namespace tn ON tn.oid = tc.relnamespace
 WHERE con.contype = 'f' AND fn.nspname <> tn.nspname;
+
+-- Lets the app's login run the app (db/README.md, "The app login"). The app connects with
+-- `-c role=voice_none` and switches each transaction to a module's role with SET LOCAL ROLE, and pg-boss
+-- connects as voice_jobs_owner. Postgres checks those switches against the login, so the login is
+-- granted each role WITH SET TRUE, INHERIT FALSE: it may become the role, and holds none of its
+-- rights while it is itself. The login must be no superuser and own nothing in this database, so a
+-- RESET ROLE or a query outside a transaction can do nothing. Safe to repeat; the migrate command
+-- runs it after the migrations when APP_LOGIN is set, so roles of modules added later are granted too.
+CREATE FUNCTION voice.grant_app_login(login name) RETURNS void
+  LANGUAGE plpgsql SET search_path = pg_catalog
+  AS $$
+DECLARE
+  r record;
+  role_name text;
+BEGIN
+  SELECT rolsuper, rolbypassrls, rolcanlogin INTO r FROM pg_roles WHERE rolname = login;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'voice.grant_app_login: no role %', login;
+  END IF;
+  IF r.rolsuper OR r.rolbypassrls THEN
+    RAISE EXCEPTION 'voice.grant_app_login: % is a superuser or bypasses row-level security; use a plain login', login;
+  END IF;
+  IF NOT r.rolcanlogin THEN
+    RAISE EXCEPTION 'voice.grant_app_login: % cannot log in', login;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspowner = login::regrole)
+     OR EXISTS (SELECT 1 FROM pg_class WHERE relowner = login::regrole)
+     OR EXISTS (SELECT 1 FROM pg_proc WHERE proowner = login::regrole)
+     OR EXISTS (SELECT 1 FROM pg_database WHERE datname = current_database() AND datdba = login::regrole) THEN
+    RAISE EXCEPTION 'voice.grant_app_login: % owns objects in this database; the app login must own nothing', login;
+  END IF;
+  FOR role_name IN
+    SELECT 'voice_none' UNION ALL SELECT 'voice_jobs' UNION ALL SELECT 'voice_jobs_owner'
+    UNION ALL SELECT 'voice_' || name FROM voice.modules
+    UNION ALL SELECT 'voice_' || name || '_platform' FROM voice.modules
+  LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('GRANT %I TO %I WITH INHERIT FALSE, SET TRUE', role_name, login);
+    END IF;
+  END LOOP;
+END
+$$;
+REVOKE EXECUTE ON FUNCTION voice.grant_app_login(name) FROM PUBLIC;

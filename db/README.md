@@ -22,14 +22,20 @@ Each module is a Postgres schema with its own roles and its own worker:
 | `ops` | vendor credentials and health, failover, dead man's switches, metrics, alerts, probes, instances |
 | `webhooks` | the public event log, endpoints, deliveries |
 | `inbox` | the unified inbox: conversations, items (monthly partitions), labels, read state, saved views |
-| `pgboss` | the job queue, created by pg-boss itself as `voice_jobs` |
+| `pgboss` | the job queue, created by pg-boss itself as `voice_jobs_owner` |
 
 Rules:
 
 - Every org table has `org_id`, composite keys `(org_id, id)`, and forced row-level security on
   `voice.current_org()`, the setting `voice.org_id` set per transaction with `set_config(..., true)`.
 - Two roles per module: `voice_<module>` sees one org's rows; `voice_<module>_platform` sees all
-  rows for cross-org work. A module role has no rights in any other module's schema.
+  rows for cross-org work. A module role has no rights in any other module's schema, in `pgboss`
+  or in the relay's tables (`voice.relay_state`, `voice.subscriptions`).
+- `voice_none` holds nothing: every connection of the app starts in it. `voice_jobs` reads and
+  writes pg-boss's rows and the relay's bookkeeping, and changes no table; `voice_jobs_owner` owns
+  schema `pgboss`, since pg-boss creates its tables (one per queue) while it runs, and only pg-boss's
+  own pool runs as it. No module role is a member of either: a job sent in a module's transaction
+  switches to `voice_jobs` for pg-boss's statements and back (packages/jobs).
 - Foreign keys between modules go only into `core`. Everything else is a plain
   `source_module` / `source_id` pair. `SELECT * FROM voice.cross_module_links` lists the links.
 - Every module has `<module>.outbox` (events, uuidv7 ids, type `<module>.<thing>.<verb>.vN`) and
@@ -64,14 +70,39 @@ A daily job calls `inbox.ensure_partitions()` to add the next months' partitions
 
 ```sh
 createdb voice
-DATABASE_URL=postgresql://<superuser>@<host>:<port>/voice ./db/apply.sh
+DATABASE_URL=postgresql://<superuser>@<host>:<port>/voice APP_LOGIN=voice_app APP_LOGIN_PASSWORD=<password> ./db/apply.sh
 ```
 
-`apply.sh` applies each file in name order in one transaction and records it with its checksum in
-`voice.migrations`. Running it again skips what is recorded and stops if a recorded file changed.
+`apply.sh` runs the migrate command of packages/db (`bun packages/db/src/cli.ts migrate`, or Node 24),
+so it needs the repository's `node_modules`. It applies each file in name order, in one transaction
+each, or none for a file whose first line is `-- voice:no-transaction` (`CREATE INDEX CONCURRENTLY`),
+under an advisory lock, so two runs at once apply each file once, and records each with its checksum
+in `voice.migrations`. Running it again skips what is recorded; it stops, applying nothing, if a
+recorded file changed or disappeared, or a new file sorts before one already applied. Run it as a
+superuser (`CREATE EXTENSION vector` needs one) or as the database's owner once the extensions exist.
 
-Login roles are made per worker and granted the module roles they need, for example:
+## The app login
 
-```sql
-CREATE ROLE voice_calls_worker LOGIN PASSWORD '...' IN ROLE voice_calls, voice_calls_platform, voice_jobs;
+The app never connects as a superuser or as the owner of the tables. Its login (`voice_app` above)
+holds no right of its own: it connects with `-c role=voice_none` and switches each transaction to a
+module's role with `SET LOCAL ROLE` (packages/db `inModule`), and pg-boss's pool connects as
+`voice_jobs_owner`. Postgres checks those switches against the login, so the login is granted each
+role `WITH INHERIT FALSE, SET TRUE`: it may become the role, and holds none of its rights while it is
+itself. A `RESET ROLE` goes back to `voice_none`, a `SET ROLE NONE` to the login, and neither can read
+anything, so neither escapes row-level security.
+
+With `APP_LOGIN` set, `apply.sh` sets the login up after the migrations, through
+`voice.grant_app_login(login)`: it grants `voice_none`, `voice_jobs`, `voice_jobs_owner` and both roles
+of every module. `APP_LOGIN_PASSWORD` creates the login (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE
+NOBYPASSRLS`), or sets its password if it exists; without it the login must exist already. It refuses
+a superuser, a login that bypasses row-level security and one that owns anything in the database.
+Running it again is safe, and grants the roles of modules added since. The app's `DATABASE_URL` then
+names that login:
+
+```sh
+DATABASE_URL=postgresql://voice_app:<password>@<host>:<port>/voice
 ```
+
+The test harness does the same for every test database: `DATABASE_URL` is the admin that creates the
+database and migrates it, and each test file's app runs as a login of its own made this way
+(packages/db/README.md, "Testing").

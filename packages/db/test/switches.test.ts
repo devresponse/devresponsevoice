@@ -65,7 +65,7 @@ describe("dead man's switches", () => {
       ),
     ).rejects.toThrow();
     // The Postgres image's backup loop reports by psql, as the database's owner, outside withPlatform.
-    const owner = new pg.Client({ connectionString: database.url });
+    const owner = new pg.Client({ connectionString: database.adminUrl });
     await owner.connect();
     try {
       await owner.query("select ops.report_switch('backups', 86400000)");
