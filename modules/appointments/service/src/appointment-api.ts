@@ -16,6 +16,7 @@ import {
   type StaffId,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
+import { emit } from '@devresponse/voice-db';
 import {
   type AppointmentRow,
   changeRequestsOf,
@@ -304,7 +305,8 @@ export async function patchAppointment(
 
 /**
  * `DELETE /v1/appointments/{id}`: deletes it for good, with the changes callers asked for. A live one
- * emits `appointment.cancelled`, since the catalog has no deletion event (QUESTIONS.md Q10).
+ * emits `appointment.cancelled`, since the catalog has no deletion event (QUESTIONS.md Q10). Every
+ * delete also emits the internal appointments.appointment.deleted.v1.
  */
 export async function deleteAppointment(
   tx: OrgTransaction,
@@ -322,6 +324,15 @@ export async function deleteAppointment(
       data: { appointment_id: current.id, status: 'cancelled' },
     });
   }
+  // Internal, for every delete (a cancelled one too, which the public log doesn't tell): a consumer
+  // drops what it kept of the appointment (review item 28). The row's version moves past its last change.
+  await emit(tx, {
+    type: 'appointments.appointment.deleted.v1',
+    aggregateType: 'appointment',
+    aggregateId: current.id,
+    aggregateVersion: Number(current.version) + 1,
+    payload: { appointment_id: current.id },
+  });
 }
 
 async function requireStaff(tx: OrgTransaction, id: StaffId): Promise<void> {

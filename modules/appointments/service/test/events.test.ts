@@ -8,8 +8,9 @@ import type { CallContext, OrgId } from '@devresponse/voice-contracts';
 import { type VoiceEvent, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { addAvailabilityRule } from '../src/availability.ts';
-import { callDeletedConsumer, consumers } from '../src/consumers.ts';
+import { sql } from 'kysely';
+import { addAvailabilityRule, addStaff, removeStaff } from '../src/availability.ts';
+import { callDeletedConsumer, consumers, contactMergedConsumer } from '../src/consumers.ts';
 import { scoped } from '../src/db.ts';
 import { weekdayNumber } from '../src/time.ts';
 import { caller, servicesFor, testApi } from './api-harness.ts';
@@ -19,6 +20,7 @@ import {
   clearAppointments,
   type Harness,
   harness,
+  seedAppointment,
   seedContact,
   startCall,
   verifyOnCall,
@@ -256,7 +258,11 @@ describe('a retried change (review item 25)', () => {
 
 describe('consumer appointments_call_deleted', () => {
   it('keeps the call’s appointments with no call named, and drops its change requests and tool changes', async () => {
-    expect(consumers.map((c) => c.consumer)).toEqual(['appointments_call_messages', 'appointments_call_deleted']);
+    expect(consumers.map((c) => c.consumer)).toEqual([
+      'appointments_call_messages',
+      'appointments_call_deleted',
+      'appointments_contact_merged',
+    ]);
     expect(callDeletedConsumer.patterns).toEqual(['calls.call.deleted.v1']);
     const id = await bookOnCall();
     const contact = await withOrg(database.db, ORG, async (tx) => (await h.contacts.findByNumber(tx, PHONE))?.id ?? '');
@@ -298,5 +304,153 @@ describe('consumer appointments_call_deleted', () => {
     expect(left.appointment).toEqual({ source_module: null, source_id: null, status: 'booked' });
     expect(left.requests).toEqual([]);
     expect(left.changes).toEqual([]);
+    // The appointment changed, so it says so (review item 28).
+    const last = (await eventsOf(ORG, id)).at(-1);
+    expect(last?.type).toBe('appointments.appointment.updated.v1');
+    expect(last?.payload).toMatchObject({ appointment_id: id, source_module: null, source_id: null });
+  });
+});
+
+describe('changes no write of this module made (review item 28)', () => {
+  it('removing a staff member emits updated.v1 for each appointment that loses them', async () => {
+    const jane = await seedContact(database, ORG, { phone: '+15145550163', name: 'Jane Doe' });
+    const staff = await withOrg(database.db, ORG, (tx) => addStaff(tx, { name: 'Sam' }, h.clock.now()));
+    const ids = [
+      await seedAppointment(database, ORG, {
+        contact: jane,
+        service: haircut,
+        staff: staff.id,
+        name: 'Jane Doe',
+        date: TUE,
+        start: '10:00',
+        end: '10:30',
+        status: 'booked',
+      }),
+      await seedAppointment(database, ORG, {
+        contact: jane,
+        service: haircut,
+        staff: staff.id,
+        name: 'Jane Doe',
+        date: TUE,
+        start: '11:00',
+        end: '11:30',
+        status: 'cancelled',
+      }),
+    ];
+    expect(await withOrg(database.db, ORG, (tx) => removeStaff(tx, staff.id))).toBe(true);
+    for (const id of ids) {
+      const events = await eventsOf(ORG, id);
+      expect(events.map((e) => e.type)).toEqual(['appointments.appointment.updated.v1']);
+      expect(events[0]?.payload).toMatchObject({ appointment_id: id, staff_id: null });
+      expect(Number(events[0]?.aggregate_version)).toBe(2);
+    }
+  });
+
+  it('deleting an appointment emits deleted.v1, a cancelled one too', async () => {
+    const jane = await seedContact(database, ORG, { phone: '+15145550164', name: 'Jane Doe' });
+    const api = testApi(servicesFor(database, h), {
+      deleter: caller(['voice.calls.read', 'voice.agents.manage'], ORG, h.clock.now()),
+    });
+    const ids: string[] = [];
+    for (const status of ['booked', 'cancelled'] as const) {
+      ids.push(
+        await seedAppointment(database, ORG, {
+          contact: jane,
+          service: haircut,
+          staff: null,
+          name: 'Jane Doe',
+          date: TUE,
+          start: status === 'booked' ? '10:00' : '11:00',
+          end: status === 'booked' ? '10:30' : '11:30',
+          status,
+        }),
+      );
+    }
+    for (const id of ids) expect((await api.call('DELETE', `/v1/appointments/${id}`, 'deleter')).status).toBe(204);
+    for (const id of ids) {
+      const events = await eventsOf(ORG, id);
+      expect(events.map((e) => e.type)).toEqual(['appointments.appointment.deleted.v1']);
+      expect(events[0]?.payload).toEqual({ appointment_id: id });
+      expect(Number(events[0]?.aggregate_version)).toBe(2);
+    }
+    // The public log tells only the live one's end.
+    expect(h.events.emitted.map((e) => e.type)).toEqual(['appointment.cancelled']);
+  });
+});
+
+describe('consumer appointments_contact_merged (review item 27)', () => {
+  /** Marks `loser` merged into `into` in core, as core's merge leaves it. */
+  async function markMerged(loser: string, into: string): Promise<void> {
+    await database.db.transaction().execute(async (trx) => {
+      await sql`set local role none`.execute(trx);
+      await sql`update core.contacts set merged_into_id = ${into} where id = ${loser}`.execute(trx);
+    });
+  }
+
+  async function deliver(loser: string, into: string): Promise<void> {
+    const event: VoiceEvent = {
+      id: '2',
+      module: 'core',
+      orgId: ORG,
+      type: 'core.contact.merged.v1',
+      aggregateType: 'contact',
+      aggregateId: loser,
+      aggregateVersion: 2,
+      occurredAt: h.clock.now().toISOString(),
+      payload: { contact_id: loser, merged_into_id: into, identities: [] },
+    };
+    await withOrg(database.db, ORG, (tx) =>
+      scoped(tx, (trx) =>
+        contactMergedConsumer.handle(trx, event, {
+          tx,
+          // biome-ignore lint/suspicious/noExplicitAny: the consumer reads no job
+          job: {} as any,
+        }),
+      ),
+    );
+  }
+
+  async function contactOf(id: string): Promise<string | undefined> {
+    return withOrg(database.db, ORG, (tx) =>
+      scoped(
+        tx,
+        async (db) =>
+          (
+            await db
+              .selectFrom('appointments.appointments')
+              .select('contact_id')
+              .where('id', '=', id)
+              .executeTakeFirst()
+          )?.contact_id,
+      ),
+    );
+  }
+
+  it('moves the merged contact’s appointments to the contact it now is, following a later merge', async () => {
+    expect(contactMergedConsumer.patterns).toEqual(['core.contact.merged.v1']);
+    const a = await seedContact(database, ORG, { phone: '+15145550165', name: 'A' });
+    const b = await seedContact(database, ORG, { phone: '+15145550166', name: 'B' });
+    const c = await seedContact(database, ORG, { phone: '+15145550167', name: 'C' });
+    const id = await seedAppointment(database, ORG, {
+      contact: a,
+      service: haircut,
+      staff: null,
+      name: 'A',
+      date: TUE,
+      start: '10:00',
+      end: '10:30',
+      status: 'booked',
+    });
+    // a went into b, then b into c, before the first event arrived.
+    await markMerged(a, b);
+    await markMerged(b, c);
+    await deliver(a, b);
+    expect(await contactOf(id)).toBe(c);
+    const events = await eventsOf(ORG, id);
+    expect(events.map((e) => e.type)).toEqual(['appointments.appointment.updated.v1']);
+    expect(events[0]?.payload).toMatchObject({ appointment_id: id, contact_id: c });
+    // A second delivery finds nothing left to move.
+    await deliver(a, b);
+    expect(await eventsOf(ORG, id)).toHaveLength(1);
   });
 });

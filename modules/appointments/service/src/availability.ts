@@ -15,6 +15,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { newId, newPrefixedId } from '@devresponse/voice-core';
 import { sql } from 'kysely';
+import { APPOINTMENT_COLUMNS, type AppointmentRow, emitAppointment } from './appointments.ts';
 import { deleteCoreStaff, insertCoreStaff, renameCoreStaff } from './core-staff.ts';
 import { apptDb, scoped } from './db.ts';
 import { END_OF_DAY, formatMinutes, parseMinutes } from './time.ts';
@@ -53,10 +54,36 @@ export async function listStaff(tx: OrgTransaction): Promise<StaffMember[]> {
   });
 }
 
-/** Removes a staff member and their rules; their appointments stay, with nobody named. False when unknown. */
+/**
+ * Removes a staff member and their rules; their appointments stay, with nobody named. False when
+ * unknown. The foreign key clears `staff_id` (ON DELETE SET NULL), which emits nothing by itself, so
+ * each appointment it changed gets its appointments.appointment.updated.v1 here (review item 28).
+ */
 export async function removeStaff(tx: OrgTransaction, id: StaffId): Promise<boolean> {
-  return scoped(tx, async () => {
-    return deleteCoreStaff(tx, id);
+  return scoped(tx, async (db) => {
+    const theirs = await db
+      .selectFrom('appointments.appointments')
+      .select('id')
+      .where('org_id', '=', tx.orgId)
+      .where('staff_id', '=', id)
+      .forUpdate()
+      .execute();
+    const deleted = await deleteCoreStaff(tx, id);
+    if (deleted && theirs.length > 0) {
+      const rows = await db
+        .selectFrom('appointments.appointments')
+        .select(APPOINTMENT_COLUMNS)
+        .where('org_id', '=', tx.orgId)
+        .where(
+          'id',
+          'in',
+          theirs.map((row) => row.id),
+        )
+        .orderBy('id')
+        .execute();
+      for (const row of rows) await emitAppointment(tx, 'appointments.appointment.updated.v1', row as AppointmentRow);
+    }
+    return deleted;
   });
 }
 

@@ -88,7 +88,7 @@ export type AppointmentRow = {
   created_at: Date;
 };
 
-const APPOINTMENT_COLUMNS = [
+export const APPOINTMENT_COLUMNS = [
   'id',
   'contact_id',
   'service_id',

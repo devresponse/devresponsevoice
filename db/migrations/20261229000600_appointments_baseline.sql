@@ -6,7 +6,8 @@
 -- plain reference, so a booking can come from any channel.
 --
 -- Events (appointments.outbox): appointments.appointment.booked.v1, appointments.appointment.updated.v1,
--- appointments.appointment.cancelled.v1, appointments.change.requested.v1, appointments.service.created.v1,
+-- appointments.appointment.cancelled.v1, appointments.appointment.deleted.v1 (payload {appointment_id}, for
+-- every delete, a cancelled appointment's too), appointments.change.requested.v1, appointments.service.created.v1,
 -- appointments.service.updated.v1, appointments.service.deleted.v1 (payload {service_id, service}, `service`
 -- as GET /v1/services/{id} answers it). The public events (appointment.created, appointment.changed,
 -- appointment.cancelled, appointment.change_requested) also reach this outbox as appointments.<type>.v1
