@@ -526,7 +526,8 @@ describe("pg-boss's role (Q1)", () => {
 describe("pg-boss's schema is closed to the service roles (Q1, Q4)", () => {
   // pg-boss's rows carry every organization's job IDs with no row-level security, so the only guard
   // is that a transaction starts as voice_none, which holds nothing on its schema: only a module's
-  // own code, inside inModule, reaches the queue (every module role is a member of voice_jobs).
+  // own code, inside inModule, reaches the queue, by switching to voice_jobs for pg-boss's statements
+  // (no module role is a member of it).
   for (const table of ['job', 'queue']) {
     it(`refuses ${JOBS_SCHEMA}.${table} inside withOrg`, async () => {
       await expect(

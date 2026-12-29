@@ -9,10 +9,12 @@
 // `job.dead` events. The edge passes `work: false` and only sends. Both create any queue that is
 // missing, so a job can be sent as soon as either role is up.
 //
-// pg-boss runs on a pool of its own, whose connections start in the `voice_jobs` role
-// (migrations/20261208231000_jobs_role_and_schema.sql). That role owns the `pgboss` schema and holds no
-// privilege on any Voice table, so pg-boss's connections touch only its own schema; a job's work on
-// Voice tables goes through `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
+// pg-boss runs on a pool of its own, whose connections start in the `voice_jobs_owner` role
+// (db/migrations/*_jobs_baseline.sql). That role owns the `pgboss` schema, since pg-boss creates its
+// tables (and one per queue) at run time, and holds no privilege on any Voice table, so pg-boss's
+// connections touch only its own schema. A job sent inside a module's transaction runs pg-boss's
+// statements as `voice_jobs`, which changes rows only. A job's work on Voice tables goes through
+// `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
 
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
@@ -34,10 +36,12 @@ export type { SendOptions } from './definition.ts';
 
 import { env } from './env.ts';
 
-/** pg-boss's schema, owned by the `voice_jobs` role (packages/db SCHEMA.md, `pgboss.*`). */
+/** pg-boss's schema, owned by the `voice_jobs_owner` role (packages/db SCHEMA.md, `pgboss.*`). */
 export const JOBS_SCHEMA = 'pgboss';
-/** The role pg-boss's connections run as: its own schema, nothing else. */
-export const JOBS_ROLE = 'voice_jobs';
+/** The role a job sent in a caller's transaction runs as: pg-boss's rows, no DDL, nothing else. */
+export const JOBS_ROLE = DB_ROLES.jobs;
+/** The role pg-boss's own pool runs as: owns its schema, so it may create its tables; nothing else. */
+export const JOBS_OWNER_ROLE = DB_ROLES.jobsOwner;
 /** Where every job goes once its retries are used up (design 5 "dead letters"; event `job.dead`). */
 export const DEAD_LETTER_QUEUE = `${RESERVED_PREFIX}dead`;
 /**
@@ -217,12 +221,12 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
   const boss = new PgBoss({
     connectionString: options.connectionString ?? dbEnv.read().DATABASE_URL,
     schema: JOBS_SCHEMA,
-    // A startup parameter, like the service pool's voice_none: every connection is voice_jobs from
-    // its first query.
-    options: `-c role=${JOBS_ROLE}`,
+    // A startup parameter, like the service pool's voice_none: every connection is voice_jobs_owner
+    // from its first query.
+    options: `-c role=${JOBS_OWNER_ROLE}`,
     max: options.poolMax ?? settings.JOBS_POOL_MAX,
     ...(options.applicationName === undefined ? {} : { application_name: options.applicationName }),
-    // The migration creates the schema for voice_jobs; pg-boss creates and upgrades its tables in it,
+    // The migration creates the schema for voice_jobs_owner; pg-boss creates and upgrades its tables in it,
     // under an advisory lock, so runners starting together migrate once (QUESTIONS.md Q1).
     createSchema: false,
     migrate: true,
@@ -499,7 +503,7 @@ async function syncSchedules(
 
 /**
  * What `Jobs.list` and `Jobs.get` read of pg-boss's job table, through pg-boss's own pool, since only
- * the `voice_jobs` role may read it (Q1). Of the data, only its `orgId` is read.
+ * pg-boss's roles may read it, never a module's (Q1). Of the data, only its `orgId` is read.
  */
 const JOB_RECORD_COLUMNS = [
   'id::text AS id',
