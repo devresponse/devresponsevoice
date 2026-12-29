@@ -2,7 +2,8 @@
 //
 // Contact links (replaces the old database trigger voice_link_contact_calls, which can't reach from
 // core into calls): a call names the contact its other party's number belongs to. Call setup sets
-// calls.calls.contact_id when it writes the call; these events keep it right afterwards.
+// calls.calls.contact_id when it writes an inbound call; an outbound call takes its task's contact when
+// written (calls baseline trigger outbound_call_contact); these events keep it right afterwards.
 // - core.contact.created.v1 / core.contact.updated.v1: the contact's phone identities take the calls
 //   that have no contact yet from those numbers (inbound: the caller's; outbound: the callee's). A call
 //   that has a contact keeps it when that contact's number changes: the call was still theirs.

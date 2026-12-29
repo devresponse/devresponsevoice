@@ -117,10 +117,26 @@ async function links(orgId: string): Promise<Record<string, string | null>> {
 const phone = (value: string) => ({ kind: 'phone', value_norm: value });
 
 describe('calls_contact_links', () => {
+  it('an outbound call names the contact its task calls as soon as it is written, whoever writes it', async () => {
+    const outbound = callId();
+    // insertCall writes no contact_id, as a dialer may not: the calls baseline's trigger takes the task's.
+    await withOrg(database.db, ORG, (tx) => insertCall(tx, outbound, { direction: 'outbound', taskId: 'task_links' }));
+    expect(await links(ORG)).toEqual({ [outbound]: `con_${ORG}` });
+    // Another contact with the callee's number later doesn't take it: the call was to the task's contact.
+    await contact(ORG, 'con_sam', [CALLER]);
+    await emitContact(ORG, 'created', { contact_id: 'con_sam', identities: [phone(CALLER)] });
+    await relay();
+    expect(await links(ORG)).toEqual({ [outbound]: `con_${ORG}` });
+  });
+
   it("links a new contact's earlier calls, inbound and outbound, by number, in its organization only", async () => {
     const inbound = await inboundFrom(ORG, CALLER);
     const outbound = callId();
     await withOrg(database.db, ORG, (tx) => insertCall(tx, outbound, { direction: 'outbound', taskId: 'task_links' }));
+    // An outbound call loses its contact only when that contact is deleted; then it is unlinked.
+    await asOrg(database.db, ORG, (db) =>
+      db.updateTable('calls.calls').set({ contact_id: null }).where('id', '=', outbound).execute(),
+    );
     const stranger = await inboundFrom(ORG, NEW_NUMBER);
     const elsewhere = await inboundFrom(OTHER_ORG, CALLER);
     await contact(ORG, 'con_sam', [CALLER]);

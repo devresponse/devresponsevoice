@@ -142,6 +142,23 @@ SELECT voice.track_updated_at('calls.calls');
 SELECT voice.track_version('calls.calls');
 SELECT voice.org_table('calls.calls');
 
+-- An outbound call names its task's contact (the person the dialer calls), whoever writes the row:
+-- call setup sets an inbound call's contact itself, and the dialer (W2-DIAL) may leave it out. Within
+-- the calls schema, as the inserting role, so row-level security holds.
+CREATE FUNCTION calls.outbound_call_contact() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = pg_catalog
+  AS $$
+BEGIN
+  IF NEW.direction = 'outbound' AND NEW.contact_id IS NULL AND NEW.task_id IS NOT NULL THEN
+    SELECT t.contact_id INTO NEW.contact_id FROM calls.tasks t WHERE t.org_id = NEW.org_id AND t.id = NEW.task_id;
+  END IF;
+  RETURN NEW;
+END
+$$;
+CREATE TRIGGER outbound_call_contact BEFORE INSERT ON calls.calls
+  FOR EACH ROW EXECUTE FUNCTION calls.outbound_call_contact();
+
 CREATE TABLE calls.legs (
   id text PRIMARY KEY,
   org_id text NOT NULL,
