@@ -202,6 +202,36 @@ describe('a conversation on the website', () => {
       version: Number(before?.version) + 1,
     });
   });
+  it('emits chat.handoff.deleted.v1 for each hand-off that goes with its conversation, before the conversation', async () => {
+    const widget = await h.widget();
+    const erased = await h.start(widget.key);
+    await handOff(erased.session_token);
+    const old = await h.start(widget.key);
+    await handOff(old.session_token, { email: 'ana@example.test' });
+    const kept = await rows(database, 'chat.handoff_requests');
+    const version = (conversationId: string) =>
+      Number(kept.find((row) => row.conversation_id === conversationId)?.version) + 1;
+    expect((await h.as(ORG_A, 'DELETE', `/v1/chat/conversations/${erased.conversation_id}`)).status).toBe(204);
+    h.clock.advance(91 * 86_400_000);
+    await purgeChats(database.db, { now: h.clock.now(), logger: silentLogger });
+    expect(await rows(database, 'chat.handoff_requests')).toEqual([]);
+    const gone = await outbox(database, CHAT_EVENTS.handoffDeleted, CHAT_EVENTS.conversationDeleted);
+    expect(gone.map((row) => [row.type, row.payload.conversation_id])).toEqual([
+      [CHAT_EVENTS.handoffDeleted, erased.conversation_id],
+      [CHAT_EVENTS.conversationDeleted, erased.conversation_id],
+      [CHAT_EVENTS.handoffDeleted, old.conversation_id],
+      [CHAT_EVENTS.conversationDeleted, old.conversation_id],
+    ]);
+    // One past the hand-off's last version, so it is newer than any event about it.
+    expect(gone[0]?.aggregate_version).toBe(String(version(erased.conversation_id)));
+    expect(gone[2]).toMatchObject({ org_id: ORG_A, aggregate_type: 'chat_handoff' });
+    expect(gone[2]?.payload).toMatchObject({
+      handoff_id: kept.find((row) => row.conversation_id === old.conversation_id)?.id,
+      email: 'ana@example.test',
+      handled: false,
+      version: version(old.conversation_id),
+    });
+  });
 });
 
 describe('a conversation in a messaging app', () => {

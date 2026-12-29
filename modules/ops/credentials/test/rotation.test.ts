@@ -4,7 +4,7 @@
 
 import { TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
 import { inModule, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { ROTATION_RESENDS, rotateAllTerminationsJob, rotateTerminationJob, rotationTiming } from '../src/jobs.ts';
 import { ENSURE_TRUNK_RETRY_DELAYS_MS, type RotationDeps, rotateTermination } from '../src/rotation.ts';
@@ -210,18 +210,16 @@ describe('the rotation jobs', () => {
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db,
-        send: async (
-          _definition: unknown,
-          sentData: unknown,
-          options?: { singletonKey?: string; startAfter?: Date },
-        ) => {
-          sent.push({
-            data: sentData,
-            key: options?.singletonKey,
-            ...(options?.startAfter === undefined ? {} : { startAfter: options.startAfter }),
-          });
-          return 'sent';
-        },
+        send: inModuleSend(
+          async (_definition: unknown, sentData: unknown, options?: { singletonKey?: string; startAfter?: Date }) => {
+            sent.push({
+              data: sentData,
+              key: options?.singletonKey,
+              ...(options?.startAfter === undefined ? {} : { startAfter: options.startAfter }),
+            });
+            return 'sent';
+          },
+        ),
         services,
       }) as never;
     expect(rotateAllTerminationsJob.schedules).toHaveLength(1);
@@ -255,14 +253,12 @@ describe('the rotation jobs', () => {
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db,
-        send: async (
-          _definition: unknown,
-          sentData: unknown,
-          options?: { singletonKey?: string; startAfter?: Date },
-        ) => {
-          sent.push({ data: sentData, key: options?.singletonKey, startAfter: options?.startAfter });
-          return 'sent';
-        },
+        send: inModuleSend(
+          async (_definition: unknown, sentData: unknown, options?: { singletonKey?: string; startAfter?: Date }) => {
+            sent.push({ data: sentData, key: options?.singletonKey, startAfter: options?.startAfter });
+            return 'sent';
+          },
+        ),
         services,
       } as never);
     };

@@ -4,6 +4,7 @@
 import { type CallTokenClaims, Secret } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
+import { sendNothing } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { createRoute, z } from '@hono/zod-openapi';
 import type { Kysely } from 'kysely';
@@ -50,7 +51,7 @@ const SERVICES = {
   db: {} as Kysely<VoiceDatabase>,
   adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
   jobs: {
-    send: async () => null,
+    send: sendNothing(),
     retry: async () => false,
     cancel: async () => false,
     metrics: async () => [],

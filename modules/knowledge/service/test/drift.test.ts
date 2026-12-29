@@ -13,14 +13,14 @@ import {
   FakeAdapterLookup,
   FakeBlobStore,
   FakeEmbedder,
-  FakeEventSink,
+  type FakeEventSink,
   FakeFailover,
   FakeUploadService,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, readDeadMansSwitches } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
@@ -92,7 +92,7 @@ let services: Services;
 beforeEach(() => {
   clock = new Clock();
   uploads = new FakeUploadService({ now: clock.now });
-  events = new FakeEventSink();
+  events = new ModuleEventSink();
   r2 = new FakeBlobStore({ id: 'r2', now: clock.now });
   s3 = new FakeBlobStore({ id: 's3', now: clock.now });
   sent = [];
@@ -103,7 +103,7 @@ beforeEach(() => {
     bindings: [fakeBinding('storage', ['r2', 's3']), fakeBinding('embeddings', ['openai'])],
     adapters: { storage: { r2: () => r2, s3: () => s3 }, embeddings: { openai: () => embedder } },
   });
-  const send: JobSender = async (definition, data, options) => {
+  const send: JobSender = inModuleSend(async (definition, data, options) => {
     sent.push({
       name: definition.name,
       data: data as Sent['data'],
@@ -111,7 +111,7 @@ beforeEach(() => {
       inTx: options?.tx !== undefined,
     });
     return `job_${sent.length}`;
-  };
+  });
   services = {
     db: database.db,
     notifications: new FakeNotifications(),

@@ -5,7 +5,7 @@ import type { Services } from '@devresponse/voice-api-kit';
 import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { emit, FakeNotifications, inModule, withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { callsInboxClosedConsumer, closedRequestIds, consumers } from '../src/consumers.ts';
@@ -36,7 +36,7 @@ function jobContext(): JobContext<unknown> {
     db: database.db,
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
-    jobs: { send: async () => null },
+    jobs: { send: sendNothing() },
     now: h.clock.now,
     logger: silentLogger,
     domains: {},
@@ -50,7 +50,7 @@ function jobContext(): JobContext<unknown> {
     signal: new AbortController().signal,
     logger: silentLogger,
     db: database.db,
-    send: async () => null,
+    send: sendNothing(),
     services,
   };
 }

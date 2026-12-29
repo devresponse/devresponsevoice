@@ -19,11 +19,11 @@ import {
   type VendorFailureKind,
   type VoiceEngine,
 } from '@devresponse/voice-contracts';
-import { FakeCredentialResolver, FakeEventSink } from '@devresponse/voice-contracts/fakes';
+import { FakeCredentialResolver, type FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { FAILOVER_CONTRACT_ADAPTERS, type OrgCredentialSeed } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { inModule, type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type AdapterFactories, bindingStore, createAdapterLookup } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import type { FailoverAlerts, SwitchDecision, SwitchMade } from '../src/alerts.ts';
@@ -240,7 +240,7 @@ export async function createHarness(
   const boundTo = coded.boundTo;
   const lookup = createAdapterLookup({ store: bindingStore(db), adapters, now: clock.nowMs, logger: silentLogger });
   await lookup.start();
-  const events = new FakeEventSink<PlatformTransaction>({ now: clock.now });
+  const events = new ModuleEventSink<PlatformTransaction>({ now: clock.now });
   const alerts = new RecordedAlerts();
   const capacity = { fits: true };
   let failover: VendorFailover | null = null;

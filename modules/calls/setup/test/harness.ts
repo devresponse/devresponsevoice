@@ -44,7 +44,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Kysely } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { usePublicOrigin } from '../src/webhook.ts';
@@ -288,7 +288,7 @@ export function newSetup(
     notifications: new FakeNotifications(),
     adapters: lookup,
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

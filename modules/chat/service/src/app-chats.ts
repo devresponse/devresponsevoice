@@ -303,17 +303,22 @@ export const appChatJob = defineJob({
 });
 type AppChatData = z.infer<typeof appChatJob.data>;
 
-/** Has the conversation worked: sent what waits, answered what waits. In the transaction that stored it. */
+/**
+ * Has the conversation worked: sent what waits, answered what waits. In the transaction that stored it;
+ * it enters the chat module itself (jobs.send runs only inside the sending module's inModule).
+ */
 export async function queueAppChat(
   s: Services,
   tx: OrgTransaction,
   conversationId: string,
   startAfter?: Date,
 ): Promise<void> {
-  await s.jobs.send(
-    appChatJob,
-    { orgId: tx.orgId, conversationId },
-    { tx, singletonKey: conversationId, ...(startAfter === undefined ? {} : { startAfter }) },
+  await scoped(tx, () =>
+    s.jobs.send(
+      appChatJob,
+      { orgId: tx.orgId, conversationId },
+      { tx, singletonKey: conversationId, ...(startAfter === undefined ? {} : { startAfter }) },
+    ),
   );
 }
 

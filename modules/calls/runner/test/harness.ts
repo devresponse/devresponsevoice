@@ -29,7 +29,7 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, newId } from '@devresponse/voice-core';
 import { currentModule, FakeNotifications, isOpenTransaction, withOrg } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { PostgresCallHandoff } from '../src/handoff.ts';
 import { CallRunner, type CallRunnerOptions } from '../src/runner.ts';
 import type { RunnerTimings } from '../src/timing.ts';
@@ -123,10 +123,10 @@ export function harness(database: TestDatabaseHandle, options: { realTime?: bool
     db: database.db,
     adapters: lookup,
     jobs: {
-      send: async (definition: { name: string }, data: unknown) => {
+      send: inModuleSend(async (definition: { name: string }, data: unknown) => {
         sent.push({ name: definition.name, data });
         return `job_${sent.length}`;
-      },
+      }),
     } as unknown as Services['jobs'],
     notifications,
     now,

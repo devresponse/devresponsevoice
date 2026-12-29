@@ -324,20 +324,26 @@ export const staffEmailJob = defineJob({
 });
 type StaffEmailData = z.infer<typeof staffEmailJob.data>;
 
+/**
+ * Queues the staff email in `tx`. It enters the chat module itself (jobs.send runs only inside the
+ * sending module's inModule), so callers in or out of `scoped` may call it.
+ */
 export async function queueStaffEmail(
   s: Services,
   tx: OrgTransaction,
   conversationId: string,
   { why, at }: { why: Why; at: Date },
 ): Promise<void> {
-  await s.jobs.send(
-    staffEmailJob,
-    { orgId: tx.orgId, conversationId, why, at: at.toISOString() },
-    {
-      tx,
-      singletonKey: `${conversationId}:${at.getTime()}`,
-      ...(why === 'waiting' ? { startAfter: new Date(at.getTime() + WAITING_EMAIL_AFTER_MS) } : {}),
-    },
+  await scoped(tx, () =>
+    s.jobs.send(
+      staffEmailJob,
+      { orgId: tx.orgId, conversationId, why, at: at.toISOString() },
+      {
+        tx,
+        singletonKey: `${conversationId}:${at.getTime()}`,
+        ...(why === 'waiting' ? { startAfter: new Date(at.getTime() + WAITING_EMAIL_AFTER_MS) } : {}),
+      },
+    ),
   );
 }
 

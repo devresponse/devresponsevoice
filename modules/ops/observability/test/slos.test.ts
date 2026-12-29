@@ -11,7 +11,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { countMetric, createLogger, recordDuration } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import { currentSlos, monthStart, routes, type SloReport, startTelemetry, type Telemetry } from '../src/index.ts';
 import { platform } from '../src/tables.ts';
@@ -202,7 +202,7 @@ describe('GET /v1/ops/slos', () => {
       adapters: {} as AdapterLookup,
       notifications: new FakeNotifications(),
       jobs: {
-        send: async () => null,
+        send: sendNothing(),
         retry: async () => false,
         cancel: async () => false,
         metrics: async () => [],

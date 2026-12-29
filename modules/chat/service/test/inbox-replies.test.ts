@@ -3,7 +3,7 @@
 // back as chat.reply.failed.v1.
 
 import { emit, inModule, withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { chatInboxRepliesConsumer, consumers } from '../src/consumers.ts';
@@ -29,7 +29,7 @@ function jobContext(): JobContext<unknown> {
     signal: new AbortController().signal,
     logger: silentLogger,
     db: database.db,
-    send: async () => null,
+    send: sendNothing(),
     services: h.services,
   };
 }

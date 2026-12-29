@@ -8,7 +8,7 @@
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import { type KitCaller, type OrgId, UPLOAD_LIMITS, type VoicePermission } from '@devresponse/voice-contracts';
 import { FakeNotifications, inModule, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { routes } from '../src/routes.ts';
 import { type World, world } from './helpers.ts';
@@ -91,7 +91,7 @@ beforeEach(async () => {
     notifications: new FakeNotifications(),
     adapters: w.adapters,
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

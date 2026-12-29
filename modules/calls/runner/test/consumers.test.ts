@@ -4,7 +4,7 @@
 
 import { createLogger } from '@devresponse/voice-core';
 import { emit, inModule, withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { consumers } from '../src/consumers.ts';
@@ -27,7 +27,7 @@ const job: JobContext<unknown> = {
   get db() {
     return database.db;
   },
-  send: async () => null,
+  send: sendNothing(),
   services: undefined,
 };
 

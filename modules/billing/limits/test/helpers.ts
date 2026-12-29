@@ -4,11 +4,11 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import type { OrgId } from '@devresponse/voice-contracts';
-import { FakeEventSink, FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
+import { type FakeEventSink, FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsDriver } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { type Kysely, sql } from 'kysely';
 import { DEFAULT_CURRENCY, type LimitsAllowances } from '../src/plans.ts';
@@ -47,7 +47,7 @@ export interface Harness {
 
 export function harness(options: { freePlan?: LimitsAllowances; clock?: ManualClock } = {}): Harness {
   const clock = options.clock ?? new ManualClock();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const limits = new BillingLimitsService({
     events,
     now: clock.now,
@@ -250,7 +250,7 @@ export function servicesFor(
         },
       } as unknown as Services['adapters']),
     jobs: {
-      send: options.send ?? (async () => null),
+      send: inModuleSend(options.send ?? sendNothing()),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { appChatJob, runAppChat } from '../src/app-chats.ts';
 import { sendStaffEmail, staffEmailJob, wantedInApp } from '../src/team.ts';
 import { WORDS } from '../src/texts.ts';
-import { clearChats, type Harness, harness, ORG_A, ORG_B, rows } from './helpers.ts';
+import { clearChats, type Harness, harness, ORG_A, ORG_B, outbox, rows } from './helpers.ts';
 
 const database = useTestDatabase();
 const KEY = 'key_maple';
@@ -148,6 +148,12 @@ describe('connecting an account', () => {
     const next = await h.widget(ORG_A, { name: 'Next' });
     await h.as(ORG_A, 'PATCH', `/v1/chat/channels/${channel.id}`, { widget_id: next.id });
     expect((await conversations())[0].widget_id).toBe(next.id);
+    // Each conversation moved is emitted, so the inbox and others see the new widget (review item 28).
+    const updated = await outbox(database, 'chat.conversation.updated.v1');
+    expect(updated.at(-1)?.payload).toMatchObject({
+      conversation_id: (await conversations())[0].id,
+      widget_id: next.id,
+    });
     expect((await h.as(ORG_A, 'DELETE', `/v1/chat/widgets/${widget.id}`)).status).toBe(204);
   });
 
@@ -351,6 +357,18 @@ describe('the team in a messaging app', () => {
     h.model.answer('Until 5.');
     expect(await say('Until when are you open?')).toEqual(['Until 5.']);
     expect(h.model.requests[0]?.request.turns.at(-1)?.text).toBe('Until when are you open?');
+  });
+
+  it("sends a staff reply on a Telegram chat, queued in the reply's own transaction", async () => {
+    await connect();
+    await say('Hello');
+    const { id } = await open();
+    // Queued inside the chat module by the route itself (review item 5: it was a 500).
+    const reply = await h.as(ORG_A, 'POST', `/v1/chat/conversations/${id}/messages`, { text: 'Hi Ana, Sam here.' });
+    expect(reply).toMatchObject({ status: 201, body: { sender: 'staff', delivery: 'waiting' } });
+    expect(h.jobs.map((job) => job.name)).toEqual(['chat.app']);
+    expect(await work()).toEqual(['Hi Ana, Sam here.']);
+    expect((await open()).messages.at(-1)).toMatchObject({ sender: 'staff', delivery: 'sent' });
   });
 
   it('confirms an appointment there too', async () => {

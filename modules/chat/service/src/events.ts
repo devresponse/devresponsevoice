@@ -25,6 +25,7 @@ export const CHAT_EVENTS = {
   messageUpdated: 'chat.chat_message.updated.v1',
   handoffRequested: 'chat.handoff.requested.v1',
   handoffHandled: 'chat.handoff.handled.v1',
+  handoffDeleted: 'chat.handoff.deleted.v1',
 } as const;
 
 /** How much of a text an event carries. */
@@ -220,45 +221,44 @@ export async function emitMessages(
   }
 }
 
-/** Emits `chat.handoff.requested.v1` or `chat.handoff.handled.v1` with the request as it is now. */
-export async function emitHandoff(
-  tx: AnyTransaction,
-  trx: ChatTrx,
-  type: typeof CHAT_EVENTS.handoffRequested | typeof CHAT_EVENTS.handoffHandled,
-  id: string,
-): Promise<void> {
-  const row = await trx
+const HANDOFF_COLUMNS = [
+  'c.id',
+  'c.org_id',
+  'c.channel',
+  'c.channel_conversation',
+  'c.contact_id',
+  'c.visitor_phone',
+  'c.visitor_email',
+  'h.id as handoff_id',
+  'h.name',
+  'h.phone',
+  'h.email',
+  'h.body',
+  'h.urgent',
+  'h.handled_at',
+  'h.handled_by',
+  'h.created_at',
+  'h.version',
+] as const;
+
+/** Hand-off requests with their conversation, for their events. */
+function handoffsWith(trx: ChatTrx) {
+  return trx
     .selectFrom('chat.handoff_requests as h')
     .innerJoin('chat.conversations as c', (join) =>
       join.onRef('c.org_id', '=', 'h.org_id').onRef('c.id', '=', 'h.conversation_id'),
     )
-    .select([
-      'c.id',
-      'c.org_id',
-      'c.channel',
-      'c.channel_conversation',
-      'c.contact_id',
-      'c.visitor_phone',
-      'c.visitor_email',
-      'h.id as handoff_id',
-      'h.name',
-      'h.phone',
-      'h.email',
-      'h.body',
-      'h.urgent',
-      'h.handled_at',
-      'h.handled_by',
-      'h.created_at',
-      'h.version',
-    ])
-    .where('h.id', '=', id)
-    .executeTakeFirst();
-  if (row === undefined) return;
-  await emit(tx, {
+    .select(HANDOFF_COLUMNS);
+}
+
+type HandoffEventRow = Awaited<ReturnType<ReturnType<typeof handoffsWith>['executeTakeFirstOrThrow']>>;
+
+function handoffEvent(type: (typeof CHAT_EVENTS)[keyof typeof CHAT_EVENTS], row: HandoffEventRow, version: number) {
+  return {
     type,
     aggregateType: 'chat_handoff',
     aggregateId: row.handoff_id,
-    aggregateVersion: row.version,
+    aggregateVersion: version,
     orgId: row.org_id,
     payload: {
       ...conversationPart(row),
@@ -272,9 +272,43 @@ export async function emitHandoff(
       handled_at: iso(row.handled_at),
       handled_by: row.handled_by,
       occurred_at: row.created_at.toISOString(),
-      version: Number(row.version),
+      version,
     },
-  });
+  };
+}
+
+/** Emits `chat.handoff.requested.v1` or `chat.handoff.handled.v1` with the request as it is now. */
+export async function emitHandoff(
+  tx: AnyTransaction,
+  trx: ChatTrx,
+  type: typeof CHAT_EVENTS.handoffRequested | typeof CHAT_EVENTS.handoffHandled,
+  id: string,
+): Promise<void> {
+  const row = await handoffsWith(trx).where('h.id', '=', id).executeTakeFirst();
+  if (row === undefined) return;
+  await emit(tx, handoffEvent(type, row, Number(row.version)));
+}
+
+/**
+ * Emits `chat.handoff.deleted.v1` for each hand-off request of these conversations, which go with
+ * their conversation when it is deleted (ON DELETE CASCADE: a hand-off is kept as long as its
+ * conversation). Call it right before the conversations are deleted, in the same transaction, so the
+ * events say what was there; each one's version is one past the row's. Inside the chat module.
+ */
+export async function emitHandoffsDeleted(
+  tx: AnyTransaction,
+  trx: ChatTrx,
+  conversationIds: readonly string[],
+): Promise<void> {
+  if (conversationIds.length === 0) return;
+  const rows = await handoffsWith(trx)
+    .where('h.conversation_id', 'in', conversationIds)
+    .orderBy('h.conversation_id')
+    .orderBy('h.id')
+    .execute();
+  for (const row of rows) {
+    await emit(tx, handoffEvent(CHAT_EVENTS.handoffDeleted, row, Number(row.version) + 1));
+  }
 }
 
 /** A conversation as it was when deleted: what `chat.conversation.deleted.v1` says of it. */

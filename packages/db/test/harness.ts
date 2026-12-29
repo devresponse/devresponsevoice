@@ -20,7 +20,8 @@
 // TransactionDriver for domain service suites: each call opens its own transaction, on its own
 // connection, as the organization.
 
-import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
+import type { EmittableEventType, EventId, EventInput, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
+import { FakeEventSink, type FakeOperatorTransaction } from '@devresponse/voice-contracts/fakes';
 import type { TransactionDriver } from '@devresponse/voice-contracts/suites';
 import { afterAll, beforeAll } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
@@ -28,7 +29,7 @@ import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
 import { discoverMigrations, type Migration, migrate, setUpAppLogin } from '../src/migrations.ts';
 import type { AllTables } from '../src/schema/index.ts';
-import { inModule, withOrg, withPlatform } from '../src/transactions.ts';
+import { currentModule, inModule, isOpenTransaction, withOrg, withPlatform } from '../src/transactions.ts';
 
 export interface TestDatabase {
   /** The new database's URL as the app's login: no superuser, owns nothing (the app's connections). */
@@ -195,4 +196,52 @@ export function useTestDatabase(options: { migrations?: readonly Migration[] } =
     },
     seedOrg: async (id, fields) => (await ready()).seedOrg(id, fields),
   };
+}
+
+// Fakes that keep the module rule --------------------------------------------------------------------
+
+/**
+ * Throws, as packages/jobs (runner.ts `inTransaction`) and the event sink (webhooks sink.ts, through
+ * outbox.ts `emit`) do, when a job is sent or an event emitted in an open transaction outside any
+ * module's inModule: there the real ones refuse, and the whole transaction rolls back. Nothing for no
+ * transaction, or for a stand-in a test made that withOrg didn't open.
+ */
+export function assertInModule(tx: unknown, what: string): void {
+  if (typeof tx !== 'object' || tx === null || !isOpenTransaction(tx)) return;
+  if (currentModule(tx as OrgTransaction) === null) {
+    throw new Error(`${what} in a transaction outside any module's inModule`);
+  }
+}
+
+/**
+ * A `jobs.send` fake that sends nothing and answers `answer`, checking the module as the runner does
+ * (`assertInModule`).
+ */
+export function sendNothing(answer: string | null = null) {
+  return async (job: { name: string }, _data: unknown, options?: { tx?: unknown }): Promise<string | null> => {
+    assertInModule(options?.tx, `jobs.send(${job.name})`);
+    return answer;
+  };
+}
+
+/**
+ * Wraps a test's own `jobs.send` fake so that it checks the module first (`assertInModule`), then
+ * does what the fake does.
+ */
+export function inModuleSend<F extends (job: never, data: never, options?: never) => Promise<unknown>>(send: F): F {
+  return new Proxy(send, {
+    apply(target, self, args) {
+      const [job, , options] = args;
+      assertInModule(options?.tx, `jobs.send(${job?.name})`);
+      return Reflect.apply(target, self, args);
+    },
+  });
+}
+
+/** The contracts' FakeEventSink, refusing an event emitted outside any module's inModule, as the real sink does. */
+export class ModuleEventSink<OpTx = FakeOperatorTransaction> extends FakeEventSink<OpTx> {
+  override emit<Tx extends OrgTransaction | OpTx>(tx: Tx, event: EventInput<EmittableEventType<Tx>>): Promise<EventId> {
+    assertInModule(tx, `events.emit(${event.type})`);
+    return super.emit(tx, event);
+  }
 }

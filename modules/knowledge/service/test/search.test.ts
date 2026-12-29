@@ -31,7 +31,7 @@ import {
 import { type KnowledgeServiceDriver, knowledgeServiceContract } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { chunkLanguage } from '../src/chunking.ts';
 import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
@@ -548,7 +548,7 @@ describe('POST /v1/knowledge/search', () => {
       notifications: new FakeNotifications(),
       adapters: w.lookup,
       jobs: {
-        send: async () => null,
+        send: sendNothing(),
         retry: async () => false,
         cancel: async () => false,
         metrics: async () => [],

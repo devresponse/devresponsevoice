@@ -5,7 +5,7 @@
 import type { CountableCallUsage, Mail, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeFailover, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { emailAlert, pendingAlerts } from '../src/alerts.ts';
 import { emailAlertJob, emailAlertsJob, jobs } from '../src/jobs.ts';
@@ -276,14 +276,16 @@ describe('The billing managers’ email (14.5; contracts Q209, Q243)', () => {
       signal: new AbortController().signal,
       logger: silentLogger,
       db: database.db as never,
-      send: (async (
-        definition: { name: string },
-        data: { orgId: string; alertId: string },
-        options?: { singletonKey?: string },
-      ) => {
-        sent.push({ name: definition.name, data, key: options?.singletonKey });
-        return 'sent';
-      }) as never,
+      send: inModuleSend(
+        async (
+          definition: { name: string },
+          data: { orgId: string; alertId: string },
+          options?: { singletonKey?: string },
+        ) => {
+          sent.push({ name: definition.name, data, key: options?.singletonKey });
+          return 'sent';
+        },
+      ) as never,
       services,
     });
     expect(emailAlertsJob.schedules?.length).toBe(1);

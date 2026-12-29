@@ -31,7 +31,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Kysely } from 'kysely';
 import type { SmsDeps } from '../src/deps.ts';
 import { routes } from '../src/routes.ts';
@@ -110,10 +110,10 @@ export function world(
   const { logger, lines } = memoryLogger();
   const unreadable = new Set<string>();
   const jobSender: Services['jobs'] = {
-    send: async (job, data, sendOptions) => {
+    send: inModuleSend(async (job, data, sendOptions) => {
       jobs.push({ name: job.name, data, inTx: sendOptions?.tx !== undefined });
       return null;
-    },
+    }),
     retry: async () => false,
     cancel: async () => false,
     metrics: async () => [],

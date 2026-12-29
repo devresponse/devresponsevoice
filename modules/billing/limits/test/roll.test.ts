@@ -4,7 +4,7 @@
 
 import type { OrgId } from '@devresponse/voice-contracts';
 import type { BillingLimitsAccountSeed } from '@devresponse/voice-contracts/suites';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { endedCycles, jobs, rollCycleJob, rollCyclesJob } from '../src/jobs.ts';
 import { clearLimits, type Harness, harness, seedAccount, servicesFor, silentLogger } from './helpers.ts';
@@ -62,7 +62,7 @@ function context<D>(
     signal: new AbortController().signal,
     logger: silentLogger,
     db: database.db as never,
-    send: (async (definition: { name: string }, sentData: unknown, options?: { singletonKey?: string }) => {
+    send: inModuleSend(async (definition: { name: string }, sentData: unknown, options?: { singletonKey?: string }) => {
       sent.push({
         name: definition.name,
         data: sentData,

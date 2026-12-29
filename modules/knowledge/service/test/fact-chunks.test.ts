@@ -7,7 +7,7 @@ import type { KitCaller, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeEmbedder, FakeFailover, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
@@ -60,7 +60,7 @@ beforeEach(() => {
     notifications: new FakeNotifications(),
     adapters: lookup,
     jobs: {
-      send: async (definition, data, options) => {
+      send: inModuleSend(async (definition, data, options) => {
         sent.push({
           name: definition.name,
           data: data as Sent['data'],
@@ -68,7 +68,7 @@ beforeEach(() => {
           inTx: options?.tx !== undefined,
         });
         return `job_${sent.length}`;
-      },
+      }),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

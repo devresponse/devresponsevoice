@@ -29,7 +29,7 @@ import type {
   SmsService,
   TaskService,
 } from '@devresponse/voice-contracts';
-import { FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
+import { type FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
 import type {
   CallerVerificationDriver,
   MessageCallbackRequest,
@@ -37,7 +37,7 @@ import type {
 } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
 import { inModule, transactionOf, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type Kysely, sql } from 'kysely';
 import { postgresCodeCap } from '../src/code-cap.ts';
 import { scoped } from '../src/db.ts';
@@ -349,7 +349,7 @@ export interface Harness {
 export function harness(options: { logger?: Logger; db?: Kysely<VoiceDatabase> } = {}): Harness {
   const clock = new ManualClock();
   const contacts = new DbContacts();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const appointments = new AppointmentOwners();
   const holder: { messages?: PostgresMessageService } = {};
   const tasks = new FakeTaskService({
@@ -382,7 +382,7 @@ export function harness(options: { logger?: Logger; db?: Kysely<VoiceDatabase> }
       return postgresCodeCap(options.db);
     },
     jobs: () => ({
-      send: async (definition, data, sendOptions) => {
+      send: inModuleSend(async (definition, data, sendOptions) => {
         sentJobs.push({
           name: definition.name,
           data,
@@ -390,7 +390,7 @@ export function harness(options: { logger?: Logger; db?: Kysely<VoiceDatabase> }
           inTx: sendOptions?.tx !== undefined,
         });
         return `job_${sentJobs.length}`;
-      },
+      }),
     }),
   };
   const messages = new PostgresMessageService({

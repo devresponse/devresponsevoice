@@ -21,8 +21,8 @@
 | `src/jobs.ts` | `chat.app`, `chat.staff_email`, and `chat.retention`, nightly at 04:07 UTC |
 | `src/env.ts`, `src/runtime.ts` | The settings, all optional, and what is kept per process |
 | `src/tables.ts`, `src/scope.ts` | The `chat.*` tables and the core tables chat reads; `scoped()` runs a query as the chat module |
-| `src/events.ts` | The chat events written to `chat.outbox`: conversation started, updated and deleted; message created and updated; hand-off requested and handled |
-| `src/contacts.ts`, `src/consumers.ts` | A conversation's contact: found in `core.contact_identities` when it starts, and kept up to date by the consumer `chat_contacts` on `core.contact.*` |
+| `src/events.ts` | The chat events written to `chat.outbox`: conversation started, updated (also when its channel moves to another widget) and deleted; message created and updated; hand-off requested, handled, and deleted with its conversation |
+| `src/contacts.ts`, `src/consumers.ts` | A conversation's contact: found in `core.contact_identities` when it starts, kept up to date by the consumer `chat_contacts` on `core.contact.*`, and checked again by `chat_conversation_links` on the conversation's own events once its change committed; `chat_inbox_replies` sends the team's replies from the unified inbox |
 | `src/handoffs.ts` | Hand-off requests in `chat.handoff_requests`: read, list and mark handled |
 | `db/migrations/20261229000300_chat_baseline.sql` | The `chat` schema (in the repository's `db/migrations/`) |
 

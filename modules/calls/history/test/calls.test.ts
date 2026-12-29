@@ -4,7 +4,7 @@
 
 import type { KitCaller } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeBlobStore, fakeBinding } from '@devresponse/voice-contracts/fakes';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -237,7 +237,7 @@ describe('/v1/calls', () => {
       signal: new AbortController().signal,
       logger: api.services.logger,
       db: database.db,
-      send: async () => null,
+      send: sendNothing(),
       services: api.services,
     } as never);
     expect(await r2.head(key)).toBeNull();

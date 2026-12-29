@@ -5,7 +5,7 @@
 import { UPLOAD_LIMITS, uploadFinalKey, uploadStagingKey } from '@devresponse/voice-contracts';
 import { FakeBlobStore } from '@devresponse/voice-contracts/fakes';
 import { withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobContext } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { cleanupUploads } from '../src/jobs.ts';
@@ -205,7 +205,7 @@ describe('the 24-hour cleanup', () => {
       signal: new AbortController().signal,
       logger: silentLogger,
       db: database.db,
-      send: async () => null,
+      send: sendNothing(),
       services: servicesFor(database, h),
     } as unknown as JobContext<Record<string, never>>;
     await cleanupUploads.run(job);

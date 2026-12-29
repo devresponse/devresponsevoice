@@ -12,7 +12,7 @@ import type {
 import { OutboundPurposeSchema } from '@devresponse/voice-contracts';
 import { createLogger } from '@devresponse/voice-core';
 import { withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { consentRecordsPurgeJob } from '../src/jobs.ts';
 import { CONSENT_PURGE_BATCH, purgeConsentRecords } from '../src/retention.ts';
@@ -208,7 +208,7 @@ describe('consent.records_purge', () => {
       signal: new AbortController().signal,
       logger: silent,
       db: database.db,
-      send: async () => null,
+      send: sendNothing(),
       services: servicesFor(database, h),
     });
     expect(await ids(ORG_A, JANE)).toEqual([newer]);
