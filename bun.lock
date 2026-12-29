@@ -30,7 +30,6 @@
         "@devresponse/voice-api-kit": "workspace:*",
         "@devresponse/voice-appointments": "workspace:*",
         "@devresponse/voice-billing-limits": "workspace:*",
-        "@devresponse/voice-calls-messages": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
         "@devresponse/voice-chat": "workspace:*",
         "@devresponse/voice-connector": "workspace:*",
@@ -38,7 +37,6 @@
         "@devresponse/voice-core": "workspace:*",
         "@devresponse/voice-credentials": "workspace:*",
         "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-email-service": "workspace:*",
         "@devresponse/voice-events": "workspace:*",
         "@devresponse/voice-failover": "workspace:*",
         "@devresponse/voice-jobs": "workspace:*",
@@ -48,7 +46,6 @@
         "@devresponse/voice-outbound-consent": "workspace:*",
         "@devresponse/voice-outbound-tasks": "workspace:*",
         "@devresponse/voice-parser": "workspace:*",
-        "@devresponse/voice-sms-service": "workspace:*",
         "@devresponse/voice-tools": "workspace:*",
         "@devresponse/voice-uploads": "workspace:*",
         "@hono/node-server": "2.1.11",
@@ -78,399 +75,6 @@
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
         "railway": "3.20.3",
-      },
-    },
-    "modules/appointments/service": {
-      "name": "@devresponse/voice-appointments",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/billing/limits": {
-      "name": "@devresponse/voice-billing-limits",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/consent": {
-      "name": "@devresponse/voice-outbound-consent",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/history": {
-      "name": "@devresponse/voice-calls-history",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/messages": {
-      "name": "@devresponse/voice-calls-messages",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/runner": {
-      "name": "@devresponse/voice-calls-runner",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/safety-net": {
-      "name": "@devresponse/voice-safety-net",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/setup": {
-      "name": "@devresponse/voice-calls-setup",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "hono": "4.13.23",
-        "kysely": "0.29.9",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/tasks": {
-      "name": "@devresponse/voice-outbound-tasks",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/calls/tools": {
-      "name": "@devresponse/voice-tools",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@modelcontextprotocol/server": "2.4.0",
-        "hono": "4.13.23",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-        "@modelcontextprotocol/client": "2.4.0",
-      },
-    },
-    "modules/chat/service": {
-      "name": "@devresponse/voice-chat",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "hono": "4.13.23",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@ag-ui/core": "1.0.7",
-        "@devresponse/voice-testing": "workspace:*",
-        "@hono/node-server": "2.1.11",
-        "playwright": "1.63.0",
-      },
-    },
-    "modules/chat/widget": {
-      "name": "@devresponse/voice-chat-widget",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-contracts": "workspace:*",
-        "preact": "11.3.0",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/core/org-api": {
-      "name": "@devresponse/voice-org-api",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/core/uploads": {
-      "name": "@devresponse/voice-uploads",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/email/service": {
-      "name": "@devresponse/voice-email-service",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "hono": "4.13.23",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/inbox/service": {
-      "name": "@devresponse/voice-inbox-service",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/knowledge/parser": {
-      "name": "@devresponse/voice-parser",
-      "version": "0.0.0",
-      "dependencies": {
-        "@breezystack/lamejs": "1.2.7",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@firecrawl/pdf-inspector": "1.27.2",
-        "@hono/zod-openapi": "1.6.4",
-        "@napi-rs/canvas": "1.2.1",
-        "@tesseract.js-data/eng": "1.0.0",
-        "@tesseract.js-data/fra": "1.0.0",
-        "@xmldom/xmldom": "0.9.12",
-        "hono": "4.13.23",
-        "mammoth": "1.13.1",
-        "mpg123-decoder": "1.0.3",
-        "tesseract.js": "7.0.0",
-        "turndown": "7.2.5",
-        "unpdf": "3.0.0",
-        "yauzl": "3.4.0",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-        "@hono/node-server": "2.1.11",
-        "@types/turndown": "5.0.6",
-        "@types/yauzl": "2.10.3",
-      },
-    },
-    "modules/knowledge/service": {
-      "name": "@devresponse/voice-knowledge",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/ops/credentials": {
-      "name": "@devresponse/voice-credentials",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/ops/failover": {
-      "name": "@devresponse/voice-failover",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@hono/zod-openapi": "1.6.4",
-        "hono": "4.13.23",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-jobs": "workspace:*",
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/ops/observability": {
-      "name": "@devresponse/voice-observability",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "@opentelemetry/api": "1.10.0",
-        "@opentelemetry/context-async-hooks": "3.1.2",
-        "@opentelemetry/core": "3.1.2",
-        "@opentelemetry/exporter-metrics-otlp-http": "0.302.0",
-        "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
-        "@opentelemetry/resources": "3.1.2",
-        "@opentelemetry/sdk-metrics": "3.1.2",
-        "@opentelemetry/sdk-trace": "3.1.2",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/sms/service": {
-      "name": "@devresponse/voice-sms-service",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
-      },
-    },
-    "modules/webhooks/service": {
-      "name": "@devresponse/voice-events",
-      "version": "0.0.0",
-      "dependencies": {
-        "@devresponse/voice-api-kit": "workspace:*",
-        "@devresponse/voice-contracts": "workspace:*",
-        "@devresponse/voice-core": "workspace:*",
-        "@devresponse/voice-db": "workspace:*",
-        "@devresponse/voice-jobs": "workspace:*",
-        "@hono/zod-openapi": "1.6.4",
-        "kysely": "0.29.9",
-        "zod": "4.6.7",
-      },
-      "devDependencies": {
-        "@devresponse/voice-testing": "workspace:*",
       },
     },
     "packages/adapters/carrier-twilio": {
@@ -679,6 +283,100 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/appointments": {
+      "name": "@devresponse/voice-appointments",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/billing-limits": {
+      "name": "@devresponse/voice-billing-limits",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/calls/runner": {
+      "name": "@devresponse/voice-calls-runner",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/calls/setup": {
+      "name": "@devresponse/voice-calls-setup",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/chat": {
+      "name": "@devresponse/voice-chat",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@ag-ui/core": "1.0.7",
+        "@devresponse/voice-testing": "workspace:*",
+        "@hono/node-server": "2.1.11",
+        "playwright": "1.63.0",
+      },
+    },
+    "packages/chat-widget": {
+      "name": "@devresponse/voice-chat-widget",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "preact": "11.3.0",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/connector": {
       "name": "@devresponse/voice-connector",
       "version": "0.0.0",
@@ -716,6 +414,22 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/credentials": {
+      "name": "@devresponse/voice-credentials",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/db": {
       "name": "@devresponse/voice-db",
       "version": "0.0.0",
@@ -729,6 +443,41 @@
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
         "@types/pg": "8.23.1",
+      },
+    },
+    "packages/events": {
+      "name": "@devresponse/voice-events",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "@hono/zod-openapi": "1.6.4",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/failover": {
+      "name": "@devresponse/voice-failover",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@hono/zod-openapi": "1.6.4",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-jobs": "workspace:*",
+        "@devresponse/voice-testing": "workspace:*",
       },
     },
     "packages/jobs": {
@@ -746,6 +495,173 @@
       "devDependencies": {
         "@devresponse/voice-testing": "workspace:*",
         "@types/pg": "8.23.1",
+      },
+    },
+    "packages/knowledge": {
+      "name": "@devresponse/voice-knowledge",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/observability": {
+      "name": "@devresponse/voice-observability",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "@opentelemetry/api": "1.10.0",
+        "@opentelemetry/context-async-hooks": "3.1.2",
+        "@opentelemetry/core": "3.1.2",
+        "@opentelemetry/exporter-metrics-otlp-http": "0.302.0",
+        "@opentelemetry/exporter-trace-otlp-http": "0.302.0",
+        "@opentelemetry/resources": "3.1.2",
+        "@opentelemetry/sdk-metrics": "3.1.2",
+        "@opentelemetry/sdk-trace": "3.1.2",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/org-api": {
+      "name": "@devresponse/voice-org-api",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/outbound/consent": {
+      "name": "@devresponse/voice-outbound-consent",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/outbound/tasks": {
+      "name": "@devresponse/voice-outbound-tasks",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/parser": {
+      "name": "@devresponse/voice-parser",
+      "version": "0.0.0",
+      "dependencies": {
+        "@breezystack/lamejs": "1.2.7",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@firecrawl/pdf-inspector": "1.27.2",
+        "@hono/zod-openapi": "1.6.4",
+        "@napi-rs/canvas": "1.2.1",
+        "@tesseract.js-data/eng": "1.0.0",
+        "@tesseract.js-data/fra": "1.0.0",
+        "@xmldom/xmldom": "0.9.12",
+        "hono": "4.13.23",
+        "mammoth": "1.13.1",
+        "mpg123-decoder": "1.0.3",
+        "tesseract.js": "7.0.0",
+        "turndown": "7.2.5",
+        "unpdf": "3.0.0",
+        "yauzl": "3.4.0",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+        "@hono/node-server": "2.1.11",
+        "@types/turndown": "5.0.6",
+        "@types/yauzl": "2.10.3",
+      },
+    },
+    "packages/safety-net": {
+      "name": "@devresponse/voice-safety-net",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "packages/tools": {
+      "name": "@devresponse/voice-tools",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@modelcontextprotocol/server": "2.4.0",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+        "@modelcontextprotocol/client": "2.4.0",
+      },
+    },
+    "packages/uploads": {
+      "name": "@devresponse/voice-uploads",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
       },
     },
     "phase0": {
@@ -887,21 +803,17 @@
 
     "@devresponse/voice-api-kit": ["@devresponse/voice-api-kit@workspace:packages/api-kit"],
 
-    "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:modules/appointments/service"],
+    "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:packages/appointments"],
 
-    "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:modules/billing/limits"],
+    "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:packages/billing-limits"],
 
-    "@devresponse/voice-calls-history": ["@devresponse/voice-calls-history@workspace:modules/calls/history"],
+    "@devresponse/voice-calls-runner": ["@devresponse/voice-calls-runner@workspace:packages/calls/runner"],
 
-    "@devresponse/voice-calls-messages": ["@devresponse/voice-calls-messages@workspace:modules/calls/messages"],
+    "@devresponse/voice-calls-setup": ["@devresponse/voice-calls-setup@workspace:packages/calls/setup"],
 
-    "@devresponse/voice-calls-runner": ["@devresponse/voice-calls-runner@workspace:modules/calls/runner"],
+    "@devresponse/voice-chat": ["@devresponse/voice-chat@workspace:packages/chat"],
 
-    "@devresponse/voice-calls-setup": ["@devresponse/voice-calls-setup@workspace:modules/calls/setup"],
-
-    "@devresponse/voice-chat": ["@devresponse/voice-chat@workspace:modules/chat/service"],
-
-    "@devresponse/voice-chat-widget": ["@devresponse/voice-chat-widget@workspace:modules/chat/widget"],
+    "@devresponse/voice-chat-widget": ["@devresponse/voice-chat-widget@workspace:packages/chat-widget"],
 
     "@devresponse/voice-ci": ["@devresponse/voice-ci@workspace:toolchain/ci"],
 
@@ -913,47 +825,41 @@
 
     "@devresponse/voice-core": ["@devresponse/voice-core@workspace:packages/core"],
 
-    "@devresponse/voice-credentials": ["@devresponse/voice-credentials@workspace:modules/ops/credentials"],
+    "@devresponse/voice-credentials": ["@devresponse/voice-credentials@workspace:packages/credentials"],
 
     "@devresponse/voice-db": ["@devresponse/voice-db@workspace:packages/db"],
 
-    "@devresponse/voice-email-service": ["@devresponse/voice-email-service@workspace:modules/email/service"],
+    "@devresponse/voice-events": ["@devresponse/voice-events@workspace:packages/events"],
 
-    "@devresponse/voice-events": ["@devresponse/voice-events@workspace:modules/webhooks/service"],
-
-    "@devresponse/voice-failover": ["@devresponse/voice-failover@workspace:modules/ops/failover"],
-
-    "@devresponse/voice-inbox-service": ["@devresponse/voice-inbox-service@workspace:modules/inbox/service"],
+    "@devresponse/voice-failover": ["@devresponse/voice-failover@workspace:packages/failover"],
 
     "@devresponse/voice-infra": ["@devresponse/voice-infra@workspace:infra"],
 
     "@devresponse/voice-jobs": ["@devresponse/voice-jobs@workspace:packages/jobs"],
 
-    "@devresponse/voice-knowledge": ["@devresponse/voice-knowledge@workspace:modules/knowledge/service"],
+    "@devresponse/voice-knowledge": ["@devresponse/voice-knowledge@workspace:packages/knowledge"],
 
-    "@devresponse/voice-observability": ["@devresponse/voice-observability@workspace:modules/ops/observability"],
+    "@devresponse/voice-observability": ["@devresponse/voice-observability@workspace:packages/observability"],
 
-    "@devresponse/voice-org-api": ["@devresponse/voice-org-api@workspace:modules/core/org-api"],
+    "@devresponse/voice-org-api": ["@devresponse/voice-org-api@workspace:packages/org-api"],
 
-    "@devresponse/voice-outbound-consent": ["@devresponse/voice-outbound-consent@workspace:modules/calls/consent"],
+    "@devresponse/voice-outbound-consent": ["@devresponse/voice-outbound-consent@workspace:packages/outbound/consent"],
 
-    "@devresponse/voice-outbound-tasks": ["@devresponse/voice-outbound-tasks@workspace:modules/calls/tasks"],
+    "@devresponse/voice-outbound-tasks": ["@devresponse/voice-outbound-tasks@workspace:packages/outbound/tasks"],
 
-    "@devresponse/voice-parser": ["@devresponse/voice-parser@workspace:modules/knowledge/parser"],
+    "@devresponse/voice-parser": ["@devresponse/voice-parser@workspace:packages/parser"],
 
     "@devresponse/voice-phase0": ["@devresponse/voice-phase0@workspace:phase0"],
 
-    "@devresponse/voice-safety-net": ["@devresponse/voice-safety-net@workspace:modules/calls/safety-net"],
+    "@devresponse/voice-safety-net": ["@devresponse/voice-safety-net@workspace:packages/safety-net"],
 
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
 
-    "@devresponse/voice-sms-service": ["@devresponse/voice-sms-service@workspace:modules/sms/service"],
-
     "@devresponse/voice-testing": ["@devresponse/voice-testing@workspace:toolchain/testing"],
 
-    "@devresponse/voice-tools": ["@devresponse/voice-tools@workspace:modules/calls/tools"],
+    "@devresponse/voice-tools": ["@devresponse/voice-tools@workspace:packages/tools"],
 
-    "@devresponse/voice-uploads": ["@devresponse/voice-uploads@workspace:modules/core/uploads"],
+    "@devresponse/voice-uploads": ["@devresponse/voice-uploads@workspace:packages/uploads"],
 
     "@eshaz/web-worker": ["@eshaz/web-worker@1.2.2", "", {}, "sha512-WxXiHFmD9u/owrzempiDlBB1ZYqiLnm9s6aPc8AlFQalq2tKmqdmMr9GXOupDgzXtqnBipj8Un0gkIm7Sjf8mw=="],
 
