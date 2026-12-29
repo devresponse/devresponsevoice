@@ -49,7 +49,11 @@ export function expandGlob(repo: string, glob: string): string[] | null {
   if (!glob.includes('*')) return isDirectory(join(repo, glob)) ? [glob] : [];
   const parts = glob.split('/');
   const first = parts.indexOf('*');
-  if (first <= 0 || parts.slice(first).some((part) => part !== '*') || parts.slice(0, first).some((p) => p.includes('*')))
+  if (
+    first <= 0 ||
+    parts.slice(first).some((part) => part !== '*') ||
+    parts.slice(0, first).some((p) => p.includes('*'))
+  )
     return null;
   let found = [parts.slice(0, first).join('/')];
   for (let level = first; level < parts.length; level += 1) {
