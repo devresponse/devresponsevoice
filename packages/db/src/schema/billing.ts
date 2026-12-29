@@ -44,6 +44,16 @@ export interface BillingConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface BillingConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingCountedCallsTable {
   org_id: string;
   call_id: string;
@@ -56,6 +66,14 @@ export interface BillingCountedCallsTable {
   transfers: Generated<number>;
   free: string | null;
   counted_at: Generated<Date>;
+}
+
+export interface BillingEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
 }
 
 export interface BillingLiveCallsTable {
@@ -71,6 +89,7 @@ export interface BillingLiveCallsTable {
 
 export interface BillingOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -130,7 +149,9 @@ export interface BillingTables {
   'billing.accounts': BillingAccountsTable;
   'billing.alerts': BillingAlertsTable;
   'billing.consumed_events': BillingConsumedEventsTable;
+  'billing.consumed_versions': BillingConsumedVersionsTable;
   'billing.counted_calls': BillingCountedCallsTable;
+  'billing.event_versions': BillingEventVersionsTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.outbox': BillingOutboxTable;
   'billing.periods': BillingPeriodsTable;

@@ -31,6 +31,16 @@ export interface OpsConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface OpsConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface OpsCredentialsTable {
   id: string;
   version: number;
@@ -57,6 +67,14 @@ export interface OpsDeadMansSwitchesTable {
   name: string;
   age_ms: Generated<string>;
   reported_at: Generated<Date>;
+}
+
+export interface OpsEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
 }
 
 export interface OpsFailoverBreakersTable {
@@ -96,6 +114,7 @@ export interface OpsMetricPointsTable {
 
 export interface OpsOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -171,8 +190,10 @@ export interface OpsTables {
   'ops.alert_evaluator': OpsAlertEvaluatorTable;
   'ops.alerts': OpsAlertsTable;
   'ops.consumed_events': OpsConsumedEventsTable;
+  'ops.consumed_versions': OpsConsumedVersionsTable;
   'ops.credentials': OpsCredentialsTable;
   'ops.dead_mans_switches': OpsDeadMansSwitchesTable;
+  'ops.event_versions': OpsEventVersionsTable;
   'ops.failover_breakers': OpsFailoverBreakersTable;
   'ops.instances': OpsInstancesTable;
   'ops.metric_points': OpsMetricPointsTable;

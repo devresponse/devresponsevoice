@@ -70,6 +70,12 @@ function emitIn(orgId: string, type: OrgEventType): Promise<EventId> {
   return withOrg(database.db, orgId, (tx) => sink.emit(tx, sample(type)));
 }
 
+/** call.ended for another call than the samples' (whose events would wait for an open one's). */
+function emitOtherCallEnded(): Promise<EventId> {
+  const data = { ...structuredClone(EVENT_PAYLOAD_SAMPLES['call.ended']), call_id: 'call_other' };
+  return withOrg(database.db, ORG_A, (tx) => sink.emit(tx, { type: 'call.ended', data }));
+}
+
 /** Opens a transaction as `orgId`, runs `first` in it, and keeps it open until `commit()`. */
 async function openTransaction(orgId: string, first: (tx: never) => Promise<EventId | undefined>) {
   let commit = (): void => {};
@@ -139,7 +145,8 @@ describe('the safe-horizon reader (10.9 "Ordering")', () => {
     const stream = await openOnHub(everything, anchor);
     // T1 writes event 1 and stays open; T2 writes event 2 and commits first.
     const t1 = await openTransaction(ORG_A, (tx) => sink.emit(tx as never, sample('call.started')));
-    const second = await emitIn(ORG_A, 'call.ended');
+    // Another call: an event of the same call would wait for T1 (emit's per-aggregate version lock).
+    const second = await emitOtherCallEnded();
     await sleep(300);
     // Event 2 is committed, but event 1 below it is not: the stream must hold event 2 back.
     expect(stream.got).toEqual([]);
@@ -415,7 +422,8 @@ describe('events stream lag (13.4; QUESTIONS.md Q16)', () => {
     const ops = await openStream({ kind: 'operator' });
     // T1 stays open, so event 2 waits for the horizon although it committed at once.
     const t1 = await openTransaction(ORG_A, (tx) => sink.emit(tx as never, sample('call.started')));
-    await emitIn(ORG_A, 'call.ended');
+    // Another call: an event of the same call would wait for T1 (emit's per-aggregate version lock).
+    await emitOtherCallEnded();
     await sleep(300);
     await t1.commit();
     await org.until(() => org.events.length >= 2);

@@ -26,6 +26,16 @@ export interface KnowledgeConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface KnowledgeConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface KnowledgeDocsTable {
   id: string;
   org_id: string;
@@ -54,6 +64,14 @@ export interface KnowledgeDriftStateTable {
   org_id: string;
   run_id: string;
   finished_at: Generated<Date>;
+}
+
+export interface KnowledgeEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
 }
 
 export interface KnowledgeFactsTable {
@@ -91,6 +109,7 @@ export interface KnowledgeIndexStateTable {
 
 export interface KnowledgeOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -124,8 +143,10 @@ export interface KnowledgeVectorsTable {
 export interface KnowledgeTables {
   'knowledge.chunks': KnowledgeChunksTable;
   'knowledge.consumed_events': KnowledgeConsumedEventsTable;
+  'knowledge.consumed_versions': KnowledgeConsumedVersionsTable;
   'knowledge.docs': KnowledgeDocsTable;
   'knowledge.drift_state': KnowledgeDriftStateTable;
+  'knowledge.event_versions': KnowledgeEventVersionsTable;
   'knowledge.facts': KnowledgeFactsTable;
   'knowledge.index_queue': KnowledgeIndexQueueTable;
   'knowledge.index_state': KnowledgeIndexStateTable;

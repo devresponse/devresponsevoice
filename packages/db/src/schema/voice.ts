@@ -22,6 +22,40 @@ export interface VoiceSchemaModulesTable {
   created_at: Generated<Date>;
 }
 
+export interface VoiceSchemaRelayAttemptsTable {
+  consumer: string;
+  event_id: string;
+  module: string;
+  attempts: number;
+  next_attempt_at: Date;
+  last_error: string;
+  first_failed_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface VoiceSchemaRelayCursorsTable {
+  consumer: string;
+  module: string;
+  xid: string;
+  event_id: string;
+  updated_at: Generated<Date>;
+}
+
+export interface VoiceSchemaRelayDeadLettersTable {
+  consumer: string;
+  event_id: string;
+  module: string;
+  event_type: string;
+  org_id: string | null;
+  attempts: number;
+  last_error: string;
+  status: Generated<string>;
+  first_failed_at: Date;
+  dead_at: Generated<Date>;
+  resolved_at: Date | null;
+  updated_at: Generated<Date>;
+}
+
 export interface VoiceSchemaRelayStateTable {
   module: string;
   last_published_at: Date | null;
@@ -41,6 +75,9 @@ export interface VoiceSchemaTables {
   'voice.cross_module_links': VoiceSchemaCrossModuleLinksView;
   'voice.migrations': VoiceSchemaMigrationsTable;
   'voice.modules': VoiceSchemaModulesTable;
+  'voice.relay_attempts': VoiceSchemaRelayAttemptsTable;
+  'voice.relay_cursors': VoiceSchemaRelayCursorsTable;
+  'voice.relay_dead_letters': VoiceSchemaRelayDeadLettersTable;
   'voice.relay_state': VoiceSchemaRelayStateTable;
   'voice.subscriptions': VoiceSchemaSubscriptionsTable;
 }

@@ -165,10 +165,14 @@ BEGIN
   END IF;
 
   -- The module's events, written in the same transaction as the change they describe
-  -- (db/README.md, "Events"). The relay publishes and marks them; published rows go after 14 days.
+  -- (db/README.md, "Events"). The relay delivers them in commit order: `xid` is the writing
+  -- transaction, and a row is read only once every transaction below it has ended
+  -- (xid < pg_snapshot_xmin(pg_current_snapshot())), in (xid, id) order. It marks a row published once
+  -- every consumer has passed it; published rows go after 7 days.
   EXECUTE format($sql$
     CREATE TABLE %1$I.outbox (
       id uuid PRIMARY KEY DEFAULT uuidv7(),
+      xid xid8 NOT NULL DEFAULT pg_current_xact_id(),
       org_id text,
       type text NOT NULL CHECK (type ~ '^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+\.v[0-9]+$'),
       aggregate_type text NOT NULL,
@@ -179,7 +183,7 @@ BEGIN
       published_at timestamptz,
       CONSTRAINT outbox_type_is_module CHECK (split_part(type, '.', 1) = %2$L)
     )$sql$, module, module);
-  EXECUTE format('CREATE INDEX outbox_unpublished ON %I.outbox (id) WHERE published_at IS NULL', module);
+  EXECUTE format('CREATE INDEX outbox_unpublished ON %I.outbox (xid, id) WHERE published_at IS NULL', module);
   EXECUTE format('CREATE INDEX outbox_published ON %I.outbox (published_at) WHERE published_at IS NOT NULL', module);
   EXECUTE format('CREATE INDEX outbox_aggregate ON %I.outbox (aggregate_type, aggregate_id, aggregate_version)', module);
   EXECUTE format(
@@ -188,6 +192,23 @@ BEGIN
   );
   PERFORM voice.org_table(format('%I.outbox', module)::regclass, append_only => true);
   EXECUTE format('GRANT UPDATE (published_at), DELETE ON %I.outbox TO %I', module, platform_role);
+
+  -- The newest version this module's outbox has given each aggregate. emit() raises it in the same
+  -- transaction as the event (to the event's own version, or one past it when the event has none),
+  -- so an aggregate's versions only go up, in commit order, whichever code path emits. Rows idle for
+  -- 90 days go (relay purge); consumed_versions forgets sooner (30 days), so a restart at 1 is never
+  -- taken for an old event.
+  EXECUTE format($sql$
+    CREATE TABLE %I.event_versions (
+      org_id text,
+      aggregate_type text NOT NULL,
+      aggregate_id text NOT NULL,
+      version bigint NOT NULL CHECK (version >= 1),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT event_versions_aggregate UNIQUE NULLS NOT DISTINCT (org_id, aggregate_type, aggregate_id)
+    )$sql$, module);
+  EXECUTE format('CREATE INDEX event_versions_updated ON %I.event_versions (updated_at)', module);
+  PERFORM voice.org_table(format('%I.event_versions', module)::regclass);
 
   -- Events from other modules this module has applied: a repeat is skipped (at-least-once delivery).
   EXECUTE format($sql$
@@ -199,10 +220,29 @@ BEGIN
     )$sql$, module);
   EXECUTE format('CREATE INDEX consumed_events_applied ON %I.consumed_events (applied_at)', module);
   PERFORM voice.platform_table(format('%I.consumed_events', module)::regclass);
+
+  -- The newest version of each aggregate a consumer has applied: an older event of it (a late retry
+  -- or a replayed dead letter) is recorded as consumed and not applied (consumeEvent).
+  EXECUTE format($sql$
+    CREATE TABLE %I.consumed_versions (
+      consumer text NOT NULL,
+      source_module text NOT NULL,
+      org_id text,
+      aggregate_type text NOT NULL,
+      aggregate_id text NOT NULL,
+      version bigint NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      CONSTRAINT consumed_versions_aggregate
+        UNIQUE NULLS NOT DISTINCT (consumer, source_module, org_id, aggregate_type, aggregate_id)
+    )$sql$, module);
+  EXECUTE format('CREATE INDEX consumed_versions_updated ON %I.consumed_versions (updated_at)', module);
+  PERFORM voice.platform_table(format('%I.consumed_versions', module)::regclass);
 END
 $$;
 
--- Wakes the relay. The payload is the module, so one LISTEN covers every module in this database.
+-- Wakes the relay: the runner LISTENs on voice_outbox and runs events.relay at once (packages/jobs
+-- runner.ts, wakeOn). The payload is the module; Postgres folds a transaction's repeats of one channel
+-- and payload into one notification, sent at commit.
 CREATE FUNCTION voice.notify_outbox() RETURNS trigger
   LANGUAGE plpgsql SET search_path = pg_catalog
   AS $$

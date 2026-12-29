@@ -23,6 +23,24 @@ export interface EmailConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface EmailConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
+export interface EmailEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface EmailMailboxesTable {
   id: string;
   org_id: string;
@@ -77,6 +95,7 @@ export interface EmailMessagesTable {
 
 export interface EmailOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -113,6 +132,8 @@ export interface EmailThreadsTable {
 export interface EmailTables {
   'email.attachments': EmailAttachmentsTable;
   'email.consumed_events': EmailConsumedEventsTable;
+  'email.consumed_versions': EmailConsumedVersionsTable;
+  'email.event_versions': EmailEventVersionsTable;
   'email.mailboxes': EmailMailboxesTable;
   'email.messages': EmailMessagesTable;
   'email.outbox': EmailOutboxTable;

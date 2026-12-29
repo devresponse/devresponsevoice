@@ -4,7 +4,7 @@
 import { EVENT_DELIVERY, type EventEnvelope } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES, eventSinkContract } from '@devresponse/voice-contracts/suites';
-import { type PlatformTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type PlatformTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -182,5 +182,31 @@ describe('emit', () => {
       return [events?.n, deliveries?.n];
     });
     expect(counts).toEqual(['0', '0']);
+  });
+
+  it('gives the internal events of one aggregate rising versions, in the order they are written', async () => {
+    const sink = emittingSink();
+    const callId = EVENT_PAYLOAD_SAMPLES['call.started'].call_id;
+    await withOrg(database.db, ORG_A, async (tx) => {
+      await sink.emit(tx, { type: 'call.started', data: EVENT_PAYLOAD_SAMPLES['call.started'] });
+      await sink.emit(tx, { type: 'call.turn', data: EVENT_PAYLOAD_SAMPLES['call.turn'] });
+    });
+    await withOrg(database.db, ORG_A, (tx) =>
+      sink.emit(tx, { type: 'call.ended', data: EVENT_PAYLOAD_SAMPLES['call.ended'] }),
+    );
+    const versions = await withPlatform(database.db, (tx) =>
+      inModule(tx, 'calls', async (trx) => {
+        const { rows } = await sql<{ type: string; v: string }>`
+          select type, aggregate_version::text as v from calls.outbox
+           where aggregate_type = 'call' and aggregate_id = ${callId} and org_id = ${ORG_A}
+           order by xid, id`.execute(trx);
+        return rows;
+      }),
+    );
+    const mine = versions.slice(-3);
+    expect(mine.map((r) => r.type)).toEqual(['calls.call.started.v1', 'calls.call.turn.v1', 'calls.call.ended.v1']);
+    const numbers = mine.map((r) => Number(r.v));
+    expect(numbers[1]).toBe((numbers[0] ?? 0) + 1);
+    expect(numbers[2]).toBe((numbers[0] ?? 0) + 2);
   });
 });

@@ -38,10 +38,18 @@ Rules:
   switches to `voice_jobs` for pg-boss's statements and back (packages/jobs).
 - Foreign keys between modules go only into `core`. Everything else is a plain
   `source_module` / `source_id` pair. `SELECT * FROM voice.cross_module_links` lists the links.
-- Every module has `<module>.outbox` (events, uuidv7 ids, type `<module>.<thing>.<verb>.vN`) and
-  `<module>.consumed_events` (event ids a consumer has applied). An insert into an outbox sends
-  `NOTIFY voice_outbox` with the module name. Rows that change carry a `version` bumped by trigger,
-  and events carry it, so a consumer can drop an event older than what it has.
+- Every module has `<module>.outbox` (events, uuidv7 ids, the writing transaction's `xid`, type
+  `<module>.<thing>.<verb>.vN`), `<module>.event_versions` (the newest version each aggregate got),
+  `<module>.consumed_events` (event ids a consumer has applied) and `<module>.consumed_versions` (the
+  newest version of each aggregate a consumer has applied). An insert into an outbox sends
+  `NOTIFY voice_outbox` with the module name, which wakes the relay. Rows that change carry a
+  `version` bumped by trigger, and events carry it; `emit` never lets an aggregate's versions go back
+  (an event without one gets one past the newest), and a consumer never applies an event older than
+  one it applied for the same aggregate.
+- The relay (packages/jobs relay.ts) delivers each module's events in commit order, `(xid, id)` below
+  `pg_snapshot_xmin(pg_current_snapshot())`, with a cursor per consumer (`voice.relay_cursors`); a
+  failing consumer is held alone, retried with backoff (`voice.relay_attempts`) and, after 10 tries,
+  dead-lettered (`voice.relay_dead_letters`) for a replay.
 - Because the modules only meet in `core` and through events, any module can move to its own
   database later; the relay then reads its outbox over a separate connection.
 

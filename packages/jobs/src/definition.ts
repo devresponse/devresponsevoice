@@ -141,7 +141,16 @@ export interface JobContext<D> {
    * `@devresponse/voice-api-kit` (AGENTS.md "Services"). Undefined when the runner was started without.
    */
   services: unknown;
+  /**
+   * For a job with `wakeOn`: how many notifications on its channel this process has had so far. A run
+   * that reads it before a pass and sees it move after knows that something was written meanwhile.
+   * Undefined for other jobs, and in a test's own context.
+   */
+  wakes?: () => number;
 }
+
+/** A NOTIFY channel name, as `wakeOn` takes it: a lower-case SQL identifier. */
+export const WAKE_CHANNEL = /^[a-z_][a-z0-9_]{0,62}$/;
 
 export interface JobSpec<S extends z.ZodType> {
   name: string;
@@ -155,6 +164,12 @@ export interface JobSpec<S extends z.ZodType> {
   /** Attempts of this job one runner works at once. Default 1. */
   concurrency?: number;
   schedules?: ReadonlyArray<JobSchedule<z.input<S>>>;
+  /**
+   * A NOTIFY channel that runs the job at once: the runner LISTENs on it, and on each notification (and
+   * once when it starts, and after its connection comes back) sends the job with its first schedule's
+   * data and wakes the worker. The schedule stays as the fallback. Needs a schedule.
+   */
+  wakeOn?: string;
 }
 
 /** A checked job definition, as `defineJob` returns it. */
@@ -162,12 +177,14 @@ export interface JobDefinition<S extends z.ZodType = z.ZodType> {
   readonly [BRAND]: true;
   readonly name: string;
   readonly data: S;
-  readonly run: (job: JobContext<z.output<S>>) => Promise<void>;
+  // A method, so a definition of any data type is a JobDefinition (method parameters are bivariant).
+  run(job: JobContext<z.output<S>>): Promise<void>;
   readonly retry: Readonly<JobRetry>;
   readonly timeoutSeconds: number;
   readonly policy: JobPolicy;
   readonly concurrency: number;
   readonly schedules: ReadonlyArray<JobSchedule<z.input<S>>>;
+  readonly wakeOn: string | null;
 }
 
 const POLICIES: readonly JobPolicy[] = ['standard', 'singleton', 'stately', 'exclusive', 'short'];
@@ -225,6 +242,11 @@ export function defineJob<S extends z.ZodType>(spec: JobSpec<S>): JobDefinition<
     keys.add(key);
     checkData(spec.name, spec.data, schedule.data);
   }
+  const wakeOn = spec.wakeOn ?? null;
+  if (wakeOn !== null) {
+    if (!WAKE_CHANNEL.test(wakeOn)) throw new TypeError(`${spec.name}: wakeOn must be a lower-case SQL identifier`);
+    if (schedules.length === 0) throw new TypeError(`${spec.name}: a job with wakeOn needs a schedule as its fallback`);
+  }
   return Object.freeze({
     [BRAND]: true as const,
     name: spec.name,
@@ -235,6 +257,7 @@ export function defineJob<S extends z.ZodType>(spec: JobSpec<S>): JobDefinition<
     policy,
     concurrency,
     schedules: Object.freeze(schedules),
+    wakeOn,
   });
 }
 

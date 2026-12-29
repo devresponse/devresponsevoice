@@ -9,6 +9,16 @@ export interface InboxConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface InboxConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface InboxConversationLabelsTable {
   org_id: string;
   conversation_id: string;
@@ -64,6 +74,14 @@ export interface InboxConversationsTable {
   updated_at: Generated<Date>;
 }
 
+export interface InboxEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface InboxItemsTable {
   id: string;
   org_id: string;
@@ -103,6 +121,7 @@ export interface InboxLabelsTable {
 
 export interface InboxOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -167,9 +186,11 @@ export interface InboxSourceThreadsTable {
 /** Every table and view of the inbox module, keyed as Kysely takes them. */
 export interface InboxTables {
   'inbox.consumed_events': InboxConsumedEventsTable;
+  'inbox.consumed_versions': InboxConsumedVersionsTable;
   'inbox.conversation_labels': InboxConversationLabelsTable;
   'inbox.conversation_list': InboxConversationListView;
   'inbox.conversations': InboxConversationsTable;
+  'inbox.event_versions': InboxEventVersionsTable;
   'inbox.items': InboxItemsTable;
   'inbox.labels': InboxLabelsTable;
   'inbox.outbox': InboxOutboxTable;
