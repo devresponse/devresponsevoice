@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addAvailabilityRule, addStaff, removeAvailabilityRule } from '../src/availability.ts';
 import { weekdayNumber } from '../src/time.ts';
 import { appointmentDriver, clearAppointments, type Harness, harness, startCall, verifyOnCall } from './helpers.ts';
+import { addService } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_appointments_openings';
@@ -30,17 +31,17 @@ beforeEach(async () => {
   h = harness();
   h.clock.set('2026-12-07T14:00:00Z');
   await appointmentDriver(database, h).setTimeZone(ORG, 'America/Toronto');
-  const add = (name: string, durationMinutes: number | null) =>
-    h.knowledge.fake.addService(ORG, {
+  const add = async (name: string, durationMinutes: number | null) =>
+    (await addService(database, h, ORG, {
       name,
       description: null,
       durationMinutes,
       price: null,
       priceNote: null,
       booking: 'book',
-    }).id;
-  service = add('Haircut', 30);
-  colour = add('Colour', 90);
+    })).id;
+  service = await add('Haircut', 30);
+  colour = await add('Colour', 90);
   await withOrg(database.db, ORG, async (tx) => {
     alex = (await addStaff(tx, { name: 'Alex Martin' })).id;
     sam = (await addStaff(tx, { name: 'Sam Lee' })).id;
@@ -152,7 +153,7 @@ describe('slots from availability rules (8 availability_rules; QUESTIONS.md Q2)'
     await rule({ staffId: alex, weekday: weekdayNumber(TUE), start: '09:00', end: '09:30' });
     const ctx = await call();
     const [before] = await slotIds(ctx, service, TUE);
-    h.knowledge.fake.setHours(ORG, {
+    h.knowledge.setHours(ORG, {
       timeZone: 'America/Toronto',
       weekly: [],
       closures: [{ startDate: TUE, endDate: TUE, note: 'Staff training' }],

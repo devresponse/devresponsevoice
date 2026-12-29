@@ -1,23 +1,21 @@
-// `/v1/staff`, `/v1/availability-rules` and `/v1/contacts/{id}/pin` (10.4; briefs QUESTIONS.md Q17):
-// creation-order paging, If-Match, the rule's API fields (day, 00:00 as midnight at the end of the
-// day), references that aren't the organization's (Q20), DR-Act-As, PINs that are never answered,
-// and another organization's rows (12).
+// `/v1/staff` and `/v1/availability-rules` (10.4; briefs QUESTIONS.md Q17): creation-order paging,
+// If-Match, the rule's API fields (day, 00:00 as midnight at the end of the day), references that
+// aren't the organization's (Q20), DR-Act-As, and another organization's rows (12). The contact PIN
+// routes are the calls module's (modules/calls/messages, test/pin-api.test.ts).
 
 import { encodeCursor } from '@devresponse/voice-api-kit';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
-import { pinMatches } from '../src/secrets.ts';
-import type { AppointmentTables } from '../src/tables.ts';
+import { scoped } from '../src/db.ts';
 import { caller, OPERATOR, servicesFor, type TestApi, testApi } from './api-harness.ts';
 import { clearAppointments, ensureOrg, type Harness, harness, seedAppointment, seedContact } from './helpers.ts';
+import { addService } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_staff_api_a';
 const OTHER = 'org_staff_api_b';
-// A made-up PIN, built at run time.
-const PIN = ['2', '4', '6', '8'].join('');
 
 let h: Harness;
 let api: TestApi;
@@ -30,14 +28,14 @@ beforeEach(async () => {
   h.clock.set('2026-12-07T14:00:00Z');
   await ensureOrg(database, ORG);
   await ensureOrg(database, OTHER);
-  haircut = h.knowledge.fake.addService(ORG, {
+  haircut = (await addService(database, h, ORG, {
     name: 'Haircut',
     description: null,
     durationMinutes: 30,
     price: null,
     priceNote: null,
     booking: 'book',
-  }).id;
+  })).id;
   const now = h.clock.now();
   api = testApi(servicesFor(database, h), {
     manager: caller(['voice.agents.manage', 'voice.calls.read'], ORG, now),
@@ -93,7 +91,6 @@ describe('/v1/staff', () => {
       for (const [path, key] of [
         ['/v1/staff', 'at'],
         ['/v1/availability-rules', 'at'],
-        ['/v1/messages', 'c'],
       ] as const) {
         const cursor = encodeCursor({ [key]: at, id: 'x' });
         expect((await api.call('GET', `${path}?cursor=${cursor}`, 'manager')).status).toBe(422);
@@ -128,11 +125,11 @@ describe('/v1/staff', () => {
     expect((await api.call('GET', `/v1/staff/${alex}`, 'manager')).status).toBe(404);
     expect((await api.call('GET', '/v1/availability-rules', 'manager')).body.items).toEqual([]);
     const row = await withOrg(database.db, ORG, (tx) =>
-      orgDb<AppointmentTables>(tx)
-        .selectFrom('appointments')
+      scoped(tx, (db) => db
+        .selectFrom('appointments.appointments')
         .select('staff_id')
         .where('id', '=', appointment)
-        .executeTakeFirst(),
+        .executeTakeFirst()),
     );
     expect(row).toEqual({ staff_id: null });
   });
@@ -169,11 +166,11 @@ describe('/v1/availability-rules', () => {
       slot_minutes: 30,
     });
     const stored = await withOrg(database.db, ORG, (tx) =>
-      orgDb<AppointmentTables>(tx)
-        .selectFrom('availability_rules')
+      scoped(tx, (db) => db
+        .selectFrom('appointments.availability_rules')
         .select(['weekday', 'end_time'])
         .where('id', '=', made.body.id)
-        .executeTakeFirst(),
+        .executeTakeFirst()),
     );
     expect(stored).toEqual({ weekday: 2, end_time: '24:00:00' });
 
@@ -278,64 +275,12 @@ describe('/v1/availability-rules', () => {
   });
 });
 
-describe('/v1/contacts/{id}/pin', () => {
-  async function storedPin(contactId: string) {
-    return withOrg(database.db, ORG, (tx) =>
-      orgDb<AppointmentTables>(tx)
-        .selectFrom('contact_pins')
-        .select(['pin_hash', 'set_by', 'wrong_entries', 'locked_at'])
-        .where('contact_id', '=', contactId)
-        .executeTakeFirst(),
-    );
-  }
-
-  it('sets a PIN as a slow hash, answers nothing, records who set it, and lifts a lock', async () => {
-    const jane = await seedContact(database, ORG, { phone: '+15145550151', name: 'Jane Doe' });
-    const set = await api.call('PUT', `/v1/contacts/${jane}/pin`, 'outbound', { pin: PIN });
-    expect(set.status).toBe(204);
-    expect(set.body).toBeNull();
-    const row = await storedPin(jane);
-    expect(row?.set_by).toBe(`usr_${ORG}`);
-    expect(row?.pin_hash).not.toContain(PIN);
-    expect(await pinMatches(PIN, row?.pin_hash ?? '')).toBe(true);
-
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb<AppointmentTables>(tx)
-        .updateTable('contact_pins')
-        .set({ wrong_entries: 3, locked_at: h.clock.now() })
-        .where('contact_id', '=', jane)
-        .execute(),
-    );
-    const again = await api.call('PUT', `/v1/contacts/${jane}/pin`, 'operator', { pin: `${PIN}1` }, actAs);
-    expect(again.status).toBe(204);
-    const reset = await storedPin(jane);
-    expect(reset).toMatchObject({ wrong_entries: 0, locked_at: null, set_by: 'usr_staff' });
-  });
-
-  it('refuses a PIN of the wrong shape, an unknown contact, and a caller without voice.outbound.manage', async () => {
-    const jane = await seedContact(database, ORG, { phone: '+15145550151', name: 'Jane Doe' });
-    expect((await api.call('PUT', `/v1/contacts/${jane}/pin`, 'outbound', { pin: '12' })).status).toBe(422);
-    expect((await api.call('PUT', '/v1/contacts/con_unknown/pin', 'outbound', { pin: PIN })).status).toBe(404);
-    expect((await api.call('PUT', `/v1/contacts/${jane}/pin`, 'manager', { pin: PIN })).status).toBe(403);
-  });
-
-  it('removes a PIN, answers 204 when there was none, and 404 only for an unknown contact', async () => {
-    const jane = await seedContact(database, ORG, { phone: '+15145550151', name: 'Jane Doe' });
-    await api.call('PUT', `/v1/contacts/${jane}/pin`, 'outbound', { pin: PIN });
-    expect((await api.call('DELETE', `/v1/contacts/${jane}/pin`, 'outbound')).status).toBe(204);
-    expect(await storedPin(jane)).toBeUndefined();
-    expect((await api.call('DELETE', `/v1/contacts/${jane}/pin`, 'operator', undefined, actAs)).status).toBe(204);
-    expect((await api.call('DELETE', '/v1/contacts/con_unknown/pin', 'outbound')).status).toBe(404);
-  });
-});
-
 describe("another organization's rows (12)", () => {
   it('answers 404 for its staff, rules and contacts, and lists none of them', async () => {
     const alex = await withOrg(database.db, ORG, async (tx) => (await addStaff(tx, { name: 'Alex' })).id);
     const rule = await withOrg(database.db, ORG, (tx) =>
       addAvailabilityRule(tx, { weekday: 1, start: '09:00', end: '12:00' }),
     );
-    const jane = await seedContact(database, ORG, { phone: '+15145550151', name: 'Jane Doe' });
 
     expect((await api.call('GET', `/v1/staff/${alex}`, 'other')).status).toBe(404);
     expect((await api.call('PATCH', `/v1/staff/${alex}`, 'other', { name: 'Mine' })).status).toBe(404);
@@ -347,18 +292,5 @@ describe("another organization's rows (12)", () => {
     expect((await api.call('DELETE', `/v1/availability-rules/${rule}`, 'other')).status).toBe(404);
     expect((await api.call('GET', '/v1/availability-rules', 'other')).body.items).toEqual([]);
 
-    expect((await api.call('PUT', `/v1/contacts/${jane}/pin`, 'other', { pin: PIN })).status).toBe(404);
-    expect((await api.call('DELETE', `/v1/contacts/${jane}/pin`, 'other')).status).toBe(404);
-    expect(await storedPin(jane)).toBeUndefined();
-
-    async function storedPin(contactId: string) {
-      return withOrg(database.db, ORG, (tx) =>
-        orgDb<AppointmentTables>(tx)
-          .selectFrom('contact_pins')
-          .select('contact_id')
-          .where('contact_id', '=', contactId)
-          .executeTakeFirst(),
-      );
-    }
   });
 });

@@ -17,6 +17,7 @@ import type {
   ContactService,
   E164,
   KnowledgeService,
+  OfferedService,
   OrgId,
   OrgTransaction,
   ServiceBooking,
@@ -372,7 +373,7 @@ export async function seedCallMessage(
   database: TestDatabaseHandle,
   orgId: OrgId,
   callId: CallId,
-  message: { body: string; urgent?: boolean; at: Date },
+  message: { body: string; urgent?: boolean; name?: string; from?: E164; at: Date },
 ): Promise<string> {
   const id = newId('message', message.at.getTime());
   await withOrg(database.db, orgId, (tx) =>
@@ -383,6 +384,9 @@ export async function seedCallMessage(
           id,
           org_id: orgId,
           call_id: callId,
+          name: message.name ?? null,
+          from_number: message.from ?? null,
+          callback_number: message.from ?? null,
           body: message.body,
           urgent: message.urgent ?? false,
           created_at: message.at,
@@ -457,6 +461,20 @@ export function appointmentDriver(database: TestDatabaseHandle, h: Harness): App
       }),
     startCall: (ctx) => startCall(database, ctx),
   };
+}
+
+/** A service with every field (`appointments.services`), as the API makes one. */
+export async function addService(
+  database: TestDatabaseHandle,
+  h: Harness,
+  orgId: OrgId,
+  fields: Omit<OfferedService, 'id'>,
+): Promise<{ id: ServiceId }> {
+  await ensureOrg(database, orgId);
+  const store = new ServiceStore({ now: h.clock.now });
+  return withOrg(database.db, orgId, (tx) =>
+    scoped(tx, async () => ({ id: (await store.create(tx, checkedService(fields))).id as ServiceId })),
+  );
 }
 
 /** A service the organization offers (`appointments.services`), as the API makes one. */
