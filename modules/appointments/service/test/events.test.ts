@@ -381,8 +381,7 @@ describe('changes no write of this module made (review item 28)', () => {
 describe('consumer appointments_contact_merged (review item 27)', () => {
   /** Marks `loser` merged into `into` in core, as core's merge leaves it. */
   async function markMerged(loser: string, into: string): Promise<void> {
-    await database.db.transaction().execute(async (trx) => {
-      await sql`set local role none`.execute(trx);
+    await database.owner.transaction().execute(async (trx) => {
       await sql`update core.contacts set merged_into_id = ${into} where id = ${loser}`.execute(trx);
     });
   }

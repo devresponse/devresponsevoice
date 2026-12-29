@@ -30,8 +30,7 @@ beforeAll(async () => {
 
 /** Runs one statement as the database's owner (the user in DATABASE_URL), outside the module roles. */
 async function owner(text: string): Promise<Record<string, unknown>[]> {
-  return database.db.transaction().execute(async (trx) => {
-    await sql`set local role none`.execute(trx);
+  return database.owner.transaction().execute(async (trx) => {
     return (await sql.raw<Record<string, unknown>>(text).execute(trx)).rows;
   });
 }

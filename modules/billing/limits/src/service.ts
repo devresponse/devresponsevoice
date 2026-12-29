@@ -712,24 +712,23 @@ export class BillingLimitsService implements BillingLimits {
 /**
  * Publishes LIMITS_CHANGED_EVENT with the terms that apply after a change, in the transaction of the
  * change, as the billing module. `snapshot` is read after the change. The event's aggregate version
- * is the account's `version`, taken up by one for each event.
+ * comes from emit, one past the account's newest, under the account row's lock.
  */
 export async function limitsChanged(tx: OrgTransaction, snapshot: LimitsSnapshot, change: LimitsChange): Promise<void> {
   const { account, effect, allowances, now } = snapshot;
   await scoped(tx, async (db) => {
-    // The next version under the row's lock: a later commit always carries a higher one (review item
-    // 29; updated_at, the transaction's start, could go backwards).
-    const row = await db
+    // Takes the account row's lock, so a later commit always carries a higher version (review item 29;
+    // updated_at, the transaction's start, could go backwards). The event names no version: emit
+    // gives it one past the newest for the account, which other billing events on it also take up.
+    await db
       .updateTable('billing.accounts')
       .set({ version: sql<string>`version + 1` })
       .where('org_id', '=', tx.orgId)
-      .returning('version')
       .executeTakeFirstOrThrow();
     await emit(tx, {
       type: LIMITS_CHANGED_EVENT,
       aggregateType: 'billing_account',
       aggregateId: tx.orgId,
-      aggregateVersion: row.version,
       occurredAt: now,
       payload: {
         change,

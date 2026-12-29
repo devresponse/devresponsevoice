@@ -182,13 +182,18 @@ describe('/v1/agents', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let held: () => void = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
     const other = asOrg(database, ORG, 'core', async (db) => {
       await db.updateTable('core.agents').set({ name: 'Renamed' }).where('id', '=', id).execute();
+      held();
       await gate;
     });
+    await holding;
     const waiting = () =>
-      database.db.transaction().execute(async (trx) => {
-        await sql`set local role none`.execute(trx);
+      database.owner.transaction().execute(async (trx) => {
         const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
           trx,
         );

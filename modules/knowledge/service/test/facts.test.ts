@@ -489,13 +489,18 @@ describe('/v1/closures and /v1/faqs', () => {
       release = resolve;
     });
     // Another change holds the row: its answer changed, not yet committed.
+    let held: () => void = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
     const other = withKnowledge(database.db, ORG_A, async (tx) => {
       await new FactStore({ now: () => NOW }).update(tx, 'faq', id, { question: 'Parking?', answer: 'Out front.' });
+      held();
       await gate;
     });
+    await holding;
     const waiting = async () =>
-      database.db.transaction().execute(async (trx) => {
-        await sql`set local role none`.execute(trx);
+      database.owner.transaction().execute(async (trx) => {
         const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
           trx,
         );
@@ -660,8 +665,7 @@ describe('the service copy from appointments.service.*.v1', () => {
 
   it('an organization deleted takes no event, so a late one brings back nothing its purge removed (review item 30)', async () => {
     const DELETED = 'org_knowledge_deleted' as OrgId;
-    await database.db.transaction().execute(async (trx) => {
-      await sql`set local role none`.execute(trx);
+    await database.owner.transaction().execute(async (trx) => {
       await sql`insert into core.orgs (id, name, timezone, locale, kit_status)
         values (${DELETED}, 'Gone', 'America/Toronto', 'en-CA', 'deleted')
         on conflict (id) do update set kit_status = 'deleted'`.execute(trx);

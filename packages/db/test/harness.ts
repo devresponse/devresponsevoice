@@ -24,7 +24,7 @@ import type { EmittableEventType, EventId, EventInput, OrgId, OrgTransaction } f
 import { FakeEventSink, type FakeOperatorTransaction } from '@devresponse/voice-contracts/fakes';
 import type { TransactionDriver } from '@devresponse/voice-contracts/suites';
 import { afterAll, beforeAll } from '@devresponse/voice-testing';
-import type { Kysely } from 'kysely';
+import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
 import { discoverMigrations, type Migration, migrate, setUpAppLogin } from '../src/migrations.ts';
@@ -40,6 +40,11 @@ export interface TestDatabase {
   appLogin: string;
   /** Kysely on the new database. Run work through withOrg and withPlatform, never on it directly. */
   db: Kysely<AllTables>;
+  /**
+   * Kysely on the new database as its owner, opened on first use: for a test that sets up what the
+   * app's roles may not (a row behind another module's back, a dropped partition) or watches locks.
+   */
+  readonly owner: Kysely<AllTables>;
   /** The contracts' driver: each call is its own transaction as the organization. */
   driver: TransactionDriver;
   /** The migrations applied. */
@@ -99,11 +104,21 @@ export async function createTestDatabase(options: { migrations?: readonly Migrat
     throw error;
   }
   const db = createDatabase({ connectionString: appUrl.toString(), max: 4, applicationName: 'voice-test' });
+  let owner: Kysely<AllTables> | undefined;
   return {
     url: appUrl.toString(),
     adminUrl: ownerUrl.toString(),
     appLogin,
     db,
+    get owner() {
+      // A plain pool: createDatabase starts every connection in voice_none, which the owner isn't.
+      owner ??= new Kysely<AllTables>({
+        dialect: new PostgresDialect({
+          pool: new pg.Pool({ connectionString: ownerUrl.toString(), max: 2, application_name: 'voice-test-owner' }),
+        }),
+      });
+      return owner;
+    },
     migrations,
     driver: {
       inTransaction: <T>(orgId: OrgId, work: (tx: OrgTransaction) => Promise<T>) => withOrg(db, orgId, work),
@@ -124,6 +139,7 @@ export async function createTestDatabase(options: { migrations?: readonly Migrat
       );
     },
     async dispose() {
+      await owner?.destroy();
       await db.destroy();
       await drop(base, name, appLogin);
     },
@@ -187,6 +203,9 @@ export function useTestDatabase(options: { migrations?: readonly Migration[] } =
     },
     get db() {
       return get().db;
+    },
+    get owner() {
+      return get().owner;
     },
     get migrations() {
       return get().migrations;

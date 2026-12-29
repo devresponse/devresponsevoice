@@ -425,8 +425,7 @@ describe('POST /v1/uploads/{id}/complete (10.9 step 4)', () => {
   describe('the storage work runs outside any transaction (review item 31)', () => {
     /** The upload's row as another connection sees it: its status, and whether its lock is free. */
     async function seen(id: string): Promise<{ status: string; locked: boolean }> {
-      return database.db.transaction().execute(async (trx) => {
-        await sql`set local role none`.execute(trx);
+      return database.owner.transaction().execute(async (trx) => {
         try {
           const { rows } = await sql<{ status: string }>`
             select status from core.uploads where id = ${id} for update nowait`.execute(trx);

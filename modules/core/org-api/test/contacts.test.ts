@@ -468,14 +468,20 @@ describe('If-Match under a concurrent change (review item 32)', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    // Another change holds the row: renamed, not yet committed.
+    // Another change holds the row: renamed, not yet committed. Ours starts only once it holds the
+    // row, so ours is the one that waits.
+    let held: () => void = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
     const other = withOrg(database.db, ORG, async (tx) => {
       await createContactService({ now: () => NOW }).update(tx, id, { name: 'Renamed' });
+      held();
       await gate;
     });
+    await holding;
     const waitingFor = async () =>
-      database.db.transaction().execute(async (trx) => {
-        await sql`set local role none`.execute(trx);
+      database.owner.transaction().execute(async (trx) => {
         const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
           trx,
         );

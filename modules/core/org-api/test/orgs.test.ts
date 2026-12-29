@@ -252,15 +252,20 @@ describe('/v1/ops/orgs', () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    // Another change holds the organization's row: renamed, not yet committed.
-    const other = database.db.transaction().execute(async (trx) => {
-      await sql`set local role none`.execute(trx);
+    // Another change holds the organization's row: renamed, not yet committed. Ours starts only once
+    // it holds the row, so ours is the one that waits.
+    let held: () => void = () => {};
+    const holding = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const other = database.owner.transaction().execute(async (trx) => {
       await sql`update core.orgs set name = 'Renamed' where id = ${ORG}`.execute(trx);
+      held();
       await gate;
     });
+    await holding;
     const waiting = async () =>
-      database.db.transaction().execute(async (trx) => {
-        await sql`set local role none`.execute(trx);
+      database.owner.transaction().execute(async (trx) => {
         const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
           trx,
         );
