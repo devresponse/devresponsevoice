@@ -5,15 +5,23 @@
 -- core.agents. Nothing outside chat points in here.
 --
 -- Events (chat.outbox): chat.conversation.started.v1, chat.conversation.updated.v1 (contact linked,
--- visitor details, staff answering), chat.chat_message.created.v1, chat.chat_message.updated.v1 (delivery),
--- chat.handoff.requested.v1, chat.handoff.handled.v1, chat.conversation.deleted.v1. A hand-off also
+-- visitor details, staff answering, moved to another widget), chat.chat_message.created.v1,
+-- chat.chat_message.updated.v1 (delivery), chat.handoff.requested.v1, chat.handoff.handled.v1,
+-- chat.handoff.deleted.v1 (each hand-off deleted with its conversation, emitted before it),
+-- chat.conversation.deleted.v1, chat.reply.failed.v1 (an inbox reply the chat can't send). A hand-off also
 -- goes out as the public message.created through the event sink, which writes it here as
 -- chat.message.created.v1 with aggregate_type 'message'; the chat's own message events are
 -- chat.chat_message.*, so the two never share a type.
 --
 -- Consumes: core.contact.created.v1, core.contact.updated.v1, core.contact.merged.v1 and
 -- core.contact.deleted.v1 (consumer chat_contacts), which set, move or clear
--- chat.conversations.contact_id from core.contact_identities.
+-- chat.conversations.contact_id from core.contact_identities; its own chat.conversation.started.v1 and
+-- .updated.v1 (consumer chat_conversation_links), which recompute that link once the conversation's
+-- change committed, so a contact core added meanwhile isn't missed; and inbox.reply.requested.v1 with
+-- channel chat (consumer chat_inbox_replies), the team's reply from the unified inbox.
+--
+-- A hand-off request lives as long as its conversation (ON DELETE CASCADE): erasing a conversation or
+-- the 90-day retention takes its hand-offs too. The calls/messages retention may delete one earlier.
 
 SELECT voice.create_module('chat');
 
