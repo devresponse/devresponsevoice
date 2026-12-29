@@ -20,6 +20,15 @@ BEGIN
 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
 END
 $$;
+-- A migrating user that is not a superuser may run the app as itself in development, so its connections
+-- may start in voice_none too (as for the module roles, voice.create_module).
+DO $$
+BEGIN
+  IF NOT (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN
+    EXECUTE format('GRANT voice_none TO %I WITH INHERIT FALSE, SET TRUE', current_user);
+  END IF;
+END
+$$;
 
 -- The job queue's role (pg-boss, schema pgboss, made by the jobs migration): rows in pg-boss's tables
 -- and the relay's bookkeeping, no DDL. No module role is a member, since pg-boss's tables hold every
