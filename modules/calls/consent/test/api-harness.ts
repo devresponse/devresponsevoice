@@ -6,7 +6,7 @@ import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contr
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Kysely } from 'kysely';
 import { routes } from '../src/routes.ts';
 import type { Harness } from './helpers.ts';
@@ -33,7 +33,7 @@ export function servicesFor(database: TestDatabaseHandle, h: Harness, domains: S
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

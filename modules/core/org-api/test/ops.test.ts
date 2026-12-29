@@ -3,7 +3,7 @@
 // hang-up and the purge of call content moved to modules/calls/history.
 
 import type { KitCaller } from '@devresponse/voice-contracts';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobRecord } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { createHeartbeat, HEARTBEAT_SEEN_WITHIN_MS } from '../src/heartbeat.ts';
@@ -115,7 +115,7 @@ beforeEach(async () => {
   }
   job = jobRecord('failed');
   const jobs = {
-    send: async () => null,
+    send: sendNothing(),
     metrics: async () => [
       { name: 'greetings.convert', ready: 4, deferred: 1, active: 0, failed: 2, oldestReadySeconds: 12 },
       { name: 'orgs.sync', ready: 0, deferred: 0, active: 1, failed: 0, oldestReadySeconds: null },

@@ -15,11 +15,11 @@ import type {
   OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { Secret } from '@devresponse/voice-contracts';
-import { FakeAppointmentBook, FakeCallerVerification, FakeEventSink } from '@devresponse/voice-contracts/fakes';
+import { FakeAppointmentBook, FakeCallerVerification, type FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { ConsentServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
 import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Transaction } from 'kysely';
 import type { ConsentDeps } from '../src/deps.ts';
 import { type DoNotCallKey, digestsOf } from '../src/keys.ts';
@@ -114,7 +114,7 @@ export interface Harness {
 /** The service over the test database, its clock, keys and fakes. */
 export function harness(): Harness {
   const clock = new ManualClock();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const book = new FakeAppointmentBook({ now: clock.now });
   const verification = new FakeCallerVerification({ book, attemptsPerCall: 3 });
   const keys: DoNotCallKey[] = [testKey('k1', 'a')];

@@ -4,7 +4,7 @@
 
 import type { OrgId } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeBlobStore, fakeBinding } from '@devresponse/voice-contracts/fakes';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobSender, type Jobs, startJobs } from '@devresponse/voice-jobs';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { deleteCall, RecordingDeletionError } from '../src/calls.ts';
@@ -100,7 +100,7 @@ describe('calls.delete_recording (Q25)', () => {
         signal: new AbortController().signal,
         logger: memoryLogger().logger,
         db: database.db,
-        send: async () => null,
+        send: sendNothing(),
         services: services(),
       } as never);
     await expect(run()).rejects.toThrow(RecordingDeletionError);

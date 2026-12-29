@@ -13,7 +13,7 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { type AllTables, emit, FakeNotifications, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import type { Transaction } from 'kysely';
 import { consumers } from '../src/consumers.ts';
@@ -108,7 +108,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     notifications: new FakeNotifications(),
     adapters: lookup,
     jobs: {
-      send: async (job, data, options) => {
+      send: inModuleSend(async (job, data, options) => {
         jobs.push({
           name: job.name,
           data: data as SentJob['data'],
@@ -116,7 +116,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
           inTx: options?.tx !== undefined,
         });
         return `job_${jobs.length}`;
-      },
+      }),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],
@@ -219,7 +219,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db,
-        send: async () => null,
+        send: sendNothing(),
         services,
       };
       const result = await relayOnce({ db: database.db, consumers, job, failures: new Map(), modules });

@@ -28,14 +28,14 @@ import type {
 import {
   FakeAppointmentBook,
   FakeCallerVerification,
-  FakeEventSink,
+  type FakeEventSink,
   FakeKnowledgeService,
   FakeTaskService,
 } from '@devresponse/voice-contracts/fakes';
 import type { AppointmentServiceDriver, AppointmentSuiteAppointment } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
 import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { PostgresAppointmentService } from '../src/appointments.ts';
 import { addAvailabilityRule, addStaff } from '../src/availability.ts';
 import { scoped } from '../src/db.ts';
@@ -196,7 +196,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
   const clock = new ManualClock();
   const knowledge = new FakeKnowledgeService({ now: clock.now });
   const contacts = new DbContacts();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const verificationBook = new FakeAppointmentBook({ now: clock.now });
   const verification = new FakeCallerVerification({ book: verificationBook, attemptsPerCall: 3 });
   const holder: { appointments?: PostgresAppointmentService } = {};
@@ -221,7 +221,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     tasks: () => tasks as Pick<TaskService, 'get'>,
     events: () => events,
     jobs: () => ({
-      send: async (definition, data, sendOptions) => {
+      send: inModuleSend(async (definition, data, sendOptions) => {
         sentJobs.push({
           name: definition.name,
           data,
@@ -229,7 +229,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
           inTx: sendOptions?.tx !== undefined,
         });
         return `job_${sentJobs.length}`;
-      },
+      }),
     }),
   };
   const appointments = new PostgresAppointmentService({ deps });

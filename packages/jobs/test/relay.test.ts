@@ -4,7 +4,7 @@
 
 import { createLogger } from '@devresponse/voice-core';
 import { emit, inModule, transactionOf, withOrg, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import {
@@ -39,7 +39,7 @@ function jobContext(): JobContext<unknown> {
     signal: new AbortController().signal,
     logger,
     db: database.db,
-    send: async () => null,
+    send: sendNothing(),
     services: undefined,
   };
 }

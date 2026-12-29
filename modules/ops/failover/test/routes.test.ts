@@ -14,7 +14,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { FakeVoiceEngine, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { SwitchMade } from '../src/alerts.ts';
@@ -117,7 +117,7 @@ async function setup(options: { wired?: boolean } = {}) {
     adapters: h.lookup,
     notifications: new FakeNotifications(),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

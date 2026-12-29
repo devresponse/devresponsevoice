@@ -16,7 +16,7 @@ import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { CLOCK_CHANGE_OPENING_CASES } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { applyCallDeleted, applyServiceEvent, consumers, SERVICE_EVENTS } from '../src/consumers.ts';
@@ -319,7 +319,7 @@ function testServices(): Services {
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

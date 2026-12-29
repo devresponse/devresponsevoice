@@ -5,7 +5,7 @@ import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit'
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeFailover, FakeMailer, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { watchCredentialChanges } from '../src/changes.ts';
 import { env as credentialsEnv } from '../src/env.ts';
@@ -319,10 +319,10 @@ describe('jobs (7.5 Validation)', () => {
       signal: new AbortController().signal,
       logger: silentLogger,
       db: database.db as never,
-      send: async (definition, data, options) => {
+      send: inModuleSend(async (definition, data, options) => {
         sent.push({ name: definition.name, data, key: options?.singletonKey });
         return 'sent';
-      },
+      }),
       services: servicesFor(database, h),
     });
     expect(sent.map((s) => s.key).sort()).toEqual([a.id, b.id].sort());
@@ -348,7 +348,7 @@ describe('jobs (7.5 Validation)', () => {
       signal: new AbortController().signal,
       logger: silentLogger,
       db: database.db as never,
-      send: async () => null,
+      send: sendNothing(),
       services,
     });
     let services = servicesFor(database, h);
@@ -399,7 +399,7 @@ describe('jobs (7.5 Validation)', () => {
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db as never,
-        send: async () => null,
+        send: sendNothing(),
         services,
       } as never),
     ).rejects.toMatchObject({ kind: 'unavailable' });
@@ -450,7 +450,7 @@ describe('jobs (7.5 Validation)', () => {
         signal: new AbortController().signal,
         logger: silentLogger,
         db: database.db as never,
-        send: async () => null,
+        send: sendNothing(),
         services: servicesFor(database, h),
       } as never),
     ).rejects.toBeInstanceOf(CredentialCheckUnansweredError);
@@ -481,10 +481,10 @@ describe('wiring (AGENTS.md "Services")', () => {
       breakers: h.breakers,
       adapters: h.vendors.lookup,
       events: h.events,
-      send: async (definition) => {
+      send: inModuleSend(async (definition) => {
         sent.push(definition.name);
         return 'sent';
-      },
+      }),
       logger: silentLogger,
       now: h.clock.now,
     });

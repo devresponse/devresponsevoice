@@ -16,7 +16,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely, Transaction } from 'kysely';
 
@@ -172,7 +172,7 @@ export function servicesFor(
     notifications: new FakeNotifications(),
     adapters: options.adapters ?? new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: options.send ?? (async () => null),
+      send: inModuleSend(options.send ?? sendNothing()),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

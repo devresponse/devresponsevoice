@@ -29,7 +29,7 @@ import type {
   SmsService,
   TaskService,
 } from '@devresponse/voice-contracts';
-import { FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
+import { type FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
 import type {
   CallerVerificationDriver,
   MessageCallbackRequest,
@@ -37,7 +37,7 @@ import type {
 } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
 import { inModule, transactionOf, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { sql } from 'kysely';
 import { scoped } from '../src/db.ts';
 import type { MessageDeps } from '../src/deps.ts';
@@ -344,7 +344,7 @@ export interface Harness {
 export function harness(options: { logger?: Logger } = {}): Harness {
   const clock = new ManualClock();
   const contacts = new DbContacts();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const appointments = new AppointmentOwners();
   const holder: { messages?: PostgresMessageService } = {};
   const tasks = new FakeTaskService({
@@ -373,7 +373,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     consent: () => texting,
     sms: () => texting,
     jobs: () => ({
-      send: async (definition, data, sendOptions) => {
+      send: inModuleSend(async (definition, data, sendOptions) => {
         sentJobs.push({
           name: definition.name,
           data,
@@ -381,7 +381,7 @@ export function harness(options: { logger?: Logger } = {}): Harness {
           inTx: sendOptions?.tx !== undefined,
         });
         return `job_${sentJobs.length}`;
-      },
+      }),
     }),
   };
   const messages = new PostgresMessageService({

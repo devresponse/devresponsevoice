@@ -8,7 +8,7 @@ import { DEAD_MANS_SWITCHES } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, readDeadMansSwitches } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -48,7 +48,7 @@ beforeEach(() => {
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ now, bindings: [], adapters: {} }),
     jobs: {
-      send: async () => 'job_sent',
+      send: sendNothing('job_sent'),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

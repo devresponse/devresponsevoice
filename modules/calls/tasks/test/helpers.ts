@@ -19,11 +19,11 @@ import type {
   OrgId,
   OrgTransaction,
 } from '@devresponse/voice-contracts';
-import { FakeConsentService, FakeEventSink } from '@devresponse/voice-contracts/fakes';
+import { FakeConsentService, type FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { TaskServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
 import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { ModuleEventSink, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Transaction } from 'kysely';
 import type { TaskDeps, TaskMessage } from '../src/deps.ts';
 import { PostgresTaskService, type TaskMayCall } from '../src/service.ts';
@@ -200,7 +200,7 @@ export interface Harness {
 
 export function harness(options: { mayCall?: TaskMayCall } = {}): Harness {
   const clock = new ManualClock();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const consent = new FakeConsentService({ now: clock.now });
   const subjects = new SubjectStore();
   const mayCall = new MayCallStub();

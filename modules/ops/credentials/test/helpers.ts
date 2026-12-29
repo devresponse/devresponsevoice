@@ -14,7 +14,7 @@ import type {
 import {
   FakeAdapterLookup,
   FakeCarrier,
-  FakeEventSink,
+  type FakeEventSink,
   FakeFailover,
   FakeMailer,
   FakePeopleDirectory,
@@ -23,7 +23,12 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { FakeNotifications, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { TestDatabaseHandle as TestDatabase } from '@devresponse/voice-db/testing';
+import {
+  inModuleSend,
+  ModuleEventSink,
+  sendNothing,
+  type TestDatabaseHandle as TestDatabase,
+} from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import type { CredentialAlert, OwnerNotice } from '../src/alerts.ts';
@@ -183,7 +188,7 @@ export function harness(
   const clock = options.clock ?? new ManualClock();
   const wrapper = options.wrapper ?? new CountingWrapper();
   const breakers = new ManualBreakers();
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new ModuleEventSink({ now: clock.now });
   const vendors = vendorFakes(clock.now);
   const notices: Harness['notices'] = [];
   const rechecks: string[] = [];
@@ -248,7 +253,7 @@ export function servicesFor(
     notifications: new FakeNotifications(),
     adapters,
     jobs: {
-      send: options.send ?? (async () => null),
+      send: inModuleSend(options.send ?? sendNothing()),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

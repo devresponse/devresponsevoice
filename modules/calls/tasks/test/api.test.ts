@@ -7,7 +7,7 @@ import type { E164, KitCaller, OrgId, VoicePermission } from '@devresponse/voice
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { routes } from '../src/routes.ts';
 import { clearTasks, DbContacts, type Harness, harness, seedOrgs, taskDriver } from './helpers.ts';
@@ -58,7 +58,7 @@ beforeEach(async () => {
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

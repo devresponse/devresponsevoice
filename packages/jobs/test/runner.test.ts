@@ -4,10 +4,9 @@
 // Node 24, which is F5's evidence for design 19's "pg-boss on Bun" (QUESTIONS.md Q7).
 
 import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import { FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { inModule, orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import pg from 'pg';
@@ -26,7 +25,7 @@ import {
 
 const database = useTestDatabase();
 const logger = createLogger({ level: 'error', write: () => undefined });
-const events = new FakeEventSink<PlatformTransaction>();
+const events = new ModuleEventSink<PlatformTransaction>();
 
 const ORG: OrgId = 'org_jobs_a';
 /** What the server passes as `services`: opaque to this library, handed to every run as is. */

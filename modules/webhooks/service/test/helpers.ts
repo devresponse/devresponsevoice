@@ -23,6 +23,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
+import { sendNothing } from '@devresponse/voice-db/testing';
 import type { Kysely, Transaction } from 'kysely';
 import { type EventsOverrides, overrideEvents } from '../src/context.ts';
 import { routes } from '../src/routes.ts';
@@ -82,7 +83,7 @@ export function testServices(
     db,
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

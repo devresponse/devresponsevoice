@@ -11,7 +11,7 @@ import {
   FakeAdapterLookup,
   FakeBlobStore,
   FakeEmbedder,
-  FakeEventSink,
+  type FakeEventSink,
   FakeFailover,
   FakeSearchIndex,
   FakeUploadService,
@@ -19,7 +19,7 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
@@ -116,7 +116,7 @@ beforeEach(() => {
   cohere = new PlannedEmbedder({ id: 'cohere' });
   postgres = new FakeSearchIndex({ id: 'postgres' });
   const r2 = new FakeBlobStore({ id: 'r2', now: clock.now });
-  events = new FakeEventSink({ now: clock.now });
+  events = new ModuleEventSink({ now: clock.now });
   sent = [];
   lookup = new FakeAdapterLookup({
     now: clock.now,
@@ -131,7 +131,7 @@ beforeEach(() => {
       storage: { r2: () => r2 },
     },
   });
-  const send: JobSender = async (definition, data, options) => {
+  const send: JobSender = inModuleSend(async (definition, data, options) => {
     sent.push({
       name: definition.name,
       data: data as Record<string, unknown>,
@@ -140,7 +140,7 @@ beforeEach(() => {
       startAfter: options?.startAfter,
     });
     return `job_${sent.length}`;
-  };
+  });
   services = {
     db: database.db,
     notifications: new FakeNotifications(),

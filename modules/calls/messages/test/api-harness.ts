@@ -5,7 +5,7 @@ import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import { routes } from '../src/routes.ts';
@@ -36,7 +36,7 @@ export function servicesFor(
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: options.send ?? (async () => null),
+      send: inModuleSend(options.send ?? sendNothing()),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],

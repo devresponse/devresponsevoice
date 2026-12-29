@@ -12,6 +12,7 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
+import { sendNothing } from '@devresponse/voice-db/testing';
 import type { QueueMetrics } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
 import type { ObservabilityEnvValues } from '../src/index.ts';
@@ -89,7 +90,7 @@ export function fakeWorld(
     adapters: lookup,
     notifications: new FakeNotifications(),
     jobs: {
-      send: async () => null,
+      send: sendNothing(),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => queues.map((queue) => ({ ...queue })),

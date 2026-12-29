@@ -5,7 +5,7 @@ import { Buffer } from 'node:buffer';
 import type { CallContext } from '@devresponse/voice-contracts';
 import { createLogger } from '@devresponse/voice-core';
 import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { doNotCallPurgeJob } from '../src/jobs.ts';
 import { kidsOf } from '../src/keys.ts';
@@ -141,7 +141,7 @@ describe('consent.do_not_call_purge', () => {
       signal: new AbortController().signal,
       logger,
       db: database.db,
-      send: async () => null,
+      send: sendNothing(),
       services: servicesFor(database, h),
     });
     expect(await rows('do_not_call')).toEqual([]);
@@ -160,7 +160,7 @@ describe('consent.do_not_call_purge', () => {
         signal: new AbortController().signal,
         logger: memoryLogger().logger,
         db: database.db,
-        send: async () => null,
+        send: sendNothing(),
         services,
       }),
     ).rejects.toThrow('createConsentService');

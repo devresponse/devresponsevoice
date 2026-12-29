@@ -15,7 +15,7 @@ import {
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { convertGreeting } from '../src/greetings.ts';
@@ -462,7 +462,7 @@ describe('greetings.convert', () => {
       signal: new AbortController().signal,
       logger: memoryLogger().logger,
       db: database.db,
-      send: async () => null,
+      send: sendNothing(),
       services,
     } as never);
     expect(await r2.head(greetingClipKey(ORG, upload, WAV_24K))).not.toBeNull();

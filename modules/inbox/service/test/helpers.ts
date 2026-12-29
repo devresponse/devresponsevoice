@@ -15,7 +15,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type ConsumerDefinition, type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { expect } from '@devresponse/voice-testing';
 import type { Kysely, Transaction } from 'kysely';
@@ -45,10 +45,10 @@ export function servicesFor(database: Pick<TestDatabaseHandle, 'db'>, sent: unkn
     notifications: new FakeNotifications(),
     adapters: new FakeAdapterLookup({ bindings: [], adapters: {} }),
     jobs: {
-      send: async (job: unknown, data: unknown) => {
+      send: inModuleSend(async (job: unknown, data: unknown) => {
         sent.push({ job, data });
         return null;
-      },
+      }),
       retry: async () => false,
       cancel: async () => false,
       metrics: async () => [],
@@ -71,7 +71,7 @@ export function jobContext(database: Pick<TestDatabaseHandle, 'db'>, data: unkno
     signal: new AbortController().signal,
     logger: silentLogger,
     db: database.db,
-    send: async () => null,
+    send: sendNothing(),
     services: servicesFor(database),
   };
 }

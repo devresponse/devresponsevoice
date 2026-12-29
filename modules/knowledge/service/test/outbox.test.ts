@@ -21,7 +21,7 @@ import {
   FakeBlobStore,
   FakeDocumentExtractor,
   FakeEmbedder,
-  FakeEventSink,
+  type FakeEventSink,
   FakeFailover,
   FakeSearchIndex,
   FakeUploadService,
@@ -29,7 +29,7 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModuleSend, ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
@@ -152,7 +152,7 @@ let services: Services;
 beforeEach(() => {
   clock = new Clock();
   uploads = new FakeUploadService({ now: clock.now });
-  events = new FakeEventSink({ now: clock.now });
+  events = new ModuleEventSink({ now: clock.now });
   extractor = new FakeDocumentExtractor();
   openai = new FakeEmbedder({ id: 'openai' });
   cohere = new FakeEmbedder({ id: 'cohere' });
@@ -178,7 +178,7 @@ beforeEach(() => {
       'search.index': { postgres: () => postgres, turbopuffer: () => turbopuffer, kosha: () => kosha },
     },
   });
-  const send: JobSender = async (definition, data, options) => {
+  const send: JobSender = inModuleSend(async (definition, data, options) => {
     sent.push({
       name: definition.name,
       data: data as Record<string, unknown>,
@@ -186,7 +186,7 @@ beforeEach(() => {
       inTx: options?.tx !== undefined,
     });
     return `job_${sent.length}`;
-  };
+  });
   services = {
     db: database.db,
     notifications: new FakeNotifications(),
