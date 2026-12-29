@@ -113,10 +113,11 @@ async function failedDoc(org: string, id: string, code: string) {
     // A document names its upload (core.uploads), written as core.
     await inModule(tx, 'core', (q) =>
       sql`
-        insert into core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, staging_key,
-                                  storage_id, status, expires_at)
-        values (${`upl_${id}`}, ${org}, 'knowledge_document', 'doc.pdf', 'application/pdf', 1, ${`staging/${id}`},
-                'storage_test', 'stored', now() + interval '1 day')`.execute(q),
+        insert into core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, checked_type,
+                                  size_bytes, staging_key, final_key, storage_id, status, expires_at)
+        values (${`upl_${id}`}, ${org}, 'knowledge_document', 'doc.pdf', 'application/pdf', 1, 'pdf', 1,
+                ${`staging/${id}`}, ${`orgs/${org}/files/upl_${id}/original`}, 'storage_test', 'attached',
+                now() + interval '1 day')`.execute(q),
     );
     await inModule(tx, 'knowledge', (q) =>
       sql`

@@ -196,9 +196,13 @@ describe('an inbound call that is answered', () => {
           file_name: 'greeting.wav',
           declared_type: 'audio/wav',
           declared_size_bytes: '3',
-          staging_key: 'staging/upl_greeting_1',
+          checked_type: 'wav',
+          size_bytes: '3',
+          staging_key: `staging/${ORG_A}/upl_greeting_1`,
+          final_key: `orgs/${ORG_A}/files/upl_greeting_1/original`,
           storage_id: 'r2',
-          status: 'stored',
+          // A greeting the agent names is attached (core baseline: checked, sized and moved together).
+          status: 'attached',
           expires_at: new Date('2027-01-01T00:00:00Z'),
         })
         .onConflict((oc) => oc.column('id').doNothing())
