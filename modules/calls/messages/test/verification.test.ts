@@ -7,7 +7,7 @@ import { referenceNumberGuard } from '@devresponse/voice-contracts/fakes';
 import { callerVerificationContract } from '@devresponse/voice-contracts/suites';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { PostgresCallerVerification } from '../src/verification.ts';
-import { clearAppointments, harness, TEST_PIN_LOG2_N, verificationDriver } from './helpers.ts';
+import { clearMessages, harness, TEST_PIN_LOG2_N, verificationDriver } from './helpers.ts';
 
 const database = useTestDatabase();
 const ATTEMPTS = 3;
@@ -16,7 +16,7 @@ callerVerificationContract('PostgresCallerVerification', {
   attemptsPerCall: ATTEMPTS,
   create: async () => {
     await database.ready();
-    await clearAppointments(database);
+    await clearMessages(database);
     const h = harness();
     const verification = new PostgresCallerVerification({
       deps: h.deps,

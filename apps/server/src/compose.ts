@@ -25,12 +25,9 @@ import {
   type RequestAudit,
   type Services,
 } from '@devresponse/voice-api-kit';
-import {
-  createAppointmentService,
-  createMessageService,
-  createVerificationService,
-} from '@devresponse/voice-appointments';
+import { createAppointmentService } from '@devresponse/voice-appointments';
 import { createBillingLimits } from '@devresponse/voice-billing-limits';
+import { createMessageService, createVerificationService } from '@devresponse/voice-calls-messages';
 import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-runner';
 import {
   type BlobStore,

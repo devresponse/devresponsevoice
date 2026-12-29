@@ -1,27 +1,30 @@
 // The staff emails (10.4 "Staff emails"; 12 "Staff emails"; QUESTIONS.md Q18): queued in the change's
 // own transaction, sent once the call ends, to the call readers, with links and none of the caller's
 // details, only what no earlier email for the call told; and the retried booking of a confirmed row.
+// Messages are the calls module's: a test writes them as takeMessage does (seedCallMessage), and the
+// consumer of calls.callback.requested.v1 queues the email, as takeMessage did before.
 
 import type { CallContext, Mail } from '@devresponse/voice-contracts';
 import { FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, type VoiceEvent, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
+import { callMessagesConsumer } from '../src/consumers.ts';
+import { scoped } from '../src/db.ts';
 import { STAFF_EMAIL_WAIT_LIMIT_MS, type StaffEmailDeps, sendStaffEmail } from '../src/staff-emails.ts';
-import type { AppointmentTables } from '../src/tables.ts';
 import {
   appointmentDriver,
   clearAppointments,
   type Harness,
   harness,
   memoryLogger,
+  seedCallMessage,
   seedContact,
+  seedService,
   startCall,
 } from './helpers.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
 
 const database = useTestDatabase();
 const ORG = 'org_staff_emails';
@@ -54,14 +57,19 @@ function deps(more: Partial<StaffEmailDeps> = {}): StaffEmailDeps {
   };
 }
 
-async function endCall(at = h.clock.now()): Promise<void> {
+/** Sets the call's row as the calls module's own code does (`calls.calls`). */
+async function setCall(values: { ended_at?: Date; started_at?: Date }): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('calls').set({ ended_at: at }).where('id', '=', ctx.callId).execute(),
+    inModule(tx, 'calls', (db) => db.updateTable('calls.calls').set(values).where('id', '=', ctx.callId).execute()),
   );
 }
 
+async function endCall(at = h.clock.now()): Promise<void> {
+  await setCall({ ended_at: at });
+}
+
 async function take(body: string, urgent = false): Promise<void> {
-  await withOrg(database.db, ORG, (tx) => h.messages.takeMessage(tx, ctx, { name: 'Jane Doe', body, urgent }));
+  await seedCallMessage(database, ORG, ctx.callId, { name: 'Jane Doe', from: CALLER, body, urgent, at: h.clock.now() });
 }
 
 beforeEach(async () => {
@@ -84,14 +92,47 @@ beforeEach(async () => {
     keypad: true,
   };
   await startCall(database, ctx);
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('calls').set({ started_at: h.clock.now() }).where('id', '=', ctx.callId).execute(),
-  );
+  await setCall({ started_at: h.clock.now() });
 });
 
 describe('queueing', () => {
-  it('takeMessage queues the call staff email in its transaction, one per call, with IDs only', async () => {
+  it('calls.callback.requested.v1 queues the call staff email in its transaction, one per call, with IDs only', async () => {
     await take('Please call me.');
+    const event: VoiceEvent = {
+      id: '1',
+      module: 'calls',
+      orgId: ORG,
+      type: 'calls.callback.requested.v1',
+      aggregateType: 'callback_request',
+      aggregateId: 'msg_1',
+      aggregateVersion: 1,
+      occurredAt: h.clock.now().toISOString(),
+      payload: { message_id: 'msg_1', call_id: ctx.callId, urgent: false },
+    };
+    await withOrg(database.db, ORG, (tx) =>
+      scoped(tx, (trx) =>
+        callMessagesConsumer.handle(trx, event, {
+          tx,
+          // biome-ignore lint/suspicious/noExplicitAny: the consumer reads only the job's send
+          job: h.deps.jobs() as any,
+        }),
+      ),
+    );
+    // A message with no call queues nothing.
+    await withOrg(database.db, ORG, (tx) =>
+      scoped(tx, (trx) =>
+        callMessagesConsumer.handle(
+          trx,
+          { ...event, payload: { message_id: 'msg_2', call_id: null } },
+          {
+            tx,
+            // biome-ignore lint/suspicious/noExplicitAny: the consumer reads only the job's send
+            job: h.deps.jobs() as any,
+          },
+        ),
+      ),
+    );
+    expect(callMessagesConsumer.patterns).toEqual(['calls.callback.requested.v1']);
     expect(h.sentJobs).toEqual([
       {
         name: 'appointments.staff_email',
@@ -156,22 +197,26 @@ describe('the job', () => {
 
   it('a booking links to its call', async () => {
     const contact = await seedContact(database, ORG, { phone: CALLER, name: 'Jane Doe' });
+    const service = await seedService(database, h, ORG, { name: 'Haircut', booking: 'book' });
     await withOrg(database.db, ORG, (tx) =>
-      orgDb<Db>(tx)
-        .insertInto('appointments')
-        .values({
-          id: 'appt_staff_email',
-          org_id: ORG,
-          contact_id: contact,
-          service_id: 'svc_x',
-          staff_id: null,
-          name: 'Jane Doe',
-          starts_at: new Date('2026-12-10T15:00:00Z'),
-          ends_at: new Date('2026-12-10T15:30:00Z'),
-          status: 'booked',
-          call_id: ctx.callId,
-        })
-        .execute(),
+      scoped(tx, (db) =>
+        db
+          .insertInto('appointments.appointments')
+          .values({
+            id: 'appt_staff_email',
+            org_id: ORG,
+            contact_id: contact,
+            service_id: service,
+            staff_id: null,
+            name: 'Jane Doe',
+            starts_at: new Date('2026-12-10T15:00:00Z'),
+            ends_at: new Date('2026-12-10T15:30:00Z'),
+            status: 'booked',
+            source_module: 'calls',
+            source_id: ctx.callId,
+          })
+          .execute(),
+      ),
     );
     await endCall();
     await sendStaffEmail(deps(), { orgId: ORG, callId: ctx.callId });
@@ -248,11 +293,13 @@ describe('a retried booking', () => {
     const input = { service: 'Haircut', slot, name: 'Jane Doe', mode: 'book' as const };
     const first = await withOrg(database.db, ORG, (tx) => h.appointments.bookAppointment(tx, ctx, input));
     await withOrg(database.db, ORG, (tx) =>
-      orgDb<Db>(tx)
-        .updateTable('appointments')
-        .set({ status: 'confirmed' })
-        .where('id', '=', first.appointment_id)
-        .execute(),
+      scoped(tx, (db) =>
+        db
+          .updateTable('appointments.appointments')
+          .set({ status: 'confirmed' })
+          .where('id', '=', first.appointment_id)
+          .execute(),
+      ),
     );
     const again = await withOrg(database.db, ORG, (tx) => h.appointments.bookAppointment(tx, ctx, input));
     expect(again).toEqual({ appointment_id: first.appointment_id, status: 'booked' });

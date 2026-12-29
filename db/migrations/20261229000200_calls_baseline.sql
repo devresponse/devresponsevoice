@@ -7,7 +7,9 @@
 --
 -- Events (calls.outbox): calls.call.started.v1, calls.call.updated.v1, calls.call.ended.v1,
 -- calls.voicemail.received.v1, calls.callback.requested.v1, calls.callback.handled.v1,
--- calls.task.updated.v1, calls.call.deleted.v1.
+-- calls.task.updated.v1, calls.call.deleted.v1, calls.voicemail.handled.v1 (a safety-net voicemail
+-- marked handled or new again in /v1/messages). The public message.created event also reaches this
+-- outbox, as calls.message.created.v1, through the webhooks module's event sink.
 
 SELECT voice.create_module('calls');
 
@@ -257,7 +259,7 @@ CREATE TABLE calls.voicemails (
   )
 );
 CREATE UNIQUE INDEX voicemails_carrier_call ON calls.voicemails (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
-CREATE INDEX voicemails_org_received ON calls.voicemails (org_id, received_at DESC);
+CREATE INDEX voicemails_org_received ON calls.voicemails (org_id, received_at DESC, id DESC);
 -- The nightly purge of recordings past the organization's retention.
 CREATE INDEX voicemails_recordings ON calls.voicemails (org_id, received_at) WHERE recording_key IS NOT NULL;
 SELECT voice.track_updated_at('calls.voicemails');
@@ -278,7 +280,11 @@ CREATE TABLE calls.callback_requests (
   email text,
   body text NOT NULL,
   urgent boolean NOT NULL DEFAULT false,
-  callback text NOT NULL DEFAULT 'none' CHECK (callback IN ('none', 'requested', 'scheduled', 'done', 'failed')),
+  -- What the caller asked for and what was arranged (contracts MessageCallback): a callback task exists
+  -- exactly when it is `automatic` or `staff_will_call`.
+  callback text NOT NULL DEFAULT 'not_requested' CHECK (
+    callback IN ('not_requested', 'automatic', 'staff_will_call', 'not_possible', 'not_arranged')
+  ),
   callback_task_id text,
   handled_at timestamptz,
   handled_by text,
@@ -290,10 +296,15 @@ CREATE TABLE calls.callback_requests (
   FOREIGN KEY (org_id, voicemail_id) REFERENCES calls.voicemails (org_id, id) ON DELETE SET NULL (voicemail_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
   -- A closed task is purged with the organization's retention, or erased with its contact; the request
-  -- (the message) stays and loses its task.
-  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id) ON DELETE SET NULL (callback_task_id)
+  -- (the message) stays and loses its task. So a task means a callback was arranged, but a purged
+  -- task leaves an arranged callback with none.
+  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id) ON DELETE SET NULL (callback_task_id),
+  CONSTRAINT callback_requests_task CHECK (callback_task_id IS NULL OR callback IN ('automatic', 'staff_will_call'))
 );
-CREATE INDEX callback_requests_open ON calls.callback_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
+-- GET /v1/messages: newest first, filtered by status and urgency.
+CREATE INDEX callback_requests_org_created ON calls.callback_requests (org_id, created_at DESC, id DESC);
+CREATE INDEX callback_requests_open ON calls.callback_requests (org_id, created_at DESC, id DESC) WHERE handled_at IS NULL;
+CREATE INDEX callback_requests_call ON calls.callback_requests (org_id, call_id) WHERE call_id IS NOT NULL;
 SELECT voice.track_updated_at('calls.callback_requests');
 SELECT voice.track_version('calls.callback_requests');
 SELECT voice.org_table('calls.callback_requests');

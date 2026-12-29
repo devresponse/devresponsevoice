@@ -1,12 +1,14 @@
 // Caller verification (W1-APPT; design 10.3 verifyCaller, 10.2 keypad, IN-5, OUT-6, 11.3; contracts
-// CallerVerification, QUESTIONS.md Q21, Q131, Q134, Q199, Q202, Q237, Q239, Q247). A call's state is
-// in `call_verifications` and `call_verified_contacts`, which go with the call; a contact's PIN and
-// its lock in `contact_pins`; the times codes were texted in `contact_text_codes`. A PIN is kept only
-// as a slow hash and a code only as a hash (secrets.ts).
+// CallerVerification, QUESTIONS.md Q21, Q131, Q134, Q199, Q202, Q237, Q239, Q247), in the calls
+// module. A call's state is in `calls.verifications` and `calls.verified_contacts`, which go with the
+// call; a contact's PIN and its lock in `calls.contact_pins`; the times codes were texted in
+// `calls.verification_codes`. A PIN is kept only as a slow hash and a code only as a hash (secrets.ts).
+// Every method runs as the calls module (db.ts); an appointment's owner is read through the
+// contracts' AppointmentService (`get`), never from the appointments schema.
 //
 // A code goes out from the organization's number on the call, through the carrier that holds the
-// number (`phone_numbers.carrier`), bound with the credential of the account that holds it
-// (`phone_numbers.credential_id`, read with `byId`): never the active `carrier` adapter, never
+// number (`core.phone_numbers.carrier`), bound with the credential of the account that holds it
+// (`core.phone_numbers.credential_id`, read with `byId`): never the active `carrier` adapter, never
 // `credentialFor`. When that carrier or account can't be used, verifyCaller answers `unavailable`, and
 // the text never moves to another carrier or account (review items 64, 65).
 
@@ -32,20 +34,19 @@ import {
   type VerifyCallerOutput,
   verifyMethodAllowed,
 } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
-import { type Kysely, sql, type Updateable } from 'kysely';
-import { requireSameOrg } from './appointments.ts';
-import type { AppointmentDeps } from './deps.ts';
+import type { AllTables } from '@devresponse/voice-db';
+import { sql, type Updateable } from 'kysely';
+import { callsDb, type Db, requireSameOrg, scoped } from './db.ts';
+import type { MessageDeps } from './deps.ts';
 import { codeMatches, hashCode, hashPin, newTextCode, PIN_HASH_LOG2_N, pinMatches } from './secrets.ts';
-import type { AppointmentTables, CallVerificationsTable } from './tables.ts';
 
-type Db = AppointmentTables & VoiceDatabase;
+type CallVerificationsTable = AllTables['calls.verifications'];
 
 /** The attempts per call the contract reads (contracts QUESTIONS.md Q131). */
 export const ATTEMPTS_PER_CALL = 3;
 
 export interface VerificationOptions {
-  deps: AppointmentDeps;
+  deps: MessageDeps;
   /**
    * The outbound number guard (W2-RULES; 11.2 step 2). The server passes the contracts'
    * `referenceNumberGuard` until W2-RULES's guard replaces it (QUESTIONS.md Q16).
@@ -69,9 +70,17 @@ export function codeText(code: string): string {
   return `Your verification code is ${code}. Read it back to the assistant on the call.`;
 }
 
-type CallRow = Omit<CallVerificationsTable, 'created_at' | 'updated_at' | 'subject_confirmed'> & {
+interface CallRow {
+  org_id: string;
+  call_id: string;
+  attempts_left: number;
   subject_confirmed: boolean;
-};
+  proof: string | null;
+  pending_method: string | null;
+  pending_contact_id: string | null;
+  pending_since: Date | null;
+  pending_code_hash: string | null;
+}
 
 interface Whom {
   contactId: ContactId;
@@ -79,7 +88,7 @@ interface Whom {
 }
 
 export class PostgresCallerVerification implements CallerVerification {
-  readonly #deps: AppointmentDeps;
+  readonly #deps: MessageDeps;
   readonly #numberGuard: NumberGuard;
   readonly #attemptsPerCall: number;
   readonly #codes: () => string;
@@ -101,7 +110,19 @@ export class PostgresCallerVerification implements CallerVerification {
   /** scrypt's cost for PINs set through `setContactPin` with this service. */
   readonly pinHashLog2N: number;
 
-  async verify(tx: OrgTransaction, ctx: CallContext, input: VerifyCallerInput): Promise<VerifyCallerOutput> {
+  verify(tx: OrgTransaction, ctx: CallContext, input: VerifyCallerInput): Promise<VerifyCallerOutput> {
+    return scoped(tx, () => this.#verify(tx, ctx, input));
+  }
+
+  submitKeypad(tx: OrgTransaction, ctx: CallContext, digits: string): Promise<VerifyCallerOutput> {
+    return scoped(tx, () => this.#submitKeypad(tx, ctx, digits));
+  }
+
+  state(tx: OrgTransaction, callId: CallId): Promise<CallVerificationState> {
+    return scoped(tx, () => this.#state(tx, callId));
+  }
+
+  async #verify(tx: OrgTransaction, ctx: CallContext, input: VerifyCallerInput): Promise<VerifyCallerOutput> {
     requireSameOrg(tx, ctx);
     // 1. The method, 2. the value.
     if (!verifyMethodAllowed(ctx, input.method)) throw new DomainError('not_allowed', methodRefusal(ctx, input.method));
@@ -116,7 +137,7 @@ export class PostgresCallerVerification implements CallerVerification {
     }
     // 3. Whom.
     const whom = await this.#whom(tx, ctx, input.appointment_id);
-    const db = orgDb<Db>(tx);
+    const db = callsDb(tx);
     const call = await this.#lockCall(db, tx, ctx.callId);
     const answer = (status: VerifyCallerOutput['status'], attemptsLeft = call.attempts_left): VerifyCallerOutput => ({
       status,
@@ -134,7 +155,7 @@ export class PostgresCallerVerification implements CallerVerification {
 
     if (input.method === 'pin') {
       const pin = await db
-        .selectFrom('contact_pins')
+        .selectFrom('calls.contact_pins')
         .select(['locked_at'])
         .where('org_id', '=', tx.orgId)
         .where('contact_id', '=', whom.contactId)
@@ -179,14 +200,14 @@ export class PostgresCallerVerification implements CallerVerification {
     return answer('verified');
   }
 
-  async submitKeypad(tx: OrgTransaction, ctx: CallContext, digits: string): Promise<VerifyCallerOutput> {
+  async #submitKeypad(tx: OrgTransaction, ctx: CallContext, digits: string): Promise<VerifyCallerOutput> {
     requireSameOrg(tx, ctx);
     if (!/^[0-9]*$/.test(digits)) {
       throw new DomainError('invalid_input', 'Keypad digits are 0-9 only, without the closing #.');
     }
-    const db = orgDb<Db>(tx);
+    const db = callsDb(tx);
     const call = await db
-      .selectFrom('call_verifications')
+      .selectFrom('calls.verifications')
       .selectAll()
       .where('org_id', '=', tx.orgId)
       .where('call_id', '=', ctx.callId)
@@ -201,7 +222,7 @@ export class PostgresCallerVerification implements CallerVerification {
     const contactId = call.pending_contact_id;
     await this.#update(db, tx, ctx.callId, clearedPending());
     const pin = await db
-      .selectFrom('contact_pins')
+      .selectFrom('calls.contact_pins')
       .select(['pin_hash', 'locked_at', 'wrong_entries'])
       .where('org_id', '=', tx.orgId)
       .where('contact_id', '=', contactId)
@@ -213,7 +234,7 @@ export class PostgresCallerVerification implements CallerVerification {
     const now = this.#deps.now();
     if (pin !== undefined && matches) {
       await db
-        .updateTable('contact_pins')
+        .updateTable('calls.contact_pins')
         .set({ wrong_entries: 0 })
         .where('org_id', '=', tx.orgId)
         .where('contact_id', '=', contactId)
@@ -222,7 +243,7 @@ export class PostgresCallerVerification implements CallerVerification {
     } else if (pin !== undefined && digits.length > 0) {
       const wrong = pin.wrong_entries + 1;
       await db
-        .updateTable('contact_pins')
+        .updateTable('calls.contact_pins')
         .set({
           wrong_entries: wrong,
           locked_at: pin.locked_at ?? (wrong >= CALLER_VERIFICATION.PIN_LOCK_AFTER_WRONG_ENTRIES ? now : null),
@@ -234,10 +255,10 @@ export class PostgresCallerVerification implements CallerVerification {
     return { status: matches ? 'verified' : 'not_verified', attempts_left: call.attempts_left };
   }
 
-  async state(tx: OrgTransaction, callId: CallId): Promise<CallVerificationState> {
-    const db = orgDb<Db>(tx);
+  async #state(tx: OrgTransaction, callId: CallId): Promise<CallVerificationState> {
+    const db = callsDb(tx);
     const call = await db
-      .selectFrom('call_verifications')
+      .selectFrom('calls.verifications')
       .selectAll()
       .where('org_id', '=', tx.orgId)
       .where('call_id', '=', callId)
@@ -247,7 +268,11 @@ export class PostgresCallerVerification implements CallerVerification {
     }
     let pending: PendingVerification | null = null;
     if (call.pending_method !== null && call.pending_contact_id !== null && call.pending_since !== null) {
-      pending = { method: call.pending_method, contactId: call.pending_contact_id, since: call.pending_since };
+      pending = {
+        method: call.pending_method as PendingVerification['method'],
+        contactId: call.pending_contact_id,
+        since: call.pending_since,
+      };
     }
     return {
       callId,
@@ -270,7 +295,7 @@ export class PostgresCallerVerification implements CallerVerification {
     whom: Whom,
     now: Date,
   ): Promise<VerifyCallerOutput> {
-    const db = orgDb<Db>(tx);
+    const db = callsDb(tx);
     if (await this.#deps.consent().optedOut(tx, whom.phone)) {
       throw new DomainError(
         'not_allowed',
@@ -284,12 +309,12 @@ export class PostgresCallerVerification implements CallerVerification {
       );
     }
     // Two calls for one contact at once can't both take the last text the cap allows.
-    await sql`select pg_advisory_xact_lock(hashtextextended(${`appointments.text_codes:${tx.orgId}:${whom.contactId}`}, 0))`.execute(
+    await sql`select pg_advisory_xact_lock(hashtextextended(${`calls.verification_codes:${tx.orgId}:${whom.contactId}`}, 0))`.execute(
       db,
     );
     const since = new Date(now.getTime() - CALLER_VERIFICATION.TEXT_CODES_WINDOW_MS);
     const recent = await db
-      .selectFrom('contact_text_codes')
+      .selectFrom('calls.verification_codes')
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('org_id', '=', tx.orgId)
       .where('contact_id', '=', whom.contactId)
@@ -326,7 +351,7 @@ export class PostgresCallerVerification implements CallerVerification {
       throw cantText();
     }
     await db
-      .insertInto('contact_text_codes')
+      .insertInto('calls.verification_codes')
       .values({ org_id: tx.orgId, contact_id: whom.contactId, call_id: ctx.callId, sent_at: now })
       .execute();
     await this.#update(db, tx, ctx.callId, {
@@ -350,9 +375,9 @@ export class PostgresCallerVerification implements CallerVerification {
    * when any of it can't be had: no such number, no such carrier, a credential removed or unreadable.
    */
   async #sender(tx: OrgTransaction, ctx: CallContext) {
-    const db = orgDb<Db>(tx);
+    const db = callsDb(tx);
     const callRow = await db
-      .selectFrom('calls')
+      .selectFrom('calls.calls')
       .select(['from_number', 'to_number'])
       .where('org_id', '=', tx.orgId)
       .where('id', '=', ctx.callId)
@@ -360,13 +385,13 @@ export class PostgresCallerVerification implements CallerVerification {
     const from = callRow === undefined ? null : ctx.direction === 'inbound' ? callRow.to_number : callRow.from_number;
     if (from === null || from === undefined) throw cantText();
     const number = await db
-      .selectFrom('phone_numbers')
+      .selectFrom('core.phone_numbers')
       .select(['carrier', 'credential_id'])
       .where('org_id', '=', tx.orgId)
       .where('e164', '=', from)
       .executeTakeFirst();
     if (number === undefined) throw cantText();
-    let credential: Awaited<ReturnType<ReturnType<AppointmentDeps['credentials']>['byId']>>;
+    let credential: Awaited<ReturnType<ReturnType<MessageDeps['credentials']>['byId']>>;
     try {
       credential = await this.#deps.credentials().byId(number.credential_id);
     } catch {
@@ -418,16 +443,12 @@ export class PostgresCallerVerification implements CallerVerification {
       }
       contactId = task.contactId;
     } else if (appointmentId !== undefined) {
-      const appointment = await orgDb<Db>(tx)
-        .selectFrom('appointments')
-        .select('contact_id')
-        .where('org_id', '=', tx.orgId)
-        .where('id', '=', appointmentId)
-        .executeTakeFirst();
-      if (appointment === undefined) {
+      // The appointments module's, through its contract (brief rule 3 (a)).
+      const appointment = await this.#deps.appointments().get(tx, appointmentId);
+      if (appointment === null) {
         throw new DomainError('not_found', 'No such appointment. Find it with findMyAppointment first.');
       }
-      contactId = appointment.contact_id;
+      contactId = appointment.contactId;
     } else {
       const caller = ctx.phone === null ? null : await this.#deps.contacts().findByNumber(tx, ctx.phone);
       if (caller === null) {
@@ -444,14 +465,14 @@ export class PostgresCallerVerification implements CallerVerification {
   }
 
   /** The call's row, made with every attempt left on its first check, and locked for this transaction. */
-  async #lockCall(db: Kysely<Db>, tx: OrgTransaction, callId: CallId): Promise<CallRow> {
+  async #lockCall(db: Db, tx: OrgTransaction, callId: CallId): Promise<CallRow> {
     await db
-      .insertInto('call_verifications')
+      .insertInto('calls.verifications')
       .values({ org_id: tx.orgId, call_id: callId, attempts_left: this.#attemptsPerCall })
       .onConflict((oc) => oc.columns(['org_id', 'call_id']).doNothing())
       .execute();
     return db
-      .selectFrom('call_verifications')
+      .selectFrom('calls.verifications')
       .select([
         'org_id',
         'call_id',
@@ -469,33 +490,32 @@ export class PostgresCallerVerification implements CallerVerification {
       .executeTakeFirstOrThrow();
   }
 
-  async #update(
-    db: Kysely<Db>,
-    tx: OrgTransaction,
-    callId: CallId,
-    values: Updateable<CallVerificationsTable>,
-  ): Promise<void> {
+  async #update(db: Db, tx: OrgTransaction, callId: CallId, values: Updateable<CallVerificationsTable>): Promise<void> {
     await db
-      .updateTable('call_verifications')
+      .updateTable('calls.verifications')
       .set(values)
       .where('org_id', '=', tx.orgId)
       .where('call_id', '=', callId)
       .execute();
   }
 
-  async #verified(db: Kysely<Db>, tx: OrgTransaction, callId: CallId): Promise<VerifiedContact[]> {
+  async #verified(db: Db, tx: OrgTransaction, callId: CallId): Promise<VerifiedContact[]> {
     const rows = await db
-      .selectFrom('call_verified_contacts')
+      .selectFrom('calls.verified_contacts')
       .select(['contact_id', 'method', 'verified_at'])
       .where('org_id', '=', tx.orgId)
       .where('call_id', '=', callId)
       .orderBy('seq')
       .execute();
-    return rows.map((row) => ({ contactId: row.contact_id, method: row.method, at: row.verified_at }));
+    return rows.map((row) => ({
+      contactId: row.contact_id,
+      method: row.method as VerifyCallerMethod,
+      at: row.verified_at,
+    }));
   }
 
   async #markVerified(
-    db: Kysely<Db>,
+    db: Db,
     tx: OrgTransaction,
     callId: CallId,
     contactId: ContactId,
@@ -503,7 +523,7 @@ export class PostgresCallerVerification implements CallerVerification {
     at: Date,
   ): Promise<void> {
     await db
-      .insertInto('call_verified_contacts')
+      .insertInto('calls.verified_contacts')
       .values({ org_id: tx.orgId, call_id: callId, contact_id: contactId, method, verified_at: at })
       .onConflict((oc) => oc.columns(['org_id', 'call_id', 'contact_id', 'method']).doNothing())
       .execute();
@@ -525,38 +545,43 @@ export async function setContactPin(
       `A PIN is ${CALLER_VERIFICATION.PIN_MIN_DIGITS} to ${CALLER_VERIFICATION.PIN_MAX_DIGITS} digits.`,
     );
   }
-  const db = orgDb<Db>(tx);
   await requireContact(tx, input.contactId);
   const pinHash = await hashPin(input.pin, input.log2N);
-  await db
-    .insertInto('contact_pins')
-    .values({ contact_id: input.contactId, org_id: tx.orgId, pin_hash: pinHash, set_by: input.setBy })
-    .onConflict((oc) =>
-      oc
-        .column('contact_id')
-        .doUpdateSet({ pin_hash: pinHash, wrong_entries: 0, locked_at: null, set_by: input.setBy }),
-    )
-    .execute();
+  await scoped(tx, (db) =>
+    db
+      .insertInto('calls.contact_pins')
+      .values({ contact_id: input.contactId, org_id: tx.orgId, pin_hash: pinHash, set_by: input.setBy })
+      .onConflict((oc) =>
+        oc
+          .columns(['org_id', 'contact_id'])
+          .doUpdateSet({ pin_hash: pinHash, wrong_entries: 0, locked_at: null, set_by: input.setBy }),
+      )
+      .execute(),
+  );
 }
 
 /** `not_found` unless the contact is this organization's. */
 export async function requireContact(tx: OrgTransaction, contactId: ContactId): Promise<void> {
-  const contact = await orgDb<Db>(tx)
-    .selectFrom('contacts')
-    .select('id')
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', contactId)
-    .executeTakeFirst();
+  const contact = await scoped(tx, (db) =>
+    db
+      .selectFrom('core.contacts')
+      .select('id')
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', contactId)
+      .executeTakeFirst(),
+  );
   if (contact === undefined) throw new DomainError('not_found', 'There is no such contact.');
 }
 
 /** Removes the contact's PIN, so `pin` is refused for them until one is set again. */
 export async function removeContactPin(tx: OrgTransaction, contactId: ContactId): Promise<boolean> {
-  const result = await orgDb<Db>(tx)
-    .deleteFrom('contact_pins')
-    .where('org_id', '=', tx.orgId)
-    .where('contact_id', '=', contactId)
-    .executeTakeFirst();
+  const result = await scoped(tx, (db) =>
+    db
+      .deleteFrom('calls.contact_pins')
+      .where('org_id', '=', tx.orgId)
+      .where('contact_id', '=', contactId)
+      .executeTakeFirst(),
+  );
   return Number(result.numDeletedRows) > 0;
 }
 

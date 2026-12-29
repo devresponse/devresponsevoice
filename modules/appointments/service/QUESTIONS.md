@@ -2,6 +2,8 @@
 
 Questions the design and the contracts don't answer, with the reading this package took (AGENTS.md rule 9). Each is flagged in the pull request that adds it.
 
+**Module database (2026-12-29).** The readings below were taken before the database was split by module, and name the old tables. Since the port: the staff are `core.staff` (Q1); `availability_rules`, `appointments`, `appointment_change_requests` and `appointment_tool_changes` are `appointments.availability_rules`, `appointments.appointments`, `appointments.change_requests` and `appointments.tool_changes`; the service catalogue is `appointments.services`, with `/v1/services` moved here from the knowledge package. Messages, safety-net voicemails, PINs, texted codes and a call's verification moved to the calls module's package `modules/calls/messages` (Q10 to Q17, Q19): `messages` is `calls.callback_requests` (calls), `calls.voicemails` (`source` `safety_net`) and the chat module's `chat.handoff_requests` (chat); `contact_pins`, `contact_text_codes`, `call_verifications` and `call_verified_contacts` are `calls.contact_pins`, `calls.verification_codes`, `calls.verifications` and `calls.verified_contacts`; `call_staff_emails` is `calls.staff_notices`. The jobs `appointments.voicemail_email` and `appointments.retention` are now `calls.voicemail_email` and `calls.messages_retention`, the voicemail email's idempotency key `calls.voicemail_email:{messageId}:{userId}`, and the retention days are `calls.org_settings.transcript_retention_days`.
+
 ## Q1. A table for staff
 
 SCHEMA.md lists no table for the staff members appointments are with, whom findOpenings' `staff` names and `appointments.staff_id` points at (docs/briefs/W1-APPT.md).

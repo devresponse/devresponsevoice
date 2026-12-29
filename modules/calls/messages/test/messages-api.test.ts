@@ -1,13 +1,15 @@
 // `/v1/messages` (10.4 "Messages"): newest first, the status and urgency filters, paging, marking a
 // message handled or new again with If-Match, acting as the organization (Q242), and another
-// organization's messages (12).
+// organization's messages (12). The list merges messages taken on calls (`calls.callback_requests`),
+// safety-net voicemails (`calls.voicemails`) and the chat module's hand-offs (`chat.handoff_requests`).
 
+import { encodeCursor } from '@devresponse/voice-api-kit';
 import type { CallContext } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { caller, OPERATOR, servicesFor, type TestApi, testApi } from './api-harness.ts';
-import { clearAppointments, type Harness, harness, startCall } from './helpers.ts';
+import { clearMessages, type Harness, harness, startCall, startConversation } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_messages_api_a';
@@ -38,7 +40,7 @@ async function take(orgId: string, body: string, urgent = false): Promise<string
 
 beforeEach(async () => {
   await database.ready();
-  await clearAppointments(database);
+  await clearMessages(database);
   h = harness();
   const now = h.clock.now();
   api = testApi(servicesFor(database, h), {
@@ -161,5 +163,59 @@ describe('/v1/messages', () => {
     const listed = await api.call('GET', '/v1/messages', 'other');
     expect(listed.body.items.map((m: { body: string }) => m.body)).toEqual(['For B only.']);
     expect((await api.call('PATCH', `/v1/messages/${id}`, 'other', { status: 'handled' })).status).toBe(404);
+  });
+
+  it('refuses a cursor whose date or time the calendar lacks with a 422', async () => {
+    for (const at of ['2026-02-30T00:00:00.000000Z', '2026-12-07T25:00:00.000000Z']) {
+      const cursor = encodeCursor({ c: at, id: 'x' });
+      expect((await api.call('GET', `/v1/messages?cursor=${cursor}`, 'reader')).status).toBe(422);
+    }
+  });
+
+  it('lists calls, safety-net voicemails and chat hand-offs together, pages across them, and handles each', async () => {
+    const call = await take(ORG, 'From a call.');
+    const voicemail = (
+      await withOrg(database.db, ORG, (tx) =>
+        h.messages.recordVoicemail(tx, { from: '+15145550172', receivedAt: h.clock.now(), durationSeconds: 7 }),
+      )
+    ).id;
+    h.clock.advance(60_000);
+    await startConversation(database, ORG, 'chc_messages_api');
+    const chat = (
+      await withOrg(database.db, ORG, (tx) =>
+        h.messages.recordChatMessage(tx, {
+          conversationId: 'chc_messages_api',
+          name: 'Visitor',
+          phone: null,
+          email: 'visitor@example.test',
+          body: 'From the chat.',
+        }),
+      )
+    ).id;
+
+    const all = await api.call('GET', '/v1/messages', 'reader');
+    expect(all.body.items.map((m: { id: string; source: string }) => [m.id, m.source])).toEqual([
+      [chat, 'chat'],
+      [voicemail, 'voicemail'],
+      [call, 'call'],
+    ]);
+    const first = await api.call('GET', '/v1/messages?limit=2', 'reader');
+    expect(first.body.items.map((m: { id: string }) => m.id)).toEqual([chat, voicemail]);
+    const second = await api.call('GET', `/v1/messages?limit=2&cursor=${first.body.next_cursor}`, 'reader');
+    expect(second.body.items.map((m: { id: string }) => m.id)).toEqual([call]);
+    expect(second.body.next_cursor).toBeNull();
+
+    for (const id of [call, voicemail, chat]) {
+      const handled = await api.call('PATCH', `/v1/messages/${id}`, 'manager', { status: 'handled' });
+      expect(handled.status).toBe(200);
+      expect(handled.body.status).toBe('handled');
+    }
+    const fresh = await api.call('GET', '/v1/messages?status=new', 'reader');
+    expect(fresh.body.items).toEqual([]);
+    const done = await api.call('GET', '/v1/messages?status=handled', 'reader');
+    expect(done.body.items).toHaveLength(3);
+    // Another organization's hand-off and voicemail don't exist for this one.
+    expect((await api.call('PATCH', `/v1/messages/${chat}`, 'other', { status: 'new' })).status).toBe(404);
+    expect((await api.call('PATCH', `/v1/messages/${voicemail}`, 'other', { status: 'new' })).status).toBe(404);
   });
 });

@@ -3,11 +3,11 @@
 // logs (QUESTIONS.md Q11; contracts Q234), and a message kept when its call is deleted (SCHEMA.md).
 
 import type { CallContext } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { AppointmentTables } from '../src/tables.ts';
-import { clearAppointments, type Harness, harness, memoryLogger, seedContact, startCall } from './helpers.ts';
+import { scoped } from '../src/db.ts';
+import { clearMessages, type Harness, harness, memoryLogger, seedContact, startCall } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_messages_extra';
@@ -27,7 +27,7 @@ let log: ReturnType<typeof memoryLogger>;
 
 beforeEach(async () => {
   await database.ready();
-  await clearAppointments(database);
+  await clearMessages(database);
   log = memoryLogger();
   h = harness({ logger: log.logger });
   await startCall(database, ctx);
@@ -55,11 +55,13 @@ describe('takeMessage beyond the contract', () => {
     const contact = await seedContact(database, ORG, { phone: CALLER, name: 'Jane Doe' });
     const output = await withOrg(database.db, ORG, (tx) => h.messages.takeMessage(tx, ctx, { body: 'Hello.' }));
     const row = await withOrg(database.db, ORG, (tx) =>
-      orgDb<AppointmentTables & VoiceDatabase>(tx)
-        .selectFrom('messages')
-        .select('contact_id')
-        .where('id', '=', output.message_id)
-        .executeTakeFirst(),
+      scoped(tx, (db) =>
+        db
+          .selectFrom('calls.callback_requests')
+          .select('contact_id')
+          .where('id', '=', output.message_id)
+          .executeTakeFirst(),
+      ),
     );
     expect(row?.contact_id).toBe(contact);
   });
@@ -80,7 +82,9 @@ describe('takeMessage beyond the contract', () => {
 
   it('keeps the message when its call is deleted, with no call (SCHEMA.md `calls`)', async () => {
     const output = await withOrg(database.db, ORG, (tx) => h.messages.takeMessage(tx, ctx, { body: 'Hello.' }));
-    await withOrg(database.db, ORG, (tx) => orgDb(tx).deleteFrom('calls').where('id', '=', ctx.callId).execute());
+    await withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', (db) => db.deleteFrom('calls.calls').where('id', '=', ctx.callId).execute()),
+    );
     const kept = await withOrg(database.db, ORG, (tx) => h.messages.get(tx, output.message_id));
     expect(kept).toMatchObject({ id: output.message_id, callId: null, body: 'Hello.' });
   });

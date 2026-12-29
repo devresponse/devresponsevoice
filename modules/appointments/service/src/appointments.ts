@@ -2,8 +2,13 @@
 // findMyAppointment, changeAppointment; IN-3, IN-5, OUT-6; contracts src/domains/appointments.ts,
 // QUESTIONS.md Q21, Q22, Q24, Q137, Q241).
 //
-// Every method runs in the organization's transaction it is given; forced row-level security keeps
-// every read and write to that organization. Times are the organization's wall clock (`orgs.timezone`;
+// Every method runs in the organization's transaction it is given, as the appointments module
+// (`scoped`, db.ts); forced row-level security keeps every read and write to that organization. A
+// booking or change made on a call names the call as its source (`source_module` 'calls',
+// `source_id` the call's ID). Each change emits the public `appointment.*` event through the event
+// sink and, besides, `appointments.appointment.booked.v1`, `.updated.v1` or
+// `appointments.change.requested.v1` with the row (the sink's own `appointment.cancelled` is
+// `appointments.appointment.cancelled.v1`). Times are the organization's wall clock (`orgs.timezone`;
 // time.ts), slots come from its availability rules (slots.ts), and an appointment holds the slot it
 // was booked on through `slot_key`, which a partial unique index keeps to one live appointment: two
 // bookings of one slot at the same time end with one appointment and one `conflict` (Q137). Bookings
@@ -42,12 +47,13 @@ import {
   weekdayOf,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
+import { emit } from '@devresponse/voice-db';
 import { sql } from 'kysely';
+import { apptDb, scoped } from './db.ts';
 import type { AppointmentDeps } from './deps.ts';
+import { ServiceStore } from './services.ts';
 import { type AvailabilityRule, bySlotStart, parseSlotId, readRules, type Slot, slotsOn } from './slots.ts';
 import { queueStaffEmail } from './staff-emails.ts';
-import type { AppointmentTables } from './tables.ts';
 import { addDays, formatMinutes, localDateOf, startOfDay, wallClock } from './time.ts';
 
 /**
@@ -56,15 +62,13 @@ import { addDays, formatMinutes, localDateOf, startOfDay, wallClock } from './ti
  */
 export const SEARCH_HORIZON_DAYS = 60;
 
-type Db = AppointmentTables & VoiceDatabase;
-
 export interface PostgresAppointmentServiceOptions {
   deps: AppointmentDeps;
   /** Default SEARCH_HORIZON_DAYS. */
   searchHorizonDays?: number;
 }
 
-type AppointmentRow = {
+export type AppointmentRow = {
   id: string;
   contact_id: string;
   service_id: string;
@@ -74,9 +78,10 @@ type AppointmentRow = {
   ends_at: Date;
   status: string;
   reminder_call: boolean;
-  call_id: string | null;
+  source_module: string | null;
+  source_id: string | null;
   slot_key: string | null;
-  version: number;
+  version: number | string;
   created_at: Date;
 };
 
@@ -90,7 +95,8 @@ const APPOINTMENT_COLUMNS = [
   'ends_at',
   'status',
   'reminder_call',
-  'call_id',
+  'source_module',
+  'source_id',
   'slot_key',
   'version',
   'created_at',
@@ -102,9 +108,11 @@ const LIVE_STATUSES: readonly AppointmentStatus[] = ['requested', 'booked', 'con
 export class PostgresAppointmentService implements AppointmentService {
   readonly #deps: AppointmentDeps;
   readonly #horizonDays: number;
+  readonly #services: ServiceStore;
 
   constructor(options: PostgresAppointmentServiceOptions) {
     this.#deps = options.deps;
+    this.#services = new ServiceStore({ now: () => options.deps.now() });
     this.#horizonDays = options.searchHorizonDays ?? SEARCH_HORIZON_DAYS;
     if (!Number.isInteger(this.#horizonDays) || this.#horizonDays < 1) {
       throw new RangeError('searchHorizonDays is a whole number of days, at least 1');
@@ -113,6 +121,10 @@ export class PostgresAppointmentService implements AppointmentService {
 
   async findOpenings(tx: OrgTransaction, ctx: CallContext, input: FindOpeningsInput): Promise<FindOpeningsOutput> {
     requireSameOrg(tx, ctx);
+    return scoped(tx, () => this.#findOpenings(tx, input));
+  }
+
+  async #findOpenings(tx: OrgTransaction, input: FindOpeningsInput): Promise<FindOpeningsOutput> {
     const service = await this.#bookableService(tx, input.service);
     const timeZone = await orgTimeZone(tx);
     const now = this.#deps.now();
@@ -157,16 +169,25 @@ export class PostgresAppointmentService implements AppointmentService {
     if (ctx.direction === 'outbound') {
       throw new DomainError('not_allowed', 'Appointments are not booked on outbound calls.');
     }
+    return scoped(tx, () => this.#bookAppointment(tx, ctx, input));
+  }
+
+  async #bookAppointment(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    input: BookAppointmentInput,
+  ): Promise<BookAppointmentOutput> {
     const service = await this.#bookableService(tx, input.service);
     const phone = bookingPhone(ctx, input);
     const timeZone = await orgTimeZone(tx);
     const slot = await this.#knownSlot(tx, input.slot, service, timeZone);
-    const db = orgDb<Db>(tx);
+    const db = apptDb(tx);
     const retry = await db
-      .selectFrom('appointments')
+      .selectFrom('appointments.appointments')
       .select(['id', 'status'])
       .where('org_id', '=', tx.orgId)
-      .where('call_id', '=', ctx.callId)
+      .where('source_module', '=', 'calls')
+      .where('source_id', '=', ctx.callId)
       .where('slot_key', '=', slot.id)
       .where('status', '<>', 'cancelled')
       .executeTakeFirst();
@@ -191,7 +212,7 @@ export class PostgresAppointmentService implements AppointmentService {
     const status: AppointmentStatus = service.booking === 'book' && input.mode === 'book' ? 'booked' : 'requested';
     const id = newId('appointment', now.getTime());
     const inserted = await db
-      .insertInto('appointments')
+      .insertInto('appointments.appointments')
       .values({
         id,
         org_id: tx.orgId,
@@ -203,9 +224,11 @@ export class PostgresAppointmentService implements AppointmentService {
         ends_at: slot.endsAt,
         status,
         reminder_call: false,
-        call_id: ctx.callId,
+        source_module: 'calls',
+        source_id: ctx.callId,
         slot_key: slot.id,
         created_at: now,
+        updated_at: now,
       })
       .onConflict((oc) =>
         oc
@@ -214,10 +237,11 @@ export class PostgresAppointmentService implements AppointmentService {
           .where('status', '<>', 'cancelled')
           .doNothing(),
       )
-      .returning('id')
+      .returning(APPOINTMENT_COLUMNS)
       .executeTakeFirst();
     if (inserted === undefined) throw slotTaken();
     await this.#deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status } });
+    await emitAppointment(tx, 'appointments.appointment.booked.v1', inserted as AppointmentRow);
     await queueStaffEmail(this.#deps.jobs(), tx, ctx.callId);
     return { appointment_id: id, status };
   }
@@ -228,11 +252,19 @@ export class PostgresAppointmentService implements AppointmentService {
     input: FindMyAppointmentInput,
   ): Promise<FindMyAppointmentOutput> {
     requireSameOrg(tx, ctx);
+    return scoped(tx, () => this.#findMyAppointment(tx, ctx, input));
+  }
+
+  async #findMyAppointment(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    input: FindMyAppointmentInput,
+  ): Promise<FindMyAppointmentOutput> {
     const timeZone = await orgTimeZone(tx);
     const today = localDateOf(this.#deps.now(), timeZone);
     const byNameAndDate = input.name !== undefined && input.date !== undefined;
-    let query = orgDb<Db>(tx)
-      .selectFrom('appointments')
+    let query = apptDb(tx)
+      .selectFrom('appointments.appointments')
       .select(APPOINTMENT_COLUMNS)
       .where('org_id', '=', tx.orgId)
       .where('status', 'in', [...LIVE_STATUSES])
@@ -263,7 +295,7 @@ export class PostgresAppointmentService implements AppointmentService {
       let service: string | null = null;
       if (verified) {
         if (!serviceNames.has(row.service_id)) {
-          const found = await this.#deps.knowledge().findService(tx, row.service_id);
+          const found = await this.#services.get(tx, row.service_id);
           serviceNames.set(row.service_id, found?.name ?? 'the booked service');
         }
         service = serviceNames.get(row.service_id) ?? null;
@@ -279,7 +311,15 @@ export class PostgresAppointmentService implements AppointmentService {
     input: ChangeAppointmentInput,
   ): Promise<ChangeAppointmentOutput> {
     requireSameOrg(tx, ctx);
-    const db = orgDb<Db>(tx);
+    return scoped(tx, () => this.#changeAppointment(tx, ctx, input));
+  }
+
+  async #changeAppointment(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    input: ChangeAppointmentInput,
+  ): Promise<ChangeAppointmentOutput> {
+    const db = apptDb(tx);
     let reachable = true;
     if (ctx.direction === 'outbound') reachable = (await this.#subjectOf(tx, ctx.taskId)) === input.appointment_id;
     const row = reachable ? await lockedAppointment(tx, input.appointment_id) : null;
@@ -297,20 +337,21 @@ export class PostgresAppointmentService implements AppointmentService {
     }
     const inputKey = JSON.stringify([input.action, input.slot ?? null, input.mode]);
     const retry = await db
-      .selectFrom('appointment_tool_changes')
+      .selectFrom('appointments.tool_changes')
       .select(['version', 'result'])
       .where('org_id', '=', tx.orgId)
-      .where('call_id', '=', ctx.callId)
+      .where('source_module', '=', 'calls')
+      .where('source_id', '=', ctx.callId)
       .where('appointment_id', '=', row.id)
       .where('input_key', '=', inputKey)
       .executeTakeFirst();
-    if (retry !== undefined && retry.version === row.version) {
+    if (retry !== undefined && Number(retry.version) === Number(row.version)) {
       return { result: retry.result as ChangeAppointmentOutput['result'], reason: null };
     }
     const now = this.#deps.now();
     const reason = refusalOf(row, input.action, now);
     if (reason !== null) return { result: 'refused', reason };
-    const service = await this.#deps.knowledge().findService(tx, row.service_id);
+    const service = await this.#services.get(tx, row.service_id);
     let slot: Slot | null = null;
     if (input.action === 'reschedule') {
       if (input.slot === undefined)
@@ -320,41 +361,61 @@ export class PostgresAppointmentService implements AppointmentService {
       throw new DomainError('invalid_input', 'Only a reschedule takes a slot.');
     }
     let result: Exclude<ChangeAppointmentOutput['result'], 'refused'>;
-    let version = row.version;
+    let version = Number(row.version);
     if (changeWaits(service?.booking ?? 'none', input)) {
-      await db
-        .insertInto('appointment_change_requests')
+      const request = await db
+        .insertInto('appointments.change_requests')
         .values({
           id: newId('appointmentChangeRequest', now.getTime()),
           org_id: tx.orgId,
           appointment_id: row.id,
           action: input.action,
           slot_id: slot?.id ?? null,
-          call_id: ctx.callId,
+          source_module: 'calls',
+          source_id: ctx.callId,
           requested_at: now,
         })
-        .execute();
+        .returning(['id', 'requested_at'])
+        .executeTakeFirstOrThrow();
       await this.#deps.events().emit(tx, {
         type: 'appointment.change_requested',
         data: { appointment_id: row.id, action: input.action, call_id: ctx.callId },
       });
+      await emit(tx, {
+        type: 'appointments.change.requested.v1',
+        aggregateType: 'appointment',
+        aggregateId: row.id,
+        aggregateVersion: row.version,
+        payload: {
+          change_request_id: request.id,
+          appointment_id: row.id,
+          action: input.action,
+          slot_id: slot?.id ?? null,
+          source_module: 'calls',
+          source_id: ctx.callId,
+          requested_at: request.requested_at.toISOString(),
+        },
+      });
       result = 'requested';
     } else {
       result = await this.#apply(tx, row, input.action, slot);
-      version = row.version + 1;
+      version = Number(row.version) + 1;
     }
     await db
-      .insertInto('appointment_tool_changes')
+      .insertInto('appointments.tool_changes')
       .values({
         org_id: tx.orgId,
-        call_id: ctx.callId,
+        source_module: 'calls',
+        source_id: ctx.callId,
         appointment_id: row.id,
         input_key: inputKey,
-        version,
+        version: String(version),
         result,
       })
       .onConflict((oc) =>
-        oc.columns(['org_id', 'call_id', 'appointment_id', 'input_key']).doUpdateSet({ version, result }),
+        oc
+          .columns(['org_id', 'source_module', 'source_id', 'appointment_id', 'input_key'])
+          .doUpdateSet({ version: String(version), result }),
       )
       .execute();
     // A confirmation leaves nothing for the staff; a move, a cancellation or a request does (10.4).
@@ -363,17 +424,19 @@ export class PostgresAppointmentService implements AppointmentService {
   }
 
   async get(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentRecord | null> {
-    const row = (await orgDb<Db>(tx)
-      .selectFrom('appointments')
-      .select(APPOINTMENT_COLUMNS)
-      .where('org_id', '=', tx.orgId)
-      .where('id', '=', id)
-      .executeTakeFirst()) as AppointmentRow | undefined;
+    const row = (await scoped(tx, (db) =>
+      db
+        .selectFrom('appointments.appointments')
+        .select(APPOINTMENT_COLUMNS)
+        .where('org_id', '=', tx.orgId)
+        .where('id', '=', id)
+        .executeTakeFirst(),
+    )) as AppointmentRow | undefined;
     return row === undefined ? null : toRecord(row);
   }
 
   async changeRequests(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
-    return changeRequestsOf(tx, id);
+    return scoped(tx, () => changeRequestsOf(tx, id));
   }
 
   /** Makes the change at once and answers its result (10.3 changeAppointment; Q137). */
@@ -383,32 +446,39 @@ export class PostgresAppointmentService implements AppointmentService {
     action: ChangeAppointmentInput['action'],
     slot: Slot | null,
   ): Promise<'cancelled' | 'rescheduled' | 'confirmed'> {
-    const db = orgDb<Db>(tx);
-    const base = db.updateTable('appointments').where('org_id', '=', tx.orgId).where('id', '=', row.id);
-    const version = row.version + 1;
+    const db = apptDb(tx);
+    const base = db
+      .updateTable('appointments.appointments')
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', row.id)
+      .returning(APPOINTMENT_COLUMNS);
+    const now = this.#deps.now();
     if (action === 'confirm') {
-      await base.set({ status: 'confirmed', version }).execute();
+      const changed = await base.set({ status: 'confirmed', updated_at: now }).executeTakeFirstOrThrow();
       await this.#emit(tx, 'appointment.changed', row.id, 'confirmed');
+      await emitAppointment(tx, 'appointments.appointment.updated.v1', changed as AppointmentRow);
       return 'confirmed';
     }
     if (action === 'cancel' || slot === null) {
-      await base.set({ status: 'cancelled', slot_key: null, version }).execute();
+      await base.set({ status: 'cancelled', slot_key: null, updated_at: now }).executeTakeFirstOrThrow();
+      // The sink's appointment.cancelled is appointments.appointment.cancelled.v1 in the outbox.
       await this.#emit(tx, 'appointment.cancelled', row.id, 'cancelled');
       return 'cancelled';
     }
     const status: AppointmentStatus = row.status === 'confirmed' ? 'booked' : (row.status as AppointmentStatus);
+    let moved: AppointmentRow;
     try {
       await sql`savepoint appointments_reschedule`.execute(db);
-      await base
+      moved = (await base
         .set({
           starts_at: slot.startsAt,
           ends_at: slot.endsAt,
           staff_id: slot.staffId,
           slot_key: slot.id,
           status,
-          version,
+          updated_at: now,
         })
-        .execute();
+        .executeTakeFirstOrThrow()) as AppointmentRow;
       await sql`release savepoint appointments_reschedule`.execute(db);
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
@@ -416,6 +486,7 @@ export class PostgresAppointmentService implements AppointmentService {
       throw slotTaken();
     }
     await this.#emit(tx, 'appointment.changed', row.id, status);
+    await emitAppointment(tx, 'appointments.appointment.updated.v1', moved);
     return 'rescheduled';
   }
 
@@ -430,10 +501,10 @@ export class PostgresAppointmentService implements AppointmentService {
 
   /**
    * The `service` of findOpenings and bookAppointment, by ID or by a name only one service has
-   * (KnowledgeService.findService), bookable by phone.
+   * (ServiceStore.find), bookable by phone.
    */
   async #bookableService(tx: OrgTransaction, ref: string): Promise<OfferedService> {
-    const service = await this.#deps.knowledge().findService(tx, ref);
+    const service = await this.#services.find(tx, ref);
     if (service === null) {
       throw new DomainError(
         'not_found',
@@ -468,8 +539,8 @@ export class PostgresAppointmentService implements AppointmentService {
     const candidates = new Map<string, Pick<OfferedService, 'id' | 'durationMinutes'>>([[service.id, service]]);
     for (const serviceId of serviceIdsOf(rules)) {
       if (candidates.has(serviceId)) continue;
-      const other = await this.#deps.knowledge().findService(tx, serviceId);
-      if (other !== null && other.id === serviceId) candidates.set(serviceId, other);
+      const other = await this.#services.get(tx, serviceId);
+      if (other !== null) candidates.set(serviceId, other);
     }
     for (const candidate of candidates.values()) {
       const slot = slotsOn(rules, named.date, { orgId: tx.orgId, timeZone, service: candidate, closures }).find(
@@ -511,9 +582,9 @@ export class PostgresAppointmentService implements AppointmentService {
 
 /** The changes callers asked for on the appointment, oldest first (AppointmentService.changeRequests; Q241). */
 export async function changeRequestsOf(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentChangeRequest[]> {
-  const rows = await orgDb<Db>(tx)
-    .selectFrom('appointment_change_requests')
-    .select(['id', 'appointment_id', 'action', 'slot_id', 'call_id', 'requested_at'])
+  const rows = await apptDb(tx)
+    .selectFrom('appointments.change_requests')
+    .select(['id', 'appointment_id', 'action', 'slot_id', 'source_module', 'source_id', 'requested_at'])
     .where('org_id', '=', tx.orgId)
     .where('appointment_id', '=', id)
     .orderBy('requested_at')
@@ -524,7 +595,8 @@ export async function changeRequestsOf(tx: OrgTransaction, id: AppointmentId): P
     appointmentId: row.appointment_id,
     action: row.action as AppointmentChangeRequest['action'],
     slotId: row.slot_id,
-    callId: row.call_id,
+    // Changes wait for the staff only from calls today (changeAppointment), so the source is a call.
+    callId: row.source_id,
     requestedAt: new Date(row.requested_at),
   }));
 }
@@ -538,11 +610,7 @@ export function requireSameOrg(tx: OrgTransaction, ctx: CallContext): void {
 
 /** The organization's time zone (8 `orgs.timezone`; Q22). */
 export async function orgTimeZone(tx: OrgTransaction): Promise<TimeZone> {
-  const row = await orgDb<VoiceDatabase>(tx)
-    .selectFrom('orgs')
-    .select('timezone')
-    .where('id', '=', tx.orgId)
-    .executeTakeFirst();
+  const row = await apptDb(tx).selectFrom('core.orgs').select('timezone').where('id', '=', tx.orgId).executeTakeFirst();
   if (row === undefined) throw new DomainError('not_found', 'Voice is not enabled for this organization.');
   return row.timezone;
 }
@@ -554,10 +622,11 @@ export function nameKey(name: string): string {
 
 /** The staff members called `name`, ignoring case and surrounding spaces. */
 async function staffNamed(tx: OrgTransaction, name: string): Promise<Set<StaffId>> {
-  const rows = await orgDb<Db>(tx)
-    .selectFrom('staff')
+  const rows = await apptDb(tx)
+    .selectFrom('core.staff')
     .select('id')
     .where('org_id', '=', tx.orgId)
+    .where('deleted_at', 'is', null)
     .where(sql<string>`lower(btrim(name))`, '=', nameKey(name))
     .execute();
   return new Set(rows.map((row) => row.id));
@@ -566,8 +635,8 @@ async function staffNamed(tx: OrgTransaction, name: string): Promise<Set<StaffId
 async function staffNames(tx: OrgTransaction, slots: readonly Slot[]): Promise<Map<StaffId, string>> {
   const ids = [...new Set(slots.flatMap((slot) => (slot.staffId === null ? [] : [slot.staffId])))];
   if (ids.length === 0) return new Map();
-  const rows = await orgDb<Db>(tx)
-    .selectFrom('staff')
+  const rows = await apptDb(tx)
+    .selectFrom('core.staff')
     .select(['id', 'name'])
     .where('org_id', '=', tx.orgId)
     .where('id', 'in', ids)
@@ -582,9 +651,9 @@ async function staffNames(tx: OrgTransaction, slots: readonly Slot[]): Promise<M
  */
 async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: AppointmentId): Promise<Set<string>> {
   if (slots.length === 0) return new Set();
-  const db = orgDb<Db>(tx);
+  const db = apptDb(tx);
   let held = db
-    .selectFrom('appointments')
+    .selectFrom('appointments.appointments')
     .select('slot_key')
     .where('org_id', '=', tx.orgId)
     .where('status', '<>', 'cancelled')
@@ -600,7 +669,7 @@ async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: A
     const earliest = new Date(Math.min(...slots.map((slot) => slot.startsAt.getTime())));
     const latest = new Date(Math.max(...slots.map((slot) => slot.endsAt.getTime())));
     let busy = db
-      .selectFrom('appointments')
+      .selectFrom('appointments.appointments')
       .select(['staff_id', 'starts_at', 'ends_at'])
       .where('org_id', '=', tx.orgId)
       .where('status', '<>', 'cancelled')
@@ -631,14 +700,14 @@ async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: A
 export async function lockStaffMember(tx: OrgTransaction, staffId: StaffId | null): Promise<void> {
   if (staffId === null) return;
   await sql`select pg_advisory_xact_lock(hashtextextended(${`appointments:${tx.orgId}:${staffId}`}, 0))`.execute(
-    orgDb(tx),
+    apptDb(tx),
   );
 }
 
 /** The appointment, locked for the change; null when it doesn't exist. */
 async function lockedAppointment(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentRow | null> {
-  const row = await orgDb<Db>(tx)
-    .selectFrom('appointments')
+  const row = await apptDb(tx)
+    .selectFrom('appointments.appointments')
     .select(APPOINTMENT_COLUMNS)
     .where('org_id', '=', tx.orgId)
     .where('id', '=', id)
@@ -761,4 +830,34 @@ export function toRecord(row: AppointmentRow): AppointmentRecord {
     reminderCall: row.reminder_call,
     createdAt: new Date(row.created_at),
   };
+}
+
+/**
+ * `appointments.appointment.booked.v1` or `.updated.v1` (baseline header): the appointment as it is
+ * now, with the row's version, so a consumer can drop an older event.
+ */
+export async function emitAppointment(
+  tx: OrgTransaction,
+  type: 'appointments.appointment.booked.v1' | 'appointments.appointment.updated.v1',
+  row: AppointmentRow,
+): Promise<void> {
+  await emit(tx, {
+    type,
+    aggregateType: 'appointment',
+    aggregateId: row.id,
+    aggregateVersion: row.version,
+    payload: {
+      appointment_id: row.id,
+      status: row.status,
+      contact_id: row.contact_id,
+      service_id: row.service_id,
+      staff_id: row.staff_id,
+      name: row.name,
+      starts_at: new Date(row.starts_at).toISOString(),
+      ends_at: new Date(row.ends_at).toISOString(),
+      reminder_call: row.reminder_call,
+      source_module: row.source_module,
+      source_id: row.source_id,
+    },
+  });
 }

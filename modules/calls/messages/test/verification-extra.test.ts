@@ -5,14 +5,13 @@
 
 import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
 import { referenceNumberGuard } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { codeMatches, hashCode, hashPin, pinMatches } from '../src/secrets.ts';
-import type { AppointmentTables } from '../src/tables.ts';
 import { PostgresCallerVerification, removeContactPin, setContactPin } from '../src/verification.ts';
 import {
-  clearAppointments,
+  clearMessages,
   type Harness,
   harness,
   memoryLogger,
@@ -21,8 +20,6 @@ import {
   startCall,
   TEST_PIN_LOG2_N,
 } from './helpers.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
 
 const database = useTestDatabase();
 const ORG = 'org_verification_extra';
@@ -56,7 +53,7 @@ function inOrg<T>(work: (tx: OrgTransaction) => Promise<T>): Promise<T> {
 
 async function setNumber(values: { carrier?: string; credential_id?: string }): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb<Db>(tx).updateTable('phone_numbers').set(values).where('org_id', '=', ORG).execute(),
+    inModule(tx, 'core', (db) => db.updateTable('core.phone_numbers').set(values).where('org_id', '=', ORG).execute()),
   );
 }
 
@@ -71,7 +68,7 @@ async function refusalOf(work: Promise<unknown>): Promise<string | null> {
 
 beforeEach(async () => {
   await database.ready();
-  await clearAppointments(database);
+  await clearMessages(database);
   h = harness();
   verification = new PostgresCallerVerification({
     deps: h.deps,
@@ -143,7 +140,9 @@ describe('texting a code', () => {
       const state = await inOrg((tx) => verification.state(tx, ctx.callId));
       expect(state.attemptsLeft).toBe(3);
       expect(state.pending).toBeNull();
-      const sent = await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_text_codes').selectAll().execute());
+      const sent = await inOrg((tx) =>
+        inModule(tx, 'calls', (db) => db.selectFrom('calls.verification_codes').selectAll().execute()),
+      );
       expect(sent).toEqual([]);
     });
   }
@@ -159,7 +158,9 @@ describe('texting a code', () => {
 describe('stored secrets', () => {
   it('keeps a PIN only as a slow hash, and a texted code only as a hash', async () => {
     await inOrg((tx) => setContactPin(tx, { contactId: contact, pin: PIN, setBy: 'usr_staff', log2N: 10 }));
-    const pin = await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_pins').selectAll().executeTakeFirstOrThrow());
+    const pin = await inOrg((tx) =>
+      inModule(tx, 'calls', (db) => db.selectFrom('calls.contact_pins').selectAll().executeTakeFirstOrThrow()),
+    );
     expect(pin.pin_hash.startsWith('scrypt$10$')).toBe(true);
     expect(pin.pin_hash).not.toContain(PIN);
 
@@ -168,7 +169,9 @@ describe('stored secrets', () => {
     const code = h.texting.codes()[0]?.code ?? '';
     expect(code).toMatch(/^\d{6}$/);
     const row = await inOrg((tx) =>
-      orgDb<Db>(tx).selectFrom('call_verifications').selectAll().where('call_id', '=', ctx.callId).executeTakeFirst(),
+      inModule(tx, 'calls', (db) =>
+        db.selectFrom('calls.verifications').selectAll().where('call_id', '=', ctx.callId).executeTakeFirst(),
+      ),
     );
     expect(row?.pending_code_hash?.startsWith('sha256$')).toBe(true);
     expect(JSON.stringify(row)).not.toContain(code);
@@ -223,25 +226,35 @@ describe("a call's records", () => {
     await inOrg((tx) => verification.submitKeypad(tx, ctx, PIN));
     await inOrg((tx) => verification.verify(tx, { ...ctx }, { method: 'text_code' }).catch(() => null));
     const before = await counts();
-    expect(before.call_verifications).toBe(1);
-    expect(before.call_verified_contacts).toBe(1);
-    await inOrg((tx) => orgDb(tx).deleteFrom('calls').where('id', '=', ctx.callId).execute());
-    expect(await counts()).toEqual({ call_verifications: 0, call_verified_contacts: 0, contact_text_codes: 0 });
-    // The PIN is the contact's, not the call's.
-    expect(await inOrg((tx) => orgDb<Db>(tx).selectFrom('contact_pins').select('contact_id').execute())).toHaveLength(
-      1,
+    expect(before['calls.verifications']).toBe(1);
+    expect(before['calls.verified_contacts']).toBe(1);
+    await inOrg((tx) =>
+      inModule(tx, 'calls', (db) => db.deleteFrom('calls.calls').where('id', '=', ctx.callId).execute()),
     );
+    expect(await counts()).toEqual({
+      'calls.verifications': 0,
+      'calls.verified_contacts': 0,
+      'calls.verification_codes': 0,
+    });
+    // The PIN is the contact's, not the call's.
+    expect(
+      await inOrg((tx) =>
+        inModule(tx, 'calls', (db) => db.selectFrom('calls.contact_pins').select('contact_id').execute()),
+      ),
+    ).toHaveLength(1);
   });
 });
 
 async function counts(): Promise<Record<string, number>> {
   const out: Record<string, number> = {};
-  for (const table of ['call_verifications', 'call_verified_contacts', 'contact_text_codes'] as const) {
+  for (const table of ['calls.verifications', 'calls.verified_contacts', 'calls.verification_codes'] as const) {
     const rows = await inOrg((tx) =>
-      orgDb<Db>(tx)
-        .selectFrom(table)
-        .select((eb) => eb.fn.countAll<string>().as('n'))
-        .execute(),
+      inModule(tx, 'calls', (db) =>
+        db
+          .selectFrom(table)
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .execute(),
+      ),
     );
     out[table] = Number(rows[0]?.n ?? -1);
   }

@@ -30,6 +30,7 @@
         "@devresponse/voice-api-kit": "workspace:*",
         "@devresponse/voice-appointments": "workspace:*",
         "@devresponse/voice-billing-limits": "workspace:*",
+        "@devresponse/voice-calls-messages": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
         "@devresponse/voice-chat": "workspace:*",
         "@devresponse/voice-connector": "workspace:*",
@@ -125,8 +126,8 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
-    "modules/calls/history": {
-      "name": "@devresponse/voice-calls-history",
+    "modules/calls/messages": {
+      "name": "@devresponse/voice-calls-messages",
       "version": "0.0.0",
       "dependencies": {
         "@devresponse/voice-api-kit": "workspace:*",
@@ -823,7 +824,7 @@
 
     "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:modules/billing/limits"],
 
-    "@devresponse/voice-calls-history": ["@devresponse/voice-calls-history@workspace:modules/calls/history"],
+    "@devresponse/voice-calls-messages": ["@devresponse/voice-calls-messages@workspace:modules/calls/messages"],
 
     "@devresponse/voice-calls-runner": ["@devresponse/voice-calls-runner@workspace:modules/calls/runner"],
 

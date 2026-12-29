@@ -72,10 +72,14 @@ export interface AppointmentsServicesTable {
   id: string;
   org_id: string;
   name: string;
-  duration_minutes: number;
   description: string | null;
-  bookable: Generated<boolean>;
+  duration_minutes: number | null;
+  price_minor: string | null;
+  price_currency: string | null;
+  price_note: string | null;
+  booking: Generated<string>;
   deleted_at: Date | null;
+  version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }

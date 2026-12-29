@@ -23,9 +23,8 @@ import type {
   StaffId,
   TimeZone,
 } from '@devresponse/voice-contracts';
-import { orgDb } from '@devresponse/voice-db';
 import { sql } from 'kysely';
-import type { AppointmentTables } from './tables.ts';
+import { apptDb } from './db.ts';
 import { addDays, formatMinutes, parseMinutes, slotSpan, weekdayNumber } from './time.ts';
 
 /** A slot a rule makes, with its instants. */
@@ -61,8 +60,8 @@ export async function readRules(
   tx: OrgTransaction,
   range: { from: LocalDate; to: LocalDate; serviceIds: readonly ServiceId[] | 'all' },
 ): Promise<AvailabilityRule[]> {
-  let query = orgDb<AppointmentTables>(tx)
-    .selectFrom('availability_rules')
+  let query = apptDb(tx)
+    .selectFrom('appointments.availability_rules')
     .select([
       'id',
       'service_id',
@@ -75,8 +74,8 @@ export async function readRules(
       sql<string | null>`valid_to::text`.as('valid_to'),
     ])
     .where('org_id', '=', tx.orgId)
-    .where((eb) => eb.or([eb('valid_from', 'is', null), eb('valid_from', '<=', range.to)]))
-    .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', range.from)]));
+    .where((eb) => eb.or([eb('valid_from', 'is', null), eb('valid_from', '<=', sql<Date>`${range.to}::date`)]))
+    .where((eb) => eb.or([eb('valid_to', 'is', null), eb('valid_to', '>=', sql<Date>`${range.from}::date`)]));
   if (range.serviceIds !== 'all') {
     const ids = [...range.serviceIds];
     query = query.where((eb) =>
