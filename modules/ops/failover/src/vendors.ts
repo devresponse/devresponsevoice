@@ -18,12 +18,13 @@ import {
   type Vendor,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import type { SwitchMade } from './alerts.ts';
 import { readBinding, readBindings, setLevel, switchBinding } from './bindings.ts';
 import { type BreakerStatus, breakerStatuses, breakerStatusesIn, platformBreakerKey } from './breakers.ts';
 import { vendorOf } from './failover.ts';
+import { scoped } from './tables.ts';
 
 /** One adapter of a binding as `GET /v1/ops/vendors` shows it (VendorBindingSchema). */
 export interface VendorAdapterView {
@@ -359,18 +360,20 @@ async function latestSamples(
 ): Promise<Map<string, { ok: boolean; at: Date }>> {
   const out = new Map<string, { ok: boolean; at: Date }>();
   if (adapters.length === 0) return out;
-  const rows = await platformDb(tx)
-    .selectFrom('vendor_health')
-    .select(['adapter', 'ok', 'at'])
-    .distinctOn('adapter')
-    .where('at', '>', new Date(now.getTime() - LATEST_SAMPLE_WINDOW_MS))
-    .where('dependency', '=', dependency)
-    .where('account_kind', '=', 'default')
-    .where('adapter', 'in', [...adapters])
-    .orderBy('adapter')
-    .orderBy('at', 'desc')
-    .orderBy('id', 'desc')
-    .execute();
+  const rows = await scoped(tx, (db) =>
+    db
+      .selectFrom('ops.vendor_health')
+      .select(['adapter', 'ok', 'at'])
+      .distinctOn('adapter')
+      .where('at', '>', new Date(now.getTime() - LATEST_SAMPLE_WINDOW_MS))
+      .where('dependency', '=', dependency)
+      .where('account_kind', '=', 'default')
+      .where('adapter', 'in', [...adapters])
+      .orderBy('adapter')
+      .orderBy('at', 'desc')
+      .orderBy('id', 'desc')
+      .execute(),
+  );
   for (const row of rows) out.set(row.adapter, { ok: row.ok, at: row.at });
   return out;
 }
@@ -388,15 +391,20 @@ export async function probesPassingSince(
 ): Promise<Date | null> {
   // Only the recent probes matter, and the index on (dependency, adapter, account, at) finds them.
   const since = new Date(now.getTime() - PROBE_HISTORY_MS);
-  const row = await platformDb(tx)
-    .selectFrom('vendor_health')
-    .select([sql<Date | null>`max(at) filter (where not ok)`.as('last_failed'), sql<Date | null>`max(at)`.as('latest')])
-    .where('at', '>', since)
-    .where('dependency', '=', dependency)
-    .where('adapter', '=', adapter)
-    .where('account_kind', '=', 'default')
-    .where('probe', '=', true)
-    .executeTakeFirst();
+  const row = await scoped(tx, (db) =>
+    db
+      .selectFrom('ops.vendor_health')
+      .select([
+        sql<Date | null>`max(at) filter (where not ok)`.as('last_failed'),
+        sql<Date | null>`max(at)`.as('latest'),
+      ])
+      .where('at', '>', since)
+      .where('dependency', '=', dependency)
+      .where('adapter', '=', adapter)
+      .where('account_kind', '=', 'default')
+      .where('probe', '=', true)
+      .executeTakeFirst(),
+  );
   const latest = row?.latest ?? null;
   if (
     latest === null ||
@@ -405,16 +413,18 @@ export async function probesPassingSince(
     return null;
   }
   const lastFailed = row?.last_failed ?? null;
-  let query = platformDb(tx)
-    .selectFrom('vendor_health')
-    .select(sql<Date | null>`min(at)`.as('first_passed'))
-    .where('at', '>', since)
-    .where('dependency', '=', dependency)
-    .where('adapter', '=', adapter)
-    .where('account_kind', '=', 'default')
-    .where('probe', '=', true)
-    .where('ok', '=', true);
-  if (lastFailed !== null) query = query.where('at', '>', new Date(lastFailed));
-  const first = await query.executeTakeFirst();
+  const first = await scoped(tx, (db) => {
+    let query = db
+      .selectFrom('ops.vendor_health')
+      .select(sql<Date | null>`min(at)`.as('first_passed'))
+      .where('at', '>', since)
+      .where('dependency', '=', dependency)
+      .where('adapter', '=', adapter)
+      .where('account_kind', '=', 'default')
+      .where('probe', '=', true)
+      .where('ok', '=', true);
+    if (lastFailed !== null) query = query.where('at', '>', new Date(lastFailed));
+    return query.executeTakeFirst();
+  });
   return first?.first_passed == null ? null : new Date(first.first_passed);
 }

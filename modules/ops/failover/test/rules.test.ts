@@ -12,14 +12,22 @@ import {
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
 import { fakeBinding } from '@devresponse/voice-contracts/fakes';
-import { createDatabase, type PlatformTransaction, platformDb } from '@devresponse/voice-db';
+import { createDatabase, inModule, type PlatformTransaction } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import type { SwitchMade } from '../src/alerts.ts';
 import { headroomCapacityCheck } from '../src/capacity.ts';
 import { createFailover } from '../src/failover.ts';
-import { createHarness, type Harness, seedFor, silentLogger, storedBinding, writeBinding } from './helpers.ts';
+import {
+  createHarness,
+  type Harness,
+  outboxEvents,
+  seedFor,
+  silentLogger,
+  storedBinding,
+  writeBinding,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ATTEMPTS = BREAKER_RULE.MIN_ATTEMPTS;
@@ -100,6 +108,18 @@ describe('the automatic switch (7.3)', () => {
     expect(h.alerts.decisions).toMatchObject([{ dependency: 'email', from: 'alpha', to: 'beta', outcome: 'switched' }]);
     const { db } = await database.ready();
     expect(await storedBinding(db, 'email')).toMatchObject({ active: 'beta', switchedBy: 'auto' });
+    const switched = await outboxEvents(db, 'ops.vendor.switched.v1');
+    expect(switched).toHaveLength(1);
+    expect(switched[0]).toMatchObject({
+      aggregate_id: 'email',
+      payload: {
+        dependency: 'email',
+        direction: 'failover',
+        from_adapter: 'alpha',
+        to_adapter: 'beta',
+        switched_by: 'auto',
+      },
+    });
   });
 
   it('skips a Ready fallback whose own platform breaker is open, and goes to the next one', async () => {
@@ -180,6 +200,24 @@ describe('a switch that fails (review of PR 27, item 1)', () => {
     expect(await attempt(h, 'email', 'ok')).toBeNull();
   });
 
+  it('keeps the sample and the opening when the capacity check fails in the database as another module', async () => {
+    harness = await createHarness(database, {
+      capacity: async ({ tx }) => {
+        await inModule(tx, 'calls', (trx) => sql`select no_such_column from calls.calls`.execute(trx));
+        return true;
+      },
+    });
+    const h = harness;
+    const { db } = await database.ready();
+    await writeBinding(db, fakeBinding('email', ['alpha', 'beta']));
+    await h.lookup.refresh();
+    for (let i = 0; i < ATTEMPTS; i += 1) await attempt(h, 'email', 'unavailable');
+    expect(await h.failover.platformBreakerStatus('email', 'alpha')).toBe('open');
+    expect((await storedBinding(db, 'email')).active).toBe('alpha');
+    expect(h.alerts.decisions).toMatchObject([{ outcome: 'switch_failed', to: null }]);
+    expect(await outboxEvents(db, 'ops.vendor.switched.v1')).toHaveLength(0);
+  });
+
   it('opens and switches once on a pool of 2 when many failures arrive together and the capacity check reads the database', async () => {
     const { url } = await database.ready();
     const small = createDatabase({ connectionString: url, max: 2 });
@@ -187,7 +225,7 @@ describe('a switch that fails (review of PR 27, item 1)', () => {
       harness = await createHarness(database, {
         db: small,
         capacity: async ({ tx }) => {
-          await sql`select 1`.execute(platformDb(tx));
+          await inModule(tx, 'calls', (trx) => sql`select 1`.execute(trx));
           return true;
         },
       });

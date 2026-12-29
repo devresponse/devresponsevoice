@@ -32,10 +32,10 @@ import {
   type HealthSample,
   VENDOR_FAILURE_KINDS,
 } from '@devresponse/voice-contracts';
-import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type PlatformTransaction, transactionOf, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import type { SwitchDecision } from './alerts.ts';
-import type { FailoverDatabase } from './tables.ts';
+import { scoped } from './tables.ts';
 
 /** Where a breaker stands (7.3). `half_open`: OPEN_MS has passed, and a probe decides whether it closes. */
 export type BreakerStatus = 'closed' | 'open' | 'half_open';
@@ -123,24 +123,25 @@ export class Breakers {
     const checked = checkedSample(sample);
     const key = breakerKeyOf(checked.dependency, checked.adapter, checked.account);
     return withPlatform(this.#db, async (tx) => {
-      const db = platformDb<FailoverDatabase>(tx);
       const breaker = await lockBreaker(tx, key, checked);
-      const inserted = await db
-        .insertInto('vendor_health')
-        .values({
-          dependency: checked.dependency,
-          adapter: checked.adapter,
-          account_kind: checked.account.kind,
-          org_id: checked.account.kind === 'org' ? checked.account.orgId : null,
-          credential_id: checked.account.kind === 'org' ? checked.account.credentialId : null,
-          ok: checked.ok,
-          failure_kind: checked.ok ? null : checked.failure,
-          latency_ms: Math.max(0, Math.round(checked.latencyMs)),
-          probe: checked.probe,
-          at: checked.at,
-        })
-        .returning('id')
-        .executeTakeFirstOrThrow();
+      const inserted = await scoped(tx, (db) =>
+        db
+          .insertInto('ops.vendor_health')
+          .values({
+            dependency: checked.dependency,
+            adapter: checked.adapter,
+            account_kind: checked.account.kind,
+            org_id: checked.account.kind === 'org' ? checked.account.orgId : null,
+            credential_id: checked.account.kind === 'org' ? checked.account.credentialId : null,
+            ok: checked.ok,
+            failure_kind: checked.ok ? null : checked.failure,
+            latency_ms: Math.max(0, Math.round(checked.latencyMs)),
+            probe: checked.probe,
+            at: checked.at,
+          })
+          .returning('id')
+          .executeTakeFirstOrThrow(),
+      );
       const sampleId = String(inserted.id);
       const at = checked.at.getTime();
       const failed = !checked.ok && countsTowardBreaker(checked.failure);
@@ -204,7 +205,10 @@ export class Breakers {
    * opening still commit, and the decision `switch_failed` pages the operator (QUESTIONS.md Q15).
    */
   async #switchInSavepoint(tx: PlatformTransaction, opening: BreakerOpening): Promise<SwitchDecision | null> {
-    const trx = platformDb(tx);
+    // Savepoint statements touch no table, so they run on the transaction as it stands: a failed
+    // statement in a nested module leaves it aborted, and only the rollback may run then (it also undoes
+    // the role that module set).
+    const trx = transactionOf(tx);
     await sql`savepoint failover_switch`.execute(trx);
     try {
       const decision = await this.#onPlatformOpen(tx, opening);
@@ -232,20 +236,20 @@ export class Breakers {
   async admit(key: string): Promise<BreakerGate> {
     // Most breakers are closed: answer those from a plain read, without taking the row's lock.
     const seen = await withPlatform(this.#db, (tx) =>
-      platformDb<FailoverDatabase>(tx)
-        .selectFrom('failover_breakers')
-        .select('opened_at')
-        .where('breaker_key', '=', key)
-        .executeTakeFirst(),
+      scoped(tx, (db) =>
+        db.selectFrom('ops.failover_breakers').select('opened_at').where('breaker_key', '=', key).executeTakeFirst(),
+      ),
     );
     if (seen === undefined || seen.opened_at === null) return { gate: 'pass' };
     return withPlatform(this.#db, async (tx) => {
-      const row = await platformDb<FailoverDatabase>(tx)
-        .selectFrom('failover_breakers')
-        .select(['breaker_key', 'opened_at', 'counted_after_id', 'failed_probes_in_a_row', 'probes_in_flight'])
-        .where('breaker_key', '=', key)
-        .forUpdate()
-        .executeTakeFirst();
+      const row = await scoped(tx, (db) =>
+        db
+          .selectFrom('ops.failover_breakers')
+          .select(['breaker_key', 'opened_at', 'counted_after_id', 'failed_probes_in_a_row', 'probes_in_flight'])
+          .where('breaker_key', '=', key)
+          .forUpdate()
+          .executeTakeFirst(),
+      );
       if (row === undefined || row.opened_at === null) return { gate: 'pass' };
       const now = this.#now().getTime();
       const openFor = row.opened_at.getTime() + BREAKER_RULE.OPEN_MS - now;
@@ -264,12 +268,14 @@ export class Breakers {
   /** Frees a probe place whose work reported no outcome (an error that isn't a VendorError). */
   async release(key: string, probeAt: Date): Promise<void> {
     await withPlatform(this.#db, async (tx) => {
-      const row = await platformDb<FailoverDatabase>(tx)
-        .selectFrom('failover_breakers')
-        .select('probes_in_flight')
-        .where('breaker_key', '=', key)
-        .forUpdate()
-        .executeTakeFirst();
+      const row = await scoped(tx, (db) =>
+        db
+          .selectFrom('ops.failover_breakers')
+          .select('probes_in_flight')
+          .where('breaker_key', '=', key)
+          .forUpdate()
+          .executeTakeFirst(),
+      );
       if (row === undefined) return;
       const index = row.probes_in_flight.findIndex((at) => at.getTime() === probeAt.getTime());
       if (index < 0) return;
@@ -292,11 +298,9 @@ export class Breakers {
 
   /** The platform breaker's status inside a transaction that already runs (the automatic switch). */
   static async statusIn(tx: PlatformTransaction, key: string): Promise<'closed' | 'not_closed'> {
-    const row = await platformDb<FailoverDatabase>(tx)
-      .selectFrom('failover_breakers')
-      .select('opened_at')
-      .where('breaker_key', '=', key)
-      .executeTakeFirst();
+    const row = await scoped(tx, (db) =>
+      db.selectFrom('ops.failover_breakers').select('opened_at').where('breaker_key', '=', key).executeTakeFirst(),
+    );
     return row === undefined || row.opened_at === null ? 'closed' : 'not_closed';
   }
 }
@@ -320,11 +324,13 @@ export async function breakerStatusesIn(
   const out = new Map<string, BreakerStatus>();
   for (const key of keys) out.set(key, 'closed');
   if (keys.length === 0 || tx === null) return out;
-  const rows = await platformDb<FailoverDatabase>(tx)
-    .selectFrom('failover_breakers')
-    .select(['breaker_key', 'opened_at'])
-    .where('breaker_key', 'in', [...keys])
-    .execute();
+  const rows = await scoped(tx, (db) =>
+    db
+      .selectFrom('ops.failover_breakers')
+      .select(['breaker_key', 'opened_at'])
+      .where('breaker_key', 'in', [...keys])
+      .execute(),
+  );
   const at = now().getTime();
   for (const row of rows) {
     if (row.opened_at === null) continue;
@@ -335,24 +341,25 @@ export async function breakerStatusesIn(
 
 /** Creates the breaker's row when it has none, then locks it for this transaction. */
 async function lockBreaker(tx: PlatformTransaction, key: string, sample: HealthSample): Promise<BreakerRow> {
-  const db = platformDb<FailoverDatabase>(tx);
-  await db
-    .insertInto('failover_breakers')
-    .values({
-      breaker_key: key,
-      account_kind: sample.account.kind,
-      dependency: sample.account.kind === 'default' ? sample.dependency : null,
-      adapter: sample.account.kind === 'default' ? sample.adapter : null,
-      credential_id: sample.account.kind === 'org' ? sample.account.credentialId : null,
-    })
-    .onConflict((conflict) => conflict.column('breaker_key').doNothing())
-    .execute();
-  return db
-    .selectFrom('failover_breakers')
-    .select(['breaker_key', 'opened_at', 'counted_after_id', 'failed_probes_in_a_row', 'probes_in_flight'])
-    .where('breaker_key', '=', key)
-    .forUpdate()
-    .executeTakeFirstOrThrow();
+  return scoped(tx, async (db) => {
+    await db
+      .insertInto('ops.failover_breakers')
+      .values({
+        breaker_key: key,
+        account_kind: sample.account.kind,
+        dependency: sample.account.kind === 'default' ? sample.dependency : null,
+        adapter: sample.account.kind === 'default' ? sample.adapter : null,
+        credential_id: sample.account.kind === 'org' ? sample.account.credentialId : null,
+      })
+      .onConflict((conflict) => conflict.column('breaker_key').doNothing())
+      .execute();
+    return db
+      .selectFrom('ops.failover_breakers')
+      .select(['breaker_key', 'opened_at', 'counted_after_id', 'failed_probes_in_a_row', 'probes_in_flight'])
+      .where('breaker_key', '=', key)
+      .forUpdate()
+      .executeTakeFirstOrThrow();
+  });
 }
 
 async function saveBreaker(
@@ -360,11 +367,9 @@ async function saveBreaker(
   key: string,
   changes: Partial<Omit<BreakerRow, 'breaker_key'>>,
 ): Promise<void> {
-  await platformDb<FailoverDatabase>(tx)
-    .updateTable('failover_breakers')
-    .set(changes)
-    .where('breaker_key', '=', key)
-    .execute();
+  await scoped(tx, (db) =>
+    db.updateTable('ops.failover_breakers').set(changes).where('breaker_key', '=', key).execute(),
+  );
 }
 
 /** The attempts and vendor-side failures of the sample's account younger than WINDOW_MS, counted since `after`. */
@@ -375,25 +380,27 @@ async function windowCounts(
   upTo: string,
 ): Promise<{ attempts: number; failures: number }> {
   const from = new Date(sample.at.getTime() - BREAKER_RULE.WINDOW_MS);
-  let query = platformDb<FailoverDatabase>(tx)
-    .selectFrom('vendor_health')
-    .select([
-      sql<string>`count(*)`.as('attempts'),
-      sql<string>`count(*) filter (where failure_kind in (${sql.join(COUNTED_KINDS)}))`.as('failures'),
-    ])
-    .where('id', '>', after)
-    .where('id', '<=', upTo)
-    .where('at', '>', from);
-  if (sample.account.kind === 'default') {
-    query = query
-      .where('account_kind', '=', 'default')
-      .where('dependency', '=', sample.dependency)
-      .where('adapter', '=', sample.adapter);
-  } else {
-    query = query.where('account_kind', '=', 'org').where('credential_id', '=', sample.account.credentialId);
-  }
-  const row = await query.executeTakeFirstOrThrow();
-  return { attempts: Number(row.attempts), failures: Number(row.failures) };
+  return scoped(tx, async (db) => {
+    let query = db
+      .selectFrom('ops.vendor_health')
+      .select([
+        sql<string>`count(*)`.as('attempts'),
+        sql<string>`count(*) filter (where failure_kind in (${sql.join(COUNTED_KINDS)}))`.as('failures'),
+      ])
+      .where('id', '>', after)
+      .where('id', '<=', upTo)
+      .where('at', '>', from);
+    if (sample.account.kind === 'default') {
+      query = query
+        .where('account_kind', '=', 'default')
+        .where('dependency', '=', sample.dependency)
+        .where('adapter', '=', sample.adapter);
+    } else {
+      query = query.where('account_kind', '=', 'org').where('credential_id', '=', sample.account.credentialId);
+    }
+    const row = await query.executeTakeFirstOrThrow();
+    return { attempts: Number(row.attempts), failures: Number(row.failures) };
+  });
 }
 
 function checkedSample(sample: HealthSample): HealthSample {
