@@ -73,6 +73,7 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | Variable | What to set |
 | --- | --- |
 | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
+| `EMAIL_INBOUND_SECRET` | The secret the receiving mail service sends with each mail it posts to `/hooks/email/{routeToken}` (`Authorization: Bearer …`), from `openssl rand -base64 32`, a different one in each environment. Unset, the email channel takes no mail in (modules/email/service runbook). |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL`, `ANTHROPIC_CHAT_MODEL` | The fallback of the LLM jobs and of text chat answers: the platform's Anthropic key. Both models default to `claude-haiku-5-5`. |
 | `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (modules/ops/observability runbook, "Probe calls and API checks"). |
 | `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (modules/ops/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
@@ -105,6 +106,7 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `CHAT_CLIENT_IP_HEADER` | `x-real-ip`, which Railway's proxy sets: the visitor's address, for the text chat's limits. |
 | `CHAT_WIDGET_DIR` | Unset: the image has the built widget in its default folder. |
 | `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (modules/chat/service runbook). |
+| `EMAIL_SENDING_DOMAINS` | The domains the email vendors may send from, comma separated, such as `mail.devresponse.com`. Unset: every organization's mail goes from the email adapter's own sender with Reply-To its mailbox (modules/email/service runbook). |
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 
