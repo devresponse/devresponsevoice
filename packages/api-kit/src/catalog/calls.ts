@@ -119,6 +119,24 @@ export const chatChannelHook = defineCallRoute(
   },
 );
 
+/** A mail with its attachments, base64 in the JSON body: 25 MB of attachments take about 34 MB. */
+export const EMAIL_HOOK_BODY_LIMIT_BYTES = 36_000_000;
+
+export const emailInboundHook = defineCallRoute(
+  { kind: 'hook', bodyLimitBytes: EMAIL_HOOK_BODY_LIMIT_BYTES },
+  {
+    method: 'post',
+    path: '/hooks/email/{routeToken}',
+    operationId: 'emailInboundHook',
+    tags: ['Webhooks'],
+    summary: 'A mail to a mailbox, or a bounce',
+    description:
+      "A mail to the mailbox the route token names, as a provider-neutral JSON the receiving mail service posts, with `Authorization: Bearer` Voice's inbound secret (EMAIL_INBOUND_SECRET). Also a bounce or a complaint about a mail the mailbox sent. Stored before the answer; a repeated mail is answered as stored, and a body that isn't such a mail is a 422 (modules/email/service).",
+    request: { params: z.object({ routeToken: RouteTokenParamSchema }) },
+    responses: handled('Stored, a repeat of a mail stored before, or a mail the mailbox no longer takes.'),
+  },
+);
+
 export const mcpTools = defineCallRoute(
   { kind: 'tool' },
   {
@@ -159,6 +177,7 @@ export const CALL_ROUTE_CATALOG = [
   elevenLabsHook,
   telnyxHook,
   chatChannelHook,
+  emailInboundHook,
   mcpTools,
   runTool,
 ] as const;

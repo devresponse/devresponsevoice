@@ -18,6 +18,7 @@ export * from './credentials.ts';
 export * from './deletion-log.ts';
 export * from './dialer.ts';
 export * from './document-extractor.ts';
+export * from './email.ts';
 export * from './embedder.ts';
 export * from './events.ts';
 export * from './greeting-converter.ts';

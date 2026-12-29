@@ -185,6 +185,8 @@ export const ROUTE_GROUPS = [
   'chat.channels',
   'chat.conversations',
   'chat.usage',
+  'email.mailboxes',
+  'email.threads',
   'dashboard',
   'usage',
   'billing.plans',
@@ -378,6 +380,20 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     read: anyOf('voice.agents.manage', 'voice.billing.read', 'voice.billing.manage'),
     write: null,
     actAs: 'read_only',
+  },
+  /**
+   * The email channel's mailboxes (modules/email/service): the addresses an organization writes to its
+   * contacts from and receives their mail at. They configure how the organization answers, as a
+   * widget does, so the key that configures agents.
+   */
+  'email.mailboxes': { api: 'v1', paths: ['/v1/email/mailboxes'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
+  /** The email channel's threads and their mails: what contacts wrote, with the rules of calls' records. */
+  'email.threads': {
+    api: 'v1',
+    paths: ['/v1/email/threads', '/v1/email/messages'],
+    read: CALLS_READ,
+    write: null,
+    actAs: 'read_write',
   },
   /**
    * 10.4 "Dashboard" (NF-21): totals of what other groups list. Any key that reads one of those opens it,

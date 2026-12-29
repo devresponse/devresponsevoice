@@ -14,6 +14,7 @@ export * from './domains/consent.ts';
 export * from './domains/contacts.ts';
 export * from './domains/deletion-log.ts';
 export * from './domains/dialer.ts';
+export * from './domains/email.ts';
 export * from './domains/errors.ts';
 export * from './domains/knowledge.ts';
 export * from './domains/knowledge-purge.ts';
