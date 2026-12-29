@@ -1,7 +1,7 @@
 // Workspace discovery (src/workspace.ts): the root package.json's workspaces, including the module
 // packages one folder deep under modules/<module>/.
 
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, test } from '@devresponse/voice-testing';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
