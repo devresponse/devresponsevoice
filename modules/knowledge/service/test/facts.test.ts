@@ -479,6 +479,37 @@ describe('/v1/closures and /v1/faqs', () => {
     expect(stale.status).toBe(412);
     expect((await call('GET', '/v1/faqs', 'other')).body.items).toEqual([]);
   });
+
+  it('If-Match compares against the FAQ as it is once a change in progress commits (review item 32)', async () => {
+    const created = await call('POST', '/v1/faqs', 'manager', { question: 'Parking?', answer: 'Behind the building.' });
+    const id = created.body.id as string;
+    const got = await call('GET', `/v1/faqs/${id}`, 'manager');
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Another change holds the row: its answer changed, not yet committed.
+    const other = withKnowledge(database.db, ORG_A, async (tx) => {
+      await new FactStore({ now: () => NOW }).update(tx, 'faq', id, { question: 'Parking?', answer: 'Out front.' });
+      await gate;
+    });
+    const waiting = async () =>
+      database.db.transaction().execute(async (trx) => {
+        await sql`set local role none`.execute(trx);
+        const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
+          trx,
+        );
+        return rows[0]?.n ?? 0;
+      });
+    const ours = call('PATCH', `/v1/faqs/${id}`, 'manager', { answer: 'Mine.' }, { 'if-match': got.etag ?? '' });
+    // Ours waits for the row before it compares.
+    for (let i = 0; i < 200 && (await waiting()) === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(await waiting()).toBeGreaterThan(0);
+    release();
+    await other;
+    expect((await ours).status).toBe(412);
+    expect((await call('GET', `/v1/faqs/${id}`, 'manager')).body).toMatchObject({ answer: 'Out front.' });
+  });
 });
 
 // The service catalogue's copy (appointments.service.*.v1, src/consumers.ts) ---------------------------
