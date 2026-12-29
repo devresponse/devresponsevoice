@@ -2,7 +2,8 @@
 // (finish.ts) with IDs only:
 // - `calls.recording`: fetches the recording from the call's own engine and credential (7.5 "Per
 //   call"), checks its first bytes against the type it declares (10.9), stores it under the
-//   organization's prefix in the active store, and sets `calls.recording_key`. While the engine still
+//   organization's prefix in the active store, and sets `calls.recording_key` (or deletes the object
+//   again when the call was deleted meanwhile). While the engine still
 //   prepares it, the job sends itself again later, until RECORDING_GIVE_UP_MS after the call ended
 //   (contracts Q12: 24 hours unless Yuri sets another).
 // - `calls.summary`: summarizes the turns with the `llm.jobs` model through failover, into
@@ -54,7 +55,7 @@ export async function storeRecording(
   services: Services,
   data: { orgId: string; callId: string; round: number },
   again: (data: { orgId: string; callId: string; round: number }, startAfter: Date) => Promise<void>,
-): Promise<'stored' | 'none' | 'pending' | 'gave_up' | 'skipped' | 'refused'> {
+): Promise<'stored' | 'none' | 'pending' | 'gave_up' | 'skipped' | 'refused' | 'discarded'> {
   const log = services.logger.child({ org_id: data.orgId, call_id: data.callId });
   const call = await withOrg(services.db, data.orgId, (tx) =>
     scoped(tx, (db) =>
@@ -106,17 +107,39 @@ export async function storeRecording(
     return 'refused';
   }
   const key = `orgs/${encodeURIComponent(data.orgId)}/calls/${encodeURIComponent(data.callId)}/recording.${extensionFor(state.recording.contentType)}`;
-  await services.adapters.adapterFor('storage').put(key, body, { contentType: state.recording.contentType });
-  await withOrg(services.db, data.orgId, (tx) =>
-    scoped(tx, (db) =>
-      db
+  const store = services.adapters.adapterFor('storage');
+  await store.put(key, body, { contentType: state.recording.contentType });
+  const kept = await withOrg(services.db, data.orgId, (tx) =>
+    scoped(tx, async (db) => {
+      const updated = await db
         .updateTable('calls.calls')
         .set({ recording_key: key })
         .where('id', '=', data.callId)
         .where('recording_key', 'is', null)
-        .execute(),
-    ),
+        .executeTakeFirst();
+      if (Number(updated.numUpdatedRows) > 0) return true;
+      // Review item 14: nothing was updated. Another run that stored this same key keeps it; a call
+      // deleted while the recording was stored (whose delete queued no object deletion, as it had no
+      // key yet), or one that holds another key, leaves the object to nobody.
+      const now = await db
+        .selectFrom('calls.calls')
+        .select('recording_key')
+        .where('id', '=', data.callId)
+        .executeTakeFirst();
+      return now?.recording_key === key;
+    }),
   );
+  if (!kept) {
+    // pg-boss retries the job if this throws, and the next run finds the call gone and skips: the
+    // object would stay, so a failed delete is logged for the operator rather than retried here.
+    await store
+      .delete(key)
+      .catch((error: unknown) =>
+        log.error('a recording no call names could not be deleted', { error: errorName(error), key }),
+      );
+    log.info('the call was deleted while its recording was stored; the recording was removed');
+    return 'discarded';
+  }
   log.info('recording stored');
   return 'stored';
 }
