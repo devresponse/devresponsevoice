@@ -17,11 +17,12 @@ import {
   isVendorError,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { giveBackReply, type Reservation, reserveReply } from './allowance.ts';
 import { finishAnswer, type MessageRow, type Session, type StoredAnswer } from './conversations.ts';
 import { type Answer, courtesy, type Facts, instantAnswer, sourcesOf } from './instant.ts';
 import { MAX_OUTPUT_TOKENS, PASSAGE_TOKENS, systemPrompt, turnsOf } from './prompt.ts';
+import { scoped } from './scope.ts';
 import { wantedRequest } from './team.ts';
 import { WORDS } from './texts.ts';
 import { meaningfulWords } from './words.ts';
@@ -55,12 +56,14 @@ async function gather(s: Services, session: Session, query: string, keywordOnly:
     const agent =
       session.widget.agent_id === null
         ? undefined
-        : await orgDb(tx)
-            .selectFrom('agents')
-            .select(['name', 'extra_instructions'])
-            .where('id', '=', session.widget.agent_id)
-            .where('deleted_at', 'is', null)
-            .executeTakeFirst();
+        : await scoped(tx, (trx) =>
+            trx
+              .selectFrom('core.agents')
+              .select(['name', 'extra_instructions'])
+              .where('id', '=', session.widget.agent_id as string)
+              .where('deleted_at', 'is', null)
+              .executeTakeFirst(),
+          );
     // Last: a search that fails answers from the hours and services alone.
     let passages: FoundPassage[] = [];
     try {

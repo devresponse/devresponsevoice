@@ -20,7 +20,11 @@
 | `src/limits.ts`, `src/human-check.ts` | Limits per address and conversation; the optional human check |
 | `src/jobs.ts` | `chat.app`, `chat.staff_email`, and `chat.retention`, nightly at 04:07 UTC |
 | `src/env.ts`, `src/runtime.ts` | The settings, all optional, and what is kept per process |
-| `migrations/` | The eight `chat_*` tables of design 21.5 |
+| `src/tables.ts`, `src/scope.ts` | The `chat.*` tables and the core tables chat reads; `scoped()` runs a query as the chat module |
+| `src/events.ts` | The chat events written to `chat.outbox`: conversation started, updated and deleted; message created and updated; hand-off requested and handled |
+| `src/contacts.ts`, `src/consumers.ts` | A conversation's contact: found in `core.contact_identities` when it starts, and kept up to date by the consumer `chat_contacts` on `core.contact.*` |
+| `src/handoffs.ts` | Hand-off requests in `chat.handoff_requests`: read, list and mark handled |
+| `db/migrations/20261229000300_chat_baseline.sql` | The `chat` schema (in the repository's `db/migrations/`) |
 
 ## How a message is answered
 
@@ -55,4 +59,4 @@ Not covered: a real device. The keyboard is a stand-in that shrinks the visual v
 
 ## Wiring
 
-The server discovers the routes, jobs, migrations and settings. The package uses `knowledge` (W1-KNOW), `failover` (W1-FAIL), `messages` (W1-APPT), `people` (W1-API) and `keys` (the key wrapper) through `domain(services, key)`.
+The server discovers the routes, jobs, migrations and settings. The package uses `knowledge` (W1-KNOW), `failover` (W1-FAIL), `events` (W1-EVT; the public `message.created` for a hand-off), `people` (W1-API) and `keys` (the key wrapper) through `domain(services, key)`. Every query runs inside `inModule(tx, 'chat')`; core is only read.

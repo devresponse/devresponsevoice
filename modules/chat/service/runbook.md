@@ -12,7 +12,7 @@ An organization that has used its replies up still gets instant answers.
 ## The AI bill rises, or the chat is abused
 
 1. Lower the platform's daily limit: `PATCH /v1/ops/chat/settings` with `{ "daily_ai_replies": 0 }` turns AI answers off everywhere at once; instant answers go on. `GET` shows today's count.
-2. Find who: `select org_id, ai_replies from chat_usage where month = '2027-01' order by ai_replies desc limit 20;` as the platform.
+2. Find who: `select org_id, ai_replies from chat.usage where month = '2027-01' order by ai_replies desc limit 20;` as `voice_chat_platform`.
 3. For one organization, set its own allowance to 0.
 4. Turn on the human check (below).
 
