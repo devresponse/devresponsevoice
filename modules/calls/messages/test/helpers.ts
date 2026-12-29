@@ -7,13 +7,10 @@
 // task service's calls.tasks rows, chat's conversations) are written as those modules (`inModule`).
 
 import type {
-  AdapterLookup,
-  AllowanceUseCheck,
   AllowanceUseRefusal,
   AppointmentId,
   AppointmentRecord,
   AppointmentService,
-  BillingLimits,
   CallbackTaskInput,
   CallbackTaskResult,
   CallContext,
@@ -23,16 +20,15 @@ import type {
   ContactId,
   ContactRecord,
   ContactService,
-  CountableTextSegments,
-  Credential,
-  CredentialBinding,
-  CredentialResolver,
   E164,
   OrgId,
   OrgTransaction,
+  SmsFailure,
+  SmsSendInput,
+  SmsSendResult,
+  SmsService,
   TaskService,
 } from '@devresponse/voice-contracts';
-import { OwnCarrierUnavailableError } from '@devresponse/voice-contracts';
 import { FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
 import type {
   CallerVerificationDriver,
@@ -257,89 +253,59 @@ export class RecordingCallbacks implements Pick<TaskService, 'get' | 'createCall
   }
 }
 
-/** A text the stub carrier sent, with the carrier and credential it was bound to. */
+/** A text the stub sms module sent, as caller verification handed it over. */
 export interface StubText {
-  carrier: string;
-  credentialId: string;
+  orgId: OrgId;
+  kind: SmsSendInput['kind'];
   from: E164;
   to: E164;
   body: string;
-  statusUrl?: string;
+  contactId: string | null;
+  source: SmsSendInput['source'] | null;
 }
 
 /**
- * What caller verification reads to text a code, in one stub: the adapter lookup's `adapter` (a
- * carrier that records what it sends), the credentials' `byId`, consent's `optedOut`, and the
- * limits' `checkUse` and `countTextSegments`. Test controls are its public fields and methods.
+ * What caller verification reads to text a code, in one stub: consent's `optedOut`, and the sms
+ * module's `canSend` and `send` (contracts SmsService), which keeps each text with its body as given.
+ * The carrier and account a text goes through are the sms module's (modules/sms/service tests). Test
+ * controls are its public fields.
  */
-export class TextingWorld
-  implements
-    Pick<AdapterLookup, 'adapter'>,
-    Pick<CredentialResolver, 'byId'>,
-    Pick<ConsentService, 'optedOut'>,
-    Pick<BillingLimits, 'checkUse' | 'countTextSegments'>
-{
+export class TextingWorld implements Pick<ConsentService, 'optedOut'>, Pick<SmsService, 'canSend' | 'send'> {
   readonly outbox: StubText[] = [];
   readonly optedOutNumbers = new Set<E164>();
+  /** The limits refuse the organization's texts (canSend answers `allowance`). */
   readonly textRefusals = new Map<OrgId, AllowanceUseRefusal>();
-  readonly counted: Array<{ orgId: OrgId; segments: number; paidBy: string }> = [];
-  readonly lookups: Array<{ dependency: string; id: string; credentialId: string | null }> = [];
-  /** Carriers whose sends fail, as a carrier that is down. */
-  readonly down = new Set<string>();
-  /** Credential IDs whose key can't be read (OwnCarrierUnavailableError `unreadable`). */
-  readonly unreadable = new Set<string>();
-  /** Credential IDs removed (`byId` answers null). */
-  readonly removed = new Set<string>();
-  /** Carrier adapter IDs that are coded. */
-  readonly coded = new Set<string>(['twilio', 'telnyx']);
-
-  // biome-ignore lint/suspicious/noExplicitAny: the stub stands for any dependency's adapter
-  adapter(dependency: string, id: string, bind?: CredentialBinding): any {
-    const credentialId = bind !== undefined && 'credential' in bind ? bind.credential.id : null;
-    this.lookups.push({ dependency, id, credentialId });
-    if (dependency !== 'carrier' || !this.coded.has(id)) return null;
-    return {
-      sendText: async (message: { from: E164; to: E164; body: string; statusUrl?: string }) => {
-        if (this.down.has(id)) throw new Error(`carrier ${id} is down`);
-        this.outbox.push({ carrier: id, credentialId: credentialId ?? 'env:default', ...message });
-        return { id: `SM${this.outbox.length}`, segments: 1 };
-      },
-    };
-  }
-
-  async byId(id: string): Promise<Credential | null> {
-    if (this.unreadable.has(id)) {
-      throw new OwnCarrierUnavailableError({
-        orgId: 'org_x',
-        vendor: 'twilio',
-        credentialId: id,
-        reason: 'unreadable',
-      });
-    }
-    if (this.removed.has(id)) return null;
-    return {
-      id,
-      source: id.startsWith('env:') ? 'default' : 'org',
-      orgId: null,
-      routeToken: `rt_${id}`,
-      version: 1,
-      vendor: 'twilio',
-      accountSid: 'AC0',
-      apiKeySid: 'SK0',
-    } as unknown as Credential;
-  }
+  /** canSend answers this for the organization: its number, carrier or account can't be used. */
+  readonly unavailable = new Map<OrgId, SmsFailure>();
+  /** send fails for the organization with this reason, as a carrier that fails the send. */
+  readonly sendFailures = new Map<OrgId, SmsFailure>();
+  /** The `from` each canSend was asked about. */
+  readonly checked: Array<E164 | undefined> = [];
 
   async optedOut(_tx: OrgTransaction, phone: E164): Promise<boolean> {
     return this.optedOutNumbers.has(phone);
   }
 
-  async checkUse(tx: OrgTransaction): Promise<AllowanceUseCheck> {
-    const refusal = this.textRefusals.get(tx.orgId);
-    return refusal === undefined ? { allowed: true } : { allowed: false, reason: refusal };
+  async canSend(tx: OrgTransaction, input: { from?: E164 }): Promise<{ ok: true } | { ok: false; reason: SmsFailure }> {
+    this.checked.push(input.from);
+    const reason = this.unavailable.get(tx.orgId) ?? (this.textRefusals.has(tx.orgId) ? 'allowance' : undefined);
+    return reason === undefined ? { ok: true } : { ok: false, reason };
   }
 
-  async countTextSegments(tx: OrgTransaction, input: CountableTextSegments): Promise<void> {
-    this.counted.push({ orgId: tx.orgId, segments: input.segments, paidBy: input.paidBy });
+  async send(tx: OrgTransaction, input: SmsSendInput): Promise<SmsSendResult> {
+    const reason = this.sendFailures.get(tx.orgId);
+    if (reason !== undefined) return { status: 'failed', messageId: `sms_failed_${this.outbox.length}`, reason };
+    this.outbox.push({
+      orgId: tx.orgId,
+      kind: input.kind,
+      from: input.from as E164,
+      to: input.to,
+      body: input.body,
+      contactId: input.contactId ?? null,
+      source: input.source ?? null,
+    });
+    const id = `sms_${this.outbox.length}`;
+    return { status: 'sent', messageId: id, carrierMessageId: `SM${this.outbox.length}`, segments: 1 };
   }
 
   /** The codes texted, as the caller would read them back, to whom. */
@@ -369,7 +335,7 @@ export interface Harness {
   callbacks: RecordingCallbacks;
   /** The jobs the services sent, oldest first. */
   sentJobs: SentJob[];
-  /** The carrier, credentials, opt-outs and text allowance the verification reads. */
+  /** The opt-outs and the sms module the verification reads. */
   texting: TextingWorld;
   /** The createCallback errors `messages` reported (onCallbackFailure), oldest first. */
   callbackFailures: Array<{ orgId: OrgId; error: unknown }>;
@@ -404,10 +370,8 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     appointments: () => appointments,
     tasks: () => callbacks,
     events: () => events,
-    adapters: () => texting,
-    credentials: () => texting,
     consent: () => texting,
-    limits: () => texting,
+    sms: () => texting,
     jobs: () => ({
       send: async (definition, data, sendOptions) => {
         sentJobs.push({

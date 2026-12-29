@@ -6,15 +6,15 @@
 // Every method runs as the calls module (db.ts); an appointment's owner is read through the
 // contracts' AppointmentService (`get`), never from the appointments schema.
 //
-// A code goes out from the organization's number on the call, through the carrier that holds the
-// number (`core.phone_numbers.carrier`), bound with the credential of the account that holds it
-// (`core.phone_numbers.credential_id`, read with `byId`): never the active `carrier` adapter, never
-// `credentialFor`. When that carrier or account can't be used, verifyCaller answers `unavailable`, and
-// the text never moves to another carrier or account (review items 64, 65).
+// A code goes out from the organization's number on the call, through the sms module (contracts
+// SmsService, kind `verification`): it sends it at once, in this transaction, through the carrier and
+// account that hold the number (never the active `carrier` adapter, never `credentialFor`), keeps the
+// text with the code masked, and counts its segments. When the number, that carrier or that account
+// can't be used, or the limits refuse the text, verifyCaller answers `unavailable`, and the text never
+// moves to another carrier or account (review items 64, 65).
 
 import {
   CALLER_VERIFICATION,
-  CARRIER_STATUS_URL_PARAMS,
   type CallContext,
   CallerPinSchema,
   type CallerVerification,
@@ -26,7 +26,6 @@ import {
   type NumberGuard,
   type OrgTransaction,
   type PendingVerification,
-  paidBy,
   VERIFY_CALLER_METHODS,
   type VerifiedContact,
   type VerifyCallerInput,
@@ -52,11 +51,6 @@ export interface VerificationOptions {
    * `referenceNumberGuard` until W2-RULES's guard replaces it (QUESTIONS.md Q16).
    */
   numberGuard: NumberGuard;
-  /**
-   * The platform's public origin (`VOICE_PUBLIC_ORIGIN`), for each code text's status webhook
-   * (contracts Q265). Without it codes still go out, with no status URL, and a warning is logged once.
-   */
-  publicOrigin?: string | undefined;
   /** Checks one call may start (CallerVerificationOptions; contracts Q131). Default ATTEMPTS_PER_CALL. */
   attemptsPerCall?: number;
   /** scrypt's cost for new PINs, as log2 N (secrets.ts). Default PIN_HASH_LOG2_N. */
@@ -92,8 +86,6 @@ export class PostgresCallerVerification implements CallerVerification {
   readonly #numberGuard: NumberGuard;
   readonly #attemptsPerCall: number;
   readonly #codes: () => string;
-  readonly #publicOrigin: string | undefined;
-  #warnedNoOrigin = false;
 
   constructor(options: VerificationOptions) {
     const attempts = options.attemptsPerCall ?? ATTEMPTS_PER_CALL;
@@ -103,7 +95,6 @@ export class PostgresCallerVerification implements CallerVerification {
     this.#numberGuard = options.numberGuard;
     this.#attemptsPerCall = attempts;
     this.#codes = options.codes ?? newTextCode;
-    this.#publicOrigin = options.publicOrigin === undefined ? undefined : withoutTrailingSlashes(options.publicOrigin);
     this.pinHashLog2N = options.pinHashLog2N ?? PIN_HASH_LOG2_N;
   }
 
@@ -326,27 +317,28 @@ export class PostgresCallerVerification implements CallerVerification {
         'Too many codes were texted to this person today. Use pin if the keypad works, or offer to take a message.',
       );
     }
-    const sender = await this.#sender(tx, ctx);
-    const check = await this.#deps.limits().checkUse(tx, { kind: 'text_segment', paidBy: sender.paidBy });
-    if (!check.allowed) throw cantText();
+    // The number on the call, its carrier and account, and the limits' room for one more text (the sms module).
+    const from = await this.#from(tx, ctx);
+    const sms = this.#deps.sms();
+    const ready = await sms.canSend(tx, { from });
+    if (!ready.ok) throw cantText();
     if (call.attempts_left === 0) return { status: 'not_verified', attempts_left: 0 };
 
     const code = this.#codes();
-    let sent: { id: string; segments: number | null };
-    try {
-      const statusUrl = this.#statusUrl(tx, sender);
-      sent = await sender.carrier.sendText({
-        from: sender.from,
-        to: whom.phone,
-        body: codeText(code),
-        ...(statusUrl === undefined ? {} : { statusUrl }),
-      });
-    } catch (error) {
+    const sent = await sms.send(tx, {
+      to: whom.phone,
+      from,
+      body: codeText(code),
+      kind: 'verification',
+      contactId: whom.contactId,
+      sentBy: { kind: 'agent', id: null },
+      source: { module: 'calls', id: ctx.callId },
+    });
+    if (sent.status !== 'sent') {
       this.#deps.logger().warn('a verification code could not be texted; the caller was told to use another way', {
         orgId: tx.orgId,
         callId: ctx.callId,
-        carrier: sender.carrierId,
-        error,
+        reason: sent.status === 'failed' ? sent.reason : sent.status,
       });
       throw cantText();
     }
@@ -361,20 +353,14 @@ export class PostgresCallerVerification implements CallerVerification {
       pending_since: now,
       pending_code_hash: hashCode(code),
     });
-    if (sent.segments !== null) {
-      await this.#deps
-        .limits()
-        .countTextSegments(tx, { carrierMessageId: sent.id, segments: sent.segments, paidBy: sender.paidBy });
-    }
     return { status: 'code_sent', attempts_left: call.attempts_left - 1 };
   }
 
   /**
    * The organization's number on the call (inbound: the number called; outbound: the number calling
-   * from), its carrier bound to the account that holds it, and who pays for the text. `unavailable`
-   * when any of it can't be had: no such number, no such carrier, a credential removed or unreadable.
+   * from). `unavailable` when the call has none.
    */
-  async #sender(tx: OrgTransaction, ctx: CallContext) {
+  async #from(tx: OrgTransaction, ctx: CallContext): Promise<E164> {
     const db = callsDb(tx);
     const callRow = await db
       .selectFrom('calls.calls')
@@ -384,49 +370,7 @@ export class PostgresCallerVerification implements CallerVerification {
       .executeTakeFirst();
     const from = callRow === undefined ? null : ctx.direction === 'inbound' ? callRow.to_number : callRow.from_number;
     if (from === null || from === undefined) throw cantText();
-    const number = await db
-      .selectFrom('core.phone_numbers')
-      .select(['carrier', 'credential_id'])
-      .where('org_id', '=', tx.orgId)
-      .where('e164', '=', from)
-      .executeTakeFirst();
-    if (number === undefined) throw cantText();
-    let credential: Awaited<ReturnType<ReturnType<MessageDeps['credentials']>['byId']>>;
-    try {
-      credential = await this.#deps.credentials().byId(number.credential_id);
-    } catch {
-      // An unreadable key (OwnCarrierUnavailableError `unreadable`, Q247) or the store being down.
-      throw cantText();
-    }
-    if (credential === null) throw cantText();
-    const carrier = this.#deps.adapters().adapter('carrier', number.carrier, { credential });
-    if (carrier === null) throw cantText();
-    return {
-      carrier,
-      carrierId: number.carrier,
-      from: from as E164,
-      paidBy: paidBy(credential),
-      routeToken: credential.routeToken,
-    };
-  }
-
-  /**
-   * The text's status webhook (Carrier.sendText; contracts Q265): `/hooks/{carrier}/{routeToken}/sms`
-   * with the route token of the credential that sends it, and the sending number as `number`, so call
-   * setup counts the text's segments for this organization. Undefined without a public origin.
-   */
-  #statusUrl(tx: OrgTransaction, sender: { carrierId: string; from: E164; routeToken: string }): string | undefined {
-    if (this.#publicOrigin === undefined) {
-      if (!this.#warnedNoOrigin) {
-        this.#warnedNoOrigin = true;
-        this.#deps.logger().warn('VOICE_PUBLIC_ORIGIN is not set, so code texts go out without a status URL', {
-          orgId: tx.orgId,
-        });
-      }
-      return undefined;
-    }
-    const path = `/hooks/${encodeURIComponent(sender.carrierId)}/${encodeURIComponent(sender.routeToken)}/sms`;
-    return `${this.#publicOrigin}${path}?${CARRIER_STATUS_URL_PARAMS.number}=${encodeURIComponent(sender.from)}`;
+    return from as E164;
   }
 
   /** Whom the check is for (10.3; contracts Q21, Q136), with their number on file. */
@@ -612,10 +556,4 @@ function verifiedOn(
   return verified.some(
     (entry) => entry.contactId === contactId && VERIFY_CALLER_METHODS[direction].includes(entry.method),
   );
-}
-
-function withoutTrailingSlashes(origin: string): string {
-  let end = origin.length;
-  while (end > 0 && origin[end - 1] === '/') end -= 1;
-  return origin.slice(0, end);
 }

@@ -6,14 +6,12 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type {
-  AdapterLookup,
   AppointmentService,
-  BillingLimits,
   ConsentService,
   ContactService,
-  CredentialResolver,
   EventSink,
   OrgTransaction,
+  SmsService,
   TaskService,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
@@ -31,14 +29,13 @@ export interface MessageDeps {
   tasks(): Pick<TaskService, 'get' | 'createCallback'>;
   /** W1-EVT: the organization's public events (`message.created`), sent inside inModule(tx, 'calls'). */
   events(): EventSink<OrgTransaction>;
-  /** The adapter lookup (`Services.adapters`): the carrier that holds the organization's number. */
-  adapters(): Pick<AdapterLookup, 'adapter'>;
-  /** W1-CRED: the credential of the account that holds the number (`byId`, never `credentialFor`). */
-  credentials(): Pick<CredentialResolver, 'byId'>;
   /** W2-CONSENT: whether a person opted out, before a code is texted. */
   consent(): Pick<ConsentService, 'optedOut'>;
-  /** W1-LIM: whether the organization may send one more text, and the segments it sent. */
-  limits(): Pick<BillingLimits, 'checkUse' | 'countTextSegments'>;
+  /**
+   * W2-SMS (contracts SmsService): whether a text can go from the number on the call, and the code
+   * text itself, through the carrier and account that hold that number, with its segments counted.
+   */
+  sms(): Pick<SmsService, 'canSend' | 'send'>;
   /** The jobs (`Services.jobs`): the voicemail email is queued in recordVoicemail's transaction. */
   jobs(): { send: JobSender };
 }
@@ -52,10 +49,8 @@ export function depsFromServices(services: Services): MessageDeps {
     appointments: () => domain(services, 'appointments'),
     tasks: () => domain(services, 'tasks'),
     events: () => domain(services, 'events'),
-    adapters: () => services.adapters,
-    credentials: () => domain(services, 'credentials'),
     consent: () => domain(services, 'consent'),
-    limits: () => domain(services, 'limits'),
+    sms: () => domain(services, 'sms'),
     jobs: () => services.jobs,
   };
 }

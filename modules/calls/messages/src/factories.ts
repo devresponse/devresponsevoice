@@ -4,7 +4,7 @@
 // net (W1-SAFE) and the chat (W2-CHAT) read them as `domain(services, 'messages')` and
 // `domain(services, 'verification')`.
 
-import { env as apiKitEnv, type Services } from '@devresponse/voice-api-kit';
+import type { Services } from '@devresponse/voice-api-kit';
 import { depsFromServices } from './deps.ts';
 import { type CallbackFailureReport, PostgresMessageService } from './messages.ts';
 import { PostgresCallerVerification, type VerificationOptions } from './verification.ts';
@@ -27,17 +27,13 @@ export function createMessageService(
 /**
  * The `verification` service (CallerVerification), stateless like `messages`. `numberGuard` is
  * required: the contracts' `referenceNumberGuard` until W2-RULES's guard replaces it (QUESTIONS.md
- * Q16). It texts codes through `services.adapters` with the credential
- * `domain(services, 'credentials').byId` reads, and asks `consent` and `limits` first. Each code
- * text's status URL starts with `publicOrigin`, or the API kit's `VOICE_PUBLIC_ORIGIN` when not given.
+ * Q16). It asks `consent` first, and texts codes through the sms module
+ * (`domain(services, 'sms')`, contracts SmsService), which sends them through the carrier and account
+ * that hold the number on the call.
  */
 export function createVerificationService(
   services: Services,
   options: Omit<VerificationOptions, 'deps'>,
 ): PostgresCallerVerification {
-  return new PostgresCallerVerification({
-    deps: depsFromServices(services),
-    ...options,
-    publicOrigin: options.publicOrigin ?? apiKitEnv.read().VOICE_PUBLIC_ORIGIN,
-  });
+  return new PostgresCallerVerification({ deps: depsFromServices(services), ...options });
 }
