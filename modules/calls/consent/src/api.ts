@@ -11,11 +11,9 @@ import type {
   E164,
   OrgTransaction,
 } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
+import { inModule } from '@devresponse/voice-db';
 import { sql } from 'kysely';
-import type { ConsentTables } from './tables.ts';
-
-type Db = ConsentTables & VoiceDatabase;
+import { sourceOf } from './tables.ts';
 
 /** A consent record as the API answers it (catalog `Consent`). */
 export interface ConsentJson {
@@ -70,37 +68,40 @@ export async function listConsents(
   tx: OrgTransaction,
   query: { phone: E164; limit: number; after?: ConsentPosition },
 ): Promise<{ items: Array<ConsentRecord & { seq: string }>; next: ConsentPosition | null }> {
-  let select = orgDb<Db>(tx)
-    .selectFrom('consents')
-    .select([
-      'id',
-      'e164',
-      'channel',
-      'purpose',
-      'status',
-      'source_kind',
-      'source_ref',
-      'wording',
-      'in_writing',
-      'at',
-      sql<string>`seq::text`.as('seq'),
-    ])
-    .where('org_id', '=', tx.orgId)
-    .where('e164', '=', query.phone);
-  const after = query.after;
-  if (after !== undefined) select = select.where(sql<boolean>`(at, seq) < (${after.at}, ${after.seq}::bigint)`);
-  const rows = await select
-    .orderBy('at', 'desc')
-    .orderBy('seq', 'desc')
-    .limit(query.limit + 1)
-    .execute();
+  const rows = await inModule(tx, 'calls', (trx) => {
+    let select = trx
+      .selectFrom('core.consents')
+      .select([
+        'id',
+        'address',
+        'channel',
+        'purpose',
+        'status',
+        'source_module',
+        'source_id',
+        'wording',
+        'in_writing',
+        'at',
+        sql<string>`seq::text`.as('seq'),
+      ])
+      .where('org_id', '=', tx.orgId)
+      .where('address', '=', query.phone)
+      .where('channel', 'in', ['voice', 'sms']);
+    const after = query.after;
+    if (after !== undefined) select = select.where(sql<boolean>`(at, seq) < (${after.at}, ${after.seq}::bigint)`);
+    return select
+      .orderBy('at', 'desc')
+      .orderBy('seq', 'desc')
+      .limit(query.limit + 1)
+      .execute();
+  });
   const items = rows.slice(0, query.limit).map((row) => ({
     id: row.id,
-    phone: row.e164,
+    phone: row.address,
     channel: row.channel as ConsentChannel,
     purpose: row.purpose as ConsentPurpose,
     status: row.status as ConsentStatus,
-    source: { kind: row.source_kind as ConsentSource['kind'], ref: row.source_ref },
+    source: sourceOf(row),
     wording: row.wording,
     inWriting: row.in_writing,
     at: new Date(row.at),

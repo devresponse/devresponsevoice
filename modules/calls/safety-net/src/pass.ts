@@ -3,7 +3,7 @@
 // that has its Sync service gets its trunks pointed at its URL and its map pushed. One account's
 // failure is logged and leaves the others to run.
 
-import { platformDb, reportDeadMansSwitch, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, reportDeadMansSwitch, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { accountRow, accountsInUse, pointTrunks } from './accounts.ts';
 import type { SafetyNetDeps } from './deps.ts';
@@ -38,6 +38,8 @@ export async function mapSyncPass(
       deps.logger.error('safety-net map sync failed for an account', { credential_id: credentialId, error });
     }
   }
+  // The ops module's ops.dead_mans_switches, through ops.report_switch in a platform transaction of its
+  // own as the ops module (packages/db switches.ts).
   const age = await oldestMapAgeMs(deps.db, inUse);
   if (age !== null) await reportDeadMansSwitch(deps.db, 'safety_net_map', age);
   return result;
@@ -53,10 +55,12 @@ export async function oldestMapAgeMs(db: Kysely<VoiceDatabase>, accounts: readon
   if (accounts.length === 0) return 0;
   try {
     const row = await withPlatform(db, (tx) =>
-      sql<{ age_ms: string | null }>`
-        select max(greatest(0, extract(epoch from clock_timestamp() - coalesce(map_checked_at, created_at)) * 1000))::bigint as age_ms
-          from safety_net_accounts
-         where credential_id = any(${[...accounts]}::text[])`.execute(platformDb(tx)),
+      inModule(tx, 'calls', (trx) =>
+        sql<{ age_ms: string | null }>`
+          select max(greatest(0, extract(epoch from clock_timestamp() - coalesce(map_checked_at, created_at)) * 1000))::bigint as age_ms
+            from calls.safety_net_accounts
+           where credential_id = any(${[...accounts]}::text[])`.execute(trx),
+      ),
     );
     return Number(row.rows[0]?.age_ms ?? 0);
   } catch {

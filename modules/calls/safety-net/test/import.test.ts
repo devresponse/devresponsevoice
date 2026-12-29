@@ -5,19 +5,24 @@
 
 import { METRICS, RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
 import { recordMetrics } from '@devresponse/voice-core/testing';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { Kysely } from 'kysely';
 import { deployAccount } from '../src/accounts.ts';
 import { SYNC_NAMES } from '../src/function.ts';
 import { ALERTS, importPass, RECONCILE_AFTER_MS } from '../src/import.ts';
 import { purgeVoicemailRecordings } from '../src/purge.ts';
-import type { SafetyNetTables } from '../src/tables.ts';
 import type { FakeTwilioAccountState } from './fake-twilio-api.ts';
-import { clearAll, ownAccount, seedNumber, seedTrunk, setSafetyNet, type World, world } from './helpers.ts';
-
-type Db = Kysely<SafetyNetTables & VoiceDatabase>;
+import {
+  clearAll,
+  ownAccount,
+  seedNumber,
+  seedTrunk,
+  setCallsSettings,
+  setSafetyNet,
+  type World,
+  world,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const A = 'org_import_a';
@@ -37,21 +42,28 @@ beforeAll(async () => {
   await database.seedOrg(B);
   for (const org of [A, B]) {
     await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .insertInto('agents')
-        .values({ id: `agt_${org}`, org_id: org, name: 'Front desk' })
-        .execute(),
+      inModule(tx, 'core', (trx) =>
+        trx
+          .insertInto('core.agents')
+          .values({ id: `agt_${org}`, org_id: org, name: 'Front desk' })
+          .onConflict((oc) => oc.column('id').doNothing())
+          .execute(),
+      ),
     );
   }
 });
 
 beforeEach(async () => {
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.callback_requests').execute();
+      await trx.deleteFrom('calls.voicemails').execute();
+      await trx.deleteFrom('calls.calls').execute();
+      await trx.deleteFrom('calls.outbox').execute();
+    }),
+  );
+  // Also empties calls.org_settings, so no organization keeps a recording retention.
   await clearAll(database);
-  await withPlatform(database.db, async (tx) => {
-    await (platformDb(tx) as unknown as Db).deleteFrom('safety_net_voicemails').execute();
-    await platformDb(tx).deleteFrom('calls').execute();
-    await platformDb(tx).updateTable('orgs').set({ recording_retention_days: null }).execute();
-  });
   w = world(database);
   await setSafetyNet(database, A, { mode: 'voicemail' });
   await setSafetyNet(database, B, { mode: 'voicemail' });
@@ -107,9 +119,39 @@ function voicemail(to: string, opts: { from?: string | null; seconds?: number; a
   return { callSid, recordingSid };
 }
 
+/** The organization's safety-net voicemails, each with the ID of the message (callback request) naming it. */
 async function rows(orgId: string) {
   return withOrg(database.db, orgId, (tx) =>
-    (orgDb(tx) as unknown as Db).selectFrom('safety_net_voicemails').selectAll().orderBy('received_at').execute(),
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .selectFrom('calls.voicemails as v')
+        .selectAll('v')
+        .select((eb) =>
+          eb
+            .selectFrom('calls.callback_requests as m')
+            .select('m.id')
+            .whereRef('m.voicemail_id', '=', 'v.id')
+            .limit(1)
+            .as('message_id'),
+        )
+        .where('v.source', '=', 'safety_net')
+        .orderBy('v.received_at')
+        .execute(),
+    ),
+  );
+}
+
+/** The organization's `calls.voicemail.received.v1` events in the calls outbox, oldest first. */
+async function voicemailEvents(orgId: string) {
+  return withOrg(database.db, orgId, (tx) =>
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .selectFrom('calls.outbox')
+        .select(['aggregate_type', 'aggregate_id', 'aggregate_version', 'payload'])
+        .where('type', '=', 'calls.voicemail.received.v1')
+        .orderBy('id')
+        .execute(),
+    ),
   );
 }
 
@@ -144,13 +186,39 @@ describe('the import', () => {
 
     // A can't see B's row, under its own organization's transaction.
     const seen = await withOrg(database.db, A, (tx) =>
-      (orgDb(tx) as unknown as Db).selectFrom('safety_net_voicemails').select('org_id').execute(),
+      inModule(tx, 'calls', (trx) => trx.selectFrom('calls.voicemails').select('org_id').execute()),
     );
     expect(seen.map((r) => r.org_id)).toEqual([A]);
 
     // Deleted at Twilio once imported; the call items wait for the lost-recording check.
     expect(account.deletedRecordings.sort()).toEqual([a.recordingSid, b.recordingSid].sort());
     expect(listKinds()).toEqual(['call', 'call']);
+  });
+
+  it('emits calls.voicemail.received.v1 once per voicemail, naming its message (calls baseline header)', async () => {
+    voicemail(NUM_A, { seconds: 42 });
+    await importPass(w.deps);
+    await importPass(w.deps);
+    const [row] = await rows(A);
+    const events = await voicemailEvents(A);
+    expect(events.length).toBe(1);
+    expect(events[0]).toMatchObject({
+      aggregate_type: 'voicemail',
+      aggregate_id: row?.id,
+      aggregate_version: String(row?.version),
+    });
+    expect(events[0]?.payload).toEqual({
+      voicemail_id: row?.id,
+      source: 'safety_net',
+      callback_request_id: row?.message_id,
+      phone_number_id: 'num_a',
+      contact_id: null,
+      from_number: CALLER,
+      received_at: row?.received_at.toISOString(),
+      duration_seconds: 42,
+      has_recording: true,
+    });
+    expect(await voicemailEvents(B)).toEqual([]);
   });
 
   it('imports a voicemail once, even when the import runs again or stopped half way', async () => {
@@ -303,22 +371,24 @@ describe('the calls the safety net took', () => {
 
   it('counts a call the limits passed on in a warning line instead', async () => {
     await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .insertInto('calls')
-        .values({
-          id: 'call_refused',
-          org_id: A,
-          agent_id: `agt_${A}`,
-          direction: 'inbound',
-          from_number: CALLER,
-          to_number: NUM_A,
-          engine: 'gpt-live',
-          status: 'ended',
-          outcome: 'out_of_minutes',
-          started_at: new Date(w.clock.now().getTime() - 20_000),
-          ended_at: new Date(w.clock.now().getTime() - 20_000),
-        })
-        .execute(),
+      inModule(tx, 'calls', (trx) =>
+        trx
+          .insertInto('calls.calls')
+          .values({
+            id: 'call_refused',
+            org_id: A,
+            agent_id: `agt_${A}`,
+            direction: 'inbound',
+            from_number: CALLER,
+            to_number: NUM_A,
+            engine: 'gpt-live',
+            status: 'ended',
+            outcome: 'out_of_minutes',
+            started_at: new Date(w.clock.now().getTime() - 20_000),
+            ended_at: new Date(w.clock.now().getTime() - 20_000),
+          })
+          .execute(),
+      ),
     );
     voicemail(NUM_A);
     voicemail(NUM_A, { from: '+15145550192' });
@@ -381,9 +451,7 @@ describe('a recording whose list item never came', () => {
 
 describe('the nightly purge', () => {
   it("deletes recordings past the organization's retention from every store, and keeps the message", async () => {
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ recording_retention_days: 30 }).where('id', '=', B).execute(),
-    );
+    await setCallsSettings(database, B, { recording_retention_days: 30 });
     voicemail(NUM_A);
     voicemail(NUM_B);
     await importPass(w.deps);
@@ -413,11 +481,13 @@ describe('from the call to the message', () => {
     const { mapSyncPass } = await import('../src/pass.ts');
     await mapSyncPass(w.deps, async () => {});
     const row = await withPlatform(database.db, (tx) =>
-      (platformDb(tx) as unknown as Db)
-        .selectFrom('safety_net_accounts')
-        .select('url')
-        .where('credential_id', '=', 'env:twilio')
-        .executeTakeFirstOrThrow(),
+      inModule(tx, 'calls', (trx) =>
+        trx
+          .selectFrom('calls.safety_net_accounts')
+          .select('url')
+          .where('credential_id', '=', 'env:twilio')
+          .executeTakeFirstOrThrow(),
+      ),
     );
     // Voice is down: only Twilio's side runs.
     const fn = w.cloud.runtime(row.url as string);

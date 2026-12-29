@@ -2,7 +2,7 @@
 // (briefs Q24, Q25), against the fake Twilio cloud and the test database; then calling the deployed
 // Function, from the source that was uploaded, with nothing of Voice running.
 
-import { orgDb, platformDb, readDeadMansSwitches, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, readDeadMansSwitches, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -66,16 +66,15 @@ async function twoAccounts() {
 }
 
 async function trunkUrl(id: string): Promise<string | null> {
-  return withPlatform(
-    database.db,
-    async (tx) =>
-      (
-        await platformDb(tx)
-          .selectFrom('trunks')
-          .select('disaster_recovery_url')
-          .where('id', '=', id)
-          .executeTakeFirstOrThrow()
-      ).disaster_recovery_url,
+  return withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', async (trx) => {
+      const row = await trx
+        .selectFrom('core.trunks')
+        .select('disaster_recovery_url')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      return row.disaster_recovery_url;
+    }),
   );
 }
 
@@ -144,10 +143,9 @@ describe('deployAccount', () => {
     expect(w.cloud.account(w.platform).syncServices.size).toBe(1);
 
     await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .updateTable('safety_net_accounts' as never)
-        .set({ function_hash: 'older' } as never)
-        .execute(),
+      inModule(tx, 'calls', (trx) =>
+        trx.updateTable('calls.safety_net_accounts').set({ function_hash: 'older' }).execute(),
+      ),
     );
     await deployAccount(w.deps, 'env:twilio');
     const [environment] = w.cloud.account(w.platform).service.environments.values();
@@ -212,7 +210,9 @@ describe('the map sync', () => {
     expect(w.cloud.requests.slice(before).filter((r) => r.method !== 'GET')).toEqual([]);
 
     await setSafetyNet(database, A, { mode: 'message', locale: 'fr-CA' });
-    await withOrg(database.db, A, (tx) => orgDb(tx).deleteFrom('phone_numbers').where('id', '=', 'num_a2').execute());
+    await withOrg(database.db, A, (tx) =>
+      inModule(tx, 'core', (trx) => trx.deleteFrom('core.phone_numbers').where('id', '=', 'num_a2').execute()),
+    );
     w.clock.advance(60_000);
     const mark = w.cloud.requests.length;
     await mapSyncPass(w.deps, async () => {});
@@ -263,19 +263,20 @@ describe("the map sync's dead man's switch", () => {
     const own = await twoAccounts();
     await settle();
     // Both maps were confirmed at the fake clock's time; make the platform's 7 minutes old and own's fresh.
-    await withPlatform(database.db, async (tx) => {
-      const db = platformDb(tx);
-      await db
-        .updateTable('safety_net_accounts' as never)
-        .set({ map_checked_at: sql`clock_timestamp() - interval '7 minutes'` } as never)
-        .where('credential_id' as never, '=', 'env:twilio' as never)
-        .execute();
-      await db
-        .updateTable('safety_net_accounts' as never)
-        .set({ map_checked_at: sql`clock_timestamp()` } as never)
-        .where('credential_id' as never, '=', own.id as never)
-        .execute();
-    });
+    await withPlatform(database.db, (tx) =>
+      inModule(tx, 'calls', async (db) => {
+        await db
+          .updateTable('calls.safety_net_accounts')
+          .set({ map_checked_at: sql<Date>`clock_timestamp() - interval '7 minutes'` })
+          .where('credential_id', '=', 'env:twilio')
+          .execute();
+        await db
+          .updateTable('calls.safety_net_accounts')
+          .set({ map_checked_at: sql<Date>`clock_timestamp()` })
+          .where('credential_id', '=', own.id)
+          .execute();
+      }),
+    );
     const { oldestMapAgeMs } = await import('../src/pass.ts');
     const age = await oldestMapAgeMs(database.db, ['env:twilio', own.id]);
     expect(age).toBeGreaterThan(6.9 * 60_000);

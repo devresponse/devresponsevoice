@@ -1,7 +1,7 @@
 // Test helpers: the TaskService over the test database, with a clock the test moves and the contracts'
 // fakes for every other domain (AGENTS.md rule 3). Two stand-ins are not fakes of the contracts:
-// `DbContacts` reads and writes F2's `contacts` table, which `call_tasks.contact_id` references, as
-// W1-API's ContactService does; and `SubjectStore` keeps the messages and appointments a task's
+// `DbContacts` reads and writes core's `core.contacts` and their phone identities, which
+// `calls.tasks.contact_id` references, as W1-API's ContactService does; and `SubjectStore` keeps the messages and appointments a task's
 // subject names, answering `get` as W1-APPT's services do, since this package can't write their
 // tables.
 
@@ -22,11 +22,11 @@ import type {
 import { FakeConsentService, FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { TaskServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import type { Transaction } from 'kysely';
 import type { TaskDeps, TaskMessage } from '../src/deps.ts';
 import { PostgresTaskService, type TaskMayCall } from '../src/service.ts';
-import type { TaskTables } from '../src/tables.ts';
 
 /** The callback delay the tests build the service with (contracts Q111). */
 export const CALLBACK_DELAY_SECONDS = 900;
@@ -45,45 +45,99 @@ export class ManualClock {
   }
 }
 
-/** ContactService over F2's `contacts` table, as W1-API's: one per organization and number. */
+/** ContactService over `core.contacts` and their phone identities, as W1-API's: one per organization and number. */
 export class DbContacts implements Pick<ContactService, 'get' | 'findOrCreate'> {
   async get(tx: OrgTransaction, id: ContactId): Promise<ContactRecord | null> {
-    const row = await orgDb(tx).selectFrom('contacts').selectAll().where('id', '=', id).executeTakeFirst();
-    return row === undefined ? null : toContact(row);
+    return inModule(tx, 'core', (trx) => findContact(trx, tx.orgId, { id }));
   }
 
   async findOrCreate(tx: OrgTransaction, input: { phone: E164; name?: string | null }): Promise<ContactRecord> {
-    const found = await orgDb(tx).selectFrom('contacts').selectAll().where('e164', '=', input.phone).executeTakeFirst();
-    if (found !== undefined) return toContact(found);
-    const row = await orgDb(tx)
-      .insertInto('contacts')
-      .values({ id: newId('contact'), org_id: tx.orgId, e164: input.phone, name: input.name ?? null })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    return toContact(row);
+    return inModule(tx, 'core', async (trx) => {
+      const found = await findContact(trx, tx.orgId, { phone: input.phone });
+      if (found !== null) return found;
+      const id = await insertContact(trx, tx.orgId, { phone: input.phone, name: input.name ?? null });
+      const created = await findContact(trx, tx.orgId, { id });
+      if (created === null) throw new Error('the contact just made is gone');
+      return created;
+    });
   }
 }
 
-function toContact(row: {
-  id: string;
-  e164: string | null;
-  name: string | null;
-  email: string | null;
-  timezone: string | null;
-  locale: string | null;
-  blocked_at: Date | null;
-  created_at: Date;
-}): ContactRecord {
+/** A contact with the number as its primary phone identity, inside `inModule(tx, 'core')`. */
+export async function insertContact(
+  trx: Transaction<AllTables>,
+  orgId: OrgId,
+  seed: { phone: E164; name: string | null },
+): Promise<ContactId> {
+  const id = newId('contact');
+  await trx.insertInto('core.contacts').values({ id, org_id: orgId, display_name: seed.name }).execute();
+  await trx
+    .insertInto('core.contact_identities')
+    .values({
+      id: newId('contact'),
+      org_id: orgId,
+      contact_id: id,
+      kind: 'phone',
+      value: seed.phone,
+      value_norm: seed.phone,
+      is_primary: true,
+      source_module: 'core',
+    })
+    .execute();
+  return id;
+}
+
+export async function findContact(
+  trx: Transaction<AllTables>,
+  orgId: OrgId,
+  where: { id?: string; phone?: string },
+): Promise<ContactRecord | null> {
+  let query = trx
+    .selectFrom('core.contacts as c')
+    .innerJoin('core.contact_identities as i', (join) =>
+      join.onRef('i.org_id', '=', 'c.org_id').onRef('i.contact_id', '=', 'c.id').on('i.kind', '=', 'phone'),
+    )
+    .select([
+      'c.id',
+      'i.value_norm as phone',
+      'c.display_name',
+      'c.timezone',
+      'c.locale',
+      'c.blocked_at',
+      'c.created_at',
+    ])
+    .where('c.org_id', '=', orgId);
+  if (where.id !== undefined) query = query.where('c.id', '=', where.id);
+  if (where.phone !== undefined) query = query.where('i.value_norm', '=', where.phone);
+  const row = await query.orderBy('i.is_primary', 'desc').limit(1).executeTakeFirst();
+  if (row === undefined) return null;
   return {
     id: row.id,
-    phone: row.e164 as E164,
-    name: row.name,
-    email: row.email,
+    phone: row.phone as E164,
+    name: row.display_name,
+    email: null,
     timeZone: row.timezone,
     locale: row.locale,
     blockedAt: row.blocked_at,
     createdAt: row.created_at,
   };
+}
+
+/** Sets one of the organization's calls settings, making its `calls.org_settings` row if needed. */
+export async function setCallsSetting(
+  database: TestDatabaseHandle,
+  orgId: OrgId,
+  settings: { auto_callback?: boolean; transcript_retention_days?: number | null },
+): Promise<void> {
+  await withOrg(database.db, orgId, (tx) =>
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .insertInto('calls.org_settings')
+        .values({ org_id: orgId, ...settings })
+        .onConflict((oc) => oc.column('org_id').doUpdateSet(settings))
+        .execute(),
+    ),
+  );
 }
 
 /** The messages and appointments a task's subject names, per organization. */
@@ -167,12 +221,17 @@ export function harness(options: { mayCall?: TaskMayCall } = {}): Harness {
   return { clock, events, consent, subjects, mayCall, deps, service };
 }
 
-/** Removes every task and contact, and turns auto-callback back on, between tests. */
+/** Removes every task and contact, and the organizations' calls settings (auto-callback on again), between tests. */
 export async function clearTasks(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
-    await platformDb<TaskTables & VoiceDatabase>(tx).deleteFrom('call_tasks').execute();
-    await platformDb(tx).deleteFrom('contacts').execute();
-    await platformDb(tx).updateTable('orgs').set({ auto_callback: true }).execute();
+    await inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.tasks').execute();
+      await trx.deleteFrom('calls.org_settings').execute();
+      await trx.deleteFrom('calls.outbox').execute();
+    });
+    await inModule(tx, 'core', async (trx) => {
+      await trx.deleteFrom('core.contacts').execute();
+    });
   });
 }
 
@@ -181,7 +240,7 @@ export async function seedOrgs(database: TestDatabaseHandle, ...orgIds: OrgId[])
   await database.ready();
   for (const id of orgIds) {
     const exists = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('orgs').select('id').where('id', '=', id).executeTakeFirst(),
+      inModule(tx, 'core', (trx) => trx.selectFrom('core.orgs').select('id').where('id', '=', id).executeTakeFirst()),
     );
     if (exists === undefined) await database.seedOrg(id);
   }
@@ -194,36 +253,24 @@ export function taskDriver(database: TestDatabaseHandle, h: Harness): TaskServic
     inTransaction: (orgId, work) => database.driver.inTransaction(orgId, work),
     setNow: (at) => h.clock.set(at),
     seedContact: (orgId, seed) =>
-      withOrg(database.db, orgId, async (tx) => {
-        const id = newId('contact');
-        await orgDb(tx)
-          .insertInto('contacts')
-          .values({ id, org_id: orgId, e164: seed.phone, name: seed.name })
-          .execute();
-        return id;
-      }),
+      withOrg(database.db, orgId, (tx) =>
+        inModule(tx, 'core', (trx) => insertContact(trx, orgId, { phone: seed.phone, name: seed.name })),
+      ),
     seedAppointment: (orgId, seed) => h.subjects.addAppointment(orgId, seed.contact),
     seedMessage: (orgId, seed) =>
       h.subjects.addMessage(orgId, {
         callbackNumber: seed.callbackNumber ?? seed.from,
         callback: (seed.callback ?? 'not_requested') satisfies MessageCallback,
       }),
-    setAutoCallback: (orgId, on) =>
-      withOrg(database.db, orgId, (tx) =>
-        orgDb(tx).updateTable('orgs').set({ auto_callback: on }).where('id', '=', orgId).execute(),
-      ),
+    setAutoCallback: (orgId, on) => setCallsSetting(database, orgId, { auto_callback: on }),
     setMayCallAnswer: (orgId, phone, answer) => h.mayCall.set(orgId, phone, answer),
     recordPreference: (ctx, input) =>
       database.driver.inTransaction(ctx.orgId, (tx) => consent.recordFromCall(tx, ctx, input)),
     consentHistory: (orgId, phone) => database.driver.inTransaction(orgId, (tx) => consent.history(tx, phone)),
     contactByPhone: (orgId, phone) =>
       withOrg(database.db, orgId, async (tx) => {
-        const row = await orgDb(tx)
-          .selectFrom('contacts')
-          .select(['id', 'name'])
-          .where('e164', '=', phone)
-          .executeTakeFirst();
-        return row ?? null;
+        const found = await inModule(tx, 'core', (trx) => findContact(trx, orgId, { phone }));
+        return found === null ? null : { id: found.id, name: found.name };
       }),
     cancelTask: (orgId, id: CallTaskId) => withOrg(database.db, orgId, (tx) => h.service.cancel(tx, id)),
     seedCampaign: () => newId('campaign'),

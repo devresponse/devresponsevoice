@@ -12,12 +12,11 @@ import {
   type OutboundPurpose,
   type TaskOutcome,
 } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
+import { inModule } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
 import { toTask } from './service.ts';
-import type { CallTasksTable, TaskTables } from './tables.ts';
+import type { CallTasksTable } from './tables.ts';
 
-type Db = TaskTables & VoiceDatabase;
 type TaskRow = Selectable<CallTasksTable>;
 
 /** A task as the API answers it (CallTaskSchema). */
@@ -66,7 +65,9 @@ export function taskJson(row: TaskRow): CallTaskJson {
 
 /** The task as the API answers it; `not_found` when it doesn't exist or is another organization's. */
 export async function requireTaskJson(tx: OrgTransaction, id: CallTaskId): Promise<CallTaskJson> {
-  const row = await orgDb<Db>(tx).selectFrom('call_tasks').selectAll().where('id', '=', id).executeTakeFirst();
+  const row = await inModule(tx, 'calls', (trx) =>
+    trx.selectFrom('calls.tasks').selectAll().where('id', '=', id).executeTakeFirst(),
+  );
   if (row === undefined) throw new DomainError('not_found', 'There is no such call task.');
   return taskJson(row);
 }
@@ -91,27 +92,29 @@ export async function listTasks(
   tx: OrgTransaction,
   query: { status?: CallTaskStatus; campaignId?: string; limit: number; after?: TaskPosition },
 ): Promise<{ items: CallTaskJson[]; next: TaskPosition | null }> {
-  let select = orgDb<Db>(tx)
-    .selectFrom('call_tasks')
-    .selectAll()
-    .select(sql<string>`to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('position'))
-    .where('org_id', '=', tx.orgId);
-  if (query.status !== undefined) select = select.where('status', '=', query.status);
-  if (query.campaignId !== undefined) select = select.where('campaign_id', '=', query.campaignId);
-  const after = query.after;
-  if (after !== undefined) {
-    select = select.where((eb) =>
-      eb.or([
-        eb('created_at', '<', sql<Date>`${after.createdAt}::timestamptz`),
-        eb.and([eb('created_at', '=', sql<Date>`${after.createdAt}::timestamptz`), eb('id', '<', after.id)]),
-      ]),
-    );
-  }
-  const rows = await select
-    .orderBy('created_at', 'desc')
-    .orderBy('id', 'desc')
-    .limit(query.limit + 1)
-    .execute();
+  const rows = await inModule(tx, 'calls', (trx) => {
+    let select = trx
+      .selectFrom('calls.tasks')
+      .selectAll()
+      .select(sql<string>`to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('position'))
+      .where('org_id', '=', tx.orgId);
+    if (query.status !== undefined) select = select.where('status', '=', query.status);
+    if (query.campaignId !== undefined) select = select.where('campaign_id', '=', query.campaignId);
+    const after = query.after;
+    if (after !== undefined) {
+      select = select.where((eb) =>
+        eb.or([
+          eb('created_at', '<', sql<Date>`${after.createdAt}::timestamptz`),
+          eb.and([eb('created_at', '=', sql<Date>`${after.createdAt}::timestamptz`), eb('id', '<', after.id)]),
+        ]),
+      );
+    }
+    return select
+      .orderBy('created_at', 'desc')
+      .orderBy('id', 'desc')
+      .limit(query.limit + 1)
+      .execute();
+  });
   const page = rows.slice(0, query.limit);
   const last = page[page.length - 1];
   return {

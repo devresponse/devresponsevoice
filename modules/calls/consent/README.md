@@ -16,7 +16,7 @@ Started with Wave 1 for the pilot (design 20.5): a caller can say "stop calling 
 | `src/retention.ts`, `src/jobs.ts` | `consent.records_purge`, nightly at 03:57 UTC: deletes consent records out of use for 3 calendar years, as the platform, organization by organization, in keyset batches by `seq` |
 | `src/deps.ts` | What the service reads from other packages (`verification`, `contacts`, `events`), resolved when a method runs |
 | `src/factories.ts` | `createConsentService(services)`, which the server wires as `consent` |
-| `migrations/` | `consents` (append-only), `do_not_call`, `dncl_scrubs` |
+| `src/tables.ts` | The tables (`core.consents`, `calls.do_not_call`, `calls.dncl_scrubs`) and the source mapping (`call` → `calls`, `message` → `sms`, `api`, `import`) onto `source_module` / `source_id` |
 | `QUESTIONS.md` | What the design didn't answer, and the readings taken |
 
 ## Wiring
@@ -28,6 +28,10 @@ services.domains.consent = createConsentService(services); // keys from DO_NOT_C
 ```
 
 The service reads `verification` (W1-APPT), `contacts` (W1-API) and `events` (W1-EVT) through `domain(services, key)` when a method runs, so it may be wired before or after them. The verification service reads this one before it texts a code (`optedOut`), so neither constructs the other.
+
+## Modules and tables
+
+The package belongs to the calls module and runs its queries in `inModule(tx, 'calls')`: the do-not-call list and the scrubs are `calls.do_not_call` and `calls.dncl_scrubs` (calls baseline), and the consent records `core.consents` (core baseline), which the calls role may read. The two core writes are kind (b) calls in the same transaction: `appendConsentRecord` appends a record in a nested `inModule(tx, 'core')`, so "stop calling me" still writes the record and the do-not-call entry atomically; and `consent.records_purge` deletes as `voice_core_platform`. The record's `contact_id` is the contact whose phone identity is the number, when there is one. `consent.changed` is emitted inside the calls module, so its outbox row is `calls.consent.changed.v1`.
 
 ## Rules it keeps
 

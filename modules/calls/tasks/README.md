@@ -4,14 +4,13 @@
 
 | Path | What |
 | --- | --- |
-| `migrations/` | `call_tasks` (packages/db SCHEMA.md, plus the two columns of QUESTIONS.md Q1), with forced row-level security |
 | `src/service.ts` | `PostgresTaskService`, the contracts' `TaskService`, plus `cancel`; `TaskMayCall`, and `outboundDisabledMayCall`, the Wave 1 stand-in |
 | `src/api.ts` | The task as the API answers it, one task and the list, with cursor paging |
 | `src/routes.ts` | `POST /v1/call-tasks`, `GET /v1/call-tasks`, `GET /v1/call-tasks/{id}`, `POST /v1/call-tasks/{id}/cancel` |
 | `src/deps.ts` | What the service reads from other packages, through `domain(services, key)` when a method runs |
 | `src/factories.ts` | `createTaskService(services, { callbackDelaySeconds, mayCall })` |
 | `src/purge.ts`, `src/jobs.ts` | `call_tasks.purge`, nightly at 03:43 UTC: deletes closed tasks past each organization's transcript retention |
-| `src/tables.ts` | Kysely types of `call_tasks` |
+| `src/tables.ts` | The row type of `calls.tasks` (calls baseline in `db/migrations`), with forced row-level security; every query runs inside `inModule(tx, 'calls')` |
 
 ## Wiring
 
@@ -39,8 +38,10 @@ The service reads `contacts` (W1-API), `messages` and `appointments` (W1-APPT), 
 - **Wave 1.** With `outboundDisabledMayCall`, every callback is `held` for the staff (`staff_will_call`), and `create` answers `{ created: false, reason: 'outbound_disabled' }`. Nothing dials.
 - **Attempts.** `startAttempt` claims a due task in one statement, so of concurrent claims exactly one wins; `finishAttempt` locks the row. Retries are at least `OUTBOUND_RETRIES.MIN_GAP_MS` after the claim, at most `OUTBOUND_CAPS.ATTEMPTS_PER_TASK` calls, and `ROUTE_FAILED_SKIPS_PER_TASK` failed-route skips.
 - **Erasing a person** (12; contracts Q273): `eraseContact` locks the contact's tasks and refuses with `conflict` while one is `in_progress`. Otherwise it announces each open one (`held`, `scheduled`) as cancelled, as `POST /v1/call-tasks/{id}/cancel` does, then deletes every task the contact has, the closed ones included. W1-API's `DELETE /v1/contacts/{id}` calls it in the step that erases a person, before production.
-- **Events**, in the change's transaction: `call_task.updated` when a task is made (held included) or its status, attempts or next attempt change; `call_task.skipped` for each skipped attempt, before its `updated`; `call_task.completed` when a task reaches `done`, after its `updated`.
-- **Retention** (briefs Q43, decided by Yuri): `call_tasks.purge` runs nightly at 03:43 UTC and deletes tasks that are `done`, `expired`, `not_callable` or `cancelled` once their organization's transcript retention (`orgs.transcript_retention_days`, else 1 calendar year) has passed since they closed, counted from `updated_at` (QUESTIONS.md Q7). Open tasks (`held`, `scheduled`, `in_progress`) are never purged, so a held callback stays until staff cancel it. A message keeps its `callback_task_id`, which has no foreign key: after the purge it names a task that answers 404, and the message stays.
+- **Events**, in the change's transaction: `call_task.updated` when a task is made (held included) or its status, attempts or next attempt change; `call_task.skipped` for each skipped attempt, before its `updated`; `call_task.completed` when a task reaches `done`, after its `updated`. With every `call_task.updated`, `calls.task.updated.v1` goes to the calls outbox for the other modules, at the row's `version` (payload: `task_id`, `contact_id`, `purpose`, `status`, `attempts`, `next_attempt_at`, `last_call_id`, `outcome`, `campaign_id`, `subject`, `deleted`); `eraseContact` adds one with `deleted: true` per task it deletes.
+- **Settings.** `auto_callback` and `transcript_retention_days` are the organization's calls settings, `calls.org_settings`; with no row, auto-callback is on and the retention is the default.
+- **Source.** A callback names the message it came from as `source_module = 'calls'`, `source_id` = the message ID.
+- **Retention** (briefs Q43, decided by Yuri): `call_tasks.purge` runs nightly at 03:43 UTC and deletes tasks that are `done`, `expired`, `not_callable` or `cancelled` once their organization's transcript retention (`calls.org_settings.transcript_retention_days`, else 1 calendar year) has passed since they closed, counted from `updated_at` (QUESTIONS.md Q7). Open tasks (`held`, `scheduled`, `in_progress`) are never purged, so a held callback stays until staff cancel it. The message (`calls.callback_requests`) stays: its `callback_task_id` is set to null by the foreign key.
 
 ## Tests
 

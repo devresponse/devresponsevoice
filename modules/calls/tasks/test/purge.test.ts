@@ -6,13 +6,12 @@
 
 import type { CallTaskId, E164, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { createLogger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { purgeJob } from '../src/jobs.ts';
 import { purgeClosedTasks } from '../src/purge.ts';
-import type { TaskTables } from '../src/tables.ts';
-import { CALLBACK_DELAY_SECONDS, clearTasks, type Harness, harness, seedOrgs } from './helpers.ts';
+import { CALLBACK_DELAY_SECONDS, clearTasks, type Harness, harness, seedOrgs, setCallsSetting } from './helpers.ts';
 
 const database = useTestDatabase();
 
@@ -33,16 +32,11 @@ function run<T>(orgId: OrgId, work: (tx: OrgTransaction) => Promise<T>): Promise
 beforeEach(async () => {
   await seedOrgs(database, ORG_A, ORG_B);
   await clearTasks(database);
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ transcript_retention_days: null }).execute(),
-  );
   h = harness();
 });
 
 async function setRetention(orgId: OrgId, days: number | null): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ transcript_retention_days: days }).where('id', '=', orgId).execute(),
-  );
+  await setCallsSetting(database, orgId, { transcript_retention_days: days });
 }
 
 /** A callback asked for on a call: held while auto-callback is off, else scheduled. */
@@ -56,15 +50,11 @@ async function callback(orgId: OrgId, phone: E164): Promise<CallTaskId> {
 
 /** One organization's tasks: a cancelled one, one done after a call, one held and one scheduled. */
 async function seed(orgId: OrgId): Promise<Record<'cancelled' | 'done' | 'held' | 'scheduled', CallTaskId>> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ auto_callback: false }).where('id', '=', orgId).execute(),
-  );
+  await setCallsSetting(database, orgId, { auto_callback: false });
   const cancelled = await callback(orgId, JANE);
   await run(orgId, (tx) => h.service.cancel(tx, cancelled));
   const held = await callback(orgId, JOHN);
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ auto_callback: true }).where('id', '=', orgId).execute(),
-  );
+  await setCallsSetting(database, orgId, { auto_callback: true });
   const done = await callback(orgId, SAM);
   const scheduled = await callback(orgId, SAM);
   h.clock.advance(CALLBACK_DELAY_SECONDS * 1000);
@@ -81,12 +71,9 @@ async function seed(orgId: OrgId): Promise<Record<'cancelled' | 'done' | 'held' 
 /** The organization's task IDs still stored, sorted. */
 async function remaining(orgId: OrgId): Promise<CallTaskId[]> {
   const rows = await withPlatform(database.db, (tx) =>
-    platformDb<TaskTables & VoiceDatabase>(tx)
-      .selectFrom('call_tasks')
-      .select('id')
-      .where('org_id', '=', orgId)
-      .orderBy('id')
-      .execute(),
+    inModule(tx, 'calls', (trx) =>
+      trx.selectFrom('calls.tasks').select('id').where('org_id', '=', orgId).orderBy('id').execute(),
+    ),
   );
   return rows.map((row) => row.id);
 }
@@ -94,11 +81,13 @@ async function remaining(orgId: OrgId): Promise<CallTaskId[]> {
 /** When the last of the closed tasks closed: the latest `updated_at` among them. */
 async function lastClosedAt(): Promise<number> {
   const row = await withPlatform(database.db, (tx) =>
-    platformDb<TaskTables & VoiceDatabase>(tx)
-      .selectFrom('call_tasks')
-      .select((eb) => eb.fn.max('updated_at').as('at'))
-      .where('status', 'in', ['done', 'cancelled'])
-      .executeTakeFirstOrThrow(),
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .selectFrom('calls.tasks')
+        .select((eb) => eb.fn.max('updated_at').as('at'))
+        .where('status', 'in', ['done', 'cancelled'])
+        .executeTakeFirstOrThrow(),
+    ),
   );
   return new Date(row.at as Date).getTime();
 }

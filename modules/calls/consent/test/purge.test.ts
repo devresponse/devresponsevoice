@@ -4,17 +4,14 @@
 import { Buffer } from 'node:buffer';
 import type { CallContext } from '@devresponse/voice-contracts';
 import { createLogger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { doNotCallPurgeJob } from '../src/jobs.ts';
 import { kidsOf } from '../src/keys.ts';
 import { PURGE_BATCH, purgeDoNotCall, UNKNOWN_KEY_ALERT } from '../src/purge.ts';
-import type { ConsentTables } from '../src/tables.ts';
 import { servicesFor } from './api-harness.ts';
 import { clearConsent, ensureOrg, type Harness, harness, seedScrub } from './helpers.ts';
-
-type Db = ConsentTables & VoiceDatabase;
 
 const database = useTestDatabase();
 const ORG_A = 'org_cons_purge_a';
@@ -37,7 +34,9 @@ function inbound(callId: string, phone: string): CallContext {
 }
 
 async function rows(table: 'do_not_call' | 'dncl_scrubs') {
-  return withPlatform(database.db, (tx) => platformDb<Db>(tx).selectFrom(table).selectAll().execute());
+  return withPlatform(database.db, (tx) =>
+    inModule(tx, 'calls', (trx) => trx.selectFrom(`calls.${table}`).selectAll().execute()),
+  );
 }
 
 beforeEach(async () => {
@@ -94,13 +93,15 @@ describe('purgeDoNotCall', () => {
         org_id: ORG_A,
         e164_hmac: hmac,
         key_id: 'k1',
-        source_kind: 'api',
-        source_ref: 'usr_bulk',
+        source_module: 'api',
+        source_id: 'usr_bulk',
         at: new Date(expiresAt.getTime() - 86_400_000),
         expires_at: expiresAt,
       };
     });
-    await withPlatform(database.db, (tx) => platformDb<Db>(tx).insertInto('do_not_call').values(values).execute());
+    await withPlatform(database.db, (tx) =>
+      inModule(tx, 'calls', (trx) => trx.insertInto('calls.do_not_call').values(values).execute()),
+    );
     const result = await purgeDoNotCall(database.db, { now: NOW, kids: ['k1'], logger: memoryLogger().logger });
     expect(result.expired).toBe(PURGE_BATCH + 5);
     expect(await rows('do_not_call')).toEqual([]);

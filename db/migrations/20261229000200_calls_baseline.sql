@@ -75,6 +75,8 @@ CREATE TABLE calls.tasks (
 );
 CREATE INDEX tasks_due ON calls.tasks (next_attempt_at) WHERE status = 'scheduled';
 CREATE INDEX tasks_org_created ON calls.tasks (org_id, created_at DESC, id DESC);
+-- GET /v1/call-tasks?status=: the organization's tasks of one status, newest first.
+CREATE INDEX tasks_org_status_created ON calls.tasks (org_id, status, created_at DESC);
 CREATE INDEX tasks_open_phone ON calls.tasks (org_id, phone) WHERE status IN ('held', 'scheduled', 'in_progress');
 SELECT voice.track_updated_at('calls.tasks');
 SELECT voice.track_version('calls.tasks');
@@ -248,10 +250,16 @@ CREATE TABLE calls.voicemails (
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
-  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id)
+  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id),
+  -- The safety net's import finds a voicemail again by its carrier call (it is imported once).
+  CONSTRAINT voicemails_safety_net_carrier_call CHECK (
+    source <> 'safety_net' OR (carrier IS NOT NULL AND carrier_call_id IS NOT NULL)
+  )
 );
 CREATE UNIQUE INDEX voicemails_carrier_call ON calls.voicemails (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
 CREATE INDEX voicemails_org_received ON calls.voicemails (org_id, received_at DESC);
+-- The nightly purge of recordings past the organization's retention.
+CREATE INDEX voicemails_recordings ON calls.voicemails (org_id, received_at) WHERE recording_key IS NOT NULL;
 SELECT voice.track_updated_at('calls.voicemails');
 SELECT voice.track_version('calls.voicemails');
 SELECT voice.org_table('calls.voicemails');
@@ -281,7 +289,9 @@ CREATE TABLE calls.callback_requests (
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
   FOREIGN KEY (org_id, voicemail_id) REFERENCES calls.voicemails (org_id, id) ON DELETE SET NULL (voicemail_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
-  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id)
+  -- A closed task is purged with the organization's retention, or erased with its contact; the request
+  -- (the message) stays and loses its task.
+  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id) ON DELETE SET NULL (callback_task_id)
 );
 CREATE INDEX callback_requests_open ON calls.callback_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
 SELECT voice.track_updated_at('calls.callback_requests');
@@ -373,7 +383,8 @@ CREATE TABLE calls.do_not_call (
   org_id text NOT NULL REFERENCES core.orgs (id),
   e164_hmac bytea NOT NULL CHECK (length(e164_hmac) = 32),
   key_id text NOT NULL,
-  source_module text NOT NULL,
+  -- The consent service's sources (contracts ConsentSource): a call, a text message, the API, an import.
+  source_module text NOT NULL CHECK (source_module IN ('calls', 'sms', 'api', 'import')),
   source_id text NOT NULL,
   at timestamptz NOT NULL,
   expires_at timestamptz NOT NULL,
@@ -410,7 +421,9 @@ CREATE TABLE calls.safety_net_accounts (
   calls_counted_through bigint,
   reported_through bigint,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  -- Twilio requests the trunk's disaster recovery URL; only an https Function URL is ever stored.
+  CONSTRAINT safety_net_accounts_https CHECK (url IS NULL OR url ~ '^https://')
 );
 SELECT voice.track_updated_at('calls.safety_net_accounts');
 SELECT voice.platform_table('calls.safety_net_accounts');

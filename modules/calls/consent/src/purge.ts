@@ -7,11 +7,8 @@
 // lookup can find, and logs one error line with a fixed message, which W1-OPS's rules page on.
 
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
-import type { ConsentTables } from './tables.ts';
-
-type Db = ConsentTables & VoiceDatabase;
 
 /** Rows deleted per transaction, so no transaction holds many locks or runs long. */
 export const PURGE_BATCH = 1_000;
@@ -44,37 +41,41 @@ export async function purgeDoNotCall(
   for (;;) {
     options.signal?.throwIfAborted();
     const deleted = await withPlatform(db, (tx) =>
-      platformDb<Db>(tx)
-        .deleteFrom('do_not_call')
-        .where(({ eb, refTuple, selectFrom }) =>
-          eb(
-            refTuple('org_id', 'e164_hmac'),
-            'in',
-            selectFrom('do_not_call')
-              .select(['org_id', 'e164_hmac'])
-              .where('expires_at', '<=', options.now)
-              .limit(PURGE_BATCH)
-              .$asTuple('org_id', 'e164_hmac'),
-          ),
-        )
-        .executeTakeFirst(),
+      inModule(tx, 'calls', (trx) =>
+        trx
+          .deleteFrom('calls.do_not_call')
+          .where(({ eb, refTuple, selectFrom }) =>
+            eb(
+              refTuple('org_id', 'e164_hmac'),
+              'in',
+              selectFrom('calls.do_not_call')
+                .select(['org_id', 'e164_hmac'])
+                .where('expires_at', '<=', options.now)
+                .limit(PURGE_BATCH)
+                .$asTuple('org_id', 'e164_hmac'),
+            ),
+          )
+          .executeTakeFirst(),
+      ),
     );
     const n = Number(deleted.numDeletedRows);
     expired += n;
     if (n < PURGE_BATCH) break;
   }
-  const counts = await withPlatform(db, async (tx) => {
-    const kids = [...options.kids];
-    const count = async (table: 'do_not_call' | 'dncl_scrubs'): Promise<number> => {
-      const row = await platformDb<Db>(tx)
-        .selectFrom(table)
-        .select(sql<string>`count(*)`.as('n'))
-        .where(sql<boolean>`key_id <> all (${kids}::text[])`)
-        .executeTakeFirstOrThrow();
-      return Number(row.n);
-    };
-    return { entries: await count('do_not_call'), scrubs: await count('dncl_scrubs') };
-  });
+  const counts = await withPlatform(db, (tx) =>
+    inModule(tx, 'calls', async (trx) => {
+      const kids = [...options.kids];
+      const count = async (table: 'calls.do_not_call' | 'calls.dncl_scrubs'): Promise<number> => {
+        const row = await trx
+          .selectFrom(table)
+          .select(sql<string>`count(*)`.as('n'))
+          .where(sql<boolean>`key_id <> all (${kids}::text[])`)
+          .executeTakeFirstOrThrow();
+        return Number(row.n);
+      };
+      return { entries: await count('calls.do_not_call'), scrubs: await count('calls.dncl_scrubs') };
+    }),
+  );
   if (counts.entries > 0 || counts.scrubs > 0) {
     options.logger.error(UNKNOWN_KEY_ALERT, { entries: counts.entries, scrubs: counts.scrubs });
   }

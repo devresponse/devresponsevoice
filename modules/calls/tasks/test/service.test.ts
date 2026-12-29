@@ -1,14 +1,13 @@
 // What the contract suite doesn't cover: the Wave 1 stand-in for mayCall (briefs Q38), the
 // call_task events (10.5, 10.9), cancel (10.4), the events of the step that erases a person (12;
-// contracts Q273), row-level security on `call_tasks` (12) and the factory's options (contracts Q111).
+// contracts Q273), row-level security on `calls.tasks` (12) and the factory's options (contracts Q111).
 
 import type { E164, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { isDomainError } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { outboundDisabledMayCall, PostgresTaskService } from '../src/service.ts';
-import type { TaskTables } from '../src/tables.ts';
 import { CALLBACK_DELAY_SECONDS, clearTasks, type Harness, harness, seedOrgs, taskDriver } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -258,6 +257,78 @@ describe('eraseContact (12 "Erasing a person"; contracts Q273)', () => {
   });
 });
 
+/** The organization's `calls.task.updated.v1` events in the calls outbox, oldest first. */
+async function taskEvents(orgId: OrgId) {
+  const rows = await run(orgId, (tx) =>
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .selectFrom('calls.outbox')
+        .select(['aggregate_id', 'aggregate_version', 'payload'])
+        .where('type', '=', 'calls.task.updated.v1')
+        .orderBy('id')
+        .execute(),
+    ),
+  );
+  return rows.map((row) => {
+    const payload = row.payload as { status: string; attempts: number; deleted: boolean };
+    return {
+      id: row.aggregate_id,
+      version: Number(row.aggregate_version),
+      status: payload.status,
+      attempts: payload.attempts,
+      deleted: payload.deleted,
+    };
+  });
+}
+
+describe('calls.task.updated.v1 (calls baseline header)', () => {
+  it('goes to the calls outbox with the row version whenever a task is made, claimed, finished or cancelled', async () => {
+    const h = harness();
+    const { task } = await heldCallback(h);
+    h.clock.advance(CALLBACK_DELAY_SECONDS * 1000);
+    await run(ORG_A, (tx) => h.service.startAttempt(tx, task.id));
+    await run(ORG_A, (tx) =>
+      h.service.finishAttempt(tx, {
+        taskId: task.id,
+        result: { kind: 'called', callId: 'call_outbox_1', observed: 'busy' },
+      }),
+    );
+    const other = await heldCallback(h, ORG_A, SAM);
+    await run(ORG_A, (tx) => h.service.cancel(tx, other.task.id));
+    const stored = await run(ORG_A, (tx) =>
+      inModule(tx, 'calls', (trx) =>
+        trx.selectFrom('calls.tasks').select(['id', 'version', 'source_module', 'source_id']).orderBy('id').execute(),
+      ),
+    );
+    expect(await taskEvents(ORG_A)).toEqual([
+      { id: task.id, version: 1, status: 'scheduled', attempts: 0, deleted: false },
+      { id: task.id, version: 2, status: 'in_progress', attempts: 0, deleted: false },
+      { id: task.id, version: 3, status: 'scheduled', attempts: 1, deleted: false },
+      { id: other.task.id, version: 1, status: 'scheduled', attempts: 0, deleted: false },
+      { id: other.task.id, version: 2, status: 'cancelled', attempts: 0, deleted: false },
+    ]);
+    // The event's version is the row's own, so a consumer can drop an older one.
+    expect(Object.fromEntries(stored.map((row) => [row.id, Number(row.version)]))).toEqual({
+      [task.id]: 3,
+      [other.task.id]: 2,
+    });
+    // A callback names the message it came from as its source.
+    expect(stored.every((row) => row.source_module === 'calls' && row.source_id !== null)).toBe(true);
+  });
+
+  it('nothing goes out for a refused change, and an erased task goes out as deleted', async () => {
+    const h = harness({ mayCall: outboundDisabledMayCall });
+    const { task } = await heldCallback(h);
+    await code(run(ORG_A, (tx) => h.service.startAttempt(tx, 'task_missing')));
+    await run(ORG_A, (tx) => h.service.eraseContact(tx, task.contactId));
+    expect(await taskEvents(ORG_A)).toEqual([
+      { id: task.id, version: 1, status: 'held', attempts: 0, deleted: false },
+      { id: task.id, version: 2, status: 'cancelled', attempts: 0, deleted: false },
+      { id: task.id, version: 3, status: 'cancelled', attempts: 0, deleted: true },
+    ]);
+  });
+});
+
 describe('tenant isolation (12; AGENTS.md)', () => {
   it("one organization can't read, cancel or change another's task, and its rows are hidden from it", async () => {
     const h = harness({ mayCall: outboundDisabledMayCall });
@@ -267,15 +338,13 @@ describe('tenant isolation (12; AGENTS.md)', () => {
     expect(await code(run(ORG_B, (tx) => h.service.cancel(tx, task.id)))).toBe('not_found');
     expect(await code(run(ORG_B, (tx) => h.service.startAttempt(tx, task.id)))).toBe('not_found');
     const rows = await run(ORG_B, (tx) =>
-      orgDb<TaskTables & VoiceDatabase>(tx).selectFrom('call_tasks').select('id').execute(),
+      inModule(tx, 'calls', (trx) => trx.selectFrom('calls.tasks').select('id').execute()),
     );
     expect(rows).toEqual([]);
     const updated = await run(ORG_B, (tx) =>
-      orgDb<TaskTables & VoiceDatabase>(tx)
-        .updateTable('call_tasks')
-        .set({ status: 'cancelled' })
-        .where('id', '=', task.id)
-        .executeTakeFirst(),
+      inModule(tx, 'calls', (trx) =>
+        trx.updateTable('calls.tasks').set({ status: 'cancelled' }).where('id', '=', task.id).executeTakeFirst(),
+      ),
     );
     expect(updated.numUpdatedRows).toBe(0n);
     expect((await run(ORG_A, (tx) => h.service.get(tx, task.id)))?.status).toBe('held');
@@ -286,19 +355,21 @@ describe('tenant isolation (12; AGENTS.md)', () => {
     const { task } = await heldCallback(h, ORG_A, SAM);
     await expect(
       run(ORG_B, (tx) =>
-        orgDb<TaskTables & VoiceDatabase>(tx)
-          .insertInto('call_tasks')
-          .values({
-            id: 'task_cross_org',
-            org_id: ORG_A,
-            contact_id: task.contactId,
-            phone: SAM,
-            purpose: 'callback',
-            goal: 'x',
-            not_before: new Date(),
-            status: 'held',
-          })
-          .execute(),
+        inModule(tx, 'calls', (trx) =>
+          trx
+            .insertInto('calls.tasks')
+            .values({
+              id: 'task_cross_org',
+              org_id: ORG_A,
+              contact_id: task.contactId,
+              phone: SAM,
+              purpose: 'callback',
+              goal: 'x',
+              not_before: new Date(),
+              status: 'held',
+            })
+            .execute(),
+        ),
       ),
     ).rejects.toThrow();
   });

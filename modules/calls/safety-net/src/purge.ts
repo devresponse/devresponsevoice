@@ -1,24 +1,18 @@
 // The nightly purge of voicemail recordings (docs/briefs/W1-SAFE.md "Retention"; design 12): each
-// organization's recordings older than its `recording_retention_days` (RETENTION_DEFAULTS when null)
+// organization's safety-net recordings (`calls.voicemails`, source `safety_net`) older than its
+// `calls.org_settings.recording_retention_days` (RETENTION_DEFAULTS when null or no row)
 // are deleted from every store that may hold them (contracts storesThatMayHold, Q268), then
 // `recording_key` is set to null. A store that fails keeps the key, so the next night tries again, as
 // W1-API's purge does for calls' recordings. The message stays. Ages count from `received_at`.
 
 import { RETENTION_DEFAULTS, storesThatMayHold } from '@devresponse/voice-contracts';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
+import { asCalls } from './accounts.ts';
 import type { SafetyNetDeps } from './deps.ts';
-import type { SafetyNetTables } from './tables.ts';
+import { SAFETY_NET_SOURCE } from './tables.ts';
 
 const DAY_MS = 86_400_000;
 /** Rows handled per statement. */
 export const PURGE_BATCH = 500;
-
-type Db = Kysely<SafetyNetTables & VoiceDatabase>;
-
-function tables(tx: Parameters<typeof platformDb>[0]): Db {
-  return platformDb<SafetyNetTables & VoiceDatabase>(tx) as unknown as Db;
-}
 
 export interface PurgeCounts {
   recordings: number;
@@ -41,8 +35,17 @@ async function deleteEverywhere(deps: SafetyNetDeps, key: string): Promise<strin
 
 export async function purgeVoicemailRecordings(deps: SafetyNetDeps): Promise<PurgeCounts> {
   const counts: PurgeCounts = { recordings: 0, kept: 0 };
-  const orgs = await withPlatform(deps.db, (tx) =>
-    tables(tx).selectFrom('orgs').select(['id', 'recording_retention_days']).orderBy('id').execute(),
+  // Every organization with a safety-net recording still stored, with its setting when it has one.
+  const orgs = await asCalls(deps, (trx) =>
+    trx
+      .selectFrom('calls.voicemails as v')
+      .leftJoin('calls.org_settings as s', 's.org_id', 'v.org_id')
+      .select(['v.org_id as id', 's.recording_retention_days'])
+      .where('v.source', '=', SAFETY_NET_SOURCE)
+      .where('v.recording_key', 'is not', null)
+      .distinct()
+      .orderBy('v.org_id')
+      .execute(),
   );
   for (const org of orgs) {
     const before = new Date(
@@ -52,11 +55,12 @@ export async function purgeVoicemailRecordings(deps: SafetyNetDeps): Promise<Pur
     let after = '';
     let kept = 0;
     for (;;) {
-      const batch = await withPlatform(deps.db, (tx) =>
-        tables(tx)
-          .selectFrom('safety_net_voicemails')
+      const batch = await asCalls(deps, (trx) =>
+        trx
+          .selectFrom('calls.voicemails')
           .select(['id', 'recording_key'])
           .where('org_id', '=', org.id)
+          .where('source', '=', SAFETY_NET_SOURCE)
           .where('recording_key', 'is not', null)
           .where('received_at', '<', before)
           .where('id', '>', after)
@@ -73,11 +77,12 @@ export async function purgeVoicemailRecordings(deps: SafetyNetDeps): Promise<Pur
         else kept++;
       }
       if (done.length > 0) {
-        await withPlatform(deps.db, (tx) =>
-          tables(tx)
-            .updateTable('safety_net_voicemails')
+        await asCalls(deps, (trx) =>
+          trx
+            .updateTable('calls.voicemails')
             .set({ recording_key: null })
             .where('org_id', '=', org.id)
+            .where('source', '=', SAFETY_NET_SOURCE)
             .where('id', 'in', done)
             .execute(),
         );
