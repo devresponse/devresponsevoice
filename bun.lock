@@ -321,6 +321,22 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "modules/inbox/service": {
+      "name": "@devresponse/voice-inbox-service",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "modules/knowledge/parser": {
       "name": "@devresponse/voice-parser",
       "version": "0.0.0",
@@ -906,6 +922,8 @@
     "@devresponse/voice-events": ["@devresponse/voice-events@workspace:modules/webhooks/service"],
 
     "@devresponse/voice-failover": ["@devresponse/voice-failover@workspace:modules/ops/failover"],
+
+    "@devresponse/voice-inbox-service": ["@devresponse/voice-inbox-service@workspace:modules/inbox/service"],
 
     "@devresponse/voice-infra": ["@devresponse/voice-infra@workspace:infra"],
 

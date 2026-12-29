@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-inbox-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The unified inbox (db/README.md, \"The inbox\"): one Gmail-style list of conversations across calls, voicemails, callback requests, chats, SMS and email, projected from the channel modules' events, with the team's status, assignee, snooze, labels, notes, read state, saved views and replies handed to the channel (W2-INBOX).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

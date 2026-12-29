@@ -182,6 +182,7 @@ export const ROUTE_GROUPS = [
   'appointments',
   'messages',
   'sms',
+  'inbox',
   'chat.widgets',
   'chat.channels',
   'chat.conversations',
@@ -357,6 +358,12 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
   /** Text threads and their messages (W2-SMS): what texts leave behind, read like calls and messages. */
   sms: { api: 'v1', paths: ['/v1/sms'], read: CALLS_READ, write: null, actAs: 'read_only' },
+  /**
+   * The unified inbox (db/README.md, "The inbox"): every channel's conversations in one list, read with
+   * the keys that read calls and messages; the team's work on them (status, assignee, snooze, labels,
+   * notes, replies, saved views) is `voice.calls.manage`, like marking a message handled.
+   */
+  inbox: { api: 'v1', paths: ['/v1/inbox'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
   /** 21.4 "Chat widgets": how an agent answers on a website, so the key that configures agents. */
   'chat.widgets': { api: 'v1', paths: ['/v1/chat/widgets'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
   /** 21.7 step 4: an organization's accounts in messaging apps, whose keys are secrets as credentials are (QUESTIONS.md Q277). */

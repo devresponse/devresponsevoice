@@ -327,6 +327,13 @@
       "kind": "domain"
     },
     {
+      "path": "modules/inbox/service",
+      "name": "@devresponse/voice-inbox-service",
+      "owner": "W2-INBOX",
+      "kind": "domain",
+      "note": "The unified inbox: a read model built from the channels' events (db/README.md, \"The inbox\"). It writes only the inbox schema; replies and \"mark handled\" go out as inbox events."
+    },
+    {
       "path": "modules/chat/widget",
       "name": "@devresponse/voice-chat-widget",
       "owner": "W2-CHAT",
