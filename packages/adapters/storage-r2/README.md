@@ -17,6 +17,7 @@ All optional, so every role starts without them (`bun run smoke`). Until they ar
 | Variable | What |
 | --- | --- |
 | `R2_ACCOUNT_ID` | The Cloudflare account ID (32 hexadecimal characters); the endpoint is `https://{account}.r2.cloudflarestorage.com`. |
+| `R2_ENDPOINT` | Only for a store of your own that stands in for R2, such as SeaweedFS on a developer's computer: its origin, `https://files.example.test`, without a path. The account ID isn't needed then. Never set in a live environment. |
 | `R2_BUCKET` | The bucket. |
 | `R2_ACCESS_KEY_ID` | An R2 API token's access key ID, with Object Read & Write on the bucket only. |
 | `R2_SECRET_ACCESS_KEY` | Its secret. |

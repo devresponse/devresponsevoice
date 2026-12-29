@@ -33,11 +33,17 @@ export interface R2StoreSettings {
   settingNames?: Partial<Record<'accountId' | 'bucket' | 'accessKeyId' | 'secretAccessKey', string>>;
 }
 
+/** The bucket at `R2_ENDPOINT`, path style as on R2; undefined for R2 itself. */
+function bucketUrlAt(endpoint: string | undefined, bucket: string | undefined): string | undefined {
+  return endpoint === undefined || bucket === undefined ? undefined : `${endpoint}/${bucket}/`;
+}
+
 /** The settings in the environment (`R2_*`, src/env.ts). */
 export function r2SettingsFromEnv(source?: Readonly<Record<string, string | undefined>>): R2StoreSettings {
   const vars = env.read(source);
   return {
     accountId: vars.R2_ACCOUNT_ID,
+    bucketUrl: bucketUrlAt(vars.R2_ENDPOINT, vars.R2_BUCKET),
     bucket: vars.R2_BUCKET,
     accessKeyId: vars.R2_ACCESS_KEY_ID,
     secretAccessKey: vars.R2_SECRET_ACCESS_KEY === undefined ? undefined : new Secret(vars.R2_SECRET_ACCESS_KEY),
@@ -54,6 +60,7 @@ export function r2DeletionLogSettingsFromEnv(source?: Readonly<Record<string, st
   const vars = env.read(source);
   return {
     accountId: vars.R2_ACCOUNT_ID,
+    bucketUrl: bucketUrlAt(vars.R2_ENDPOINT, vars.R2_DELETION_LOG_BUCKET),
     bucket: vars.R2_DELETION_LOG_BUCKET,
     accessKeyId: vars.R2_DELETION_LOG_ACCESS_KEY_ID,
     secretAccessKey:

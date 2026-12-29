@@ -137,6 +137,25 @@ describe('r2 store', () => {
     expect(String(settings.secretAccessKey)).toBe('[secret]');
   });
 
+  it('serves both buckets from R2_ENDPOINT when it is set, without an account ID, for a store of your own', async () => {
+    const env = {
+      R2_ENDPOINT: 'https://files.example.test:8443',
+      R2_BUCKET: BUCKET,
+      R2_ACCESS_KEY_ID: ACCESS_KEY_ID,
+      R2_SECRET_ACCESS_KEY: SECRET,
+      R2_DELETION_LOG_BUCKET: 'voice-test-deletion-log',
+      R2_DELETION_LOG_ACCESS_KEY_ID: 'test-log-access-key-id',
+      R2_DELETION_LOG_SECRET_ACCESS_KEY: 'test-log-secret-access-key',
+    };
+    const files = new URL(await createR2Store(r2SettingsFromEnv(env)).signPut('a/b', 'text/plain', 60));
+    expect(files.origin + files.pathname).toBe(`https://files.example.test:8443/${BUCKET}/a/b`);
+    const log = new URL(await createR2Store(r2DeletionLogSettingsFromEnv(env)).signGet('deletions/a', 60));
+    expect(log.origin + log.pathname).toBe('https://files.example.test:8443/voice-test-deletion-log/deletions/a');
+    // Only an origin: a path would end up in every signed key.
+    for (const bad of ['https://files.example.test/x', 'https://files.example.test/', 'files.example.test'])
+      expect(() => r2SettingsFromEnv({ ...env, R2_ENDPOINT: bad })).toThrow(/R2_ENDPOINT/);
+  });
+
   it('signs a PUT URL that names the content type among its signed headers, and a GET URL that asks for an attachment (10.9)', async () => {
     const { store } = setup();
     const put = new URL(await store.signPut('staging/org_a/upl_1', 'application/pdf', 600));

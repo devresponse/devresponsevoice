@@ -16,6 +16,20 @@ export const env = defineEnv({
       .string()
       .regex(/^[0-9a-f]{32}$/, 'a Cloudflare account ID: 32 hexadecimal characters')
       .optional(),
+    /**
+     * The origin of another S3-compatible store that stands in for R2, such as SeaweedFS on a developer's
+     * computer: `https://files.example.test`. The buckets are then `{origin}/{bucket}/` and the account ID
+     * isn't needed. Browsers upload to it and play from it, so they must reach it too. Unset: R2.
+     */
+    R2_ENDPOINT: z
+      .string()
+      .refine(
+        (value) => URL.canParse(value) && /^https?:$/.test(new URL(value).protocol) && new URL(value).origin === value,
+        {
+          message: 'an origin without a path, such as https://files.example.test',
+        },
+      )
+      .optional(),
     /** The bucket's name. */
     R2_BUCKET: optional,
     /** An R2 API token's access key ID, limited to the bucket (Object Read & Write). */
