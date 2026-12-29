@@ -4,11 +4,11 @@
 import { type CallId, METRICS, PLAN_CALL_LIMIT_SECONDS, Secret, type SessionPlan } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { type Harness, harness } from './harness.ts';
-import { CALLER, clearCalls, ensureOrg, insertCall, ORG_NUMBER } from './helpers.ts';
+import { asOrg, CALLER, clearCalls, ensureOrg, insertCall, ORG_NUMBER } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_out_a';
@@ -73,8 +73,8 @@ async function step(runner: ReturnType<Harness['runner']>, ms: number): Promise<
 }
 
 async function call(callId: CallId) {
-  return withOrg(database.db, ORG, (tx) =>
-    orgDb(tx).selectFrom('calls').selectAll().where('id', '=', callId).executeTakeFirstOrThrow(),
+  return asOrg(database.db, ORG, (db) =>
+    db.selectFrom('calls.calls').selectAll().where('id', '=', callId).executeTakeFirstOrThrow(),
   );
 }
 

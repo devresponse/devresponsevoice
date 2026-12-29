@@ -27,13 +27,13 @@ import {
   VoiceEventSchema,
 } from '@devresponse/voice-contracts';
 import { countMetric, type Logger, recordDuration } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { answerQuestion } from './delegation.ts';
 import { finishCall } from './finish.ts';
 import { fence, LeaseLostError, releaseLease } from './leases.ts';
 import { type CallRunState, readState, rememberId } from './state.ts';
-import { runnerOrgDb } from './tables.ts';
+import { type Direction, scoped } from './tables.ts';
 import {
   greetingNudge,
   LIMIT_WARNING,
@@ -131,7 +131,7 @@ export class HeldCall {
     this.#lastSpeechAt = this.#now();
   }
 
-  /** This copy's name in `call_state.holder`. */
+  /** This copy's name in `calls.state.holder`. */
   get holder(): string {
     return this.#o.holder;
   }
@@ -222,11 +222,13 @@ export class HeldCall {
     if (info === null) {
       // Finished, or deleted, since the hand-over: nothing to follow. The row goes with the call.
       await withOrg(services.db, this.orgId, (tx) =>
-        orgDb(tx)
-          .deleteFrom('call_state')
-          .where('call_id', '=', this.callId)
-          .where(sql<boolean>`epoch = ${this.epoch}`)
-          .execute(),
+        scoped(tx, (db) =>
+          db
+            .deleteFrom('calls.state')
+            .where('call_id', '=', this.callId)
+            .where(sql<boolean>`epoch = ${this.epoch}`)
+            .execute(),
+        ),
       );
       this.#stop();
       return;
@@ -320,7 +322,7 @@ export class HeldCall {
     if (event.type !== 'audio-level') {
       if (this.#seen.has(event.id)) return;
       this.#seen.add(event.id);
-      // A transcript delta's ID is kept in call_state only with the turn that holds its text
+      // A transcript delta's ID is kept in calls.state only with the turn that holds its text
       // (#writeTurn): a copy that takes the call over then reads buffered text it never wrote again
       // from the engine's replay (QUESTIONS.md Q5).
       if (event.type !== 'said') rememberId(this.#state, event.id);
@@ -376,7 +378,7 @@ export class HeldCall {
 
   /**
    * The first of the agent's audio on the call (13.4 `voice.call.first_agent_audio`; QUESTIONS.md
-   * Q16): saved in call_state by a fenced write before it is recorded, so it is recorded once per
+   * Q16): saved in calls.state by a fenced write before it is recorded, so it is recorded once per
    * call, by the copy that saved it. Inbound calls only, from the moment Voice accepted the call.
    */
   async #firstAgentAudio(now: number): Promise<void> {
@@ -388,7 +390,7 @@ export class HeldCall {
     recordDuration(METRICS.FIRST_AGENT_AUDIO, now - info.answeredAtMs, { engine: info.engine });
   }
 
-  // Turns (8 `call_turns`; 10.9 `call.turn`) -------------------------------------------------------
+  // Turns (8 `calls.turns`; 10.9 `call.turn`) ------------------------------------------------------
 
   async #said(event: Extract<VoiceEvent, { type: 'said' }>): Promise<void> {
     const atMs = this.#atMs(event.at);
@@ -419,16 +421,18 @@ export class HeldCall {
     if (text === '') return;
     const seq = this.#state.turnSeq;
     this.#state.turnSeq = seq + 1;
-    await this.#write(async (tx) => {
-      await orgDb(tx)
-        .insertInto('call_turns')
-        .values({ org_id: this.orgId, call_id: this.callId, seq, speaker: who, text, at_ms: atMs })
-        .execute();
-      await domain(this.#o.services, 'events').emit(tx, {
-        type: 'call.turn',
-        data: { call_id: this.callId, seq, speaker: who, text, at_ms: atMs },
-      });
-    });
+    await this.#write((tx) =>
+      scoped(tx, async (db) => {
+        await db
+          .insertInto('calls.turns')
+          .values({ org_id: this.orgId, call_id: this.callId, seq, speaker: who, text, at_ms: atMs })
+          .execute();
+        await domain(this.#o.services, 'events').emit(tx, {
+          type: 'call.turn',
+          data: { call_id: this.callId, seq, speaker: who, text, at_ms: atMs },
+        });
+      }),
+    );
     this.#transcript.push({ who, text });
     if (this.#transcript.length > 40) this.#transcript.shift();
   }
@@ -473,17 +477,19 @@ export class HeldCall {
     if (info === null || info.direction !== 'outbound' || info.answeredAtMs !== null) return;
     await this.#reportLeg(event);
     const at = new Date(this.#now());
-    await this.#write(async (tx) => {
-      await orgDb(tx)
-        .updateTable('calls')
-        .set({ answered_at: at, status: 'in_progress' })
-        .where('id', '=', this.callId)
-        .execute();
-      await domain(this.#o.services, 'events').emit(tx, {
-        type: 'call.updated',
-        data: { call_id: this.callId, status: 'in_progress', route: null, failover: false },
-      });
-    });
+    await this.#write((tx) =>
+      scoped(tx, async (db) => {
+        await db
+          .updateTable('calls.calls')
+          .set({ answered_at: at, status: 'in_progress' })
+          .where('id', '=', this.callId)
+          .execute();
+        await domain(this.#o.services, 'events').emit(tx, {
+          type: 'call.updated',
+          data: { call_id: this.callId, status: 'in_progress', route: null, failover: false },
+        });
+      }),
+    );
     info.answeredAtMs = at.getTime();
     this.#lastSpeechAt = at.getTime();
   }
@@ -500,7 +506,7 @@ export class HeldCall {
     // After the answer, the engine's `ended` follows and finishes the call.
   }
 
-  // Commands (9.1 "Transfer"; 8 `call_commands`; contracts Q148, Q149) -------------------------------
+  // Commands (9.1 "Transfer"; 8 `calls.commands`; contracts Q148, Q149) ------------------------------
 
   async #runCommands(now: number): Promise<void> {
     if (this.#hangingUp) return;
@@ -509,7 +515,7 @@ export class HeldCall {
       if (now - running.since >= this.#o.timings.transferTimeoutMs) await this.#transferFailed(null);
       return;
     }
-    // A transfer left running with nothing in call_state (written by an older copy): adopt it, so it
+    // A transfer left running with nothing in calls.state (written by an older copy): adopt it, so it
     // still times out and its outcome is counted.
     const orphan = this.#commands.find((command) => command.status === 'running');
     if (orphan !== undefined && orphan.payload.kind === 'transfer') {
@@ -527,7 +533,7 @@ export class HeldCall {
       await this.#hangUp('completed', next.id);
       return;
     }
-    // The running transfer goes into call_state in the same fenced write that marks the command
+    // The running transfer goes into calls.state in the same fenced write that marks the command
     // running, so a copy that takes the call over finds both: it times the transfer out, counts it,
     // and reads its answered or failed as the transfer's (9.3).
     this.#state.runningTransfer = { commandId: next.id, target: next.payload.target, since: now };
@@ -548,11 +554,13 @@ export class HeldCall {
 
   async #settle(commandId: string, status: 'running' | 'done' | 'failed', tx?: OrgTransaction): Promise<void> {
     const work = (t: OrgTransaction) =>
-      orgDb(t)
-        .updateTable('call_commands')
-        .set({ status, handled_at: status === 'running' ? null : new Date(this.#now()) })
-        .where('id', '=', commandId)
-        .execute();
+      scoped(t, (db) =>
+        db
+          .updateTable('calls.commands')
+          .set({ status, handled_at: status === 'running' ? null : new Date(this.#now()) })
+          .where('id', '=', commandId)
+          .execute(),
+      );
     if (tx !== undefined) await work(tx);
     else await this.#write(work);
   }
@@ -563,22 +571,9 @@ export class HeldCall {
     this.#state.runningTransfer = null;
     this.#state.transfersConnected += 1;
     this.#state.outcome ??= 'transferred';
-    const info = this.#info;
-    await this.#write(async (tx) => {
-      await this.#settle(running.commandId, 'done', tx);
-      // 14.4: each connected transfer counts once; countCall counts it, and `usage` keeps the reading.
-      await orgDb(tx)
-        .insertInto('usage')
-        .values({
-          org_id: this.orgId,
-          kind: 'transfers',
-          quantity: 1,
-          call_id: this.callId,
-          vendor: info?.engine ?? 'unknown',
-          paid_by: paidBy(info?.credentialId ?? null),
-        })
-        .execute();
-    });
+    // 14.4: each connected transfer counts once: countCall counts it, and the finish writes the call's
+    // `transfers` usage from transfersConnected, saved with this write.
+    await this.#write((tx) => this.#settle(running.commandId, 'done', tx));
     this.#commands = this.#commands.filter((command) => command.id !== running.commandId);
   }
 
@@ -588,10 +583,12 @@ export class HeldCall {
     this.#state.runningTransfer = null;
     await this.#write(async (tx) => {
       await this.#settle(running.commandId, 'failed', tx);
-      await domain(this.#o.services, 'events').emit(tx, {
-        type: 'call.transfer_failed',
-        data: { call_id: this.callId, reason },
-      });
+      await scoped(tx, () =>
+        domain(this.#o.services, 'events').emit(tx, {
+          type: 'call.transfer_failed',
+          data: { call_id: this.callId, reason },
+        }),
+      );
     });
     this.#commands = this.#commands.filter((command) => command.id !== running.commandId);
     // IN-4: the agent offers to take a message.
@@ -685,20 +682,9 @@ export class HeldCall {
   async #usage(billedSeconds: number): Promise<void> {
     const info = this.#info;
     if (info === null || billedSeconds <= this.#state.connectedSeconds) return;
-    const added = billedSeconds - this.#state.connectedSeconds;
     this.#state.connectedSeconds = billedSeconds;
+    // The finish writes the call's seconds to billing.usage once, from this reading (finish.ts).
     const reading = await this.#write(async (tx) => {
-      await orgDb(tx)
-        .insertInto('usage')
-        .values({
-          org_id: this.orgId,
-          kind: info.direction === 'inbound' ? 'voice_in_seconds' : 'voice_out_seconds',
-          quantity: added,
-          call_id: this.callId,
-          vendor: info.engine,
-          paid_by: paidBy(info.credentialId),
-        })
-        .execute();
       return domain(this.#o.services, 'limits').clock(tx, {
         callId: this.callId,
         direction: info.direction,
@@ -782,24 +768,26 @@ export class HeldCall {
   async #poll(): Promise<void> {
     if (this.#info === null || this.#finishing) return;
     const { services } = this.#o;
-    const read = await withOrg(services.db, this.orgId, async (tx) => {
-      const commands = await orgDb(tx)
-        .selectFrom('call_commands')
-        .select(['id', 'status', 'payload'])
-        .where('call_id', '=', this.callId)
-        .where('status', 'in', ['queued', 'running'])
-        .orderBy('created_at')
-        .orderBy('id')
-        .execute();
-      const events = await runnerOrgDb(tx)
-        .selectFrom('call_engine_events')
-        .select(['seq', 'event'])
-        .where('call_id', '=', this.callId)
-        .where(sql<boolean>`seq > ${this.#state.webhookSeq}::bigint`)
-        .orderBy('seq')
-        .execute();
-      return { commands, events };
-    });
+    const read = await withOrg(services.db, this.orgId, (tx) =>
+      scoped(tx, async (db) => {
+        const commands = await db
+          .selectFrom('calls.commands')
+          .select(['id', 'status', 'payload'])
+          .where('call_id', '=', this.callId)
+          .where('status', 'in', ['queued', 'running'])
+          .orderBy('created_at')
+          .orderBy('id')
+          .execute();
+        const events = await db
+          .selectFrom('calls.engine_events')
+          .select(['seq', 'event'])
+          .where('call_id', '=', this.callId)
+          .where(sql<boolean>`seq > ${this.#state.webhookSeq}::bigint`)
+          .orderBy('seq')
+          .execute();
+        return { commands, events };
+      }),
+    );
     this.#commands = [];
     for (const row of read.commands) {
       const payload = CallCommandPayloadSchema.safeParse(row.payload);
@@ -899,34 +887,37 @@ export class HeldCall {
 
 /** Reads what following a call needs; null when the call is gone or already ended. */
 async function loadCall(tx: OrgTransaction, callId: CallId): Promise<CallInfo | null> {
-  const row = await orgDb(tx)
-    .selectFrom('calls')
-    .innerJoin('agents', 'agents.id', 'calls.agent_id')
-    .innerJoin('orgs', 'orgs.id', 'calls.org_id')
-    .select([
-      'calls.agent_id',
-      'calls.direction',
-      'calls.from_number',
-      'calls.to_number',
-      'calls.engine',
-      'calls.engine_call_id',
-      'calls.credential_id',
-      'calls.credential_version',
-      'calls.task_id',
-      'calls.started_at',
-      'calls.answered_at',
-      'calls.ended_at',
-      'orgs.name as org_name',
-      'orgs.locale',
-      'agents.greeting',
-      'agents.languages',
-    ])
-    .where('calls.id', '=', callId)
-    .executeTakeFirst();
+  const row = await scoped(tx, (db) =>
+    db
+      .selectFrom('calls.calls as calls')
+      .innerJoin('core.agents as agents', 'agents.id', 'calls.agent_id')
+      .innerJoin('core.orgs as orgs', 'orgs.id', 'calls.org_id')
+      .select([
+        'calls.agent_id',
+        'calls.direction',
+        'calls.from_number',
+        'calls.to_number',
+        'calls.engine',
+        'calls.engine_call_id',
+        'calls.credential_id',
+        'calls.credential_version',
+        'calls.task_id',
+        'calls.started_at',
+        'calls.answered_at',
+        'calls.ended_at',
+        'orgs.name as org_name',
+        'orgs.locale',
+        'agents.greeting',
+        'agents.languages',
+      ])
+      .where('calls.id', '=', callId)
+      .executeTakeFirst(),
+  );
   if (row === undefined || row.ended_at !== null) return null;
+  const direction = row.direction as Direction;
   return {
     agentId: row.agent_id,
-    direction: row.direction,
+    direction,
     fromNumber: row.from_number,
     toNumber: row.to_number,
     engine: row.engine,
@@ -936,7 +927,7 @@ async function loadCall(tx: OrgTransaction, callId: CallId): Promise<CallInfo | 
     taskId: row.task_id,
     startedAtMs: row.started_at.getTime(),
     // An inbound call is answered when it is handed over (briefs QUESTIONS.md Q21).
-    answeredAtMs: row.answered_at?.getTime() ?? (row.direction === 'inbound' ? row.started_at.getTime() : null),
+    answeredAtMs: row.answered_at?.getTime() ?? (direction === 'inbound' ? row.started_at.getTime() : null),
     orgName: row.org_name,
     greeting: row.greeting,
     // QUESTIONS.md Q10: the agent's first language, as call setup starts it, else the organization's.

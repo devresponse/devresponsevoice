@@ -10,10 +10,11 @@
 
 import { domain, jobServices, type Services } from '@devresponse/voice-api-kit';
 import type { CredentialBinding, OrgTransaction, VoiceEngine } from '@devresponse/voice-contracts';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { checkAudioHead, extensionFor, withHead } from './audio.ts';
+import { type Direction, scoped } from './tables.ts';
 import { errorName } from './util.ts';
 
 /** contracts QUESTIONS.md Q12: the recording job gives up 24 hours after the call ended. */
@@ -56,24 +57,26 @@ export async function storeRecording(
 ): Promise<'stored' | 'none' | 'pending' | 'gave_up' | 'skipped' | 'refused'> {
   const log = services.logger.child({ org_id: data.orgId, call_id: data.callId });
   const call = await withOrg(services.db, data.orgId, (tx) =>
-    orgDb(tx)
-      .selectFrom('calls')
-      .select([
-        'direction',
-        'engine',
-        'engine_call_id',
-        'credential_id',
-        'credential_version',
-        'ended_at',
-        'recording_key',
-      ])
-      .where('id', '=', data.callId)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('calls.calls')
+        .select([
+          'direction',
+          'engine',
+          'engine_call_id',
+          'credential_id',
+          'credential_version',
+          'ended_at',
+          'recording_key',
+        ])
+        .where('id', '=', data.callId)
+        .executeTakeFirst(),
+    ),
   );
   if (call === undefined || call.ended_at === null || call.engine_call_id === null || call.recording_key !== null) {
     return 'skipped';
   }
-  const engine = await engineOf(services, call);
+  const engine = await engineOf(services, { ...call, direction: call.direction as Direction });
   if (engine === null) {
     log.error("the recording can't be fetched: the call's engine or credential is gone");
     return 'skipped';
@@ -105,12 +108,14 @@ export async function storeRecording(
   const key = `orgs/${encodeURIComponent(data.orgId)}/calls/${encodeURIComponent(data.callId)}/recording.${extensionFor(state.recording.contentType)}`;
   await services.adapters.adapterFor('storage').put(key, body, { contentType: state.recording.contentType });
   await withOrg(services.db, data.orgId, (tx) =>
-    orgDb(tx)
-      .updateTable('calls')
-      .set({ recording_key: key })
-      .where('id', '=', data.callId)
-      .where('recording_key', 'is', null)
-      .execute(),
+    scoped(tx, (db) =>
+      db
+        .updateTable('calls.calls')
+        .set({ recording_key: key })
+        .where('id', '=', data.callId)
+        .where('recording_key', 'is', null)
+        .execute(),
+    ),
   );
   log.info('recording stored');
   return 'stored';
@@ -141,31 +146,34 @@ async function engineOf(
   );
 }
 
+/** How the summary's transcript names each speaker of calls.turns (staff speak after a hand-off). */
+const SPEAKER_LABELS: Readonly<Record<string, string>> = { agent: 'Agent', caller: 'Caller', staff: 'Staff' };
+
 /** What `calls.summary` does in one run. Exported for tests. */
 export async function summarizeCall(
   services: Services,
   data: { orgId: string; callId: string },
 ): Promise<'written' | 'skipped'> {
-  const read = await withOrg(services.db, data.orgId, async (tx: OrgTransaction) => {
-    const call = await orgDb(tx)
-      .selectFrom('calls')
-      .select(['summary', 'ended_at'])
-      .where('id', '=', data.callId)
-      .executeTakeFirst();
-    const turns = await orgDb(tx)
-      .selectFrom('call_turns')
-      .select(['speaker', 'text'])
-      .where('call_id', '=', data.callId)
-      .orderBy('seq')
-      .execute();
-    return { call, turns };
-  });
+  const read = await withOrg(services.db, data.orgId, (tx: OrgTransaction) =>
+    scoped(tx, async (db) => {
+      const call = await db
+        .selectFrom('calls.calls')
+        .select(['summary', 'ended_at'])
+        .where('id', '=', data.callId)
+        .executeTakeFirst();
+      const turns = await db
+        .selectFrom('calls.turns')
+        .select(['speaker', 'text'])
+        .where('call_id', '=', data.callId)
+        .orderBy('seq')
+        .execute();
+      return { call, turns };
+    }),
+  );
   if (read.call === undefined || read.call.summary !== null || read.call.ended_at === null || read.turns.length === 0) {
     return 'skipped';
   }
-  let transcript = read.turns
-    .map((turn) => `${turn.speaker === 'agent' ? 'Agent' : 'Caller'}: ${turn.text}`)
-    .join('\n');
+  let transcript = read.turns.map((turn) => `${SPEAKER_LABELS[turn.speaker] ?? 'Caller'}: ${turn.text}`).join('\n');
   if (transcript.length > SUMMARY_MAX_TRANSCRIPT_CHARS) transcript = transcript.slice(0, SUMMARY_MAX_TRANSCRIPT_CHARS);
   const summary = await domain(services, 'failover').withFailover(
     'llm.jobs',
@@ -188,12 +196,14 @@ export async function summarizeCall(
     return 'skipped';
   }
   await withOrg(services.db, data.orgId, (tx) =>
-    orgDb(tx)
-      .updateTable('calls')
-      .set({ summary: text })
-      .where('id', '=', data.callId)
-      .where('summary', 'is', null)
-      .execute(),
+    scoped(tx, (db) =>
+      db
+        .updateTable('calls.calls')
+        .set({ summary: text })
+        .where('id', '=', data.callId)
+        .where('summary', 'is', null)
+        .execute(),
+    ),
   );
   return 'written';
 }

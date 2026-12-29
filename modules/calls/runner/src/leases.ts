@@ -1,18 +1,19 @@
-// Leases with epochs in `call_state` (4.4; 9.3; packages/db SCHEMA.md `call_state`). One runner copy
+// Leases with epochs in `calls.state` (4.4; 9.3), as the calls module. One runner copy
 // holds a call at a time. Taking a lease raises its epoch, and every write the runner makes for a call
 // first checks that it still holds that epoch (`fence`), so a copy that wakes up after its lease was
 // taken changes nothing. Lease times are the database's clock, the one every copy shares.
 
 import type { CallId, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
+import { scoped } from './tables.ts';
 
 /** A lease the sweeper took. */
 export interface ClaimedCall {
   orgId: OrgId;
   callId: CallId;
   epoch: number;
-  /** The runner's state for the call, as the last holder left it (`call_state.state`). */
+  /** The runner's state for the call, as the last holder left it (`calls.state.state`). */
   state: Record<string, unknown>;
 }
 
@@ -38,18 +39,20 @@ export async function claimCalls(
 ): Promise<ClaimedCall[]> {
   if (limit <= 0) return [];
   return withPlatform(db, async (tx) => {
-    const { rows } = await sql<{ org_id: string; call_id: string; epoch: string; state: Record<string, unknown> }>`
-      update call_state as s
+    const { rows } = await scoped(tx, (trx) =>
+      sql<{ org_id: string; call_id: string; epoch: string; state: Record<string, unknown> }>`
+      update calls.state as s
          set holder = ${holder},
              epoch = s.epoch + 1,
              lease_until = now() + make_interval(secs => ${leaseMs / 1000})
        where s.call_id in (
-         select call_id from call_state
+         select call_id from calls.state
           where holder is null or lease_until is null or lease_until < now()
           order by lease_until nulls first, created_at
           limit ${limit}
           for update skip locked)
-      returning s.org_id, s.call_id, s.epoch, s.state`.execute(platformDb(tx));
+      returning s.org_id, s.call_id, s.epoch, s.state`.execute(trx),
+    );
     return rows.map((row) => ({ orgId: row.org_id, callId: row.call_id, epoch: Number(row.epoch), state: row.state }));
   });
 }
@@ -65,12 +68,14 @@ export async function fence(
   leaseMs: number,
   state: Record<string, unknown>,
 ): Promise<void> {
-  const { rows } = await sql<{ call_id: string }>`
-    update call_state
+  const { rows } = await scoped(tx, (trx) =>
+    sql<{ call_id: string }>`
+    update calls.state
        set lease_until = now() + make_interval(secs => ${leaseMs / 1000}),
            state = ${JSON.stringify(state)}::jsonb
      where call_id = ${lease.callId} and holder = ${lease.holder} and epoch = ${lease.epoch}
-    returning call_id`.execute(orgDb(tx));
+    returning call_id`.execute(trx),
+  );
   if (rows.length === 0) throw new LeaseLostError(lease.callId);
 }
 
@@ -82,7 +87,9 @@ export async function releaseLease(
   tx: OrgTransaction,
   lease: { callId: CallId; holder: string; epoch: number },
 ): Promise<void> {
-  await sql`
-    update call_state set holder = null, lease_until = null
-     where call_id = ${lease.callId} and holder = ${lease.holder} and epoch = ${lease.epoch}`.execute(orgDb(tx));
+  await scoped(tx, (trx) =>
+    sql`
+    update calls.state set holder = null, lease_until = null
+     where call_id = ${lease.callId} and holder = ${lease.holder} and epoch = ${lease.epoch}`.execute(trx),
+  );
 }
