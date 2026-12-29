@@ -17,12 +17,14 @@ import {
   type DeadLetter,
   defineConsumer,
   discardDeadLetter,
+  getDeadLetter,
   type JobContext,
   listDeadLetters,
   purgeOutboxes,
   RELAY_MAX_ATTEMPTS,
   relayOnce,
   replayDeadLetter,
+  replayDeadLetterJob,
   retryDelayMs,
   syncSubscriptions,
 } from '../src/index.ts';
@@ -388,6 +390,22 @@ describe('relayOnce', () => {
     controller.abort();
     await relay.run(jobContext(controller.signal));
     expect(all.seen).toHaveLength(1);
+  });
+
+  it('names the replay job for a sender as the runner defines it, and reads one dead letter', async () => {
+    const replay = createRelayJobs([]).find((job) => job.name === replayDeadLetterJob.name);
+    expect(replay?.data).toBe(replayDeadLetterJob.data);
+    await expect(replayDeadLetterJob.run(jobContext() as never)).rejects.toThrow('only names the job');
+    const eventId = '7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5';
+    expect(await getDeadLetter(database.db, 'inbox_one', eventId)).toBeNull();
+    await asJobs(database.db, (trx) =>
+      sql`
+        insert into voice.relay_dead_letters (consumer, event_id, module, event_type, attempts, last_error, first_failed_at)
+        values ('inbox_one', ${eventId}::uuid, 'calls', 'calls.call.started.v1', 8, 'boom', now())`.execute(trx),
+    );
+    expect(await getDeadLetter(database.db, 'inbox_one', eventId)).toMatchObject({ status: 'dead', attempts: 8 });
+    expect(await discardDeadLetter(database.db, 'inbox_one', eventId)).toBe(true);
+    expect(await getDeadLetter(database.db, 'inbox_one', eventId)).toMatchObject({ status: 'discarded' });
   });
 
   it('keeps the relay bookkeeping to voice_jobs, in a transaction of its own', async () => {

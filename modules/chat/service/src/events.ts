@@ -251,9 +251,14 @@ function handoffsWith(trx: ChatTrx) {
     .select(HANDOFF_COLUMNS);
 }
 
-type HandoffEventRow = Awaited<ReturnType<ReturnType<typeof handoffsWith>['executeTakeFirstOrThrow']>>;
+export type HandoffEventRow = Awaited<ReturnType<ReturnType<typeof handoffsWith>['executeTakeFirstOrThrow']>>;
 
-function handoffEvent(type: (typeof CHAT_EVENTS)[keyof typeof CHAT_EVENTS], row: HandoffEventRow, version: number) {
+/** One hand-off event (calls/messages builds the same for the hand-offs it writes; apps/server holds the two together). */
+export function handoffEvent(
+  type: (typeof CHAT_EVENTS)[keyof typeof CHAT_EVENTS],
+  row: HandoffEventRow,
+  version: number,
+) {
   return {
     type,
     aggregateType: 'chat_handoff',

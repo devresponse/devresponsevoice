@@ -38,6 +38,9 @@ consistent with them, and it never writes another module's tables. What the team
   conversation, or makes its conversation the contact's; a merged contact's conversations merge into
   the survivor's; a deleted contact's conversation goes back to its number or address.
 - A new incoming message wakes a snoozed conversation (inbox.conversation.updated.v1).
+- A deleted source takes its items with it: a deleted call, chat conversation or thread its thread's
+  items, a deleted chat hand-off (`chat.handoff.deleted.v1`, with its conversation or by the messages
+  retention purge) its own item; the conversation is recomputed from what is left.
 - Reopening a conversation folds the person's other open conversation into it.
 
 ### Events

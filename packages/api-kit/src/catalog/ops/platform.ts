@@ -498,6 +498,95 @@ function jobAction(action: 'retry' | 'cancel', summary: string) {
 export const retryJob = jobAction('retry', 'Run a failed job again');
 export const cancelJob = jobAction('cancel', 'Cancel a job');
 
+// Dead letters of the event relay ----------------------------------------------------------------
+
+const DeadLetterStatusSchema = z.enum(['dead', 'replayed', 'discarded']).meta({ id: 'DeadLetterStatus' });
+
+const ConsumerName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z][a-z0-9_]*$/)
+  .meta({ description: 'The consumer that gave up on the event, such as `inbox_chat`.' });
+
+export const DeadLetterSchema = z
+  .object({
+    consumer: ConsumerName,
+    event_id: z.uuid(),
+    module: z.string().meta({ description: 'The module whose outbox holds the event.' }),
+    event_type: z.string().meta({ description: 'Such as `chat.handoff.requested.v1`.' }),
+    org_id: Id.nullable(),
+    attempts: z.number().int().nonnegative(),
+    last_error: z.string(),
+    status: DeadLetterStatusSchema,
+    first_failed_at: Timestamp,
+    dead_at: Timestamp,
+    resolved_at: Timestamp.nullable(),
+  })
+  .meta({
+    id: 'DeadLetter',
+    description:
+      'An event that one consumer kept failing and gave up on, while the consumer went on with the next ones. The relay replays it once by itself 5 minutes on; after that the operator replays or discards it.',
+  });
+
+const DeadLetterParams = z.object({
+  consumer: ConsumerName.meta({ param: { name: 'consumer', in: 'path' } }),
+  event_id: z.uuid().meta({ param: { name: 'event_id', in: 'path' } }),
+});
+
+export const listDeadLetters = defineRoute(
+  { group: 'ops.jobs' },
+  {
+    method: 'get',
+    path: '/v1/ops/jobs/dead-letters',
+    operationId: 'listDeadLetters',
+    tags,
+    summary: 'Events a consumer gave up on, oldest first',
+    request: {
+      query: z.object({
+        status: DeadLetterStatusSchema.optional().meta({ description: 'Leave out for those still dead.' }),
+        consumer: ConsumerName.optional(),
+        limit: z.coerce.number().int().min(1).max(500).optional().meta({ description: '100 when left out.' }),
+      }),
+    },
+    responses: {
+      200: jsonResponse(
+        z.object({ items: z.array(DeadLetterSchema) }).meta({ id: 'DeadLetters' }),
+        'The dead letters.',
+      ),
+    },
+  },
+);
+
+export const replayDeadLetter = defineRoute(
+  { group: 'ops.jobs' },
+  {
+    method: 'post',
+    path: '/v1/ops/jobs/dead-letters/{consumer}/{event_id}/replay',
+    operationId: 'replayDeadLetter',
+    tags,
+    summary: 'Give an event to its consumer once more',
+    description:
+      'Queues the replay now. A consumer that has since applied a newer version of the same record skips it. If it fails again it stays dead, with the new error.',
+    request: { params: DeadLetterParams },
+    responses: { 202: jsonResponse(AcceptedSchema, 'The replay is queued.') },
+  },
+);
+
+export const discardDeadLetter = defineRoute(
+  { group: 'ops.jobs' },
+  {
+    method: 'post',
+    path: '/v1/ops/jobs/dead-letters/{consumer}/{event_id}/discard',
+    operationId: 'discardDeadLetter',
+    tags,
+    summary: 'Give up on an event for good',
+    description: 'The consumer never applies it. Its record and the event stay until the usual clean-up.',
+    request: { params: DeadLetterParams },
+    responses: { 200: jsonResponse(DeadLetterSchema, 'The dead letter, now discarded.') },
+  },
+);
+
 // Calls ------------------------------------------------------------------------------------------
 
 export const OpsCallSchema = CallSchema.extend({ org_id: Id }).meta({ id: 'OpsCall' });
@@ -718,6 +807,9 @@ export const OPS_PLATFORM_ROUTES = [
   listJobs,
   retryJob,
   cancelJob,
+  listDeadLetters,
+  replayDeadLetter,
+  discardDeadLetter,
   listOpsCalls,
   hangUpOpsCall,
   listDnclScrubs,

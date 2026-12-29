@@ -692,6 +692,20 @@ export async function listDeadLetters(
   });
 }
 
+/** One dead letter, whatever its status; null when the consumer never gave up on that event. */
+export async function getDeadLetter(
+  db: Kysely<VoiceDatabase>,
+  consumer: string,
+  eventId: string,
+): Promise<DeadLetter | null> {
+  return asJobs(db, async (trx) => {
+    const { rows } = await sql<DeadLetterRow>`
+      select ${DEAD_LETTER_COLUMNS} from voice.relay_dead_letters
+       where consumer = ${consumer} and event_id = ${eventId}::uuid`.execute(trx);
+    return rows[0] === undefined ? null : deadLetterOf(rows[0]);
+  });
+}
+
 /** What replaying one dead letter did. */
 export type ReplayOutcome = ConsumeOutcome | 'not_dead' | 'event_gone';
 
@@ -825,6 +839,23 @@ const REPLAY_DATA = z.strictObject({
   orgId: z.string().min(1).optional(),
 });
 
+/** The name of the job that replays one dead letter. */
+export const REPLAY_DEAD_LETTER_JOB = 'events.replay_dead_letter';
+
+/**
+ * The replay job as a sender names it (`jobs.send(replayDeadLetterJob, data)`), such as the operator's
+ * `POST /v1/ops/jobs/dead-letters/{consumer}/{event_id}/replay`. A send needs only the name and the
+ * data; the job that runs is the one createRelayJobs defines with the consumers, which every process
+ * gives to startJobs. This one never runs.
+ */
+export const replayDeadLetterJob: JobDefinition<typeof REPLAY_DATA> = defineJob({
+  name: REPLAY_DEAD_LETTER_JOB,
+  data: REPLAY_DATA,
+  async run() {
+    throw new Error('replayDeadLetterJob only names the job for a send; createRelayJobs defines the one that runs');
+  },
+});
+
 /**
  * The relay's jobs for these consumers:
  * - `events.relay`: one pass after another until nothing is left (RELAY_RUN_BUDGET_MS at most), run
@@ -837,7 +868,7 @@ const REPLAY_DATA = z.strictObject({
 export function createRelayJobs(consumers: readonly ConsumerDefinition[]): JobDefinition[] {
   let synced = false;
   const replay = defineJob({
-    name: 'events.replay_dead_letter',
+    name: REPLAY_DEAD_LETTER_JOB,
     data: REPLAY_DATA,
     retry: { limit: 2, delaySeconds: 60, backoff: true },
     timeoutSeconds: 300,

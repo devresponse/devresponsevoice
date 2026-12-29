@@ -2,7 +2,14 @@
 
 export { contactFor, relinkConversations } from './contacts.ts';
 export { env as chatEnv } from './env.ts';
-export { CHAT_EVENTS, identitiesOf, PREVIEW_CHARS, type VisitorIdentity } from './events.ts';
+export {
+  CHAT_EVENTS,
+  type HandoffEventRow,
+  handoffEvent,
+  identitiesOf,
+  PREVIEW_CHARS,
+  type VisitorIdentity,
+} from './events.ts';
 export { getHandoff, type HandoffRow, handoffRecord, listHandoffs, setHandoffHandled } from './handoffs.ts';
 export { jobs, purgeChats } from './jobs.ts';
 export { routes } from './routes.ts';

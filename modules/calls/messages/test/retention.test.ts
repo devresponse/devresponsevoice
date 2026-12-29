@@ -148,6 +148,24 @@ describe('calls messages retention purge', () => {
       ],
     });
     expect((await left(SHORT_ORG)).messages).toEqual(['msg_short_new']);
+    // A purged hand-off says so in the chat module's outbox, so the inbox drops its item.
+    const deleted = await withOrg(database.db, DEFAULT_ORG, (tx) =>
+      inModule(tx, 'chat', (db) =>
+        db
+          .selectFrom('chat.outbox')
+          .select(['aggregate_id', 'aggregate_type', 'aggregate_version', 'payload'])
+          .where('type', '=', 'chat.handoff.deleted.v1')
+          .execute(),
+      ),
+    );
+    expect(deleted).toMatchObject([
+      {
+        aggregate_id: 'msg_chat_old',
+        aggregate_type: 'chat_handoff',
+        aggregate_version: '2',
+        payload: { handoff_id: 'msg_chat_old', conversation_id: `chc_${DEFAULT_ORG}`, version: 2 },
+      },
+    ]);
     // Again: nothing left to do.
     expect(await purgeExpiredContent(database.db as Kysely<VoiceDatabase>, NOW, silentLogger)).toEqual({
       messages: 0,

@@ -534,6 +534,15 @@ describe('chat', () => {
       payload: { handoff_id: id('ho'), conversation_id: id('chc'), handled_at: clock.now().toISOString() },
     });
     expect((await conversations(database))[0]?.needs_action).toBe(false);
+    // The retention purge deletes the hand-off and leaves the conversation: its item goes, the chat stays.
+    await deliver(database, 'chat', ORG_A, {
+      type: 'chat.handoff.deleted.v1',
+      aggregateId: id('ho'),
+      version: 3,
+      payload: { handoff_id: id('ho'), conversation_id: id('chc'), contact_id: null },
+    });
+    expect((await items(database)).map((one) => one.source_id).sort()).toEqual([id('cm', 1), id('cm', 2)]);
+    expect(await conversations(database)).toMatchObject([{ identity_key: `chat:${id('chc')}`, needs_action: false }]);
   });
 
   it('files a Telegram chat under its channel, and drops a deleted chat', async () => {

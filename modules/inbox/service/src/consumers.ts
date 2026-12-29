@@ -70,7 +70,7 @@ async function threadChannel(trx: InboxTrx, module: string, threadId: string): P
   return (row?.channel as InboxChannel | undefined) ?? null;
 }
 
-/** chat: messages and hand-offs are items; a conversation's contact moves its items; a deleted one goes. */
+/** chat: messages and hand-offs are items; a conversation's contact moves its items; a deleted one, or a deleted hand-off, goes. */
 export async function applyChatEvent(
   tx: AnyTransaction,
   trx: InboxTrx,
@@ -102,6 +102,14 @@ export async function applyChatEvent(
       const known = conversation === null ? null : await threadChannel(trx, 'chat', conversation);
       const item = chatHandoffItem(payload, event.aggregateVersion, known);
       return item === null ? 'ignored' : applyItem(tx, trx, item, at(event));
+    }
+    case 'chat.handoff.deleted.v1': {
+      // Deleted with its conversation (the conversation's own event takes the thread too) or by the
+      // retention purge of hand-offs, which leaves the conversation.
+      const handoffId = typeof payload.handoff_id === 'string' ? payload.handoff_id : null;
+      if (handoffId === null) return 'ignored';
+      await removeItem(tx, trx, 'chat', handoffId);
+      return 'applied';
     }
     case 'chat.reply.failed.v1':
       return applyFailedReply(tx, trx, 'chat', event);
