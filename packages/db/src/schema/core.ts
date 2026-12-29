@@ -56,6 +56,16 @@ export interface CoreConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface CoreConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface CoreContactIdentitiesTable {
   id: string;
   org_id: string;
@@ -98,6 +108,14 @@ export interface CoreDeletionsTable {
   updated_at: Generated<Date>;
 }
 
+export interface CoreEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface CoreOrgsTable {
   id: string;
   name: string;
@@ -114,6 +132,7 @@ export interface CoreOrgsTable {
 
 export interface CoreOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -191,9 +210,11 @@ export interface CoreTables {
   'core.audit_log': CoreAuditLogTable;
   'core.consents': CoreConsentsTable;
   'core.consumed_events': CoreConsumedEventsTable;
+  'core.consumed_versions': CoreConsumedVersionsTable;
   'core.contact_identities': CoreContactIdentitiesTable;
   'core.contacts': CoreContactsTable;
   'core.deletions': CoreDeletionsTable;
+  'core.event_versions': CoreEventVersionsTable;
   'core.orgs': CoreOrgsTable;
   'core.outbox': CoreOutboxTable;
   'core.phone_numbers': CorePhoneNumbersTable;

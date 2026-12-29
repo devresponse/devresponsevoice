@@ -9,6 +9,24 @@ export interface SmsConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface SmsConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
+export interface SmsEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface SmsMediaTable {
   id: string;
   org_id: string;
@@ -55,6 +73,7 @@ export interface SmsOptOutsTable {
 
 export interface SmsOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -81,6 +100,8 @@ export interface SmsThreadsTable {
 /** Every table and view of the sms module, keyed as Kysely takes them. */
 export interface SmsTables {
   'sms.consumed_events': SmsConsumedEventsTable;
+  'sms.consumed_versions': SmsConsumedVersionsTable;
+  'sms.event_versions': SmsEventVersionsTable;
   'sms.media': SmsMediaTable;
   'sms.messages': SmsMessagesTable;
   'sms.opt_outs': SmsOptOutsTable;

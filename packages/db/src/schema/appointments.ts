@@ -56,8 +56,27 @@ export interface AppointmentsConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface AppointmentsConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
+export interface AppointmentsEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface AppointmentsOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -102,6 +121,8 @@ export interface AppointmentsTables {
   'appointments.availability_rules': AppointmentsAvailabilityRulesTable;
   'appointments.change_requests': AppointmentsChangeRequestsTable;
   'appointments.consumed_events': AppointmentsConsumedEventsTable;
+  'appointments.consumed_versions': AppointmentsConsumedVersionsTable;
+  'appointments.event_versions': AppointmentsEventVersionsTable;
   'appointments.outbox': AppointmentsOutboxTable;
   'appointments.services': AppointmentsServicesTable;
   'appointments.tool_changes': AppointmentsToolChangesTable;

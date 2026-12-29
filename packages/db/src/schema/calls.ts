@@ -72,6 +72,16 @@ export interface CallsConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface CallsConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface CallsContactPinsTable {
   org_id: string;
   contact_id: string;
@@ -108,6 +118,14 @@ export interface CallsEngineEventsTable {
   seq: string;
   event: Json;
   created_at: Generated<Date>;
+}
+
+export interface CallsEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
 }
 
 export interface CallsLegsTable {
@@ -148,6 +166,7 @@ export interface CallsOrgSettingsTable {
 
 export interface CallsOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -300,10 +319,12 @@ export interface CallsTables {
   'calls.calls': CallsCallsTable;
   'calls.commands': CallsCommandsTable;
   'calls.consumed_events': CallsConsumedEventsTable;
+  'calls.consumed_versions': CallsConsumedVersionsTable;
   'calls.contact_pins': CallsContactPinsTable;
   'calls.dncl_scrubs': CallsDnclScrubsTable;
   'calls.do_not_call': CallsDoNotCallTable;
   'calls.engine_events': CallsEngineEventsTable;
+  'calls.event_versions': CallsEventVersionsTable;
   'calls.legs': CallsLegsTable;
   'calls.org_settings': CallsOrgSettingsTable;
   'calls.outbox': CallsOutboxTable;

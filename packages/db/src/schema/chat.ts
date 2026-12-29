@@ -26,6 +26,16 @@ export interface ChatConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface ChatConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface ChatConversationsTable {
   id: string;
   org_id: string;
@@ -51,6 +61,14 @@ export interface ChatConversationsTable {
   last_message_at: Generated<Date>;
   version: Generated<string>;
   created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface ChatEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
   updated_at: Generated<Date>;
 }
 
@@ -102,6 +120,7 @@ export interface ChatOrgSettingsTable {
 
 export interface ChatOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -151,7 +170,9 @@ export interface ChatWidgetsTable {
 export interface ChatTables {
   'chat.channels': ChatChannelsTable;
   'chat.consumed_events': ChatConsumedEventsTable;
+  'chat.consumed_versions': ChatConsumedVersionsTable;
   'chat.conversations': ChatConversationsTable;
+  'chat.event_versions': ChatEventVersionsTable;
   'chat.handoff_requests': ChatHandoffRequestsTable;
   'chat.messages': ChatMessagesTable;
   'chat.org_settings': ChatOrgSettingsTable;

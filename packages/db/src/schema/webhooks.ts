@@ -9,6 +9,16 @@ export interface WebhooksConsumedEventsTable {
   applied_at: Generated<Date>;
 }
 
+export interface WebhooksConsumedVersionsTable {
+  consumer: string;
+  source_module: string;
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface WebhooksDeliveriesTable {
   id: string;
   org_id: string | null;
@@ -37,6 +47,14 @@ export interface WebhooksEndpointsTable {
   updated_at: Generated<Date>;
 }
 
+export interface WebhooksEventVersionsTable {
+  org_id: string | null;
+  aggregate_type: string;
+  aggregate_id: string;
+  version: string;
+  updated_at: Generated<Date>;
+}
+
 export interface WebhooksEventsTable {
   id: GeneratedAlways<string>;
   org_id: string | null;
@@ -50,6 +68,7 @@ export interface WebhooksEventsTable {
 
 export interface WebhooksOutboxTable {
   id: Generated<string>;
+  xid: Generated<string>;
   org_id: string | null;
   type: string;
   aggregate_type: string;
@@ -63,8 +82,10 @@ export interface WebhooksOutboxTable {
 /** Every table and view of the webhooks module, keyed as Kysely takes them. */
 export interface WebhooksTables {
   'webhooks.consumed_events': WebhooksConsumedEventsTable;
+  'webhooks.consumed_versions': WebhooksConsumedVersionsTable;
   'webhooks.deliveries': WebhooksDeliveriesTable;
   'webhooks.endpoints': WebhooksEndpointsTable;
+  'webhooks.event_versions': WebhooksEventVersionsTable;
   'webhooks.events': WebhooksEventsTable;
   'webhooks.outbox': WebhooksOutboxTable;
 }
