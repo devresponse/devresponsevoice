@@ -57,7 +57,7 @@ export interface StaffEmailDeps {
   db: Kysely<VoiceDatabase>;
   people: Pick<PeopleDirectory, 'list'>;
   /** Sends one mail through the `email` dependency under W1-FAIL's failover (7.3). */
-  sendMail: (mail: Mail) => Promise<void>;
+  sendMail: (mail: Mail) => Promise<unknown>;
   /** Sends the job again, to look at a call that hasn't ended later. */
   send: JobSender;
   logger: Logger;

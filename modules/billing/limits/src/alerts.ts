@@ -111,7 +111,7 @@ export interface EmailAlertDeps {
    * its outcome and the fallback vendor can take over on its own (7.3):
    * `domain(services, 'failover').withFailover('email', (mailer) => mailer.send(mail))`.
    */
-  sendMail: (mail: Mail) => Promise<void>;
+  sendMail: (mail: Mail) => Promise<unknown>;
   logger: Logger;
   now: () => Date;
 }
