@@ -22,7 +22,7 @@ import {
   FakeTransactionRunner,
 } from '@devresponse/voice-contracts/fakes';
 import { type ToolDispatcherDriver, toolDispatcherContract } from '@devresponse/voice-contracts/suites';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { type Kysely, sql } from 'kysely';
@@ -219,32 +219,29 @@ describe('orgTransactions: the runner the server wires', () => {
     await database.seedOrg('org_tools_tx_b');
     const db = database.db as Kysely<VoiceDatabase>;
     const run = orgTransactions(db);
-    const seen = await run('org_tools_tx_a', async (tx) => {
-      const current = await sql<{ org: string | null }>`select voice_current_org() as org`.execute(orgDb(tx));
-      const orgs = await orgDb(tx).selectFrom('orgs').select('id').execute();
-      return { current: current.rows[0]?.org, orgs: orgs.map((row) => row.id) };
-    });
+    const seen = await run('org_tools_tx_a', (tx) =>
+      inModule(tx, 'core', async (core) => {
+        const current = await sql<{ org: string | null }>`select voice.current_org() as org`.execute(core);
+        const orgs = await core.selectFrom('core.orgs').select('id').execute();
+        return { current: current.rows[0]?.org, orgs: orgs.map((row) => row.id) };
+      }),
+    );
     expect(seen).toEqual({ current: 'org_tools_tx_a', orgs: ['org_tools_tx_a'] });
 
     await expect(
       run('org_tools_tx_a', async (tx) => {
-        await orgDb(tx)
-          .insertInto('contacts')
-          .values({
-            id: 'con_tools_rolled_back',
-            org_id: 'org_tools_tx_a',
-            e164: null,
-            name: null,
-            email: null,
-            timezone: null,
-            locale: null,
-            blocked_at: null,
-          })
-          .execute();
+        await inModule(tx, 'core', (core) =>
+          core
+            .insertInto('core.contacts')
+            .values({ id: 'con_tools_rolled_back', org_id: 'org_tools_tx_a', display_name: null })
+            .execute(),
+        );
         throw new Error('rolled back');
       }),
     ).rejects.toThrow('rolled back');
-    const left = await run('org_tools_tx_a', (tx) => orgDb(tx).selectFrom('contacts').select('id').execute());
+    const left = await run('org_tools_tx_a', (tx) =>
+      inModule(tx, 'core', (core) => core.selectFrom('core.contacts').select('id').execute()),
+    );
     expect(left).toEqual([]);
   });
 });
