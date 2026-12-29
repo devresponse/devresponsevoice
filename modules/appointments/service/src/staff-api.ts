@@ -1,7 +1,8 @@
 // `/v1/staff` and `/v1/availability-rules` (design 10.4 "Staff and availability"; briefs
 // QUESTIONS.md Q17) as the API answers them, over availability.ts. Lists run in creation order, so a
 // page never skips or repeats a row added while paging. Each function runs in the organization's
-// transaction it is given.
+// transaction it is given, inside `scoped(tx, …)` (db.ts). Staff are `core.staff`, read directly and
+// locked or written as core (core-staff.ts).
 
 import { ApiProblem, fieldError } from '@devresponse/voice-api-kit';
 import {
@@ -11,13 +12,12 @@ import {
   type StaffId,
   type Weekday,
 } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { type AvailabilityRuleInput, addAvailabilityRule, updateAvailabilityRule } from './availability.ts';
+import { lockCoreStaff } from './core-staff.ts';
+import { apptDb } from './db.ts';
 import type { AppointmentDeps } from './deps.ts';
-import type { AppointmentTables } from './tables.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
+import { ServiceStore } from './services.ts';
 
 /** Where a page ends: the row's `created_at` to the microsecond, and its ID. */
 export interface CreatedPosition {
@@ -55,11 +55,12 @@ export async function listStaffPage(
   tx: OrgTransaction,
   query: { limit: number; after?: CreatedPosition },
 ): Promise<{ items: StaffJson[]; next: CreatedPosition | null }> {
-  let select = orgDb<Db>(tx)
-    .selectFrom('staff')
+  let select = apptDb(tx)
+    .selectFrom('core.staff')
     .select(['id', 'name', 'created_at', 'updated_at'])
     .select(POSITION.as('position'))
-    .where('org_id', '=', tx.orgId);
+    .where('org_id', '=', tx.orgId)
+    .where('deleted_at', 'is', null);
   const after = query.after;
   if (after !== undefined) {
     select = select.where(sql<boolean>`(created_at, id) > (${after.createdAt}::timestamptz, ${after.id})`);
@@ -79,13 +80,15 @@ export async function listStaffPage(
 
 /** The staff member, or `not_found`; `lock` takes the row for a change. */
 export async function requireStaff(tx: OrgTransaction, id: string, lock = false): Promise<StaffJson> {
-  let select = orgDb<Db>(tx)
-    .selectFrom('staff')
+  // Only core may lock its rows (FOR UPDATE needs the right to update them).
+  if (lock) await lockCoreStaff(tx, id as StaffId);
+  const row = await apptDb(tx)
+    .selectFrom('core.staff')
     .select(['id', 'name', 'created_at', 'updated_at'])
     .where('org_id', '=', tx.orgId)
-    .where('id', '=', id);
-  if (lock) select = select.forUpdate();
-  const row = await select.executeTakeFirst();
+    .where('id', '=', id)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst();
   if (row === undefined) throw new DomainError('not_found', 'There is no such staff member.');
   return { id: row.id, name: row.name, ...stamps(row) };
 }
@@ -121,8 +124,8 @@ export interface AvailabilityRuleBody {
 }
 
 function ruleSelect(tx: OrgTransaction) {
-  return orgDb<Db>(tx)
-    .selectFrom('availability_rules')
+  return apptDb(tx)
+    .selectFrom('appointments.availability_rules')
     .select(['id', 'staff_id', 'service_id', 'weekday', 'start_time', 'end_time', 'slot_minutes'])
     .select(['created_at', 'updated_at'])
     .select(sql<string | null>`valid_from::text`.as('valid_from_text'))
@@ -201,18 +204,19 @@ function ruleInput(body: AvailabilityRuleBody): AvailabilityRuleInput {
  */
 async function checkReferences(tx: OrgTransaction, deps: AppointmentDeps, body: AvailabilityRuleBody): Promise<void> {
   if (body.staff_id !== undefined && body.staff_id !== null) {
-    const found = await orgDb<Db>(tx)
-      .selectFrom('staff')
+    const found = await apptDb(tx)
+      .selectFrom('core.staff')
       .select('id')
       .where('org_id', '=', tx.orgId)
       .where('id', '=', body.staff_id)
+      .where('deleted_at', 'is', null)
       .executeTakeFirst();
     if (found === undefined) throw unknownReference('staff_id', 'There is no such staff member.');
   }
   if (body.service_id !== undefined && body.service_id !== null) {
-    // findService also matches a name, so only a service with exactly this ID counts.
-    const service = await deps.knowledge().findService(tx, body.service_id);
-    if (service === null || service.id !== body.service_id) {
+    // Only a service with exactly this ID counts.
+    const service = await new ServiceStore({ now: deps.now }).get(tx, body.service_id);
+    if (service === null) {
       throw unknownReference('service_id', 'There is no such service.');
     }
   }

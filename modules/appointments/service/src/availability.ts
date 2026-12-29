@@ -1,6 +1,8 @@
 // Staff and availability rules (8 `availability_rules`; IN-3): what findOpenings builds slots from.
 // `/v1/staff` and `/v1/availability-rules` (staff-api.ts; briefs QUESTIONS.md Q17) call these, and
-// tests seed through them. Each runs in the organization's transaction it is given.
+// tests seed through them. Each runs in the organization's transaction it is given, inside
+// `scoped(tx, …)`: rules are this module's (`appointments.availability_rules`); staff are core's
+// (`core.staff`), read directly and written through core-staff.ts.
 
 import {
   DomainError,
@@ -12,9 +14,9 @@ import {
   type StaffId,
 } from '@devresponse/voice-contracts';
 import { newId, newPrefixedId } from '@devresponse/voice-core';
-import { orgDb } from '@devresponse/voice-db';
 import { sql } from 'kysely';
-import type { AppointmentTables } from './tables.ts';
+import { deleteCoreStaff, insertCoreStaff, renameCoreStaff } from './core-staff.ts';
+import { apptDb, scoped } from './db.ts';
 import { END_OF_DAY, formatMinutes, parseMinutes } from './time.ts';
 
 /** A staff member, whom findOpenings' `staff` names (10.3). */
@@ -29,31 +31,33 @@ export async function addStaff(
   input: { name: string },
   now: Date = new Date(),
 ): Promise<StaffMember> {
-  const name = checkedStaffName(input.name);
-  const id = newPrefixedId('stf', now.getTime());
-  await orgDb<AppointmentTables>(tx).insertInto('staff').values({ id, org_id: tx.orgId, name }).execute();
-  return { id, name };
+  return scoped(tx, async () => {
+    const name = checkedStaffName(input.name);
+    const id = newPrefixedId('stf', now.getTime());
+    await insertCoreStaff(tx, { id, name });
+    return { id, name };
+  });
 }
 
 /** The organization's staff, by name. */
 export async function listStaff(tx: OrgTransaction): Promise<StaffMember[]> {
-  return orgDb<AppointmentTables>(tx)
-    .selectFrom('staff')
-    .select(['id', 'name'])
-    .where('org_id', '=', tx.orgId)
-    .orderBy(sql`lower(name)`)
-    .orderBy('id')
-    .execute();
+  return scoped(tx, async () => {
+    return apptDb(tx)
+      .selectFrom('core.staff')
+      .select(['id', 'name'])
+      .where('org_id', '=', tx.orgId)
+      .where('deleted_at', 'is', null)
+      .orderBy(sql`lower(name)`)
+      .orderBy('id')
+      .execute();
+  });
 }
 
 /** Removes a staff member and their rules; their appointments stay, with nobody named. False when unknown. */
 export async function removeStaff(tx: OrgTransaction, id: StaffId): Promise<boolean> {
-  const deleted = await orgDb<AppointmentTables>(tx)
-    .deleteFrom('staff')
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', id)
-    .executeTakeFirst();
-  return Number(deleted.numDeletedRows) > 0;
+  return scoped(tx, async () => {
+    return deleteCoreStaff(tx, id);
+  });
 }
 
 /** A weekly window of the organization's wall clock (8 `availability_rules`). */
@@ -81,12 +85,14 @@ export async function addAvailabilityRule(
   input: AvailabilityRuleInput,
   now: Date = new Date(),
 ): Promise<string> {
-  const id = newId('availabilityRule', now.getTime());
-  await orgDb<AppointmentTables>(tx)
-    .insertInto('availability_rules')
-    .values({ id, org_id: tx.orgId, ...checkedRule(input) })
-    .execute();
-  return id;
+  return scoped(tx, async () => {
+    const id = newId('availabilityRule', now.getTime());
+    await apptDb(tx)
+      .insertInto('appointments.availability_rules')
+      .values({ id, org_id: tx.orgId, ...asDates(checkedRule(input)) })
+      .execute();
+    return id;
+  });
 }
 
 /** Replaces a rule's fields with the input, checked as `addAvailabilityRule` checks. False when unknown. */
@@ -95,24 +101,22 @@ export async function updateAvailabilityRule(
   id: string,
   input: AvailabilityRuleInput,
 ): Promise<boolean> {
-  const updated = await orgDb<AppointmentTables>(tx)
-    .updateTable('availability_rules')
-    .set(checkedRule(input))
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', id)
-    .executeTakeFirst();
-  return Number(updated.numUpdatedRows) > 0;
+  return scoped(tx, async () => {
+    const updated = await apptDb(tx)
+      .updateTable('appointments.availability_rules')
+      .set(asDates(checkedRule(input)))
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    return Number(updated.numUpdatedRows) > 0;
+  });
 }
 
 /** Renames a staff member. False when unknown. */
 export async function renameStaff(tx: OrgTransaction, id: StaffId, name: string): Promise<boolean> {
-  const updated = await orgDb<AppointmentTables>(tx)
-    .updateTable('staff')
-    .set({ name: checkedStaffName(name) })
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', id)
-    .executeTakeFirst();
-  return Number(updated.numUpdatedRows) > 0;
+  return scoped(tx, async () => {
+    return renameCoreStaff(tx, id, checkedStaffName(name));
+  });
 }
 
 /** The row values of a rule, or `invalid_input`. */
@@ -152,12 +156,14 @@ function checkedRule(input: AvailabilityRuleInput) {
 
 /** Removes a rule; appointments already booked stay. False when unknown. */
 export async function removeAvailabilityRule(tx: OrgTransaction, id: string): Promise<boolean> {
-  const deleted = await orgDb<AppointmentTables>(tx)
-    .deleteFrom('availability_rules')
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', id)
-    .executeTakeFirst();
-  return Number(deleted.numDeletedRows) > 0;
+  return scoped(tx, async () => {
+    const deleted = await apptDb(tx)
+      .deleteFrom('appointments.availability_rules')
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    return Number(deleted.numDeletedRows) > 0;
+  });
 }
 
 function checkedMinutes(time: string, field: string): number {
@@ -177,4 +183,10 @@ function checkedStaffName(raw: string): string {
   if (name.length === 0 || name.length > 120)
     throw new DomainError('invalid_input', 'A staff name has 1 to 120 characters.');
   return name;
+}
+
+/** A rule's dates (YYYY-MM-DD) as `date` values: the column is typed as a Date, the text is exact. */
+function asDates<T extends { valid_from: string | null; valid_to: string | null }>(rule: T) {
+  const date = (value: string | null) => (value === null ? null : sql<Date>`${value}::date`);
+  return { ...rule, valid_from: date(rule.valid_from), valid_to: date(rule.valid_to) };
 }

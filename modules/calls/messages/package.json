@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-calls-messages",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Messages and caller verification in the calls module: messages with callbacks (calls.callback_requests), safety-net voicemails (calls.voicemails), the chat hand-offs listed with them, PIN and texted-code verification, the voicemail email, message retention, and the /v1/messages and contact PIN endpoints (W1-APPT, design 7.5, 10.3 to 10.5).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

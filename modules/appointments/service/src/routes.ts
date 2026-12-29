@@ -1,6 +1,7 @@
-// W1-APPT's routes (design 10.4 "Appointments" and "Messages"), each implemented with the catalog's
+// W1-APPT's routes (design 10.4 "Appointments", staff, availability rules and services), each implemented with the catalog's
 // own route object, so its schema and scope stay as declared (packages/api-kit README, "Implementing
-// a route").
+// a route"). Each handler's work runs as the appointments module (`scoped`, db.ts); /v1/messages and
+// the contact PIN routes are the calls module's (@devresponse/voice-calls-messages).
 // Setting `reminder_call` to true also needs `voice.outbound.manage`, and is refused under
 // `DR-Act-As` (contracts APPOINTMENT_FIELD_EXTRA_PERMISSIONS, `extraPermissionAllowed`; Q242):
 // staff acting for an organization read and write appointments but never turn on a reminder call.
@@ -15,15 +16,12 @@ import {
   etagOf,
   fieldError,
   org,
-  outbound,
   services,
 } from '@devresponse/voice-api-kit';
 import {
   APPOINTMENT_FIELD_EXTRA_PERMISSIONS,
-  type ContactId,
   DomainError,
   extraPermissionAllowed,
-  type KitCaller,
   type StaffId,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
@@ -37,8 +35,9 @@ import {
   requireAppointment,
 } from './appointment-api.ts';
 import { addStaff, removeAvailabilityRule, removeStaff, renameStaff } from './availability.ts';
+import { scoped } from './db.ts';
 import { depsFromServices } from './deps.ts';
-import { listMessages, type MessagePosition, requireMessage, setMessageStatus } from './message-api.ts';
+import { registerServiceRoutes } from './service-routes.ts';
 import {
   type AvailabilityRuleBody,
   type CreatedPosition,
@@ -50,7 +49,6 @@ import {
   requireRule,
   requireStaff,
 } from './staff-api.ts';
-import { removeContactPin, requireContact, setContactPin } from './verification.ts';
 
 export const routes = createRouter();
 
@@ -84,13 +82,14 @@ routes.openapi(calls.listAppointments, async (c) => {
   }
   const { db } = services(c);
   const page = await withOrg(db, c.get('orgId'), (tx) =>
+    scoped(tx, () =>
     listAppointments(tx, {
       limit: query.limit,
       ...(query.status === undefined ? {} : { status: query.status }),
       ...(query.from === undefined ? {} : { from: new Date(query.from) }),
       ...(query.to === undefined ? {} : { to: new Date(query.to) }),
       ...(after === undefined ? {} : { after }),
-    }),
+    })),
   );
   return c.json(
     {
@@ -106,6 +105,7 @@ routes.openapi(calls.createAppointment, async (c) => {
   checkReminderCall(c.get('caller'), c.get('actAs'), body.reminder_call);
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, () =>
     createAppointment(tx, depsFromServices(s), {
       contactId: body.contact_id,
       serviceId: body.service_id,
@@ -114,14 +114,15 @@ routes.openapi(calls.createAppointment, async (c) => {
       startsAt: new Date(body.starts_at),
       status: body.status ?? 'booked',
       reminderCall: body.reminder_call ?? false,
-    }),
+    })),
   );
   return c.json(created, 201);
 });
 
 routes.openapi(calls.getAppointment, async (c) => {
   const { id } = c.req.valid('param');
-  const detail = await withOrg(services(c).db, c.get('orgId'), (tx) => appointmentDetail(tx, id));
+  const detail = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, () => appointmentDetail(tx, id)));
   return c.json(detail, 200);
 });
 
@@ -130,7 +131,8 @@ routes.openapi(calls.patchAppointment, async (c) => {
   const body = c.req.valid('json');
   checkReminderCall(c.get('caller'), c.get('actAs'), body.reminder_call);
   const s = services(c);
-  const changed = await withOrg(s.db, c.get('orgId'), async (tx) => {
+  const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     const current = await requireAppointment(tx, id, true);
     assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
     return patchAppointment(tx, depsFromServices(s), current, {
@@ -140,59 +142,20 @@ routes.openapi(calls.patchAppointment, async (c) => {
       ...(body.status === undefined ? {} : { status: body.status }),
       ...(body.reminder_call === undefined ? {} : { reminderCall: body.reminder_call }),
     });
-  });
+  }));
   return c.json(changed, 200);
 });
 
 routes.openapi(calls.deleteAppointment, async (c) => {
   const { id } = c.req.valid('param');
   const s = services(c);
-  await withOrg(s.db, c.get('orgId'), async (tx) => {
+  await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     const current = await requireAppointment(tx, id, true);
     assertIfMatch(c, etagOf(await appointmentDetail(tx, id)));
     await deleteAppointment(tx, depsFromServices(s), current);
-  });
+  }));
   return c.body(null, 204);
-});
-
-routes.openapi(calls.listMessages, async (c) => {
-  const query = c.req.valid('query');
-  let after: MessagePosition | undefined;
-  if (query.cursor !== undefined) {
-    const position = decodeCursor(query.cursor);
-    if (!isCreatedPosition(position.c, position.id)) {
-      throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
-    }
-    after = { createdAt: String(position.c), id: String(position.id) };
-  }
-  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    listMessages(tx, {
-      limit: query.limit,
-      ...(query.status === undefined ? {} : { status: query.status }),
-      ...(query.urgent === undefined ? {} : { urgent: query.urgent === 'true' }),
-      ...(after === undefined ? {} : { after }),
-    }),
-  );
-  return c.json(
-    {
-      items: page.items,
-      next_cursor: page.next === null ? null : encodeCursor({ c: page.next.createdAt, id: page.next.id }),
-    },
-    200,
-  );
-});
-
-routes.openapi(calls.patchMessage, async (c) => {
-  const { id } = c.req.valid('param');
-  const { status } = c.req.valid('json');
-  const s = services(c);
-  const changed = await withOrg(s.db, c.get('orgId'), async (tx) => {
-    assertIfMatch(c, etagOf(await requireMessage(tx, id, true)));
-    return setMessageStatus(tx, id, status, s.now());
-  });
-  // There is no GET of one message, so the answer carries the ETag the next change names (Q11).
-  c.header('etag', etagOf(changed));
-  return c.json(changed, 200);
 });
 
 // Staff and availability rules (briefs QUESTIONS.md Q17) ------------------------------------------------
@@ -218,7 +181,8 @@ routes.openapi(org.staff.list, async (c) => {
   const query = c.req.valid('query');
   const after = createdAfter(query.cursor);
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    listStaffPage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) }),
+    scoped(tx, () =>
+    listStaffPage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
   );
   return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
 });
@@ -227,37 +191,41 @@ routes.openapi(org.staff.list, async (c) => {
 routes.openapi(org.staff.create, async (c) => {
   const { name } = c.req.valid('json') as { name: string };
   const s = services(c);
-  const created = await withOrg(s.db, c.get('orgId'), async (tx) => {
+  const created = await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     const member = await addStaff(tx, { name }, s.now());
     return requireStaff(tx, member.id);
-  });
+  }));
   return c.json(created, 201);
 });
 
 routes.openapi(org.staff.get, async (c) => {
   const { id } = c.req.valid('param');
-  const member = await withOrg(services(c).db, c.get('orgId'), (tx) => requireStaff(tx, id));
+  const member = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, () => requireStaff(tx, id)));
   return c.json(member, 200);
 });
 
 routes.openapi(org.staff.patch, async (c) => {
   const { id } = c.req.valid('param');
   const body = c.req.valid('json') as { name?: string };
-  const changed = await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+  const changed = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
     if (body.name !== undefined) await renameStaff(tx, id as StaffId, body.name);
     return requireStaff(tx, id);
-  });
+  }));
   return c.json(changed, 200);
 });
 
 // Their rules go with them; their appointments stay, with nobody named (availability.ts removeStaff).
 routes.openapi(org.staff.delete, async (c) => {
   const { id } = c.req.valid('param');
-  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+  await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
     await removeStaff(tx, id as StaffId);
-  });
+  }));
   return c.body(null, 204);
 });
 
@@ -265,7 +233,8 @@ routes.openapi(org.availabilityRules.list, async (c) => {
   const query = c.req.valid('query');
   const after = createdAfter(query.cursor);
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    listRulePage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) }),
+    scoped(tx, () =>
+    listRulePage(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
   );
   return c.json({ items: page.items, next_cursor: nextCursor(page.next) }, 200);
 });
@@ -273,13 +242,15 @@ routes.openapi(org.availabilityRules.list, async (c) => {
 routes.openapi(org.availabilityRules.create, async (c) => {
   const body = c.req.valid('json') as unknown as AvailabilityRuleBody;
   const s = services(c);
-  const created = await withOrg(s.db, c.get('orgId'), (tx) => createRule(tx, depsFromServices(s), body, s.now()));
+  const created = await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, () => createRule(tx, depsFromServices(s), body, s.now())));
   return c.json(created, 201);
 });
 
 routes.openapi(org.availabilityRules.get, async (c) => {
   const { id } = c.req.valid('param');
-  const rule = await withOrg(services(c).db, c.get('orgId'), (tx) => requireRule(tx, id));
+  const rule = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, () => requireRule(tx, id)));
   return c.json(rule, 200);
 });
 
@@ -287,44 +258,23 @@ routes.openapi(org.availabilityRules.patch, async (c) => {
   const { id } = c.req.valid('param');
   const body = c.req.valid('json') as Partial<AvailabilityRuleBody>;
   const s = services(c);
-  const changed = await withOrg(s.db, c.get('orgId'), async (tx) => {
+  const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     const current = await requireRule(tx, id, true);
     assertIfMatch(c, etagOf(current));
     return patchRule(tx, depsFromServices(s), current, body);
-  });
+  }));
   return c.json(changed, 200);
 });
 
 routes.openapi(org.availabilityRules.delete, async (c) => {
   const { id } = c.req.valid('param');
-  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+  await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    scoped(tx, async () => {
     assertIfMatch(c, etagOf(await requireRule(tx, id, true)));
     await removeAvailabilityRule(tx, id);
-  });
+  }));
   return c.body(null, 204);
 });
 
-// Caller PINs (IN-5): write-only. The PIN is never answered or logged ----------------------------------
-
-/** Who set a PIN: the caller's person, or the API key or OAuth client the token came from. */
-function setBy(caller: KitCaller): string {
-  return caller.source.kind === 'session' ? caller.userId : `${caller.source.kind}:${caller.source.id}`;
-}
-
-routes.openapi(outbound.putContactPin, async (c) => {
-  const { id } = c.req.valid('param');
-  const { pin } = c.req.valid('json');
-  await withOrg(services(c).db, c.get('orgId'), (tx) =>
-    setContactPin(tx, { contactId: id as ContactId, pin, setBy: setBy(c.get('caller')) }),
-  );
-  return c.body(null, 204);
-});
-
-routes.openapi(outbound.deleteContactPin, async (c) => {
-  const { id } = c.req.valid('param');
-  await withOrg(services(c).db, c.get('orgId'), async (tx) => {
-    await requireContact(tx, id as ContactId);
-    await removeContactPin(tx, id as ContactId);
-  });
-  return c.body(null, 204);
-});
+registerServiceRoutes(routes);

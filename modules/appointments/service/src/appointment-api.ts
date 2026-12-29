@@ -3,7 +3,10 @@
 // organization's transaction it is given. Changes go out as the `appointment.*` events in the same
 // transaction (10.5). Staff book and move freely, except that one staff member is never booked twice
 // at the same time (QUESTIONS.md Q9). Staff emails are for changes made on calls only (10.4 "Staff
-// emails"), so nothing here queues one.
+// emails"), so nothing here queues one. Each function runs inside `scoped(tx, …)` (db.ts); besides the
+// public events, a booking emits appointments.appointment.booked.v1 and a change
+// appointments.appointment.updated.v1 (the sink's appointment.cancelled is
+// appointments.appointment.cancelled.v1).
 
 import {
   type AppointmentId,
@@ -13,12 +16,10 @@ import {
   type StaffId,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
-import { changeRequestsOf, lockStaffMember } from './appointments.ts';
+import { type AppointmentRow, changeRequestsOf, emitAppointment, lockStaffMember } from './appointments.ts';
+import { apptDb } from './db.ts';
 import type { AppointmentDeps } from './deps.ts';
-import type { AppointmentTables } from './tables.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
+import { ServiceStore } from './services.ts';
 
 const MINUTE_MS = 60_000;
 
@@ -47,6 +48,8 @@ const COLUMNS = [
   'ends_at',
   'status',
   'reminder_call',
+  'source_module',
+  'source_id',
   'slot_key',
   'version',
   'created_at',
@@ -63,8 +66,10 @@ interface Row {
   ends_at: Date;
   status: string;
   reminder_call: boolean;
+  source_module: string | null;
+  source_id: string | null;
   slot_key: string | null;
-  version: number;
+  version: number | string;
   created_at: Date;
   updated_at: Date;
 }
@@ -96,7 +101,7 @@ export async function listAppointments(
     after?: { startsAt: Date; id: string };
   },
 ): Promise<{ items: AppointmentJson[]; next: { startsAt: Date; id: string } | null }> {
-  let select = orgDb<Db>(tx).selectFrom('appointments').select(COLUMNS).where('org_id', '=', tx.orgId);
+  let select = apptDb(tx).selectFrom('appointments.appointments').select(COLUMNS).where('org_id', '=', tx.orgId);
   if (query.status !== undefined) select = select.where('status', '=', query.status);
   if (query.from !== undefined) select = select.where('starts_at', '>=', query.from);
   if (query.to !== undefined) select = select.where('starts_at', '<', query.to);
@@ -127,8 +132,8 @@ export async function listAppointments(
 
 /** The appointment, or `not_found`. */
 export async function requireAppointment(tx: OrgTransaction, id: AppointmentId, lock = false): Promise<Row> {
-  let select = orgDb<Db>(tx)
-    .selectFrom('appointments')
+  let select = apptDb(tx)
+    .selectFrom('appointments.appointments')
     .select(COLUMNS)
     .where('org_id', '=', tx.orgId)
     .where('id', '=', id);
@@ -183,14 +188,14 @@ export interface AppointmentCreateInput {
  */
 export async function createAppointment(
   tx: OrgTransaction,
-  deps: Pick<AppointmentDeps, 'now' | 'knowledge' | 'contacts' | 'events'>,
+  deps: Pick<AppointmentDeps, 'now' | 'contacts' | 'events'>,
   input: AppointmentCreateInput,
 ): Promise<AppointmentJson> {
   if ((await deps.contacts().get(tx, input.contactId)) === null) {
     throw new DomainError('invalid_input', 'contact_id names no contact of this organization.');
   }
-  const service = await deps.knowledge().findService(tx, input.serviceId);
-  if (service === null || service.id !== input.serviceId) {
+  const service = await new ServiceStore({ now: deps.now }).get(tx, input.serviceId);
+  if (service === null) {
     throw new DomainError('invalid_input', 'service_id names no service of this organization.');
   }
   if (service.durationMinutes === null) {
@@ -204,8 +209,8 @@ export async function createAppointment(
   await refuseDoubleBooking(tx, input.staffId, input.startsAt, endsAt, null);
   const now = deps.now();
   const id = newId('appointment', now.getTime());
-  const row = (await orgDb<Db>(tx)
-    .insertInto('appointments')
+  const row = (await apptDb(tx)
+    .insertInto('appointments.appointments')
     .values({
       id,
       org_id: tx.orgId,
@@ -223,6 +228,7 @@ export async function createAppointment(
     .returning(COLUMNS)
     .executeTakeFirstOrThrow()) as Row;
   await deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status: input.status } });
+  await emitAppointment(tx, 'appointments.appointment.booked.v1', row as AppointmentRow);
   return appointmentJson(row);
 }
 
@@ -261,8 +267,8 @@ export async function patchAppointment(
     (input.name !== undefined && input.name.trim() !== current.name) ||
     (input.reminderCall !== undefined && input.reminderCall !== current.reminder_call);
   if (!changed) return appointmentJson(current);
-  const row = (await orgDb<Db>(tx)
-    .updateTable('appointments')
+  const row = (await apptDb(tx)
+    .updateTable('appointments.appointments')
     .set({
       staff_id: staffId,
       name: input.name?.trim() ?? current.name,
@@ -271,7 +277,6 @@ export async function patchAppointment(
       status,
       reminder_call: input.reminderCall ?? current.reminder_call,
       slot_key: moved || status === 'cancelled' ? null : current.slot_key,
-      version: current.version + 1,
       updated_at: deps.now(),
     })
     .where('org_id', '=', tx.orgId)
@@ -283,6 +288,7 @@ export async function patchAppointment(
     type: cancelled ? 'appointment.cancelled' : 'appointment.changed',
     data: { appointment_id: current.id, status },
   });
+  if (!cancelled) await emitAppointment(tx, 'appointments.appointment.updated.v1', row as AppointmentRow);
   return appointmentJson(row);
 }
 
@@ -295,7 +301,11 @@ export async function deleteAppointment(
   deps: Pick<AppointmentDeps, 'events'>,
   current: Row,
 ): Promise<void> {
-  await orgDb<Db>(tx).deleteFrom('appointments').where('org_id', '=', tx.orgId).where('id', '=', current.id).execute();
+  await apptDb(tx)
+    .deleteFrom('appointments.appointments')
+    .where('org_id', '=', tx.orgId)
+    .where('id', '=', current.id)
+    .execute();
   if (current.status !== 'cancelled') {
     await deps.events().emit(tx, {
       type: 'appointment.cancelled',
@@ -305,11 +315,12 @@ export async function deleteAppointment(
 }
 
 async function requireStaff(tx: OrgTransaction, id: StaffId): Promise<void> {
-  const found = await orgDb<Db>(tx)
-    .selectFrom('staff')
+  const found = await apptDb(tx)
+    .selectFrom('core.staff')
     .select('id')
     .where('org_id', '=', tx.orgId)
     .where('id', '=', id)
+    .where('deleted_at', 'is', null)
     .executeTakeFirst();
   if (found === undefined)
     throw new DomainError('invalid_input', 'staff_id names no staff member of this organization.');
@@ -325,8 +336,8 @@ async function refuseDoubleBooking(
 ): Promise<void> {
   if (staffId === null) return;
   await lockStaffMember(tx, staffId);
-  let busy = orgDb<Db>(tx)
-    .selectFrom('appointments')
+  let busy = apptDb(tx)
+    .selectFrom('appointments.appointments')
     .select('id')
     .where('org_id', '=', tx.orgId)
     .where('staff_id', '=', staffId)

@@ -6,23 +6,38 @@
 -- plain reference, so a booking can come from any channel.
 --
 -- Events (appointments.outbox): appointments.appointment.booked.v1, appointments.appointment.updated.v1,
--- appointments.appointment.cancelled.v1, appointments.change.requested.v1.
+-- appointments.appointment.cancelled.v1, appointments.change.requested.v1, appointments.service.created.v1,
+-- appointments.service.updated.v1, appointments.service.deleted.v1 (payload {service_id, service}, `service`
+-- as GET /v1/services/{id} answers it). The public events (appointment.created, appointment.changed,
+-- appointment.cancelled, appointment.change_requested) also reach this outbox as appointments.<type>.v1
+-- through the webhooks module's event sink; appointments.appointment.cancelled.v1 is that one.
 
 SELECT voice.create_module('appointments');
 
+-- The one service catalogue (GET /v1/services): what is offered, how long it takes, its price and how
+-- callers book it by phone (`book` at once, `request` for the team to confirm, `none` not by phone). A
+-- removed service keeps its row (deleted_at), because appointments name it. The list order is the
+-- order added: created_at to the microsecond (clock_timestamp), then id.
 CREATE TABLE appointments.services (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES core.orgs (id),
   name text NOT NULL CHECK (char_length(btrim(name)) BETWEEN 1 AND 120),
-  duration_minutes integer NOT NULL CHECK (duration_minutes > 0),
   description text,
-  bookable boolean NOT NULL DEFAULT true,
+  duration_minutes integer CHECK (duration_minutes > 0),
+  price_minor bigint CHECK (price_minor >= 0),
+  price_currency text CHECK (price_currency ~ '^[A-Z]{3}$'),
+  price_note text,
+  booking text NOT NULL DEFAULT 'book' CHECK (booking IN ('book', 'request', 'none')),
   deleted_at timestamptz,
-  created_at timestamptz NOT NULL DEFAULT now(),
+  version bigint NOT NULL DEFAULT 1,
+  created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, id)
+  UNIQUE (org_id, id),
+  CONSTRAINT services_price_pair CHECK ((price_minor IS NULL) = (price_currency IS NULL))
 );
+CREATE INDEX services_org_order ON appointments.services (org_id, created_at, id) WHERE deleted_at IS NULL;
 SELECT voice.track_updated_at('appointments.services');
+SELECT voice.track_version('appointments.services');
 SELECT voice.org_table('appointments.services');
 
 CREATE TABLE appointments.availability_rules (
@@ -98,6 +113,7 @@ CREATE TABLE appointments.change_requests (
   CHECK ((action = 'reschedule') = (slot_id IS NOT NULL))
 );
 CREATE INDEX change_requests_appointment ON appointments.change_requests (org_id, appointment_id, requested_at);
+CREATE INDEX change_requests_source ON appointments.change_requests (org_id, source_module, source_id);
 SELECT voice.org_table('appointments.change_requests');
 
 -- Each change the agent made through a tool, keyed by its input, so a retried tool call changes once.
@@ -109,10 +125,12 @@ CREATE TABLE appointments.tool_changes (
   appointment_id text NOT NULL,
   input_key text NOT NULL,
   version bigint NOT NULL,
-  result text NOT NULL,
+  result text NOT NULL CHECK (result IN ('cancelled', 'rescheduled', 'confirmed', 'requested')),
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, source_module, source_id, input_key),
+  -- Per appointment: the same action on two appointments of one call is two changes.
+  UNIQUE (org_id, source_module, source_id, appointment_id, input_key),
   FOREIGN KEY (org_id, appointment_id) REFERENCES appointments.appointments (org_id, id) ON DELETE CASCADE
 );
-SELECT voice.org_table('appointments.tool_changes', true);
-SELECT voice.platform_may_purge('appointments.tool_changes');
+-- Not append-only: a retried change on a newer version updates its row, and a deleted call takes its
+-- rows (calls.call.deleted.v1, consumers.ts).
+SELECT voice.org_table('appointments.tool_changes');
