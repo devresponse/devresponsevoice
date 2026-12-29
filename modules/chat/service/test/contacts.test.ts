@@ -137,6 +137,18 @@ describe('the chat_contacts consumer', () => {
     expect(await updates(id)).toHaveLength(3);
   });
 
+  it('links a visitor who gives a number and an address to the number\'s contact, even when the address\'s contact came first', async () => {
+    const byAddress: TestIdentity[] = [{ kind: 'email', value: email(6) }];
+    const byNumber: TestIdentity[] = [{ kind: 'phone', value: phone(6) }];
+    await addContact(database, ORG_A, `con_e${n}`, byAddress);
+    await addContact(database, ORG_A, `con_p${n}`, byNumber);
+    const id = await visitor({ phone: phone(6), email: email(6) });
+    expect(await linkedContact(database, id)).toBe(`con_p${n}`);
+    // A later event about the address's contact doesn't take the conversation from the number's.
+    await publish('core.contact.updated.v1', ORG_A, `con_e${n}`, byAddress);
+    expect(await linkedContact(database, id)).toBe(`con_p${n}`);
+  });
+
   it("never links another organization's conversation", async () => {
     const theirs = await visitor({ phone: phone(2) }, ORG_B);
     const identities: TestIdentity[] = [{ kind: 'phone', value: phone(2) }];
