@@ -31,6 +31,7 @@
     "@devresponse/voice-api-kit": "workspace:*",
     "@devresponse/voice-appointments": "workspace:*",
     "@devresponse/voice-billing-limits": "workspace:*",
+    "@devresponse/voice-calls-messages": "workspace:*",
     "@devresponse/voice-calls-runner": "workspace:*",
     "@devresponse/voice-chat": "workspace:*",
     "@devresponse/voice-connector": "workspace:*",

@@ -30,6 +30,7 @@
         "@devresponse/voice-api-kit": "workspace:*",
         "@devresponse/voice-appointments": "workspace:*",
         "@devresponse/voice-billing-limits": "workspace:*",
+        "@devresponse/voice-calls-messages": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
         "@devresponse/voice-chat": "workspace:*",
         "@devresponse/voice-connector": "workspace:*",
@@ -111,6 +112,22 @@
     },
     "modules/calls/consent": {
       "name": "@devresponse/voice-outbound-consent",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "modules/calls/messages": {
+      "name": "@devresponse/voice-calls-messages",
       "version": "0.0.0",
       "dependencies": {
         "@devresponse/voice-api-kit": "workspace:*",
@@ -806,6 +823,8 @@
     "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:modules/appointments/service"],
 
     "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:modules/billing/limits"],
+
+    "@devresponse/voice-calls-messages": ["@devresponse/voice-calls-messages@workspace:modules/calls/messages"],
 
     "@devresponse/voice-calls-runner": ["@devresponse/voice-calls-runner@workspace:modules/calls/runner"],
 
