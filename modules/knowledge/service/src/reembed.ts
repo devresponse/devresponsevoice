@@ -2,7 +2,7 @@
 // index generation in the background (7.6); keyword search answers meanwhile"; 7.3; 7.6 "Generations";
 // modules/ops/failover QUESTIONS.md Q14; QUESTIONS.md Q33 to Q35).
 //
-// An organization's Postgres generations (`kb_index_state`, adapter `postgres`): one `active`, which
+// An organization's Postgres generations (`knowledge.index_state`, adapter `postgres`): one `active`, which
 // searches use, and at most one `building`. A switch to an embedder of another fingerprint starts
 // generation n+1, `building`, holding every chunk by keyword only; this file fills it with the new
 // embedder's vectors while n keeps answering, by keyword only, since its vectors can't be compared with
@@ -26,12 +26,11 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { DOC_PROGRESS_EVENT_MIN_INTERVAL_MS, type OrgTransaction } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { sql } from 'kysely';
+import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
 import { POSTGRES_INDEX } from './generations.ts';
 import { orgState } from './org-state.ts';
 import { type ChunkRef, queueUpserts, retireExternalSpaces, startExternalGeneration } from './outbox.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
 /** Chunks per embedding request, as document processing sends them. */
@@ -78,13 +77,13 @@ interface GenerationRow {
 }
 
 function db(tx: OrgTransaction) {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
 /** The organization's Postgres generations, oldest first, locked until the transaction ends. */
 async function lockGenerations(tx: OrgTransaction): Promise<GenerationRow[]> {
   const rows = await db(tx)
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select(['generation', 'fingerprint', 'status', 'chunk_count', 'verified_at'])
     .where('adapter', '=', POSTGRES_INDEX)
     .orderBy('generation')
@@ -97,7 +96,7 @@ async function lockGenerations(tx: OrgTransaction): Promise<GenerationRow[]> {
 async function countChunks(tx: OrgTransaction): Promise<number> {
   const result = await sql<{
     total: string;
-  }>`SELECT count(*) AS total FROM kb_chunks WHERE org_id = ${tx.orgId}`.execute(db(tx));
+  }>`SELECT count(*) AS total FROM knowledge.chunks WHERE org_id = ${tx.orgId}`.execute(db(tx));
   return Number(result.rows[0]?.total ?? 0);
 }
 
@@ -105,8 +104,8 @@ async function countChunks(tx: OrgTransaction): Promise<number> {
 async function countGeneration(tx: OrgTransaction, generation: number): Promise<{ total: number; embedded: number }> {
   const result = await sql<{ total: string; embedded: string }>`
     SELECT count(*) AS total, count(v.embedding) AS embedded
-    FROM kb_chunks c
-    LEFT JOIN kb_vectors v ON v.org_id = c.org_id AND v.chunk_id = c.id AND v.generation = ${generation}
+    FROM knowledge.chunks c
+    LEFT JOIN knowledge.vectors v ON v.org_id = c.org_id AND v.chunk_id = c.id AND v.generation = ${generation}
     WHERE c.org_id = ${tx.orgId}
   `.execute(db(tx));
   const row = result.rows[0];
@@ -144,7 +143,7 @@ async function emitProgress(
 async function retire(s: Services, tx: OrgTransaction, row: GenerationRow, total: number): Promise<void> {
   const { embedded } = await countGeneration(tx, row.generation);
   await db(tx)
-    .updateTable('kb_index_state')
+    .updateTable('knowledge.index_state')
     .set({ status: 'retired', chunk_count: embedded })
     .where('adapter', '=', POSTGRES_INDEX)
     .where('generation', '=', row.generation)
@@ -160,9 +159,9 @@ async function retire(s: Services, tx: OrgTransaction, row: GenerationRow, total
  */
 async function addMissingRows(tx: OrgTransaction, generation: number, fingerprint: string): Promise<number> {
   const result = await sql`
-    INSERT INTO kb_vectors (org_id, chunk_id, generation, fingerprint, embedding)
+    INSERT INTO knowledge.vectors (org_id, chunk_id, generation, fingerprint, embedding)
     SELECT c.org_id, c.id, ${generation}, ${fingerprint}, NULL
-    FROM kb_chunks c
+    FROM knowledge.chunks c
     WHERE c.org_id = ${tx.orgId}
     ON CONFLICT (chunk_id, generation) DO NOTHING
   `.execute(db(tx));
@@ -181,7 +180,7 @@ interface Plan {
  * does, and retires a building generation of any other fingerprint (an earlier switch's, now moot).
  */
 async function plan(s: Services, orgId: string, fingerprint: string): Promise<Plan | null> {
-  return withOrg(s.db, orgId, async (tx) => {
+  return withKnowledge(s.db, orgId, async (tx) => {
     const rows = await lockGenerations(tx);
     const live = rows.filter((row) => row.status !== 'retired');
     if (live.length === 0) return null;
@@ -200,7 +199,7 @@ async function plan(s: Services, orgId: string, fingerprint: string): Promise<Pl
 
     const generation = Math.max(...rows.map((row) => row.generation)) + 1;
     await db(tx)
-      .insertInto('kb_index_state')
+      .insertInto('knowledge.index_state')
       .values({ org_id: orgId, adapter: POSTGRES_INDEX, generation, fingerprint, status: 'building' })
       .execute();
     await addMissingRows(tx, generation, fingerprint);
@@ -219,13 +218,13 @@ async function plan(s: Services, orgId: string, fingerprint: string): Promise<Pl
 export async function deleteRetiredVectors(s: Services, orgId: string): Promise<number> {
   let deleted = 0;
   for (;;) {
-    const batch = await withOrg(s.db, orgId, async (tx) => {
+    const batch = await withKnowledge(s.db, orgId, async (tx) => {
       const result = await sql`
-        DELETE FROM kb_vectors
+        DELETE FROM knowledge.vectors
         WHERE (chunk_id, generation) IN (
           SELECT v.chunk_id, v.generation
-          FROM kb_vectors v
-          JOIN kb_index_state st
+          FROM knowledge.vectors v
+          JOIN knowledge.index_state st
             ON st.org_id = v.org_id AND st.adapter = ${POSTGRES_INDEX} AND st.generation = v.generation
           WHERE v.org_id = ${orgId} AND st.status = 'retired'
           LIMIT ${RETIRED_VECTORS_BATCH}
@@ -256,7 +255,7 @@ class ProgressPacer {
     const now = this.#s.now().getTime();
     if (this.#lastAt !== null && now - this.#lastAt < DOC_PROGRESS_EVENT_MIN_INTERVAL_MS) return;
     const rows = await db(tx)
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select(['status', 'verified_at'])
       .where('adapter', '=', POSTGRES_INDEX)
       .where('generation', '=', this.#generation)
@@ -265,7 +264,7 @@ class ProgressPacer {
     if (row === undefined || row.status !== 'building') return;
     const counts = await countGeneration(tx, this.#generation);
     await db(tx)
-      .updateTable('kb_index_state')
+      .updateTable('knowledge.index_state')
       .set({ chunk_count: counts.embedded })
       .where('adapter', '=', POSTGRES_INDEX)
       .where('generation', '=', this.#generation)
@@ -293,14 +292,16 @@ async function fillPass(
   fingerprint: string,
   progress: ProgressPacer,
 ): Promise<{ embedded: number; superseded: boolean }> {
-  await withOrg(s.db, orgId, (tx) => addMissingRows(tx, target.generation, fingerprint));
+  await withKnowledge(s.db, orgId, (tx) => addMissingRows(tx, target.generation, fingerprint));
   let after = '';
   let embedded = 0;
   for (;;) {
-    const batch = await withOrg(s.db, orgId, (tx) =>
+    const batch = await withKnowledge(s.db, orgId, (tx) =>
       db(tx)
-        .selectFrom('kb_vectors as v')
-        .innerJoin('kb_chunks as c', (join) => join.onRef('c.org_id', '=', 'v.org_id').onRef('c.id', '=', 'v.chunk_id'))
+        .selectFrom('knowledge.vectors as v')
+        .innerJoin('knowledge.chunks as c', (join) =>
+          join.onRef('c.org_id', '=', 'v.org_id').onRef('c.id', '=', 'v.chunk_id'),
+        )
         .select(['v.chunk_id', 'c.text', 'c.doc_id', 'c.fact_id'])
         .where('v.generation', '=', target.generation)
         .where('v.embedding', 'is', null)
@@ -329,9 +330,9 @@ async function fillPass(
       throw new Error('the embedder answered malformed vectors');
     }
 
-    const saved = await withOrg(s.db, orgId, async (tx) => {
+    const saved = await withKnowledge(s.db, orgId, async (tx) => {
       const state = await db(tx)
-        .selectFrom('kb_index_state')
+        .selectFrom('knowledge.index_state')
         .select(['status', 'fingerprint'])
         .where('adapter', '=', POSTGRES_INDEX)
         .where('generation', '=', target.generation)
@@ -340,7 +341,7 @@ async function fillPass(
       const filled: ChunkRef[] = [];
       for (const [i, chunk] of batch.entries()) {
         const result = await db(tx)
-          .updateTable('kb_vectors')
+          .updateTable('knowledge.vectors')
           .set({ embedding: vectorText(vectors[i] as number[]) })
           .where('chunk_id', '=', chunk.chunk_id)
           .where('generation', '=', target.generation)
@@ -372,7 +373,7 @@ async function finish(
   fingerprint: string,
   embedded: number,
 ): Promise<'flipped' | 'complete' | 'missing' | 'superseded'> {
-  return withOrg(s.db, orgId, async (tx) => {
+  return withKnowledge(s.db, orgId, async (tx) => {
     const rows = await lockGenerations(tx);
     const row = rows.find((candidate) => candidate.generation === target.generation);
     if (row === undefined || row.status === 'retired' || row.fingerprint !== fingerprint) return 'superseded';
@@ -387,7 +388,7 @@ async function finish(
     }
     const verifiedAt = s.now();
     await db(tx)
-      .updateTable('kb_index_state')
+      .updateTable('knowledge.index_state')
       .set({ status: 'active', chunk_count: counts.total, verified_at: verifiedAt })
       .where('adapter', '=', POSTGRES_INDEX)
       .where('generation', '=', row.generation)
@@ -436,16 +437,16 @@ export async function reembedOrg(s: Services, orgId: string): Promise<ReembedRes
  * embeddings re-embeds.
  */
 export async function reembedOrgs(s: Services): Promise<string[]> {
-  return withPlatform(s.db, async (tx) => {
-    const rows = await platformDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_index_state')
-      .innerJoin('orgs', 'orgs.id', 'kb_index_state.org_id')
-      .select('kb_index_state.org_id')
+  return withKnowledgePlatform(s.db, async (tx) => {
+    const rows = await kdb(tx)
+      .selectFrom('knowledge.index_state as st')
+      .innerJoin('core.orgs as o', 'o.id', 'st.org_id')
+      .select('st.org_id')
       .distinct()
-      .where('kb_index_state.adapter', '=', POSTGRES_INDEX)
-      .where('kb_index_state.status', '!=', 'retired')
-      .where('orgs.kit_status', '!=', 'deleted')
-      .orderBy('kb_index_state.org_id')
+      .where('st.adapter', '=', POSTGRES_INDEX)
+      .where('st.status', '!=', 'retired')
+      .where('o.kit_status', '!=', 'deleted')
+      .orderBy('st.org_id')
       .execute();
     return rows.map((row) => row.org_id);
   });
@@ -457,9 +458,9 @@ export async function reembedOrgs(s: Services): Promise<string[]> {
  * queues the re-embed when any do (QUESTIONS.md Q34).
  */
 export async function chunksWithoutVectors(s: Services, orgId: string, fingerprint: string): Promise<number> {
-  return withOrg(s.db, orgId, async (tx) => {
+  return withKnowledge(s.db, orgId, async (tx) => {
     const live = await db(tx)
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select(['generation', 'fingerprint', 'status'])
       .where('adapter', '=', POSTGRES_INDEX)
       .where('status', '!=', 'retired')

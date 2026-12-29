@@ -30,8 +30,9 @@ import {
   storesThatMayHold,
   uploadFolder,
 } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { sql } from 'kysely';
+import { transcriptRetentionDays } from './cross-module.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
 import { docs, emitDocument, findDocument, updateDocument } from './documents.ts';
 import { type FactRef, writeFactChunk } from './fact-chunks.ts';
 import { FactStore } from './facts.ts';
@@ -39,7 +40,6 @@ import { orgState } from './org-state.ts';
 import { compareExternalSpaces } from './outbox.ts';
 import { DocFailure } from './processing.ts';
 import { chunksWithoutVectors } from './reembed.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 
 /**
  * How long a document may stay `queued` or `processing` without a change before the drift job fails
@@ -85,7 +85,7 @@ export interface DriftCounts {
 }
 
 function db(tx: OrgTransaction) {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
 // 1. Stuck documents ------------------------------------------------------------------------------
@@ -93,9 +93,9 @@ function db(tx: OrgTransaction) {
 /** Fails each document no job has changed for STUCK_DOCUMENT_MS, with its `knowledge_document.failed` event. */
 async function failStuckDocuments(s: Services, orgId: string): Promise<number> {
   const before = new Date(s.now().getTime() - STUCK_DOCUMENT_MS);
-  const stuck = await withOrg(s.db, orgId, (tx) =>
+  const stuck = await withKnowledge(s.db, orgId, (tx) =>
     docs(tx)
-      .selectFrom('kb_docs')
+      .selectFrom('knowledge.docs')
       .select('id')
       .where('status', 'in', ['queued', 'processing'])
       .where('purged_at', 'is', null)
@@ -105,7 +105,7 @@ async function failStuckDocuments(s: Services, orgId: string): Promise<number> {
   );
   let failed = 0;
   for (const { id } of stuck) {
-    const settled = await withOrg(s.db, orgId, async (tx) => {
+    const settled = await withKnowledge(s.db, orgId, async (tx) => {
       // Locked and read again: a job that moved it meanwhile keeps it.
       const row = await findDocument(tx, id, true);
       if (row === null || (row.status !== 'queued' && row.status !== 'processing')) return false;
@@ -137,8 +137,12 @@ async function failStuckDocuments(s: Services, orgId: string): Promise<number> {
 /** Writes the chunk of each FAQ and service that has none, and queues its embedding, one fact per transaction. */
 async function backfillFactChunks(s: Services, orgId: string, options: DriftOptions): Promise<number> {
   const store = new FactStore({ now: s.now });
-  const missing = await withOrg(s.db, orgId, async (tx) => {
-    const chunked = await db(tx).selectFrom('kb_chunks').select('fact_id').where('fact_id', 'is not', null).execute();
+  const missing = await withKnowledge(s.db, orgId, async (tx) => {
+    const chunked = await db(tx)
+      .selectFrom('knowledge.chunks')
+      .select('fact_id')
+      .where('fact_id', 'is not', null)
+      .execute();
     const have = new Set(chunked.map((row) => row.fact_id));
     const facts = [...(await store.list(tx, 'faq')), ...(await store.list(tx, 'service'))];
     return facts
@@ -147,11 +151,15 @@ async function backfillFactChunks(s: Services, orgId: string, options: DriftOpti
   });
   let written = 0;
   for (const { id, kind } of missing) {
-    const done = await withOrg(s.db, orgId, async (tx) => {
+    const done = await withKnowledge(s.db, orgId, async (tx) => {
       // Read again in this transaction: a change meanwhile has written the chunk, or deleted the fact.
       const fact = kind === 'faq' ? await store.get(tx, 'faq', id) : await store.get(tx, 'service', id);
       if (fact === null) return false;
-      const chunk = await db(tx).selectFrom('kb_chunks').select('id').where('fact_id', '=', id).executeTakeFirst();
+      const chunk = await db(tx)
+        .selectFrom('knowledge.chunks')
+        .select('id')
+        .where('fact_id', '=', id)
+        .executeTakeFirst();
       if (chunk !== undefined) return false;
       await writeFactChunk(tx, fact, s.now(), s.jobs.send);
       await options.queueEmbedding(tx, { orgId, factId: id });
@@ -166,25 +174,28 @@ async function backfillFactChunks(s: Services, orgId: string, options: DriftOpti
 
 /**
  * Deletes the organization's unanswered questions older than its transcript retention (its
- * `transcript_retention_days`, or 1 calendar year as the database counts it, as the retention purge of
- * calls does), in batches.
+ * `transcript_retention_days` in the calls module's settings, or 1 calendar year as the database
+ * counts it, as the retention purge of calls does), in batches.
  */
 async function purgeQuestions(s: Services, orgId: string): Promise<number> {
-  const org = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('orgs').select('transcript_retention_days').where('id', '=', orgId).executeTakeFirst(),
-  );
+  const org = await withKnowledgePlatform(s.db, async (tx) => {
+    const found = await kdb(tx).selectFrom('core.orgs').select('id').where('id', '=', orgId).executeTakeFirst();
+    return found === undefined ? undefined : { days: await transcriptRetentionDays(tx, orgId) };
+  });
   if (org === undefined) return 0;
   const now = s.now();
-  const days = org.transcript_retention_days;
+  const days = org.days;
   const cutoff =
     days === null
       ? sql<Date>`${now}::timestamptz - make_interval(years => ${RETENTION_DEFAULTS.TRANSCRIPTS_YEARS})`
       : sql<Date>`${now}::timestamptz - make_interval(days => ${days})`;
   let deleted = 0;
   for (;;) {
-    const result = await withOrg(s.db, orgId, (tx) =>
-      sql`delete from kb_unanswered_questions where id in (
-            select id from kb_unanswered_questions where created_at < ${cutoff} limit ${DRIFT_BATCH})`.execute(db(tx)),
+    const result = await withKnowledge(s.db, orgId, (tx) =>
+      sql`delete from knowledge.unanswered_questions where id in (
+            select id from knowledge.unanswered_questions where created_at < ${cutoff} limit ${DRIFT_BATCH})`.execute(
+        db(tx),
+      ),
     );
     const n = Number(result.numAffectedRows ?? 0n);
     deleted += n;
@@ -200,9 +211,13 @@ async function purgeQuestions(s: Services, orgId: string): Promise<number> {
  * document's but the tombstones', whose upload a deletion has released while its files wait for step 4.
  */
 async function ownedFolders(s: Services, orgId: string): Promise<string[]> {
-  return withOrg(s.db, orgId, async (tx) => {
+  return withKnowledge(s.db, orgId, async (tx) => {
     const live = await domain(s, 'uploads').liveKeys(tx);
-    const documents = await docs(tx).selectFrom('kb_docs').select('upload_id').where('purged_at', 'is', null).execute();
+    const documents = await docs(tx)
+      .selectFrom('knowledge.docs')
+      .select('upload_id')
+      .where('purged_at', 'is', null)
+      .execute();
     return [...live.folders, ...documents.map((row) => uploadFolder(orgId as OrgId, row.upload_id))];
   });
 }
@@ -297,12 +312,12 @@ export async function driftOrg(s: Services, orgId: string, options: DriftOptions
  * and no run writes a row of the organization after it.
  */
 export async function driftOrgs(s: Services): Promise<string[]> {
-  const rows = await withPlatform(s.db, (tx) =>
+  const rows = await withKnowledgePlatform(s.db, (tx) =>
     sql<{ id: string }>`
-      SELECT o.id FROM orgs o
-      WHERE NOT EXISTS (SELECT 1 FROM deletions d WHERE d.org_id = o.id AND d.subject = 'org')
+      SELECT o.id FROM core.orgs o
+      WHERE NOT EXISTS (SELECT 1 FROM core.deletions d WHERE d.org_id = o.id AND d.subject = 'org')
       ORDER BY o.id
-    `.execute(platformDb(tx)),
+    `.execute(kdb(tx)),
   );
   return rows.rows.map((row) => row.id);
 }

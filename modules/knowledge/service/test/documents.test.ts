@@ -24,15 +24,16 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
 import { CHUNK_MAX_TOKENS, chunkLanguage, chunkPages } from '../src/chunking.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { ocrDocumentJob, processDocumentJob } from '../src/jobs.ts';
 import { routes } from '../src/routes.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { clearUploads, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_docs_a';
@@ -45,12 +46,13 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_chunks').where('org_id', 'like', 'org_docs_%').execute();
-    await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_docs_%').execute();
-    await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_docs_%').execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.chunks').where('org_id', 'like', 'org_docs_%').execute();
+    await db.deleteFrom('knowledge.docs').where('org_id', 'like', 'org_docs_%').execute();
+    await db.deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_docs_%').execute();
   });
+  await clearUploads(database.db, 'org_docs_%');
 });
 
 class Clock {
@@ -197,6 +199,7 @@ async function upload(
     checkedType: type,
     size: bytes.byteLength,
   });
+  await seedUpload(database.db, orgId, record.id);
   await store.put(uploadFinalKey(orgId, record.id), new Blob([bytes]).stream(), { contentType: 'application/pdf' });
   return record.id;
 }
@@ -238,9 +241,9 @@ function trail(documentId: string): string[] {
 }
 
 async function chunksOf(orgId: OrgId, documentId: string) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_chunks')
+  return withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.chunks')
       .select(['id', 'seq', 'text', 'page', 'source', 'language', 'token_count'])
       .where('doc_id', '=', documentId)
       .orderBy('seq')
@@ -298,6 +301,7 @@ describe('creating a document', () => {
       checkedType: 'wav',
       size: 10,
     });
+    await seedUpload(database.db, ORG_A, greeting.id);
     expect((await call('POST', '/v1/knowledge/documents', 'admin', { upload_id: greeting.id })).status).toBe(422);
     expect((await call('POST', '/v1/knowledge/documents', 'admin', { upload_id: 'upl_unknown' })).status).toBe(404);
     expect((await call('GET', '/v1/knowledge/documents', 'agents')).status).toBe(403);
@@ -331,9 +335,9 @@ describe('processing a document', () => {
     ]);
     expect(chunks[0]?.text).toBe('Haircut: $35\nBeard trim: $20\nWe are open Monday to Friday.');
     // Generation 1 holds every chunk with its vector, by the embedder that made it.
-    const vectors = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_vectors')
+    const vectors = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.vectors')
         .select(['generation', 'fingerprint', 'embedding'])
         .where(
           'chunk_id',
@@ -358,6 +362,27 @@ describe('processing a document', () => {
     const file = await call('GET', `/v1/knowledge/documents/${id}/file`, 'admin');
     expect(file.status).toBe(302);
     expect(file.headers.get('location')).toBeTruthy();
+  });
+
+  it('says each change of state but progress in the module outbox (knowledge.doc.updated.v1), versions rising', async () => {
+    const uploadId = await upload(ORG_A, PRICE_LIST);
+    const id = await create(uploadId);
+    await process(id);
+    const events = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.outbox')
+        .select(['aggregate_type', 'aggregate_version', 'payload'])
+        .where('type', '=', 'knowledge.doc.updated.v1')
+        .where('aggregate_id', '=', id)
+        .orderBy('aggregate_version')
+        .execute(),
+    );
+    const payloads = events.map((event) => event.payload as Record<string, unknown>);
+    expect(payloads.map((payload) => payload.status)).toEqual(['queued', 'ready']);
+    expect(payloads[1]).toMatchObject({ document_id: id, upload_id: uploadId, type: 'pdf', purged: false });
+    expect(events.every((event) => event.aggregate_type === 'doc')).toBe(true);
+    const versions = events.map((event) => Number(event.aggregate_version));
+    expect(versions[1]).toBeGreaterThan(versions[0] ?? 0);
   });
 
   it('serves the original from whichever store holds it', async () => {
@@ -439,8 +464,8 @@ describe('processing a document', () => {
     expect(doc.body.error).toMatchObject({ code: 'parse_limit_exceeded', retryable: false });
     expect(extractor.calls).toHaveLength(2);
     // Never tried again, even by a job that runs once more.
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).updateTable('kb_docs').set({ status: 'queued' }).where('id', '=', id).execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'queued' }).where('id', '=', id).execute(),
     );
     await process(id);
     expect(extractor.calls).toHaveLength(2);
@@ -485,8 +510,8 @@ describe('processing a document', () => {
 
   it('stops when the document is deleted while it waits, and saves no chunk', async () => {
     const id = await create(await upload(ORG_A, PRICE_LIST));
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).updateTable('kb_docs').set({ status: 'deleting' }).where('id', '=', id).execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'deleting' }).where('id', '=', id).execute(),
     );
     await process(id);
     expect(await chunksOf(ORG_A, id)).toEqual([]);
@@ -516,9 +541,9 @@ describe('processing a document', () => {
 
   it('saves its chunks in both generations during a re-embed, by keyword in the old one, and queues the fill', async () => {
     // A re-embed is under way: generation 1 holds an older model's vectors, generation 2 this embedder's.
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_state')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_state')
         .values([
           { org_id: ORG_A, adapter: 'postgres', generation: 1, fingerprint: 'older:model:1024', status: 'active' },
           { org_id: ORG_A, adapter: 'postgres', generation: 2, fingerprint: embedder.fingerprint, status: 'building' },
@@ -530,9 +555,9 @@ describe('processing a document', () => {
     await process(id);
     expect(trail(id).at(-1)).toBe('ready:ready');
     const chunks = await chunksOf(ORG_A, id);
-    const vectors = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_vectors')
+    const vectors = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.vectors')
         .select(['generation', 'fingerprint', 'embedding'])
         .where(
           'chunk_id',

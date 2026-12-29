@@ -28,11 +28,12 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { driftOrg, STUCK_DOCUMENT_MS } from '../src/drift.ts';
 import {
   embedFactJob,
@@ -45,8 +46,8 @@ import {
 import { coalesce, indexSyncJob, queueUpserts, type SyncResult, syncOrg } from '../src/outbox.ts';
 import { routes } from '../src/routes.ts';
 import { KnowledgeSearch } from '../src/search.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
 import { vectorText } from '../src/vectors.ts';
+import { asCore, clearUploads, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_outbox_a' as OrgId;
@@ -59,9 +60,9 @@ beforeAll(async () => {
   await database.seedOrg(ORG_A);
   await database.seedOrg(ORG_B);
   await database.seedOrg(ORG_DELETED);
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .updateTable('orgs')
+  await asCore(database.db, (trx) =>
+    trx
+      .updateTable('core.orgs')
       .set({ kit_status: 'deleted', kit_status_at: new Date('2025-11-01T00:00:00Z') })
       .where('id', '=', ORG_DELETED)
       .execute(),
@@ -69,14 +70,15 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_index_outbox').where('org_id', 'like', 'org_outbox_%').execute();
-    await db.deleteFrom('kb_chunks').where('org_id', 'like', 'org_outbox_%').execute();
-    await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_outbox_%').execute();
-    await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_outbox_%').execute();
-    await db.deleteFrom('org_facts').where('org_id', 'like', 'org_outbox_%').execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.index_queue').where('org_id', 'like', 'org_outbox_%').execute();
+    await db.deleteFrom('knowledge.chunks').where('org_id', 'like', 'org_outbox_%').execute();
+    await db.deleteFrom('knowledge.docs').where('org_id', 'like', 'org_outbox_%').execute();
+    await db.deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_outbox_%').execute();
+    await db.deleteFrom('knowledge.facts').where('org_id', 'like', 'org_outbox_%').execute();
   });
+  await clearUploads(database.db, 'org_outbox_%');
 });
 
 /**
@@ -278,22 +280,23 @@ async function seedDocument(orgId: OrgId, texts: string[]): Promise<{ docId: str
   seeded += 1;
   const docId = `doc_outbox_${seeded}`;
   const vectors = await openai.embed(texts);
-  return withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  await seedUpload(database.db, orgId, `upl_${docId}`);
+  return withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     await db
-      .insertInto('kb_index_state')
+      .insertInto('knowledge.index_state')
       .values({ org_id: orgId, adapter: 'postgres', generation: 1, fingerprint: openai.fingerprint, status: 'active' })
       .onConflict((conflict) => conflict.columns(['org_id', 'adapter', 'generation']).doNothing())
       .execute();
     await db
-      .insertInto('kb_docs')
+      .insertInto('knowledge.docs')
       .values({ id: docId, org_id: orgId, upload_id: `upl_${docId}`, type: 'txt', status: 'ready' })
       .execute();
     const chunkIds: string[] = [];
     for (const [seq, text] of texts.entries()) {
       const id = `chk_outbox_${String(seeded).padStart(3, '0')}_${String(seq).padStart(3, '0')}`;
       await db
-        .insertInto('kb_chunks')
+        .insertInto('knowledge.chunks')
         .values({
           id,
           org_id: orgId,
@@ -307,7 +310,7 @@ async function seedDocument(orgId: OrgId, texts: string[]): Promise<{ docId: str
         })
         .execute();
       await db
-        .insertInto('kb_vectors')
+        .insertInto('knowledge.vectors')
         .values({
           org_id: orgId,
           chunk_id: id,
@@ -328,19 +331,20 @@ async function seedMany(orgId: OrgId, count: number): Promise<string[]> {
   const docId = `doc_outbox_${seeded}`;
   const [vector] = await openai.embed(['Parking for visitors.']);
   const ids = Array.from({ length: count }, (_, i) => `chk_outbox_${seeded}_${String(i).padStart(4, '0')}`);
-  await withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  await seedUpload(database.db, orgId, `upl_${docId}`);
+  await withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     await db
-      .insertInto('kb_index_state')
+      .insertInto('knowledge.index_state')
       .values({ org_id: orgId, adapter: 'postgres', generation: 1, fingerprint: openai.fingerprint, status: 'active' })
       .onConflict((conflict) => conflict.columns(['org_id', 'adapter', 'generation']).doNothing())
       .execute();
     await db
-      .insertInto('kb_docs')
+      .insertInto('knowledge.docs')
       .values({ id: docId, org_id: orgId, upload_id: `upl_${docId}`, type: 'txt', status: 'ready' })
       .execute();
     await db
-      .insertInto('kb_chunks')
+      .insertInto('knowledge.chunks')
       .values(
         ids.map((id, seq) => ({
           id,
@@ -356,7 +360,7 @@ async function seedMany(orgId: OrgId, count: number): Promise<string[]> {
       )
       .execute();
     await db
-      .insertInto('kb_vectors')
+      .insertInto('knowledge.vectors')
       .values(
         ids.map((id) => ({
           org_id: orgId,
@@ -375,11 +379,11 @@ function space(orgId: OrgId, generation = 1, fingerprint = openai.fingerprint): 
   return { orgId, generation, fingerprint };
 }
 
-/** The organization's spaces as `kb_index_state` keeps them: `adapter/g<n> status chunk_count verified`. */
+/** The organization's spaces as `knowledge.index_state` keeps them: `adapter/g<n> status chunk_count verified`. */
 async function states(orgId: OrgId): Promise<string[]> {
-  const rows = await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_index_state')
+  const rows = await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.index_state')
       .select(['adapter', 'generation', 'status', 'chunk_count', 'verified_at'])
       .orderBy('adapter')
       .orderBy('generation')
@@ -393,9 +397,9 @@ async function states(orgId: OrgId): Promise<string[]> {
 
 /** The organization's outbox rows not yet applied: `adapter/g<n> operation chunk doc`. */
 async function pending(orgId: OrgId): Promise<string[]> {
-  const rows = await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_index_outbox')
+  const rows = await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.index_queue')
       .select(['adapter', 'generation', 'operation', 'chunk_id', 'doc_id'])
       .where('applied_at', 'is', null)
       .orderBy('id')
@@ -449,16 +453,16 @@ async function searchedBy(orgId: OrgId): Promise<string> {
     domains: services.domains,
   });
   const before = { postgres: postgres.searches.length, turbopuffer: turbopuffer.searches.length };
-  await withOrg(database.db, orgId, (tx) => search.search(tx, 'parking for visitors'));
+  await withKnowledge(database.db, orgId, (tx) => search.search(tx, 'parking for visitors'));
   if (turbopuffer.searches.length > before.turbopuffer) return 'turbopuffer';
   if (postgres.searches.length > before.postgres) return 'postgres';
   return 'none';
 }
 
 async function documentRow(orgId: OrgId, id: string) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_docs')
+  return withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.docs')
       .select(['status', 'stage', 'progress', 'chunk_count', 'error'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow(),
@@ -466,9 +470,9 @@ async function documentRow(orgId: OrgId, id: string) {
 }
 
 async function chunkIdsOf(orgId: OrgId, docKey: string): Promise<string[]> {
-  const rows = await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_chunks')
+  const rows = await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.chunks')
       .select('id')
       .where((eb) => eb.or([eb('doc_id', '=', docKey), eb('fact_id', '=', docKey)]))
       .orderBy('id')
@@ -487,6 +491,7 @@ async function uploadAndProcess(text: string): Promise<string> {
     checkedType: 'pdf',
     size: bytes.byteLength,
   });
+  await seedUpload(database.db, ORG_A, record.id);
   await r2.put(uploadFinalKey(ORG_A, record.id), new Blob([bytes]).stream(), { contentType: 'application/pdf' });
   const created = await call('POST', '/v1/knowledge/documents', 'admin', { upload_id: record.id });
   expect(created.status).toBe(201);
@@ -500,7 +505,7 @@ const PARKING = ['Visitors park behind the building.', 'Parking for visitors is 
 
 describe('coalescing one space’s rows', () => {
   const upsert = (chunk: string, doc: string) => ({ operation: 'upsert' as const, chunk_id: chunk, doc_id: doc });
-  const removeDoc = (doc: string) => ({ operation: 'remove' as const, chunk_id: null, doc_id: doc });
+  const removeDoc = (doc: string) => ({ operation: 'delete_doc' as const, chunk_id: null, doc_id: doc });
 
   it('drops an upsert that a later removal of its document supersedes, and keeps one written after it', () => {
     expect(
@@ -525,7 +530,7 @@ describe('coalescing one space’s rows', () => {
         upsert('chk_2', 'doc_a'),
         upsert('chk_3', 'doc_a'),
         upsert('chk_2', 'doc_a'),
-        { operation: 'remove', chunk_id: 'chk_3', doc_id: 'doc_a' },
+        { operation: 'delete', chunk_id: 'chk_3', doc_id: 'doc_a' },
       ]),
     ).toEqual({
       drop: true,
@@ -656,12 +661,8 @@ describe('a document saved', () => {
     await sync(ORG_A);
     const first = await chunkIdsOf(ORG_A, documentId);
     // The document processed again (a reprocess after a failure, say): its chunks are replaced.
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .updateTable('kb_docs')
-        .set({ status: 'queued' })
-        .where('id', '=', documentId)
-        .execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'queued' }).where('id', '=', documentId).execute(),
     );
     await job(processDocumentJob, { orgId: ORG_A, documentId });
     const second = await chunkIdsOf(ORG_A, documentId);
@@ -714,7 +715,7 @@ describe('a FAQ', () => {
 
     const deleted = await call('DELETE', `/v1/faqs/${faqId}`, 'admin');
     expect(deleted.status).toBe(204);
-    expect(await pending(ORG_A)).toEqual([`turbopuffer/g1 remove - ${faqId}`]);
+    expect(await pending(ORG_A)).toEqual([`turbopuffer/g1 delete_doc - ${faqId}`]);
     await sync(ORG_A);
     expect(turbopuffer.chunksIn(target).filter((chunk) => chunk.docId === faqId)).toEqual([]);
   });
@@ -725,9 +726,9 @@ describe('applying rows', () => {
     const { docId, chunkIds } = await seedDocument(ORG_A, PARKING);
     await sync(ORG_A);
     // A write that raced a deletion: its upsert was written before the removal, then committed.
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_outbox')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_queue')
         .values([
           {
             org_id: ORG_A,
@@ -737,7 +738,7 @@ describe('applying rows', () => {
             chunk_id: chunkIds[0],
             doc_id: docId,
           },
-          { org_id: ORG_A, adapter: 'turbopuffer', generation: 1, operation: 'remove', doc_id: docId },
+          { org_id: ORG_A, adapter: 'turbopuffer', generation: 1, operation: 'delete_doc', doc_id: docId },
         ])
         .execute(),
     );
@@ -769,17 +770,17 @@ describe('applying rows', () => {
     expect(await states(ORG_A)).toContain('kosha/g1 active 2 verified');
   });
 
-  it('gives a retired space only its drop, and marks applied the rows that name no index', async () => {
+  it('gives a retired space only its drop', async () => {
     const { docId } = await seedDocument(ORG_A, PARKING);
     await sync(ORG_A);
-    await withOrg(database.db, ORG_A, async (tx) => {
-      const db = orgDb<KnowledgeDatabase>(tx);
+    await withKnowledge(database.db, ORG_A, async (tx) => {
+      const db = kdb(tx);
       await db
-        .insertInto('kb_index_state')
+        .insertInto('knowledge.index_state')
         .values({ org_id: ORG_A, adapter: 'turbopuffer', generation: 7, fingerprint: 'openai:old', status: 'retired' })
         .execute();
       await db
-        .insertInto('kb_index_outbox')
+        .insertInto('knowledge.index_queue')
         .values([
           {
             org_id: ORG_A,
@@ -790,8 +791,6 @@ describe('applying rows', () => {
             doc_id: docId,
           },
           { org_id: ORG_A, adapter: 'turbopuffer', generation: 7, operation: 'drop_space' },
-          // Written by deletion step 1 before rows named their index (QUESTIONS.md Q36).
-          { org_id: ORG_A, generation: 1, operation: 'remove', doc_id: docId },
         ])
         .execute();
     });
@@ -799,7 +798,7 @@ describe('applying rows', () => {
     await sync(ORG_A);
     expect(turbopuffer.requests).toEqual([`dropSpace ${ORG_A}/g7`]);
     expect(await pending(ORG_A)).toEqual([]);
-    // The removal that named no index was the deletion job's to send: nothing else removed the document.
+    // Nothing removed the document from the active space.
     expect(turbopuffer.chunksIn(space(ORG_A))).toHaveLength(2);
   });
 
@@ -812,10 +811,10 @@ describe('applying rows', () => {
     expect(chunkIdsIn(turbopuffer, space(ORG_A))).toEqual(a.chunkIds);
     expect(chunkIdsIn(turbopuffer, space(ORG_B))).toEqual(b.chunkIds);
     // Row-level security: one organization's sync never reads another's rows.
-    await withOrg(database.db, ORG_B, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_outbox')
-        .values({ org_id: ORG_B, adapter: 'turbopuffer', generation: 1, operation: 'remove', doc_id: b.docId })
+    await withKnowledge(database.db, ORG_B, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_queue')
+        .values({ org_id: ORG_B, adapter: 'turbopuffer', generation: 1, operation: 'delete_doc', doc_id: b.docId })
         .execute(),
     );
     expect(await sync(ORG_A)).toMatchObject({ applied: 0 });
@@ -892,7 +891,7 @@ describe('the drift job', () => {
     // Another document's chunk joins the active space: the next verification records its count.
     await seedDocument(ORG_A, ['Gift cards at the front desk.']);
     const [added] = await chunkIdsOf(ORG_A, `doc_outbox_${seeded}`);
-    await withOrg(database.db, ORG_A, (tx) =>
+    await withKnowledge(database.db, ORG_A, (tx) =>
       queueUpserts(services.jobs.send, tx, [{ chunkId: added as string, docKey: `doc_outbox_${seeded}` }], [1]),
     );
     await sync(ORG_A);
@@ -947,9 +946,9 @@ describe('the operator’s routes', () => {
     await seedDocument(ORG_A, PARKING);
     await seedDocument(ORG_B, ['Parking for visitors of B.']);
     await sync(ORG_A);
-    await withOrg(database.db, ORG_B, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_outbox')
+    await withKnowledge(database.db, ORG_B, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_queue')
         .values({ org_id: ORG_B, adapter: 'turbopuffer', generation: 1, operation: 'drop_space' })
         .execute(),
     );
@@ -1011,9 +1010,9 @@ describe('the operator’s routes', () => {
 describe('an organization the kit deleted', () => {
   it('gets nothing sent to an index: its rows are marked applied, and nothing is compared or rebuilt', async () => {
     await seedDocument(ORG_DELETED, PARKING);
-    await withOrg(database.db, ORG_DELETED, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_state')
+    await withKnowledge(database.db, ORG_DELETED, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_state')
         .values({
           org_id: ORG_DELETED,
           adapter: 'turbopuffer',
@@ -1023,9 +1022,9 @@ describe('an organization the kit deleted', () => {
         })
         .execute(),
     );
-    await withOrg(database.db, ORG_DELETED, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_outbox')
+    await withKnowledge(database.db, ORG_DELETED, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_queue')
         .values({ org_id: ORG_DELETED, adapter: 'turbopuffer', generation: 1, operation: 'drop_space' })
         .execute(),
     );

@@ -30,9 +30,8 @@ import {
   VendorError,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb } from '@devresponse/voice-db';
+import { scoped } from './db.ts';
 import { POSTGRES_INDEX } from './generations.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 import { isVector } from './vectors.ts';
 
 /**
@@ -180,12 +179,9 @@ export class KnowledgeSearch {
     try {
       // Postgres can't warm (its data is next to the search), so most calls stop here.
       if (!adapters.adapterFor('search.index').can.warm) return;
-      const document = await orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_docs')
-        .select('id')
-        .where('status', '=', 'ready')
-        .limit(1)
-        .executeTakeFirst();
+      const document = await scoped(tx, (db) =>
+        db.selectFrom('knowledge.docs').select('id').where('status', '=', 'ready').limit(1).executeTakeFirst(),
+      );
       if (document === undefined) return;
       const spaces = await activeSpaces(tx);
       const warming = failover.withFailover('search.index', async (index) => {
@@ -294,16 +290,18 @@ export class KnowledgeSearch {
 }
 
 /**
- * The organization's active space in each index (`kb_index_state`, status `active`), by adapter. A
+ * The organization's active space in each index (`knowledge.index_state`, status `active`), by adapter. A
  * space's generation and fingerprint say which vectors it holds (7.6 "Generations").
  */
 async function activeSpaces(tx: OrgTransaction): Promise<Map<string, IndexSpace>> {
-  const rows = await orgDb<KnowledgeDatabase>(tx)
-    .selectFrom('kb_index_state')
-    .select(['adapter', 'generation', 'fingerprint'])
-    .where('status', '=', 'active')
-    .orderBy('generation')
-    .execute();
+  const rows = await scoped(tx, (db) =>
+    db
+      .selectFrom('knowledge.index_state')
+      .select(['adapter', 'generation', 'fingerprint'])
+      .where('status', '=', 'active')
+      .orderBy('generation')
+      .execute(),
+  );
   const spaces = new Map<string, IndexSpace>();
   // One active generation per index; were there two, the newer answers.
   for (const row of rows) {
@@ -358,16 +356,18 @@ export interface DocumentChunkHit {
  * their chunks go with their fact.
  */
 async function readableChunks(tx: OrgTransaction, hits: readonly IndexHit[]) {
-  const rows = await orgDb<KnowledgeDatabase>(tx)
-    .selectFrom('kb_chunks as c')
-    .leftJoin('kb_docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
-    .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'c.page', 'd.status', 'd.title'])
-    .where(
-      'c.id',
-      'in',
-      hits.map((hit) => hit.chunkId),
-    )
-    .execute();
+  const rows = await scoped(tx, (db) =>
+    db
+      .selectFrom('knowledge.chunks as c')
+      .leftJoin('knowledge.docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
+      .select(['c.id', 'c.kind', 'c.doc_id', 'c.text', 'c.page', 'd.status', 'd.title'])
+      .where(
+        'c.id',
+        'in',
+        hits.map((hit) => hit.chunkId),
+      )
+      .execute(),
+  );
   return new Map(rows.filter((row) => row.kind !== 'document' || row.status === 'ready').map((row) => [row.id, row]));
 }
 

@@ -1,6 +1,6 @@
 // What the organization purge asks of knowledge (contracts KnowledgePurge, Q257; 7.7 "Organization
 // purge"). W1-API's purge deletes the rows and objects; this drops the organization's spaces in
-// external search indexes, which only `kb_index_state` lists, and does the upkeep after the rows go.
+// external search indexes, which only `knowledge.index_state` lists, and does the upkeep after the rows go.
 
 import type {
   AdapterLookup,
@@ -10,10 +10,10 @@ import type {
   OrgId,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import type { VoiceDatabase } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
+import { kdb, withKnowledge } from './db.ts';
 import { POSTGRES_INDEX } from './generations.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 
 export interface KnowledgePurgeOptions {
   db: Kysely<VoiceDatabase>;
@@ -31,9 +31,9 @@ export class PgKnowledgePurge implements KnowledgePurge {
 
   async dropSpaces(orgId: OrgId): Promise<readonly DeletionStoreRecord[]> {
     const { db, adapters, now } = this.#options;
-    const rows = await withOrg(db, orgId, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_index_state')
+    const rows = await withKnowledge(db, orgId, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.index_state')
         .select(['adapter', 'generation', 'fingerprint'])
         .where('adapter', '!=', POSTGRES_INDEX)
         .orderBy('adapter')
@@ -68,12 +68,14 @@ export class PgKnowledgePurge implements KnowledgePurge {
   /**
    * Nothing to rebuild: searches read the organization's vectors exactly, never through the shared
    * HNSW index (search-postgres QUESTIONS.md Q3), and the service role can't REINDEX an index it doesn't
-   * own (QUESTIONS.md Q19). Autovacuum, tightened on kb_chunks and kb_vectors, reclaims the space.
+   * own (QUESTIONS.md Q19). Autovacuum, tightened on knowledge.chunks and knowledge.vectors, reclaims
+   * the space. `deleted` names each table as the purge does: `knowledge.vectors`, or `kb_vectors` as
+   * the contracts' suite still does.
    */
   async afterPurge(orgId: OrgId, deleted: Readonly<Record<string, number>>): Promise<void> {
     this.#options.logger.info('knowledge purge upkeep: nothing to rebuild', {
       org: orgId,
-      vectors: deleted.kb_vectors ?? 0,
+      vectors: deleted['knowledge.vectors'] ?? deleted.kb_vectors ?? 0,
     });
   }
 }

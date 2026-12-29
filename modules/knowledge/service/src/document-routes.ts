@@ -21,7 +21,7 @@ import {
   uploadFolder,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { withOrg } from '@devresponse/voice-db';
+import { withKnowledge } from './db.ts';
 import {
   type DocRow,
   docs,
@@ -63,11 +63,11 @@ export function registerDocumentRoutes(routes: Router): void {
     const body = c.req.valid('json');
     const s = services(c);
     const orgId = c.get('orgId');
-    const row = await withOrg(s.db, orgId, async (tx) => {
+    const row = await withKnowledge(s.db, orgId, async (tx) => {
       // Attach, create and queue in one transaction: the job exists only once the document does (7.7).
       const upload = await domain(s, 'uploads').attach(tx, body.upload_id, 'knowledge_document');
       const created = (await docs(tx)
-        .insertInto('kb_docs')
+        .insertInto('knowledge.docs')
         .values({
           id: newId('document', s.now().getTime()),
           org_id: orgId,
@@ -91,7 +91,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const query = c.req.valid('query');
     const after = pageAfter(query.cursor);
     const { db } = services(c);
-    const { page, counts } = await withOrg(db, c.get('orgId'), async (tx) => ({
+    const { page, counts } = await withKnowledge(db, c.get('orgId'), async (tx) => ({
       page: await pageDocuments(tx, {
         limit: query.limit,
         status: query.status,
@@ -112,13 +112,13 @@ export function registerDocumentRoutes(routes: Router): void {
   routes.openapi(files.getKnowledgeDocument, async (c) => {
     const { id } = c.req.valid('param');
     const { db } = services(c);
-    return c.json(documentJson(await withOrg(db, c.get('orgId'), (tx) => requireDocument(tx, id))), 200);
+    return c.json(documentJson(await withKnowledge(db, c.get('orgId'), (tx) => requireDocument(tx, id))), 200);
   });
 
   routes.openapi(files.getKnowledgeDocumentText, async (c) => {
     const { id } = c.req.valid('param');
     const s = services(c);
-    const row = await withOrg(s.db, c.get('orgId'), (tx) => servedDocument(tx, id));
+    const row = await withKnowledge(s.db, c.get('orgId'), (tx) => servedDocument(tx, id));
     const file = row.file_prefix === null ? null : await loadExtraction(s, row.file_prefix);
     if (file === null) {
       throw new DomainError('conflict', "This document's text hasn't been extracted yet. Try again once it is ready.");
@@ -131,7 +131,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const { id } = c.req.valid('param');
     const s = services(c);
     const orgId = c.get('orgId');
-    const row = await withOrg(s.db, orgId, (tx) => servedDocument(tx, id));
+    const row = await withKnowledge(s.db, orgId, (tx) => servedDocument(tx, id));
     const key = uploadFinalKey(orgId, row.upload_id);
     for (const { adapter } of storesThatMayHold(s.adapters)) {
       if ((await adapter.head(key)) !== null) {
@@ -147,7 +147,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const { id } = c.req.valid('param');
     const s = services(c);
     const orgId = c.get('orgId');
-    const row = await withOrg(s.db, orgId, async (tx) => {
+    const row = await withKnowledge(s.db, orgId, async (tx) => {
       const current = await requireDocument(tx, id, true);
       const error = errorOf(current);
       if (current.status !== 'failed' || error === null || !error.retryable) {
@@ -172,7 +172,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const body = c.req.valid('json');
     const s = services(c);
     const search = new KnowledgeSearch({ now: s.now, logger: s.logger, adapters: s.adapters, domains: s.domains });
-    const results = await withOrg(s.db, c.get('orgId'), (tx) =>
+    const results = await withKnowledge(s.db, c.get('orgId'), (tx) =>
       search.documentChunks(tx, body.query, body.limit ?? KNOWLEDGE_SEARCH.TOP_K),
     );
     return c.json({ results }, 200);

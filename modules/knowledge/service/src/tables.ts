@@ -1,15 +1,28 @@
-// Kysely types of W1-KNOW's own tables (migrations/; packages/db SCHEMA.md). Queries widen the
-// organization handle with them: `orgDb<KnowledgeDatabase>(tx)`.
+// Kysely types of the knowledge module's own tables (db/migrations/20261229000700_knowledge_baseline.sql),
+// narrower than the generated ones (packages/db src/schema/knowledge.ts): each status a union, each
+// jsonb column read as its shape. Queries run as the knowledge module (src/db.ts) on
+// `KnowledgeDatabase`, which is every table of the database with these in place of the generated
+// knowledge tables; the code reads `core.*` too, and touches no other module's tables.
 
-import type { Int8Identity, Timestamp, TimestampDefault, VoiceDatabase } from '@devresponse/voice-db';
-import type { ColumnType, Generated } from 'kysely';
+import type { AllTables } from '@devresponse/voice-db';
+import type { ColumnType, Generated, GeneratedAlways } from 'kysely';
 
 /** A jsonb column: read as `T`, written as JSON text. */
 export type Json<T> = ColumnType<T, string, string>;
 
+/** A jsonb column with a default. */
+export type JsonDefault<T> = ColumnType<T, string | undefined, string>;
+
+/** A timestamptz column with a default. */
+export type TimestampDefault = ColumnType<Date, Date | string | undefined, Date | string>;
+
+/** A nullable timestamptz column. */
+export type NullableTimestamp = ColumnType<Date | null, Date | string | null | undefined, Date | string | null>;
+
+/** The kinds of fact this code reads and writes (the table also allows `policy` and `other`). */
 export type FactKind = 'hours' | 'closure' | 'service' | 'faq';
 
-export interface OrgFactsTable {
+export interface FactsTable {
   id: string;
   org_id: string;
   kind: FactKind;
@@ -18,21 +31,21 @@ export interface OrgFactsTable {
   updated_at: TimestampDefault;
 }
 
-export interface KbUnansweredQuestionsTable {
+export interface UnansweredQuestionsTable {
   id: string;
   org_id: string;
-  call_id: string;
+  /** The conversation the question came from: `calls` and the call's ID. */
+  source_module: string;
+  source_id: string;
   question: string;
+  answered_at: NullableTimestamp;
   created_at: TimestampDefault;
 }
-
-/** A jsonb column with a default. */
-export type JsonDefault<T> = ColumnType<T, string | undefined, string>;
 
 export type DocStatus = 'queued' | 'processing' | 'ready' | 'failed' | 'deleting';
 export type DocStage = 'extracting' | 'chunking' | 'embedding' | 'indexing';
 
-export interface KbDocsTable {
+export interface DocsTable {
   id: string;
   org_id: string;
   upload_id: string;
@@ -48,16 +61,18 @@ export interface KbDocsTable {
   page_count: number | null;
   ocr_page_count: number | null;
   chunk_count: number | null;
-  purged_at: Timestamp | null;
+  purged_at: NullableTimestamp;
   parse_kills: Generated<number>;
-  progress_event_at: Timestamp | null;
+  progress_event_at: NullableTimestamp;
+  /** Bumped by trigger on every update; knowledge.doc.updated.v1 carries it. bigint, so a string. */
+  version: ColumnType<string, never, never>;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }
 
 export type ChunkKind = 'document' | 'faq' | 'service';
 
-export interface KbChunksTable {
+export interface ChunksTable {
   id: string;
   org_id: string;
   kind: Generated<ChunkKind>;
@@ -67,7 +82,7 @@ export interface KbChunksTable {
   text: string;
   language: 'en' | 'fr';
   /** Generated from `text` and `language`; never written. */
-  tsv: ColumnType<string, never, never>;
+  tsv: GeneratedAlways<string>;
   token_count: number;
   page: number | null;
   source: Generated<'text_layer' | 'ocr' | 'fact'>;
@@ -75,7 +90,7 @@ export interface KbChunksTable {
   created_at: TimestampDefault;
 }
 
-export interface KbVectorsTable {
+export interface VectorsTable {
   org_id: string;
   chunk_id: string;
   generation: number;
@@ -85,33 +100,40 @@ export interface KbVectorsTable {
   created_at: TimestampDefault;
 }
 
-export interface KbIndexStateTable {
+export interface IndexStateTable {
   org_id: string;
   adapter: string;
   generation: number;
   fingerprint: string;
   status: 'building' | 'active' | 'retired';
   chunk_count: Generated<number>;
-  verified_at: Timestamp | null;
+  verified_at: NullableTimestamp;
   created_at: TimestampDefault;
   updated_at: TimestampDefault;
 }
 
-export interface KbIndexOutboxTable {
-  id: Int8Identity;
+/**
+ * What an index queue row asks of its external space: `upsert` a chunk, `delete` a chunk, `delete_doc`
+ * a document's (or a FAQ's or service's) chunks, or `drop_space`.
+ */
+export type IndexOperation = 'upsert' | 'delete' | 'delete_doc' | 'drop_space';
+
+export interface IndexQueueTable {
+  /** bigint identity, so a string. */
+  id: GeneratedAlways<string>;
   org_id: string;
-  /** The external index the row is for; null on rows written before the column (QUESTIONS.md Q36). */
-  adapter: string | null;
+  /** The external index the row is for. */
+  adapter: string;
   generation: number;
-  operation: 'upsert' | 'remove' | 'drop_space';
-  chunk_id: string | null;
-  doc_id: string | null;
+  operation: IndexOperation;
+  chunk_id: ColumnType<string | null, string | null | undefined, string | null>;
+  doc_id: ColumnType<string | null, string | null | undefined, string | null>;
   created_at: TimestampDefault;
-  applied_at: Timestamp | null;
+  applied_at: NullableTimestamp;
 }
 
 /** The last daily drift run each organization finished (the `storage_reconciler` switch; QUESTIONS.md Q41). */
-export interface KbDriftStateTable {
+export interface DriftStateTable {
   org_id: string;
   /** The `knowledge.drift` job's ID: the same across its retries. */
   run_id: string;
@@ -119,14 +141,15 @@ export interface KbDriftStateTable {
 }
 
 export interface KnowledgeTables {
-  org_facts: OrgFactsTable;
-  kb_unanswered_questions: KbUnansweredQuestionsTable;
-  kb_docs: KbDocsTable;
-  kb_chunks: KbChunksTable;
-  kb_vectors: KbVectorsTable;
-  kb_index_state: KbIndexStateTable;
-  kb_index_outbox: KbIndexOutboxTable;
-  kb_drift_state: KbDriftStateTable;
+  'knowledge.facts': FactsTable;
+  'knowledge.unanswered_questions': UnansweredQuestionsTable;
+  'knowledge.docs': DocsTable;
+  'knowledge.chunks': ChunksTable;
+  'knowledge.vectors': VectorsTable;
+  'knowledge.index_state': IndexStateTable;
+  'knowledge.index_queue': IndexQueueTable;
+  'knowledge.drift_state': DriftStateTable;
 }
 
-export type KnowledgeDatabase = KnowledgeTables & VoiceDatabase;
+/** Every table, with the knowledge module's own typed as above. */
+export type KnowledgeDatabase = Omit<AllTables, keyof KnowledgeTables> & KnowledgeTables;

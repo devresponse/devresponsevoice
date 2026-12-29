@@ -2,7 +2,7 @@
 
 ## `knowledge.fact_unreadable`
 
-Error line with `fact_id` and `kind`: a row in `org_facts` no longer passes the check the tools apply (it was written by hand, or by an older version). It is left out of getOrgHours, getServices and the facts endpoints, so callers never hear it. Fix or delete the row as the organization (`withOrg`); nothing else depends on it.
+Error line with `fact_id` and `kind`: a row in `knowledge.facts` no longer passes the check the tools apply (it was written by hand, or by an older version). It is left out of getOrgHours, getServices and the facts endpoints, so callers never hear it. Fix or delete the row as the organization, as the knowledge module (`withKnowledge`); a `service` row is the appointments module's copy, so fix the service there and let its event rewrite it; nothing else depends on it.
 
 ## searchKnowledge answers `unavailable`
 
@@ -53,7 +53,7 @@ The package reports three switches (13.4 "Detection"; QUESTIONS.md Q41). W1-OPS 
 `GET /v1/deletions/{id}` shows each store the deletion reached, with `verified_at` null on the one it couldn't finish. The job (`knowledge.delete_document`, keyed by the deletion) retries for about a day and the hourly sweep queues it again after that, so a deletion resumes on its own once the store answers. A day after the request the sweep logs `knowledge.deletion_overdue` (error) every hour: the privacy notice promises active systems purged within 24 hours. The job's failure says what is left (QUESTIONS.md Q25):
 
 - `… of the document's objects in … could not be deleted` or `the document's objects are still listed in …`: the store refused some keys. Check that bucket's status and its credentials' delete permission.
-- `the search index … holds spaces of the organization, but this build has no adapter for it`: the organization has spaces in an index this build doesn't code. Deploy a build that does, or drop those spaces through the index's own console and their `kb_index_state` rows as the organization.
+- `the search index … holds spaces of the organization, but this build has no adapter for it`: the organization has spaces in an index this build doesn't code. Deploy a build that does, or drop those spaces through the index's own console and their `knowledge.index_state` rows as the organization.
 - `the record lists stores this run did not check`: a store an earlier attempt began is no longer configured. Configure it again so the deletion can verify it is empty.
 
 ## After a point-in-time restore

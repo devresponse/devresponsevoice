@@ -6,14 +6,14 @@
 // money on knowledge no call will search.
 
 import type { Services } from '@devresponse/voice-api-kit';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { kdb, withKnowledgePlatform } from './db.ts';
 
 /** `live` (active or suspended, which may come back), `deleted` by the kit, or `missing` altogether. */
 export type OrgState = 'live' | 'deleted' | 'missing';
 
 export async function orgState(s: Pick<Services, 'db'>, orgId: string): Promise<OrgState> {
-  const org = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('orgs').select('kit_status').where('id', '=', orgId).executeTakeFirst(),
+  const org = await withKnowledgePlatform(s.db, (tx) =>
+    kdb(tx).selectFrom('core.orgs').select('kit_status').where('id', '=', orgId).executeTakeFirst(),
   );
   if (org === undefined) return 'missing';
   return org.kit_status === 'deleted' ? 'deleted' : 'live';

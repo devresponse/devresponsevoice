@@ -1,5 +1,5 @@
 // W1-KNOW's dead man's switches (design 13.4 "Detection"; contracts `DEAD_MANS_SWITCHES`, QUESTIONS.md
-// Q269; this package's QUESTIONS.md Q41; migration 20261210070000_knowledge_dead_mans_switches.sql):
+// Q269; this package's QUESTIONS.md Q41; the knowledge baseline's `index_queue_pending_age` and `docs_queued` indexes):
 // - `search_outbox`: every minute, the age of the oldest index outbox row not applied, 0 when none waits;
 // - `queued_document`: every minute, the wait of the oldest document queued for processing, 0 when none;
 // - `storage_reconciler`: a beat once a daily drift run has finished every organization it queued, the
@@ -10,9 +10,9 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import type { DeadMansSwitchName, OrgId } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, reportDeadMansSwitch, withOrg, withPlatform } from '@devresponse/voice-db';
+import { reportDeadMansSwitch } from '@devresponse/voice-db';
 import { sql } from 'kysely';
-import type { KnowledgeDatabase } from './tables.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
 
 /** The waits the per-minute job reports, in milliseconds. */
 export interface Waits {
@@ -29,14 +29,14 @@ export interface Waits {
  * or sent back to be processed again; nothing else changes a queued document).
  */
 export async function measureWaits(s: Pick<Services, 'db'>): Promise<Waits> {
-  const result = await withPlatform(s.db, (tx) =>
+  const result = await withKnowledgePlatform(s.db, (tx) =>
     sql<{ outbox_ms: string; queued_ms: string }>`
       SELECT
         (SELECT coalesce(floor(extract(epoch FROM clock_timestamp() - min(created_at)) * 1000), 0)
-           FROM kb_index_outbox WHERE applied_at IS NULL)::bigint AS outbox_ms,
+           FROM knowledge.index_queue WHERE applied_at IS NULL)::bigint AS outbox_ms,
         (SELECT coalesce(floor(extract(epoch FROM clock_timestamp() - min(updated_at)) * 1000), 0)
-           FROM kb_docs WHERE status = 'queued')::bigint AS queued_ms
-    `.execute(platformDb<KnowledgeDatabase>(tx)),
+           FROM knowledge.docs WHERE status = 'queued')::bigint AS queued_ms
+    `.execute(kdb(tx)),
   );
   const row = result.rows[0];
   return {
@@ -91,16 +91,16 @@ export async function finishDriftRun(
   orgId: OrgId,
   run: DriftRun,
 ): Promise<boolean> {
-  await withOrg(s.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_drift_state')
+  await withKnowledge(s.db, orgId, (tx) =>
+    kdb(tx)
+      .insertInto('knowledge.drift_state')
       .values({ org_id: orgId, run_id: run.id })
       .onConflict((oc) => oc.column('org_id').doUpdateSet({ run_id: run.id, finished_at: sql`now()` }))
       .execute(),
   );
-  const done = await withPlatform(s.db, async (tx) => {
-    const row = await platformDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_drift_state')
+  const done = await withKnowledgePlatform(s.db, async (tx) => {
+    const row = await kdb(tx)
+      .selectFrom('knowledge.drift_state')
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .where('run_id', '=', run.id)
       .executeTakeFirst();

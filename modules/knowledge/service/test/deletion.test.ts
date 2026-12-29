@@ -29,11 +29,12 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import {
   DELETION_RECHECK_AFTER_MS,
   deleteDocumentJob,
@@ -42,7 +43,7 @@ import {
   sweepDeletionsJob,
 } from '../src/jobs.ts';
 import { routes } from '../src/routes.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { asCore, clearUploads, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_del_a';
@@ -55,14 +56,15 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_index_outbox').where('org_id', 'like', 'org_del_%').execute();
-    await db.deleteFrom('kb_chunks').where('org_id', 'like', 'org_del_%').execute();
-    await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_del_%').execute();
-    await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_del_%').execute();
-    await db.deleteFrom('deletions').where('org_id', 'like', 'org_del_%').execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.index_queue').where('org_id', 'like', 'org_del_%').execute();
+    await db.deleteFrom('knowledge.chunks').where('org_id', 'like', 'org_del_%').execute();
+    await db.deleteFrom('knowledge.docs').where('org_id', 'like', 'org_del_%').execute();
+    await db.deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_del_%').execute();
   });
+  await clearUploads(database.db, 'org_del_%');
+  await asCore(database.db, (trx) => trx.deleteFrom('core.deletions').where('org_id', 'like', 'org_del_%').execute());
 });
 
 class Clock {
@@ -236,6 +238,7 @@ async function document(orgId: OrgId = ORG_A, process = true): Promise<Doc> {
     checkedType: 'pdf',
     size: PRICE_LIST.byteLength,
   });
+  await seedUpload(database.db, orgId, record.id);
   await r2.put(uploadFinalKey(orgId, record.id), new Blob([PRICE_LIST]).stream(), { contentType: 'application/pdf' });
   const created = await call('POST', '/v1/knowledge/documents', orgId === ORG_A ? 'admin' : 'other', {
     upload_id: record.id,
@@ -271,14 +274,14 @@ function storeOf(deletion: DeletionRecord, store: string, adapter: string) {
 }
 
 async function rows(doc: Doc) {
-  return withOrg(database.db, doc.orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
-    const chunks = await db.selectFrom('kb_chunks').select('id').where('doc_id', '=', doc.id).execute();
+  return withKnowledge(database.db, doc.orgId, async (tx) => {
+    const db = kdb(tx);
+    const chunks = await db.selectFrom('knowledge.chunks').select('id').where('doc_id', '=', doc.id).execute();
     const vectors = await db
-      .selectFrom('kb_vectors')
-      .innerJoin('kb_chunks', 'kb_chunks.id', 'kb_vectors.chunk_id')
-      .select('kb_vectors.chunk_id')
-      .where('kb_chunks.doc_id', '=', doc.id)
+      .selectFrom('knowledge.vectors')
+      .innerJoin('knowledge.chunks', 'knowledge.chunks.id', 'knowledge.vectors.chunk_id')
+      .select('knowledge.vectors.chunk_id')
+      .where('knowledge.chunks.doc_id', '=', doc.id)
       .execute();
     return { chunks: chunks.length, vectors: vectors.length };
   });
@@ -290,9 +293,9 @@ function filesOf(store: FakeBlobStore, doc: Doc): string[] {
 }
 
 async function tombstoneOf(doc: Doc) {
-  return withOrg(database.db, doc.orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_docs')
+  return withKnowledge(database.db, doc.orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.docs')
       .select(['id', 'upload_id', 'title', 'file_prefix', 'status', 'chunk_count', 'warnings', 'purged_at'])
       .where('id', '=', doc.id)
       .executeTakeFirst(),
@@ -304,15 +307,15 @@ async function tombstoneOf(doc: Doc) {
  * with another document's chunk beside them that must stay.
  */
 async function indexExternally(doc: Doc): Promise<IndexSpace> {
-  const { fingerprint, chunks } = await withOrg(database.db, doc.orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  const { fingerprint, chunks } = await withKnowledge(database.db, doc.orgId, async (tx) => {
+    const db = kdb(tx);
     const state = await db
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select('fingerprint')
       .where('adapter', '=', 'postgres')
       .executeTakeFirstOrThrow();
     await db
-      .insertInto('kb_index_state')
+      .insertInto('knowledge.index_state')
       .values({
         org_id: doc.orgId,
         adapter: 'turbopuffer',
@@ -322,7 +325,7 @@ async function indexExternally(doc: Doc): Promise<IndexSpace> {
       })
       .execute();
     const chunks = await db
-      .selectFrom('kb_chunks')
+      .selectFrom('knowledge.chunks')
       .select(['id', 'text', 'language'])
       .where('doc_id', '=', doc.id)
       .execute();
@@ -510,13 +513,34 @@ describe('deleting a document', () => {
     ]);
   });
 
+  it('says the purge in the module outbox: knowledge.doc.updated.v1, deleting and purged', async () => {
+    const doc = await document();
+    const deletionId = await remove(doc);
+    await runDeletion(doc, deletionId);
+    const events = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.outbox')
+        .select(['payload'])
+        .where('type', '=', 'knowledge.doc.updated.v1')
+        .where('aggregate_id', '=', doc.id)
+        .orderBy('aggregate_version')
+        .execute(),
+    );
+    expect(events.at(-1)?.payload).toMatchObject({
+      document_id: doc.id,
+      upload_id: doc.uploadId,
+      status: 'deleting',
+      purged: true,
+    });
+  });
+
   it('answers the same deletion while it runs, and needs voice.knowledge.manage', async () => {
     const doc = await document();
     const first = await remove(doc);
     const again = await remove(doc);
     expect(again).toBe(first);
-    const count = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('deletions').select('id').where('subject_id', '=', doc.id).execute(),
+    const count = await asCore(database.db, (trx) =>
+      trx.selectFrom('core.deletions').select('id').where('subject_id', '=', doc.id).execute(),
     );
     expect(count).toHaveLength(1);
     expect((await call('DELETE', `/v1/knowledge/documents/${doc.id}`, 'agents')).status).toBe(403);
@@ -564,16 +588,16 @@ describe('deleting a document', () => {
     deletionLog.setUnavailable(true);
     expect((await call('DELETE', `/v1/knowledge/documents/${doc.id}`, 'admin')).status).toBe(503);
     expect((await call('GET', `/v1/knowledge/documents/${doc.id}`, 'admin')).body.status).toBe('ready');
-    const none = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('deletions').select('id').where('subject_id', '=', doc.id).execute(),
+    const none = await asCore(database.db, (trx) =>
+      trx.selectFrom('core.deletions').select('id').where('subject_id', '=', doc.id).execute(),
     );
     expect(none).toEqual([]);
   });
 
   it('serves any deletion of the organization, its own purge included', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('deletions')
+    await asCore(database.db, (trx) =>
+      trx
+        .insertInto('core.deletions')
         .values({ id: 'del_org_purge', org_id: ORG_A, subject: 'org', subject_id: ORG_A, actor: 'system' })
         .execute(),
     );
@@ -656,9 +680,9 @@ describe('a deletion that fails part way', () => {
 
   it('stays running while an index that holds spaces has no adapter in this build', async () => {
     const doc = await document();
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_state')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_state')
         .values({ org_id: ORG_A, adapter: 'kosha', generation: 1, fingerprint: 'openai:x', status: 'retired' })
         .execute(),
     );
@@ -673,10 +697,10 @@ describe('a stale index write', () => {
     const doc = await document();
     const other = await document();
     await indexExternally(doc);
-    await withOrg(database.db, ORG_A, async (tx) => {
-      const db = orgDb<KnowledgeDatabase>(tx);
+    await withKnowledge(database.db, ORG_A, async (tx) => {
+      const db = kdb(tx);
       await db
-        .insertInto('kb_index_state')
+        .insertInto('knowledge.index_state')
         .values([
           { org_id: ORG_A, adapter: 'turbopuffer', generation: 2, fingerprint: 'openai:next', status: 'building' },
           { org_id: ORG_A, adapter: 'turbopuffer', generation: 3, fingerprint: 'openai:old', status: 'retired' },
@@ -684,22 +708,20 @@ describe('a stale index write', () => {
         .execute();
       const row = { org_id: ORG_A, adapter: 'turbopuffer', operation: 'upsert' as const };
       await db
-        .insertInto('kb_index_outbox')
+        .insertInto('knowledge.index_queue')
         .values([
           { ...row, generation: 1, chunk_id: 'chk_1', doc_id: doc.id },
           { ...row, generation: 2, chunk_id: 'chk_1', doc_id: doc.id },
           { ...row, generation: 1, chunk_id: 'chk_0', doc_id: doc.id, applied_at: clock.now() },
           { ...row, generation: 1, chunk_id: 'chk_2', doc_id: other.id },
-          // Written before rows named their index (QUESTIONS.md Q36): it gives way too.
-          { org_id: ORG_A, generation: 1, operation: 'upsert', chunk_id: 'chk_3', doc_id: doc.id },
         ])
         .execute();
     });
     sent.length = 0;
     await remove(doc);
-    const outbox = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_index_outbox')
+    const outbox = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.index_queue')
         .select(['adapter', 'generation', 'operation', 'chunk_id', 'doc_id', 'applied_at'])
         .orderBy('id')
         .execute(),
@@ -716,8 +738,8 @@ describe('a stale index write', () => {
     ).toEqual([
       ['turbopuffer', 1, 'upsert', 'chk_0', doc.id, true],
       ['turbopuffer', 1, 'upsert', 'chk_2', other.id, false],
-      ['turbopuffer', 1, 'remove', null, doc.id, false],
-      ['turbopuffer', 2, 'remove', null, doc.id, false],
+      ['turbopuffer', 1, 'delete_doc', null, doc.id, false],
+      ['turbopuffer', 2, 'delete_doc', null, doc.id, false],
     ]);
     // The organization's sync is queued with them, in the same transaction.
     expect(sent.filter((job) => job.name === 'knowledge.index_sync')).toEqual([
@@ -820,10 +842,10 @@ describe('the sweep', () => {
 
     // The restore brings back the document, a chunk and the original; the replay sets the record
     // running again, with no stores, and the document deleting (infra QUESTIONS.md Q2).
-    await withPlatform(database.db, async (tx) => {
-      const db = platformDb<KnowledgeDatabase>(tx);
+    await withKnowledgePlatform(database.db, async (tx) => {
+      const db = kdb(tx);
       await db
-        .updateTable('kb_docs')
+        .updateTable('knowledge.docs')
         .set({
           title: 'Price list.pdf',
           file_prefix: uploadFolder(ORG_A, doc.uploadId),
@@ -833,7 +855,7 @@ describe('the sweep', () => {
         .where('id', '=', doc.id)
         .execute();
       await db
-        .insertInto('kb_chunks')
+        .insertInto('knowledge.chunks')
         .values({
           id: 'chk_restored',
           org_id: ORG_A,
@@ -844,12 +866,14 @@ describe('the sweep', () => {
           token_count: 4,
         })
         .execute();
-      await db
-        .updateTable('deletions')
-        .set({ status: 'running', verified_at: null, stores: JSON.stringify([]) })
-        .where('id', '=', deletionId)
-        .execute();
     });
+    await asCore(database.db, (trx) =>
+      trx
+        .updateTable('core.deletions')
+        .set({ status: 'running', verified_at: null, stores: JSON.stringify({}) })
+        .where('id', '=', deletionId)
+        .execute(),
+    );
     await r2.put(uploadFinalKey(ORG_A, doc.uploadId), new Blob([PRICE_LIST]).stream(), {
       contentType: 'application/pdf',
     });

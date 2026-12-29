@@ -18,11 +18,12 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { writeFactChunk } from '../src/fact-chunks.ts';
 import { FactStore } from '../src/facts.ts';
 import {
@@ -35,7 +36,7 @@ import {
 } from '../src/jobs.ts';
 import { REEMBED_BATCH, reembedOrg } from '../src/reembed.ts';
 import { KnowledgeSearch } from '../src/search.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { asCore, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_reembed_a';
@@ -49,18 +50,20 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_chunks').where('org_id', 'like', 'org_reembed_%').execute();
-    await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_reembed_%').execute();
-    await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_reembed_%').execute();
-    await db.deleteFrom('org_facts').where('org_id', 'like', 'org_reembed_%').execute();
-    await db
-      .updateTable('orgs')
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.chunks').where('org_id', 'like', 'org_reembed_%').execute();
+    await db.deleteFrom('knowledge.docs').where('org_id', 'like', 'org_reembed_%').execute();
+    await db.deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_reembed_%').execute();
+    await db.deleteFrom('knowledge.facts').where('org_id', 'like', 'org_reembed_%').execute();
+  });
+  await asCore(database.db, (trx) =>
+    trx
+      .updateTable('core.orgs')
       .set({ kit_status: 'active', kit_status_at: null })
       .where('id', 'like', 'org_reembed_%')
-      .execute();
-  });
+      .execute(),
+  );
 });
 
 class Clock {
@@ -178,9 +181,9 @@ function job<S extends z.ZodType>(definition: JobDefinition<S>, data: z.output<S
 
 /** The kit's status of the organization, as W1-API's organization sync writes it. */
 async function setKitStatus(orgId: OrgId, status: 'active' | 'deleted'): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .updateTable('orgs')
+  await asCore(database.db, (trx) =>
+    trx
+      .updateTable('core.orgs')
       .set({ kit_status: status, kit_status_at: clock.now() })
       .where('id', '=', orgId)
       .execute(),
@@ -210,10 +213,11 @@ async function seedChunks(
   const docId = `doc_reembed_${seeded}`;
   const texts = Array.from({ length: count }, (_, i) => `Parking note ${seeded} number ${i} for visitors.`);
   const vectors = embedder === null ? null : await new FakeEmbedder({ id: embedder.id }).embed(texts);
-  return withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  await seedUpload(database.db, orgId, `upl_${docId}`);
+  return withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     await db
-      .insertInto('kb_index_state')
+      .insertInto('knowledge.index_state')
       .values({
         org_id: orgId,
         adapter: 'postgres',
@@ -224,14 +228,14 @@ async function seedChunks(
       .onConflict((conflict) => conflict.columns(['org_id', 'adapter', 'generation']).doNothing())
       .execute();
     await db
-      .insertInto('kb_docs')
+      .insertInto('knowledge.docs')
       .values({ id: docId, org_id: orgId, upload_id: `upl_${docId}`, type: 'txt', status: 'ready' })
       .execute();
     const ids: string[] = [];
     for (const [seq, text] of texts.entries()) {
       const id = `chk_reembed_${String(seeded).padStart(3, '0')}_${String(seq).padStart(3, '0')}`;
       await db
-        .insertInto('kb_chunks')
+        .insertInto('knowledge.chunks')
         .values({
           id,
           org_id: orgId,
@@ -246,14 +250,14 @@ async function seedChunks(
         .execute();
       const fingerprint = (
         await db
-          .selectFrom('kb_index_state')
+          .selectFrom('knowledge.index_state')
           .select('fingerprint')
           .where('adapter', '=', 'postgres')
           .where('generation', '=', generation)
           .executeTakeFirstOrThrow()
       ).fingerprint;
       await db
-        .insertInto('kb_vectors')
+        .insertInto('knowledge.vectors')
         .values({
           org_id: orgId,
           chunk_id: id,
@@ -274,16 +278,16 @@ interface GenerationState {
   status: string;
   chunk_count: number;
   verified: boolean;
-  /** `kb_vectors` rows of the generation, and how many hold a vector. */
+  /** `knowledge.vectors` rows of the generation, and how many hold a vector. */
   rows: number;
   embedded: number;
 }
 
 async function generations(orgId: OrgId): Promise<GenerationState[]> {
-  return withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  return withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     const states = await db
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select(['generation', 'fingerprint', 'status', 'chunk_count', 'verified_at'])
       .where('adapter', '=', 'postgres')
       .orderBy('generation')
@@ -291,7 +295,7 @@ async function generations(orgId: OrgId): Promise<GenerationState[]> {
     const found: GenerationState[] = [];
     for (const state of states) {
       const vectors = await db
-        .selectFrom('kb_vectors')
+        .selectFrom('knowledge.vectors')
         .select(['fingerprint', 'embedding'])
         .where('generation', '=', state.generation)
         .execute();
@@ -332,7 +336,7 @@ async function searchOnce(orgId: OrgId): Promise<{ generation: number; mode: str
     adapters: services.adapters,
     domains: services.domains,
   });
-  await withOrg(database.db, orgId, (tx) => search.search(tx, 'parking for visitors'));
+  await withKnowledge(database.db, orgId, (tx) => search.search(tx, 'parking for visitors'));
   const asked = postgres.searches.at(-1);
   if (asked === undefined) throw new Error('the index was not asked');
   return { generation: asked.space.generation, mode: asked.query.mode, fingerprint: asked.space.fingerprint };
@@ -423,9 +427,9 @@ describe('the re-embed after an embeddings switch', () => {
         embedded: count + 1,
       },
     ]);
-    const lateVectors = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_vectors')
+    const lateVectors = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.vectors')
         .select(['generation', 'embedding'])
         .where('chunk_id', '=', late[0] as string)
         .execute(),
@@ -554,7 +558,7 @@ describe('the re-embed after an embeddings switch', () => {
     cohere.failAt = 1;
     await expect(job(reembedOrgJob, { orgId: ORG_A })).rejects.toThrow('planned failure');
 
-    const factId = await withOrg(database.db, ORG_A, async (tx) => {
+    const factId = await withKnowledge(database.db, ORG_A, async (tx) => {
       const fact = await new FactStore({ now: clock.now }).create(tx, 'faq', {
         question: 'Is there parking?',
         answer: 'Yes, behind the building.',
@@ -564,13 +568,13 @@ describe('the re-embed after an embeddings switch', () => {
     });
     sent = [];
     await job(embedFactJob, { orgId: ORG_A, factId });
-    const rows = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_vectors')
-        .innerJoin('kb_chunks', 'kb_chunks.id', 'kb_vectors.chunk_id')
-        .select(['kb_vectors.generation', 'kb_vectors.embedding'])
-        .where('kb_chunks.fact_id', '=', factId)
-        .orderBy('kb_vectors.generation')
+    const rows = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.vectors')
+        .innerJoin('knowledge.chunks', 'knowledge.chunks.id', 'knowledge.vectors.chunk_id')
+        .select(['knowledge.vectors.generation', 'knowledge.vectors.embedding'])
+        .where('knowledge.chunks.fact_id', '=', factId)
+        .orderBy('knowledge.vectors.generation')
         .execute(),
     );
     // The new model's vector where the generation holds it, by keyword in the one it replaces.
