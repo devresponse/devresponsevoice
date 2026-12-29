@@ -31,6 +31,7 @@ export * from './outbound-route.ts';
 export * from './people.ts';
 export * from './rules.ts';
 export * from './search-index.ts';
+export * from './sms.ts';
 export * from './tasks.ts';
 export * from './termination-secrets.ts';
 export * from './text-model.ts';

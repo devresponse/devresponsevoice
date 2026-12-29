@@ -223,6 +223,9 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['PATCH', '/v1/ops/chat/settings', 'ops.chat'],
   ['GET', '/v1/ops/chat/orgs/{id}', 'ops.chat'],
   ['PUT', '/v1/ops/chat/orgs/{id}', 'ops.chat'],
+  // The sms module (W2-SMS)
+  ['GET', '/v1/sms/threads', 'sms'],
+  ['GET', '/v1/sms/threads/{id}/messages', 'sms'],
   // 14.6 /v1/ops/billing
   ['GET', '/v1/ops/billing/catalog', 'ops.billing.catalog'],
   ['POST', '/v1/ops/billing/catalog/plan', 'ops.billing.catalog'],

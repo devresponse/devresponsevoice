@@ -44,6 +44,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   campaigns: 'calls',
   appointments: 'appointments',
   messages: 'calls',
+  sms: 'sms',
   'chat.widgets': 'chat',
   'chat.channels': 'chat',
   'chat.conversations': 'chat',

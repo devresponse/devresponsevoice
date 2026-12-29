@@ -14,6 +14,7 @@ import { FILE_ROUTES } from './v1/files.ts';
 import { ME_ROUTES } from './v1/me.ts';
 import { ORG_ROUTES } from './v1/org.ts';
 import { OUTBOUND_ROUTES } from './v1/outbound.ts';
+import { SMS_ROUTES } from './v1/sms.ts';
 
 export * as opsBilling from './ops/billing.ts';
 export * as opsChat from './ops/chat.ts';
@@ -26,6 +27,7 @@ export * as files from './v1/files.ts';
 export * as me from './v1/me.ts';
 export * as org from './v1/org.ts';
 export * as outbound from './v1/outbound.ts';
+export * as sms from './v1/sms.ts';
 
 /** Every route of API version 1, `/v1` first, then `/v1/ops`. */
 export const ROUTE_CATALOG: readonly RouteConfig[] = [
@@ -36,6 +38,7 @@ export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...DASHBOARD_ROUTES,
   ...OUTBOUND_ROUTES,
   ...CHAT_ROUTES,
+  ...SMS_ROUTES,
   ...BILLING_ROUTES,
   ...OPS_PLATFORM_ROUTES,
   ...OPS_CHAT_ROUTES,

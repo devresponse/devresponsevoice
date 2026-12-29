@@ -26,6 +26,7 @@ import type {
   KnowledgePurge,
   OrgTransaction,
   PeopleDirectory,
+  SmsService,
   TerminationSecrets,
   ToolDispatcher,
   ToolServices,
@@ -79,6 +80,11 @@ export interface DomainServices extends ToolServices {
   knowledgePurge: KnowledgePurge;
   /** W2-DIAL: how a placed call's legs went (11.2). */
   dialer: DialerProgress;
+  /**
+   * W2-SMS: texts out from the organization's numbers, and the carriers' `sms` webhooks that call
+   * setup verified (modules/sms/service; contracts domains/sms.ts).
+   */
+  sms: SmsService;
   /**
    * The integrator (api-kit's `createCallTokens`, from CALL_TOKEN_KEYS): call setup and the dialer
    * sign each call's token with it (6.3; contracts Q259). The tool routes check tokens with the same
