@@ -49,6 +49,7 @@ export interface OpsCredentialsTable {
   carrier_told_at: Date | null;
   superseded_at: Date | null;
   removed_at: Date | null;
+  event_version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -141,6 +142,7 @@ export interface OpsVendorBindingsTable {
   switched_at: Date | null;
   switched_by: string | null;
   reason: string | null;
+  version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
