@@ -14,7 +14,7 @@ import {
   services,
   signedUrlExpiry,
 } from '@devresponse/voice-api-kit';
-import { UPLOAD_LIMITS } from '@devresponse/voice-contracts';
+import { DomainError, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import {
   archiveCall,
@@ -22,6 +22,7 @@ import {
   callDetail,
   callJson,
   deleteCall,
+  isCallPosition,
   pageCalls,
   type QueueRecordingDeletion,
   recordingUrl,
@@ -32,7 +33,8 @@ import { hangUp } from './ops.ts';
 function callPosition(cursor: string | undefined): CallPosition | undefined {
   if (cursor === undefined) return undefined;
   const { at, id } = decodeCursor(cursor);
-  return typeof at === 'string' && typeof id === 'string' ? { at, id } : undefined;
+  if (!isCallPosition(at, id)) throw new DomainError('invalid_input', 'The cursor is not one this list wrote.');
+  return { at, id: id as string };
 }
 
 function flag(value: 'true' | 'false' | undefined): boolean | undefined {

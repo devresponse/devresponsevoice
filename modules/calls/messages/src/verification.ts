@@ -11,7 +11,10 @@
 // account that hold the number (never the active `carrier` adapter, never `credentialFor`), keeps the
 // text with the code masked, and counts its segments. When the number, that carrier or that account
 // can't be used, or the limits refuse the text, verifyCaller answers `unavailable`, and the text never
-// moves to another carrier or account (review items 64, 65).
+// moves to another carrier or account (review items 64, 65). Each code about to go out counts toward
+// the per-contact cap in a transaction of its own, committed before the send, so neither a failed send
+// nor a rolled-back caller loses it (code-cap.ts; review item 35); the code is never stored, only its
+// hash on the call while it waits.
 
 import {
   CALLER_VERIFICATION,
@@ -277,7 +280,8 @@ export class PostgresCallerVerification implements CallerVerification {
   /**
    * text_code without a value: the opt-out, the number guard, the cap over all calls and the
    * organization's limits, in the contract's order, then the call's attempts; then the text, through
-   * the carrier and account that hold the organization's number. Nothing is stored unless it went out.
+   * the carrier and account that hold the organization's number. The cap counts the text before it is
+   * sent (code-cap.ts); the call's attempt and its pending code are stored only once it went out.
    */
   async #sendCode(
     tx: OrgTransaction,
@@ -325,6 +329,9 @@ export class PostgresCallerVerification implements CallerVerification {
     if (call.attempts_left === 0) return { status: 'not_verified', attempts_left: 0 };
 
     const code = this.#codes();
+    // Committed on its own before the send (review item 35). The advisory lock above, held by this
+    // transaction until it ends, still keeps a second call for the contact from counting meanwhile.
+    await this.#deps.codeCap().recordTexted(tx.orgId, { contactId: whom.contactId, callId: ctx.callId, at: now });
     const sent = await sms.send(tx, {
       to: whom.phone,
       from,
@@ -342,10 +349,6 @@ export class PostgresCallerVerification implements CallerVerification {
       });
       throw cantText();
     }
-    await db
-      .insertInto('calls.verification_codes')
-      .values({ org_id: tx.orgId, contact_id: whom.contactId, call_id: ctx.callId, sent_at: now })
-      .execute();
     await this.#update(db, tx, ctx.callId, {
       attempts_left: call.attempts_left - 1,
       pending_method: 'text_code',

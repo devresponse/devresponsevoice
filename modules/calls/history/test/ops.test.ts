@@ -2,7 +2,7 @@
 // organizations, live ones by status, and the hang-up through the runner's CallCommands.
 
 import type { KitCaller } from '@devresponse/voice-contracts';
-import { FakeCallCommands } from '@devresponse/voice-contracts/fakes';
+import { FakeCallCommands, FakeCallHandoff } from '@devresponse/voice-contracts/fakes';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -29,6 +29,7 @@ const CALLERS: Record<string, KitCaller> = {
 };
 
 let commands: FakeCallCommands;
+let handoff: FakeCallHandoff;
 let api: TestApi;
 
 beforeAll(async () => {
@@ -39,7 +40,9 @@ beforeAll(async () => {
 beforeEach(async () => {
   await asPlatform(database, 'calls', (db) => db.deleteFrom('calls.calls').execute());
   commands = new FakeCallCommands();
-  api = testApi(database, clock, CALLERS, { domains: { calls: commands } });
+  handoff = new FakeCallHandoff();
+  handoff.addCall(ORG, 'call_ops_live');
+  api = testApi(database, clock, CALLERS, { domains: { calls: commands, handoff } });
 });
 
 describe('/v1/ops/calls', () => {
@@ -85,6 +88,9 @@ describe('/v1/ops/calls', () => {
     expect(commands.commands(ORG, 'call_ops_live').map((c) => c.payload)).toEqual([
       { kind: 'end', reason: 'Ended by DevResponse staff: abuse' },
     ]);
+    // Review 11: a call no runner follows (setup's handoff_failed) is handed over with the command, so
+    // a runner takes it and carries the end out; a held call keeps its holder (handOff writes nothing).
+    expect(handoff.handOffCalls).toEqual([{ orgId: ORG, callId: 'call_ops_live' }]);
     expect((await api.call('POST', '/v1/ops/calls/call_ops_done/hangup', 'operator', { reason: 'x' })).status).toBe(
       409,
     );

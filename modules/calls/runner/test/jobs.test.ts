@@ -44,6 +44,18 @@ describe('calls.recording', () => {
     expect(await storeRecording(h.services, { orgId: ORG, callId, round: 0 }, async () => {})).toBe('skipped');
   });
 
+  it('deletes the stored object when the call was deleted while it was stored (review 14)', async () => {
+    const { callId } = await ended();
+    const put = h.store.put.bind(h.store);
+    h.store.put = async (key, body, meta) => {
+      await put(key, body, meta);
+      // The call is deleted for good while the upload runs; its delete saw no key to queue.
+      await asOrg(database.db, ORG, (db) => db.deleteFrom('calls.calls').where('id', '=', callId).execute());
+    };
+    expect(await storeRecording(h.services, { orgId: ORG, callId, round: 0 }, async () => {})).toBe('discarded');
+    expect(await h.store.head(`orgs/${ORG}/calls/${callId}/recording.wav`)).toBeNull();
+  });
+
   it('tries again later while the engine prepares it, and gives up a day after the call', async () => {
     const { callId, engineCallId } = await ended();
     h.engine.holdRecording(engineCallId, 30_000);

@@ -2,6 +2,7 @@
 // verification, in the calls module's schema. apps/server wires `createMessageService` as `messages`
 // and `createVerificationService` as `verification` (AGENTS.md "Services"); README.md shows the wiring.
 
+export * from './code-cap.ts';
 export * from './deps.ts';
 export * from './factories.ts';
 export * from './message-api.ts';

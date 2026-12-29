@@ -28,8 +28,10 @@ export class LeaseLostError extends Error {
 }
 
 /**
- * Takes up to `limit` calls with no holder, or whose lease lapsed, for `holder`: each gets a new
- * epoch and a lease of `leaseMs`. Copies sweeping at once never take the same call (SKIP LOCKED).
+ * Takes up to `limit` calls whose lease is free (no lease yet, or one that lapsed), for `holder`: each
+ * gets a new epoch and a lease of `leaseMs`. Copies sweeping at once never take the same call (SKIP
+ * LOCKED). A call given back with a wait (`releaseLease`) has no holder and a `lease_until` in the
+ * future: it is taken once that time passes.
  */
 export async function claimCalls(
   db: Kysely<VoiceDatabase>,
@@ -47,7 +49,7 @@ export async function claimCalls(
              lease_until = now() + make_interval(secs => ${leaseMs / 1000})
        where s.call_id in (
          select call_id from calls.state
-          where holder is null or lease_until is null or lease_until < now()
+          where lease_until is null or lease_until < now()
           order by lease_until nulls first, created_at
           limit ${limit}
           for update skip locked)
@@ -80,16 +82,45 @@ export async function fence(
 }
 
 /**
- * Gives a lease back without finishing the call, so another copy takes it at its next sweep (a copy
- * that stops early, such as one that can't reach the call's engine credential).
+ * Gives a lease back without finishing the call, so a copy takes it at a sweep `afterMs` from now (a
+ * copy that stops early, such as one that couldn't read the call, or whose finish keeps failing).
  */
 export async function releaseLease(
   tx: OrgTransaction,
   lease: { callId: CallId; holder: string; epoch: number },
+  afterMs = 0,
 ): Promise<void> {
   await scoped(tx, (trx) =>
     sql`
-    update calls.state set holder = null, lease_until = null
+    update calls.state
+       set holder = null,
+           lease_until = ${afterMs > 0 ? sql`now() + make_interval(secs => ${afterMs / 1000})` : sql`null`}
      where call_id = ${lease.callId} and holder = ${lease.holder} and epoch = ${lease.epoch}`.execute(trx),
   );
+}
+
+/**
+ * Renews, in one statement, every lease `holder` holds at the given epochs, without saving any state
+ * (review item 15: the renewal runs beside each call's work queue, so a call whose work is slow keeps
+ * its lease). Resolves to the calls whose lease was renewed; any other was lost: taken by another
+ * copy, or its row deleted by a finish or a delete.
+ */
+export async function renewLeases(
+  db: Kysely<VoiceDatabase>,
+  holder: string,
+  leaseMs: number,
+  leases: ReadonlyArray<{ callId: CallId; epoch: number }>,
+): Promise<Set<CallId>> {
+  if (leases.length === 0) return new Set();
+  return withPlatform(db, async (tx) => {
+    const { rows } = await scoped(tx, (trx) =>
+      sql<{ call_id: string }>`
+      update calls.state as s
+         set lease_until = now() + make_interval(secs => ${leaseMs / 1000})
+        from unnest(${leases.map((l) => l.callId)}::text[], ${leases.map((l) => l.epoch)}::bigint[]) as held(call_id, epoch)
+       where s.call_id = held.call_id and s.epoch = held.epoch and s.holder = ${holder}
+      returning s.call_id`.execute(trx),
+    );
+    return new Set(rows.map((row) => row.call_id));
+  });
 }
