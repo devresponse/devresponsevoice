@@ -2,7 +2,14 @@
 // `GetAccount`, `GetEmailIdentity`) signed with AWS Signature V4 (aws4fetch). W1-SUPA. It sends from
 // the operator's account and has no `vendor`: no organization holds SES credentials.
 
-import { type Mail, type Mailer, Secret, VendorError, type VendorFailureKind } from '@devresponse/voice-contracts';
+import {
+  type Mail,
+  type Mailer,
+  type MailReceipt,
+  Secret,
+  VendorError,
+  type VendorFailureKind,
+} from '@devresponse/voice-contracts';
 import { AwsV4Signer } from 'aws4fetch';
 import { env } from './env.ts';
 import { type Classify, type Fetch, field, requestJson, type Sign, withoutTrailingSlashes, wordsOf } from './http.ts';
@@ -106,20 +113,30 @@ export class SesMailer implements Mailer {
   }
 
   /**
-   * Sends one message to every address in `to`. SES has no idempotency keys: a repeated key is sent
-   * at most once per process (src/sent-keys.ts; QUESTIONS.md Q3).
+   * Sends one message to every address in `to` and `cc`, from `mail.from` or else SES_FROM. SES has no
+   * idempotency keys: a repeated key is sent at most once per process (src/sent-keys.ts; QUESTIONS.md
+   * Q3), and answers no receipt. SES writes the Message-ID itself (`<MessageId@...amazonses.com>`), so
+   * `mail.messageId` is not sent; In-Reply-To and References are, as headers.
    */
-  async send(mail: Mail): Promise<void> {
+  async send(mail: Mail): Promise<MailReceipt | undefined> {
     const sign = this.#signer();
-    const from = this.#settings.from;
+    const from = mail.from ?? this.#settings.from;
     if (from === undefined) throw this.#error('auth', 'SES_FROM is not set');
-    if (mail.to.length === 0 || mail.to.length > MAX_RECIPIENTS) {
+    const cc = mail.cc ?? [];
+    if (mail.to.length === 0 || mail.to.length + cc.length > MAX_RECIPIENTS) {
       throw this.#error('invalid_request', `a mail needs 1 to ${MAX_RECIPIENTS} recipients`);
     }
     const tag = mail.tag === undefined ? undefined : headerValue(mail.tag);
+    const headers = [
+      ...(tag === undefined ? [] : [{ Name: SES_TAG_HEADER, Value: tag }]),
+      ...(mail.inReplyTo === undefined ? [] : [{ Name: 'In-Reply-To', Value: headerValue(mail.inReplyTo) }]),
+      ...(mail.references === undefined || mail.references.length === 0
+        ? []
+        : [{ Name: 'References', Value: referencesValue(mail.references) }]),
+    ];
     const body = {
       FromEmailAddress: from,
-      Destination: { ToAddresses: [...mail.to] },
+      Destination: { ToAddresses: [...mail.to], ...(cc.length === 0 ? {} : { CcAddresses: [...cc] }) },
       ...(mail.replyTo === undefined ? {} : { ReplyToAddresses: [mail.replyTo] }),
       Content: {
         Simple: {
@@ -128,7 +145,7 @@ export class SesMailer implements Mailer {
             Text: { Data: mail.text, Charset: 'UTF-8' },
             ...(mail.html === undefined ? {} : { Html: { Data: mail.html, Charset: 'UTF-8' } }),
           },
-          ...(tag === undefined ? {} : { Headers: [{ Name: SES_TAG_HEADER, Value: tag }] }),
+          ...(headers.length === 0 ? {} : { Headers: headers }),
         },
       },
       ...(tag === undefined ? {} : { EmailTags: [{ Name: SES_TAG_NAME, Value: tagValue(tag) }] }),
@@ -136,12 +153,14 @@ export class SesMailer implements Mailer {
         ? {}
         : { ConfigurationSetName: this.#settings.configurationSet }),
     };
+    let receipt: MailReceipt | undefined;
     await this.#sent.once(mail.idempotencyKey, async () => {
       const answer = await this.#request('POST', '/v2/email/outbound-emails', sign, body);
-      if (typeof field(answer, 'MessageId') !== 'string') {
-        throw this.#error('unavailable', 'the answer held no MessageId');
-      }
+      const id = field(answer, 'MessageId');
+      if (typeof id !== 'string') throw this.#error('unavailable', 'the answer held no MessageId');
+      receipt = { providerMessageId: id };
     });
+    return receipt;
   }
 
   /**
@@ -234,6 +253,13 @@ function addressOf(from: string): string {
 /** A header value on one line. */
 function headerValue(value: string): string {
   return value.replace(/[\r\n]+/g, ' ').slice(0, 256);
+}
+
+/** References on one line: the Message-IDs, the first and the newest kept when they do not all fit in 998 characters. */
+function referencesValue(ids: readonly string[]): string {
+  const clean = ids.map((id) => id.replace(/[\r\n\s]+/g, '')).filter((id) => id !== '');
+  while (clean.length > 1 && clean.join(' ').length > 998) clean.splice(1, 1);
+  return clean.join(' ');
 }
 
 /** An SES message tag value: ASCII letters, digits, `_` and `-`, at most 256 (API reference, `MessageTag`). */

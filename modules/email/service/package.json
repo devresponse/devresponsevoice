@@ -1,0 +1,24 @@
+{
+  "name": "@devresponse/voice-email-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The email channel with an organization's contacts: mailboxes, threads by Message-ID, mail in by webhook and out through the Mailer, bounces and suppressions, bodies in object storage, the contacts' links and the inbox's replies (W2-EMAIL).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "hono": "4.13.23",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

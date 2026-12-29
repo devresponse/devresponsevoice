@@ -169,7 +169,7 @@ export interface NotifyOwnersDeps {
    * Sends one email on the email dependency's active adapter, through failover (`withFailover('email',
    * ...)`), so each send records a health sample and the fallback switches on its own (7.3).
    */
-  sendMail: (mail: Mail) => Promise<void>;
+  sendMail: (mail: Mail) => Promise<unknown>;
   logger: Logger;
   now: () => Date;
 }

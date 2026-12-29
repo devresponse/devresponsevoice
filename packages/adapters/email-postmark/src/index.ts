@@ -2,7 +2,14 @@
 // `GET /server`). W1-SUPA. It sends from the operator's server and has no `vendor`: no organization
 // holds Postmark credentials.
 
-import { type Mail, type Mailer, Secret, VendorError, type VendorFailureKind } from '@devresponse/voice-contracts';
+import {
+  type Mail,
+  type Mailer,
+  type MailReceipt,
+  Secret,
+  VendorError,
+  type VendorFailureKind,
+} from '@devresponse/voice-contracts';
 import { env } from './env.ts';
 import { type Classify, type Fetch, field, requestJson, withoutTrailingSlashes } from './http.ts';
 import { SentKeys } from './sent-keys.ts';
@@ -80,29 +87,42 @@ export class PostmarkMailer implements Mailer {
   }
 
   /**
-   * Sends one message to every address in `to`. Postmark has no idempotency keys: a repeated key is
-   * sent at most once per process (src/sent-keys.ts; QUESTIONS.md Q3).
+   * Sends one message to every address in `to` and `cc`, from `mail.from` or else POSTMARK_FROM, with
+   * the Message-ID, In-Reply-To and References headers it was given. Postmark has no idempotency keys:
+   * a repeated key is sent at most once per process (src/sent-keys.ts; QUESTIONS.md Q3), and answers
+   * no receipt.
    */
-  async send(mail: Mail): Promise<void> {
+  async send(mail: Mail): Promise<MailReceipt | undefined> {
     const token = this.#token();
-    const from = this.#settings.from;
+    const from = mail.from ?? this.#settings.from;
     if (from === undefined) throw this.#error('auth', 'POSTMARK_FROM is not set');
-    if (mail.to.length === 0 || mail.to.length > MAX_RECIPIENTS) {
+    const cc = mail.cc ?? [];
+    if (mail.to.length === 0 || mail.to.length + cc.length > MAX_RECIPIENTS) {
       throw this.#error('invalid_request', `a mail needs 1 to ${MAX_RECIPIENTS} recipients`);
     }
     if (mail.tag !== undefined && mail.tag.length > MAX_TAG) {
       throw this.#error('invalid_request', `a tag has at most ${MAX_TAG} characters`);
     }
+    const headers = [
+      ...(mail.messageId === undefined ? [] : [{ Name: 'Message-ID', Value: oneLine(mail.messageId) }]),
+      ...(mail.inReplyTo === undefined ? [] : [{ Name: 'In-Reply-To', Value: oneLine(mail.inReplyTo) }]),
+      ...(mail.references === undefined || mail.references.length === 0
+        ? []
+        : [{ Name: 'References', Value: mail.references.map(oneLine).join(' ') }]),
+    ];
     const body = {
       From: from,
       To: mail.to.join(', '),
+      ...(cc.length === 0 ? {} : { Cc: cc.join(', ') }),
       Subject: mail.subject,
       TextBody: mail.text,
       ...(mail.html === undefined ? {} : { HtmlBody: mail.html }),
       ...(mail.replyTo === undefined ? {} : { ReplyTo: mail.replyTo }),
       ...(mail.tag === undefined ? {} : { Tag: mail.tag }),
+      ...(headers.length === 0 ? {} : { Headers: headers }),
       MessageStream: this.#settings.messageStream ?? 'outbound',
     };
+    let receipt: MailReceipt | undefined;
     await this.#sent.once(mail.idempotencyKey, async () => {
       const answer = await this.#request('POST', '/email', token, body);
       const code = field(answer, 'ErrorCode');
@@ -112,9 +132,11 @@ export class PostmarkMailer implements Mailer {
           `the send answered ErrorCode ${Number(code)}`,
         );
       }
-      if (typeof field(answer, 'MessageID') !== 'string')
-        throw this.#error('unavailable', 'the answer held no MessageID');
+      const id = field(answer, 'MessageID');
+      if (typeof id !== 'string') throw this.#error('unavailable', 'the answer held no MessageID');
+      receipt = { providerMessageId: id };
     });
+    return receipt;
   }
 
   /** Reads the server, which sends nothing (13.4; Q13): it checks the token. */
@@ -154,4 +176,9 @@ export class PostmarkMailer implements Mailer {
  */
 export function createPostmarkMailer(settings: PostmarkMailerSettings = postmarkSettingsFromEnv()): Mailer {
   return new PostmarkMailer(settings);
+}
+
+/** A header value on one line, without spaces inside a Message-ID. */
+function oneLine(value: string): string {
+  return value.replace(/[\r\n\s]+/g, '');
 }

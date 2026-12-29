@@ -48,7 +48,7 @@ export interface VoicemailEmailDeps {
   db: Kysely<VoiceDatabase>;
   people: Pick<PeopleDirectory, 'list'>;
   /** Sends one mail through the `email` dependency under W1-FAIL's failover (7.3). */
-  sendMail: (mail: Mail) => Promise<void>;
+  sendMail: (mail: Mail) => Promise<unknown>;
   logger: Logger;
   now: () => Date;
   /** VOICE_UI_ORIGIN, such as https://voice.devresponse.com; undefined leaves the links out. */

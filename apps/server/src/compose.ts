@@ -45,6 +45,7 @@ import {
   watchCredentialChanges,
 } from '@devresponse/voice-credentials';
 import { createDatabase, createNotifications } from '@devresponse/voice-db';
+import { createEmailService } from '@devresponse/voice-email-service';
 import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 import { createFailoverServices } from '@devresponse/voice-failover';
 import {
@@ -256,6 +257,8 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   domains.knowledgePurge = createKnowledgePurge({ db, adapters: lookup, now, logger });
   domains.appointments = createAppointmentService(services);
   domains.messages = createMessageService(services);
+  // W2-EMAIL: mail with contacts; staff notices still send through `failover` directly.
+  domains.email = createEmailService(services);
   // W2-RULES's guard replaces the contracts' reference one when it merges (appointments QUESTIONS.md Q16).
   domains.verification = createVerificationService(services, { numberGuard: referenceNumberGuard });
   domains.calls = createCallCommands(services);

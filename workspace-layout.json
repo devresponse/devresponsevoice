@@ -334,6 +334,13 @@
       "note": "Browser code: the loader and the panel (design 21.2). Bundled when the image is built."
     },
     {
+      "path": "modules/email/service",
+      "name": "@devresponse/voice-email-service",
+      "owner": "W2-EMAIL",
+      "kind": "domain",
+      "note": "The email channel with contacts: mailboxes, threads, mails in object storage, the inbound webhook, bounces and suppressions, inbox replies, retention. Staff notices stay on withFailover('email')."
+    },
+    {
       "path": "packages/connector",
       "name": "@devresponse/voice-connector",
       "owner": "W2-MCP",

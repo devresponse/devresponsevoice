@@ -103,9 +103,13 @@ export function mailerContract(name: string, options: MailerContractOptions): vo
       expect(subject.id.length).toBeGreaterThan(0);
     });
 
-    test('sends a mail (10.6)', async (create) => {
+    test('sends a mail, answering the vendor ID of it or nothing (10.6)', async (create) => {
       const { subject } = await create();
-      expect(await subject.send(ALERT)).toBeUndefined();
+      const receipt = await subject.send(ALERT);
+      if (receipt !== undefined) {
+        expect(typeof receipt.providerMessageId).toBe('string');
+        expect(receipt.providerMessageId.length).toBeGreaterThan(0);
+      }
     });
 
     test(
@@ -129,11 +133,34 @@ export function mailerContract(name: string, options: MailerContractOptions): vo
       'sent-mail',
     );
 
+    test(
+      'delivers the sender, copies and threading headers it was given, so a reply joins its thread (10.6)',
+      async (create) => {
+        const { subject, driver } = await create();
+        const sent = driverMethod(driver, 'sent');
+        const mail: Mail = {
+          to: ['ana@example.com'],
+          cc: ['front-desk@example.com'],
+          from: 'Maple Dental <hello@voice.example.com>',
+          subject: 'Re: Your appointment',
+          text: 'See you on Tuesday.',
+          replyTo: 'hello@example.com',
+          inReplyTo: '<first@example.com>',
+          references: ['<first@example.com>'],
+        };
+        await subject.send(mail);
+        const delivered = await sent();
+        expect(delivered).toHaveLength(1);
+        expect(delivered[0]).toMatchObject(mail);
+      },
+      'sent-mail',
+    );
+
     test('resolves when a mail repeats an idempotency key: a retried job never fails on it (10.6)', async (create) => {
       const { subject } = await create();
       const mail: Mail = { ...ALERT, idempotencyKey: 'credential.invalid:cred_1:1' };
       await subject.send(mail);
-      expect(await subject.send(mail)).toBeUndefined();
+      await subject.send(mail);
     });
 
     test(

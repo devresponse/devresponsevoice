@@ -15,7 +15,7 @@
 
 ## What it does
 
-- `send` is `SendEmail` with simple content: every address in `to` (at most 50), the subject, the text part, the HTML part when there is one, `replyTo`, and `tag` in an `X-DR-Tag` header and as the SES message tag `dr-tag` (QUESTIONS.md Q4). `SES_CONFIGURATION_SET` is named when set.
+- `send` is `SendEmail` with simple content: from `from` when given (a verified identity, such as an organization's mailbox on the deployment's domain) or else `SES_FROM`, every address in `to` and `cc` (at most 50 together), the subject, the text part, the HTML part when there is one, `replyTo`, and `tag` in an `X-DR-Tag` header and as the SES message tag `dr-tag` (QUESTIONS.md Q4), and `inReplyTo` and `references` as the In-Reply-To and References headers, so the recipient's mail client threads a reply. SES writes the Message-ID itself (`messageId` is not sent), and the receipt is its `MessageId`, which that Message-ID is made from, so the email module threads the answer to it. `SES_CONFIGURATION_SET` is named when set.
 - SES has no idempotency keys: a repeated `idempotencyKey` is sent at most once per process, a failed send doesn't use it up, and the suite's `idempotency-keys` feature is skipped (QUESTIONS.md Q3).
 - `check` reads the account and the sender's identity, and sends nothing (QUESTIONS.md Q6).
 - Failures are `VendorError`s: a suspended account, paused sending or a spent daily quota is `quota`, throttling `rate_limited`, refused keys `auth`, 5xx and network errors `unavailable`, no answer within 10 seconds `timeout` (Q6, Q194; QUESTIONS.md Q5).

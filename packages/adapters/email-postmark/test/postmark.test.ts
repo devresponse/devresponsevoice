@@ -27,7 +27,7 @@ class ManualClock {
 
 function setup(overrides: Partial<PostmarkMailerSettings> = {}) {
   const clock = new ManualClock();
-  const vendor = new FakePostmark({ token: TOKEN, senders: ['alerts@voice.example.com'] });
+  const vendor = new FakePostmark({ token: TOKEN, senders: ['alerts@voice.example.com', 'hello@voice.example.com'] });
   const make = () =>
     createPostmarkMailer({
       serverToken: new Secret(TOKEN),
@@ -68,7 +68,7 @@ describe('postmark mailer: automatic failover with the live mailer (7.1, 7.3)', 
     return { vendor, partner, clock, lookup, run };
   }
 
-  async function failUntilOpen(fail: () => void, run: () => Promise<void>): Promise<void> {
+  async function failUntilOpen(fail: () => void, run: () => Promise<unknown>): Promise<void> {
     for (let i = 0; i < BREAKER_RULE.MIN_ATTEMPTS; i += 1) {
       fail();
       await run().catch(() => undefined);
@@ -125,6 +125,39 @@ describe('postmark mailer', () => {
       Tag: 'credential.invalid',
       MessageStream: 'outbound',
     });
+  });
+
+  it('answers its MessageID as the receipt, and sends the sender, copies and threading headers (10.6)', async () => {
+    const { vendor, make } = setup();
+    const receipt = await make().send({
+      ...ALERT,
+      from: 'Maple Dental <hello@voice.example.com>',
+      cc: ['c@example.com'],
+      messageId: '<eml_1@voice.example.com>',
+      inReplyTo: '<first@example.com>',
+      references: ['<root@example.com>', '<first@example.com>'],
+    });
+    expect(receipt?.providerMessageId).toMatch(/^b7bc2f4a-/);
+    expect(vendor.bodies.at(-1)).toMatchObject({
+      From: 'Maple Dental <hello@voice.example.com>',
+      Cc: 'c@example.com',
+      Headers: [
+        { Name: 'Message-ID', Value: '<eml_1@voice.example.com>' },
+        { Name: 'In-Reply-To', Value: '<first@example.com>' },
+        { Name: 'References', Value: '<root@example.com> <first@example.com>' },
+      ],
+    });
+  });
+
+  it('counts copies toward the 50 recipients', async () => {
+    const { vendor, make } = setup();
+    const cc = Array.from({ length: 50 }, (_, i) => `person${i}@example.com`);
+    expect(
+      await make()
+        .send({ ...ALERT, cc })
+        .catch((error: unknown) => (error as VendorError).kind),
+    ).toBe('invalid_request');
+    expect(vendor.requests).toEqual([]);
   });
 
   it('refuses more than 50 recipients before any request', async () => {

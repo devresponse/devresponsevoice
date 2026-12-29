@@ -27,6 +27,7 @@ export interface EmailMailboxesTable {
   id: string;
   org_id: string;
   address: string;
+  route_token: string;
   display_name: string | null;
   receives: Generated<boolean>;
   sends: Generated<boolean>;
@@ -65,6 +66,8 @@ export interface EmailMessagesTable {
   sent_by_id: string | null;
   source_module: string | null;
   source_id: string | null;
+  reply_id: string | null;
+  error: string | null;
   occurred_at: Generated<Date>;
   status_at: Generated<Date>;
   version: Generated<string>;
@@ -95,7 +98,9 @@ export interface EmailThreadsTable {
   id: string;
   org_id: string;
   mailbox_id: string;
+  counterpart: string;
   subject: string | null;
+  subject_norm: Generated<string>;
   contact_id: string | null;
   message_count: Generated<number>;
   last_message_at: Generated<Date>;
