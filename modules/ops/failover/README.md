@@ -11,7 +11,7 @@
 | `src/alerts.ts` | `FailoverAlerts`: breaker openings and switch decisions, after they commit |
 | `src/vendors.ts` | `VendorOps`: list, failover, switch-back and prepare, as `/v1/ops/vendors` does them |
 | `src/routes.ts` | The four catalog routes, over `services(c)` |
-| `migrations/` | `ops.failover_breakers`, the breakers' state (platform only) |
+| `src/tables.ts` | The ops tables' types and `scoped`, which runs each query as the ops module (`inModule`); the tables are in db/migrations/20261229000900_ops_baseline.sql |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring it (the composition root)
@@ -45,7 +45,7 @@ The routes in `src/routes.ts` need no wiring of their own: each handler builds i
 
 ## How the breakers work
 
-Every sample is a `ops.vendor_health` row. Each breaker has a `ops.failover_breakers` row: one per dependency and adapter on the platform's default account, one per credential on an organization account. Recording a sample locks that row, inserts the sample, applies the rule and, when the platform account's breaker on the active adapter opens, runs the automatic switch in a savepoint of the same transaction, so the binding, its audit columns the public `vendor.failover` event and the internal `ops.vendor.switched.v1` (with its `direction`, `failover` or `switch_back`) commit together, and a capacity check or switch that throws leaves the breaker open and pages `switch_failed` (Q15). Every process reads the same rows, so a breaker opened by the runner's probes refuses the edge's work at once, and a switch reaches every lookup within F5's 5-second cache.
+Every sample is an `ops.vendor_health` row. Each breaker has an `ops.failover_breakers` row: one per dependency and adapter on the platform's default account, one per credential on an organization account. Recording a sample locks that row, inserts the sample, applies the rule and, when the platform account's breaker on the active adapter opens, runs the automatic switch in a savepoint of the same transaction, so the binding, its audit columns, the public `vendor.failover` event and the internal `ops.vendor.switched.v1` (with its `direction`, `failover` or `switch_back`) commit together, and a capacity check or switch that throws leaves the breaker open and pages `switch_failed` (Q15). Every process reads the same rows, so a breaker opened by the runner's probes refuses the edge's work at once, and a switch reaches every lookup within F5's 5-second cache.
 
 - **Opens** at 50% vendor-side failures over at least 10 attempts younger than 60 s (`BREAKER_RULE`); on the platform account also at 3 failed probes in a row; on an organization account at its first `quota` failure (contracts Q6, open for Yuri, built to the reading). 429s, refused credentials and our own mistakes never count.
 - **Open** for 5 minutes: new default-account work that can't move is refused with a `VendorError` `unavailable` and `retryAfterMs`, without calling the vendor.
