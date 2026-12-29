@@ -220,7 +220,9 @@ export function emittingSink(options?: EventSinkOptions, module: ModuleName = 'c
   const sink = createEventSink(options);
   return {
     emit: (tx, event) =>
-      isOpenTransaction(tx) ? inModule(tx, module, () => sink.emit(tx as never, event as never)) : sink.emit(tx as never, event as never),
+      isOpenTransaction(tx)
+        ? inModule(tx, module, () => sink.emit(tx as never, event as never))
+        : sink.emit(tx as never, event as never),
   } as EventSink<AnyTx>;
 }
 

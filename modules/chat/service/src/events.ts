@@ -9,8 +9,9 @@
 // change, so a consumer can drop an event older than what it has.
 //
 // Hand-offs also go out as the public `message.created` through the event sink (team.ts). The sink
-// writes that one to chat.outbox too, as `chat.message.created.v1` with aggregate_type `message`;
-// the events here about chat messages have aggregate_type `chat_message`.
+// writes that one to chat.outbox too, as `chat.message.created.v1` with aggregate_type `message`. So
+// the events here about a conversation's messages are named `chat.chat_message.*.v1`, with
+// aggregate_type `chat_message`, and the two never share a type.
 
 import type { ChatConversationChannel } from '@devresponse/voice-contracts';
 import { type AnyTransaction, emit } from '@devresponse/voice-db';
@@ -20,8 +21,8 @@ export const CHAT_EVENTS = {
   conversationStarted: 'chat.conversation.started.v1',
   conversationUpdated: 'chat.conversation.updated.v1',
   conversationDeleted: 'chat.conversation.deleted.v1',
-  messageCreated: 'chat.message.created.v1',
-  messageUpdated: 'chat.message.updated.v1',
+  messageCreated: 'chat.chat_message.created.v1',
+  messageUpdated: 'chat.chat_message.updated.v1',
   handoffRequested: 'chat.handoff.requested.v1',
   handoffHandled: 'chat.handoff.handled.v1',
 } as const;
@@ -159,7 +160,7 @@ export function senderOf(sender: string): 'visitor' | 'ai' | 'staff' {
 }
 
 /**
- * Emits `chat.message.created.v1` or `chat.message.updated.v1` for each message, in `seq` order, with
+ * Emits `chat.chat_message.created.v1` or `chat.chat_message.updated.v1` for each message, in `seq` order, with
  * the message as it is now. Inside the chat module.
  */
 export async function emitMessages(

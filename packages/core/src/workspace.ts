@@ -61,7 +61,11 @@ function expandGlob(root: string, glob: string): string[] {
   if (!glob.includes('*')) return isDirectory(join(root, glob)) ? [glob] : [];
   const parts = glob.split('/');
   const fixed = parts.findIndex((part) => part === '*');
-  if (fixed < 1 || parts.slice(fixed).some((part) => part !== '*') || parts.slice(0, fixed).some((p) => p.includes('*'))) {
+  if (
+    fixed < 1 ||
+    parts.slice(fixed).some((part) => part !== '*') ||
+    parts.slice(0, fixed).some((p) => p.includes('*'))
+  ) {
     throw new Error(`unsupported workspaces pattern "${glob}": only "dir", "dir/*" and "dir/*/*" are supported`);
   }
   let dirs = [parts.slice(0, fixed).join('/')];

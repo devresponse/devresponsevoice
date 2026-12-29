@@ -63,7 +63,7 @@ describe('a conversation on the website', () => {
     });
   });
 
-  it('emits chat.message.created.v1 for the question and the answer, with a preview of 280 characters', async () => {
+  it('emits chat.chat_message.created.v1 for the question and the answer, with a preview of 280 characters', async () => {
     const session = await h.start((await h.widget()).key);
     const long = `Do you sell gift cards? ${'x'.repeat(400)}`;
     await h.say(session, long);

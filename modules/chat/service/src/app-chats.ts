@@ -558,7 +558,7 @@ async function deliver(s: Services, work: Work, key: string): Promise<'done' | '
   }
 }
 
-/** Sets the delivery of messages, and emits `chat.message.updated.v1` for each one that changed. */
+/** Sets the delivery of messages, and emits `chat.chat_message.updated.v1` for each one that changed. */
 async function markDelivery(
   tx: OrgTransaction,
   db: ChatTrx,

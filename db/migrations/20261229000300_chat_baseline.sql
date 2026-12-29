@@ -5,10 +5,11 @@
 -- core.agents. Nothing outside chat points in here.
 --
 -- Events (chat.outbox): chat.conversation.started.v1, chat.conversation.updated.v1 (contact linked,
--- visitor details, staff answering), chat.message.created.v1, chat.message.updated.v1 (delivery),
+-- visitor details, staff answering), chat.chat_message.created.v1, chat.chat_message.updated.v1 (delivery),
 -- chat.handoff.requested.v1, chat.handoff.handled.v1, chat.conversation.deleted.v1. A hand-off also
 -- goes out as the public message.created through the event sink, which writes it here as
--- chat.message.created.v1 with aggregate_type 'message' (the chat's own have 'chat_message').
+-- chat.message.created.v1 with aggregate_type 'message'; the chat's own message events are
+-- chat.chat_message.*, so the two never share a type.
 --
 -- Consumes: core.contact.created.v1, core.contact.updated.v1, core.contact.merged.v1 and
 -- core.contact.deleted.v1 (consumer chat_contacts), which set, move or clear
