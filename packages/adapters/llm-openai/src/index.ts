@@ -26,7 +26,7 @@ export { env } from './env.ts';
 export type { Fetch } from './http.ts';
 export { OPENAI_DEFAULT_CHAT_MODEL, OPENAI_DEFAULT_TEXT_MODEL } from './model.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const OPENAI_TEXT_MODEL_ID = 'openai';
 
 /** What the adapter adds when a request asks for `json` (QUESTIONS.md Q4): the json_object mode needs the word. */

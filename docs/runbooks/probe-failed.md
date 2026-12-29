@@ -26,7 +26,7 @@ Probably what the probe met: calls not reaching Voice (`not_placed`, `not_answer
 
 1. `GET /v1/ops/probes`: the last 24 hours of probes, newest first, with each failure. One kind of failure, or several?
 2. `GET /v1/ops/vendors`: the API checks run every minute on every Ready and Live adapter. A failing API check on the engine or the carrier points at the vendor; passing API checks with failing probes point at Voice itself (the edge, call setup, the runner, the tool server or the knowledge search). A probe call can't tell the engine's fault from Voice's own; the engine's API check can.
-3. For `no_call`, `no_greeting`, `no_tool_answer`, `no_hangup`: open the probe's call (`call_id` in `observability_probes`, or the test organization's newest calls) and read its turns and events. The call setup and runner runbooks cover what they record ([modules/calls/setup/runbook.md](../../modules/calls/setup/runbook.md), [modules/calls/runner/runbook.md](../../modules/calls/runner/runbook.md)).
+3. For `no_call`, `no_greeting`, `no_tool_answer`, `no_hangup`: open the probe's call (`call_id` in `ops.probes`, or the test organization's newest calls) and read its turns and events. The call setup and runner runbooks cover what they record ([modules/calls/setup/runbook.md](../../modules/calls/setup/runbook.md), [modules/calls/runner/runbook.md](../../modules/calls/runner/runbook.md)).
 4. Has the test organization changed? Its agent, its number, its knowledge document (the passphrase) and its terms must stay as set up below. A changed passphrase fails every probe with `no_tool_answer`.
 5. Did a deploy go out in the last 15 minutes? Compare with the time of the first failed probe.
 

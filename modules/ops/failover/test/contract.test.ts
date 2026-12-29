@@ -1,5 +1,5 @@
 // W1-FAIL against the contracts' failoverContract (7.3, 7.5, 10.6): withFailover, HealthRecorder and
-// BreakerState over a migrated Postgres, with F5's real lookup over `vendor_bindings` and the
+// BreakerState over a migrated Postgres, with F5's real lookup over `ops.vendor_bindings` and the
 // contracts' fakes for the adapters, the credential resolver and the event sink.
 
 import { failoverContract } from '@devresponse/voice-contracts/suites';

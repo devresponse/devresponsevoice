@@ -12,7 +12,7 @@ export { env } from './env.ts';
 export type { Fetch } from './http.ts';
 export { SENT_KEY_LIMIT, SENT_KEY_TTL_MS } from './sent-keys.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const SES_MAILER_ID = 'ses';
 
 /** The header that carries `Mail.tag` exactly; SES's own message tag gets a cleaned copy (QUESTIONS.md Q4). */

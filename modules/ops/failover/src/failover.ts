@@ -48,7 +48,7 @@ import {
 import type { CapacityCheck } from './capacity.ts';
 
 export interface VendorFailoverOptions {
-  /** The Voice database: `vendor_bindings`, `vendor_health` and `failover_breakers`, as the platform. */
+  /** The Voice database: `ops.vendor_bindings`, `ops.vendor_health` and `ops.failover_breakers`, as the ops module. */
   db: Kysely<VoiceDatabase>;
   /** F5's lookup (`createAdapterLookup` in packages/jobs): the binding's active adapter for new work (7.2). */
   lookup: AdapterLookup;

@@ -16,7 +16,7 @@ import { type Fetch, field, requestJson, withoutTrailingSlashes } from './http.t
 import { ANTHROPIC_DEFAULT_CHAT_MODEL } from './model.ts';
 import { openStream, type StreamStep } from './stream.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const ANTHROPIC_CHAT_MODEL_ID = 'anthropic';
 
 /**

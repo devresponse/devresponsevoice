@@ -6,7 +6,7 @@
 | --- | --- |
 | `src/definition.ts` | `defineJob`, `collectJobs`, the job name rule, retry defaults, `checkData` (IDs only) |
 | `src/runner.ts` | `startJobs`: the pg-boss wrapper (retries, backoff, cron, singleton policies, dead letters with `job.dead`, metrics, the operator's job list, and retry and cancel by ID) |
-| `src/lookup.ts` | `createAdapterLookup` and `bindingStore`: the contracts' `AdapterLookup` over `vendor_bindings` |
+| `src/lookup.ts` | `createAdapterLookup` and `bindingStore`: the contracts' `AdapterLookup` over `ops.vendor_bindings` |
 | `src/env.ts` | `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` (edge and runner) |
 | `migrations/` | The `voice_jobs` role and the `pgboss` schema it owns |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
@@ -82,7 +82,7 @@ The edge passes `work: false` and no `events`: it creates any missing queue and 
 
 ```ts
 const lookup = createAdapterLookup({ store: bindingStore(db), adapters, logger });
-await lookup.start();                     // reads vendor_bindings, then every 5 seconds
+await lookup.start();                     // reads ops.vendor_bindings, then every 5 seconds
 const mailer = lookup.adapterFor('email', { orgId });
 // …
 lookup.stop();
@@ -92,4 +92,4 @@ lookup.stop();
 
 ## Testing
 
-`bun test packages/jobs` and `node toolchain/testing/src/run-node.ts packages/jobs`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/lookup.test.ts` runs `adapterLookupContract` over a memory store and over `vendor_bindings`; `test/runner.test.ts` runs sample jobs through pg-boss, including a scheduled one, and checks that `withOrg` and `withPlatform` are refused on `pgboss.job` and `pgboss.queue`.
+`bun test packages/jobs` and `node toolchain/testing/src/run-node.ts packages/jobs`, with `DATABASE_URL` pointing at Postgres 18 (packages/db README, "Testing"). `test/lookup.test.ts` runs `adapterLookupContract` over a memory store and over `ops.vendor_bindings`; `test/runner.test.ts` runs sample jobs through pg-boss, including a scheduled one, and checks that `withOrg` and `withPlatform` are refused on `pgboss.job` and `pgboss.queue`.

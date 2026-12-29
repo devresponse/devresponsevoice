@@ -70,7 +70,7 @@ As the SLO's section says. When nothing is wrong but volume is tiny (a few calls
 
 ## How to confirm
 
-The short window's rate drops under the alert's (the next evaluator runs show it in `observability_alerts.summary`), and the page resolves 5 minutes later.
+The short window's rate drops under the alert's (the next evaluator runs show it in `ops.alerts.summary`), and the page resolves 5 minutes later.
 
 ## Who to tell
 

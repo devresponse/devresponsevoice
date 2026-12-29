@@ -1,6 +1,6 @@
 # Runbook: packages/jobs
 
-Jobs run on pg-boss in the Voice database, schema `pgboss`, on the runner role. The adapter lookup reads `vendor_bindings` every 5 seconds in every process.
+Jobs run on pg-boss in the Voice database, schema `pgboss`, on the runner role. The adapter lookup reads `ops.vendor_bindings` every 5 seconds in every process.
 
 ## Seeing the queues
 

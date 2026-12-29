@@ -1,4 +1,4 @@
-// The test harness: W1-FAIL over a migrated test database, F5's real lookup over `vendor_bindings`,
+// The test harness: W1-FAIL over a migrated test database, F5's real lookup over `ops.vendor_bindings`,
 // and the contracts' fakes for everything else (AGENTS.md rule 3): adapters, the credential resolver
 // and the event sink. Values are obviously fake; no real key appears anywhere.
 
@@ -109,7 +109,7 @@ export function seedFor(orgId: OrgId, vendor: Vendor): OrgCredentialSeed {
   }
 }
 
-/** Writes a binding as the operator does: one `vendor_bindings` row per dependency (7.2). */
+/** Writes a binding as the operator does: one `ops.vendor_bindings` row per dependency (7.2). */
 export async function writeBinding(db: Kysely<VoiceDatabase>, binding: Binding): Promise<void> {
   await withPlatform(db, async (tx) => {
     const row = {
@@ -206,7 +206,7 @@ export class RecordedAlerts implements FailoverAlerts {
   }
 }
 
-/** One W1-FAIL wired for a test: the real lookup over `vendor_bindings`, fakes for the rest. */
+/** One W1-FAIL wired for a test: the real lookup over `ops.vendor_bindings`, fakes for the rest. */
 export interface Harness {
   clock: ManualClock;
   failover: VendorFailover;

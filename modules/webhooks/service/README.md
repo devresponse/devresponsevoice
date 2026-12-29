@@ -15,7 +15,7 @@
 | `src/url-guard.ts` | Where a webhook may point (Q7) |
 | `src/routes.ts` | `GET /v1/events/stream`, `GET /v1/ops/events/stream` and the seven `/v1/webhooks` routes |
 | `src/jobs.ts` | `events.webhook_dispatch` (every 5 s), `events.webhook_deliver`, `events.purge` (every 10 minutes) |
-| `migrations/` | `webhook_endpoints` and `webhook_deliveries` (`events` itself is F2's) |
+| `db/migrations/20261229001000_webhooks_baseline.sql` | The webhooks module's tables: `webhooks.events` (the public log), `webhooks.endpoints` and `webhooks.deliveries` |
 
 ## Emitting
 

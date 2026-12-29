@@ -25,7 +25,7 @@ import {
 import { inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql, type Transaction } from 'kysely';
 
-/** The adapter's ID in `vendor_bindings` (7.1). */
+/** The adapter's ID in `ops.vendor_bindings` (7.1). */
 export const POSTGRES_SEARCH_INDEX_ID = 'postgres';
 
 /** The module whose tables the index reads, and whose role it runs as. */

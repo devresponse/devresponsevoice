@@ -3,7 +3,7 @@
 
 import { failureKindForStatus, VendorError, type VendorFailureKind } from '@devresponse/voice-contracts';
 
-/** The adapter's ID (`EngineId`), as `vendor_bindings` and every VendorError name it. */
+/** The adapter's ID (`EngineId`), as `ops.vendor_bindings` and every VendorError name it. */
 export const GPT_LIVE_ID = 'gpt-live';
 
 /** The `fetch` the adapter sends its requests with; tests pass their vendor fake's. */
