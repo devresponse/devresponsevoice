@@ -80,10 +80,30 @@ const API_STATUS_SQL = sql<string>`case
   when answered_at is null then 'ringing'
   else 'in_progress' end`;
 
-/** Where the next page starts: the last call's start time and ID. */
+/**
+ * Where the next page starts: the last call's start time, to the microsecond as Postgres keeps it
+ * (`YYYY-MM-DDTHH:MM:SS.ffffffZ`), and its ID. A JavaScript Date keeps only milliseconds, so a position
+ * taken from one would skip, or repeat, calls that started within the same millisecond.
+ */
 export interface CallPosition {
   at: string;
   id: string;
+}
+
+/** A call's start time as a cursor position: UTC, to the microsecond. */
+const POSITION = sql<string>`to_char(started_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+
+/** Positions the list writes (microseconds), and the millisecond ones it wrote before. */
+const POSITION_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}(\d{3})?Z$/;
+
+/**
+ * Whether a decoded cursor position is one the list wrote: the shape, and a date and time the
+ * calendar has, so Postgres never sees one it refuses (2026-02-30, 25:00).
+ */
+export function isCallPosition(at: unknown, id: unknown): at is string {
+  if (typeof at !== 'string' || !POSITION_PATTERN.test(at) || typeof id !== 'string' || id === '') return false;
+  const millis = new Date(`${at.slice(0, 23)}Z`);
+  return !Number.isNaN(millis.getTime()) && millis.toISOString().slice(0, 23) === at.slice(0, 23);
 }
 
 /**
@@ -99,6 +119,7 @@ export async function pageCalls(
     let query = db
       .selectFrom('calls.calls')
       .selectAll()
+      .select(POSITION.as('position'))
       .orderBy('started_at', 'desc')
       .orderBy('id', 'desc')
       .limit(options.limit + 1);
@@ -112,18 +133,18 @@ export async function pageCalls(
     if (filter.archived !== 'any') query = query.where('archived_at', filter.archived === true ? 'is not' : 'is', null);
     const after = options.after;
     if (after !== undefined) {
-      const at = new Date(after.at);
+      const at = sql<Date>`${after.at}::timestamptz`;
       query = query.where((eb) =>
         eb.or([eb('started_at', '<', at), eb.and([eb('started_at', '=', at), eb('id', '<', after.id)])]),
       );
     }
     return query.execute();
   });
-  const items = rows.slice(0, options.limit);
-  const last = items.at(-1);
+  const page = rows.slice(0, options.limit);
+  const last = page.at(-1);
   return {
-    items,
-    next: rows.length > options.limit && last !== undefined ? { at: last.started_at.toISOString(), id: last.id } : null,
+    items: page.map(({ position: _, ...row }) => row),
+    next: rows.length > options.limit && last !== undefined ? { at: last.position, id: last.id } : null,
   };
 }
 

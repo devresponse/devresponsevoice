@@ -7,6 +7,7 @@ import { FakeAdapterLookup, FakeBlobStore, fakeBinding } from '@devresponse/voic
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { apiStatus, CALL_DELETED_EVENT } from '../src/index.ts';
 import { deleteRecordingJob } from '../src/jobs.ts';
 import {
@@ -90,6 +91,36 @@ describe('/v1/calls', () => {
     expect(rest.body.items.map((c: { id: string }) => c.id)).toEqual(['call_calls_3', 'call_calls_2']);
     const only = await api.call('GET', '/v1/calls?archived=true', 'reader');
     expect(only.body.items.map((c: { id: string }) => c.id)).toEqual(['call_calls_1']);
+  });
+
+  it('pages calls that started within one millisecond without skipping any (cursor to the microsecond)', async () => {
+    // Ids run against the time order, so a cursor cut to the millisecond skips call_us_b and call_us_a.
+    const micros = { call_us_c: '10:00:00.123400', call_us_b: '10:00:00.123500', call_us_a: '10:00:00.123600' };
+    for (const [id, time] of Object.entries(micros)) {
+      await call({ id, startedAt: '2026-12-05T10:00:00Z' });
+      // A Date keeps only milliseconds: set the microseconds in SQL.
+      await asOrg(database, ORG, 'calls', (db) =>
+        db
+          .updateTable('calls.calls')
+          .set({ started_at: sql<Date>`${`2026-12-05T${time}Z`}::timestamptz` })
+          .where('id', '=', id)
+          .execute(),
+      );
+    }
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { status: number; body: { items: Array<{ id: string }>; next_cursor: string | null } } =
+        await api.call('GET', `/v1/calls?limit=1${cursor === null ? '' : `&cursor=${cursor}`}`, 'reader');
+      expect(page.status).toBe(200);
+      seen.push(...page.body.items.map((c) => c.id));
+      cursor = page.body.next_cursor;
+    } while (cursor !== null && seen.length < 5);
+    expect(seen).toEqual(['call_us_a', 'call_us_b', 'call_us_c']);
+    const bad = Buffer.from(JSON.stringify({ v: 1, p: { at: '2026-02-30T10:00:00.000000Z', id: 'x' } })).toString(
+      'base64url',
+    );
+    expect((await api.call('GET', `/v1/calls?cursor=${bad}`, 'reader')).status).toBe(422);
   });
 
   it('shows a call with its turns and legs, and never another organization’s', async () => {
