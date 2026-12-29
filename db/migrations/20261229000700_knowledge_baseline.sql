@@ -1,7 +1,8 @@
 -- knowledge: what the agent knows: facts, documents, chunks and vectors, and the questions it
 -- couldn't answer (db/README.md, "knowledge"). Worker roles: parser (documents) and runner.
 --
--- Links out of this module: org_id into core.orgs; upload_id into core.uploads. The conversation a
+-- Links out of this module: org_id into core.orgs. upload_id names the core.uploads row by id, with no
+-- foreign key: deleting a document releases its upload, and core deletes the released row. The conversation a
 -- question came from is source_module and source_id.
 --
 -- Events (knowledge.outbox): knowledge.doc.updated.v1, knowledge.question.unanswered.v1, and the public
@@ -51,8 +52,7 @@ CREATE TABLE knowledge.docs (
   version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, id),
-  FOREIGN KEY (org_id, upload_id) REFERENCES core.uploads (org_id, id)
+  UNIQUE (org_id, id)
 );
 CREATE INDEX docs_org_status ON knowledge.docs (org_id, status, created_at, id);
 -- The queued_document dead man's switch: the wait of the oldest queued document, from its updated_at.

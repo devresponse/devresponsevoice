@@ -33,9 +33,9 @@ function uploadOf(orgId: string): string {
 async function seedUpload(tx: OrgTransaction, orgId: string): Promise<void> {
   await inModule(tx, 'core', (db) =>
     sql`INSERT INTO core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, staging_key,
-          storage_id, status, expires_at)
+          storage_id, status, checked_type, size_bytes, final_key, expires_at)
         VALUES (${uploadOf(orgId)}, ${orgId}, 'knowledge_document', 'test.txt', 'text/plain', 1, 'staging/test', 'r2',
-          'stored', now() + interval '1 day')
+          'attached', 'txt', 1, 'final/test', now() + interval '1 day')
         ON CONFLICT (id) DO NOTHING`.execute(db),
   );
 }

@@ -25,9 +25,9 @@ export async function seedUpload(
 ): Promise<void> {
   await asCore(db, (trx) =>
     sql`INSERT INTO core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, staging_key,
-          storage_id, status, expires_at)
+          storage_id, status, checked_type, size_bytes, final_key, expires_at)
         VALUES (${id}, ${orgId}, 'knowledge_document', ${fileName}, 'text/plain', 1, ${`staging/${id}`}, 'test',
-          'stored', now() + interval '1 day')
+          'attached', 'txt', 1, 'final/test', now() + interval '1 day')
         ON CONFLICT (id) DO NOTHING`.execute(trx),
   );
 }
