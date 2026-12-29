@@ -5,11 +5,12 @@
 -- In-Reply-To and References, so replies join the thread they answer.
 --
 -- Links out of this module: org_id into core.orgs; contact_id into core.contacts. Nothing outside
--- email points in here. Other modules ask for a mail (a staff notice, a billing alert) with a
--- command event.
+-- email points in here. Other modules write to a contact by mail through the contracts'
+-- EmailService, and the inbox asks with inbox.reply.requested.v1.
 --
 -- Events (email.outbox): email.thread.updated.v1, email.message.received.v1, email.message.queued.v1,
--- email.message.updated.v1 (sent, delivered, bounced, failed), email.message.deleted.v1. Staff notices
+-- email.message.updated.v1 (sent, delivered, bounced, failed), email.message.deleted.v1, and
+-- email.reply.failed.v1 (an inbox reply it could not write). Staff notices
 -- (a chat hand-off, a voicemail, a billing alert) are not mail with contacts: their modules send them
 -- through the Mailer directly and nothing of them is kept here.
 
