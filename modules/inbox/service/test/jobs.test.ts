@@ -1,6 +1,6 @@
 // The jobs (src/jobs.ts): unsnoozing, the monthly partitions, and rebuilding the summaries.
 
-import { inModule, withPlatform } from '@devresponse/voice-db';
+import { inModule, inModulePlatform, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -12,6 +12,7 @@ import {
   conversations,
   deliver,
   inboxOutbox,
+  items,
   jobContext,
   minutes,
   ORG_A,
@@ -26,6 +27,14 @@ beforeAll(async () => {
   await database.seedOrg(ORG_A);
   await database.seedOrg(ORG_B);
 });
+
+/** Runs one statement as the database's owner (the user in DATABASE_URL), outside the module roles. */
+async function owner(text: string): Promise<Record<string, unknown>[]> {
+  return database.db.transaction().execute(async (trx) => {
+    await sql`set local role none`.execute(trx);
+    return (await sql.raw<Record<string, unknown>>(text).execute(trx)).rows;
+  });
+}
 
 let n = 0;
 beforeEach(async () => {
@@ -102,6 +111,41 @@ describe('inbox.partitions', () => {
       return `items_${d.getUTCFullYear()}_${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
     };
     for (const offset of [0, 1, 2, 3]) expect(names).toContain(month(offset));
+  });
+
+  it('creates a missing month as voice_inbox_platform, moving that month’s rows out of the default partition', async () => {
+    const start = new Date();
+    start.setUTCDate(1);
+    start.setUTCHours(0, 0, 0, 0);
+    start.setUTCMonth(start.getUTCMonth() + 2);
+    const name = `items_${start.getUTCFullYear()}_${String(start.getUTCMonth() + 1).padStart(2, '0')}`;
+    // As if the job had not run: the month has no partition, and an item of that month arrived.
+    await owner(`drop table inbox.${name}`);
+    const at = new Date(start.getTime() + 3 * 86_400_000);
+    await deliver(database, 'sms', ORG_A, smsMessage({ id: `m_${n}_late`, thread: `t_${n}_late`, from: phone(7), at }));
+    const inDefault = async () => (await owner('select count(*)::int as n from inbox.items_default'))[0]?.n;
+    expect(await inDefault()).toBe(1);
+
+    // The job runs as voice_inbox_platform; the plain module role may not call the function.
+    await partitionsJob.run({ ...jobContext(database), data: {} } as never);
+    const placed = await owner(
+      `select tableoid::regclass::text as part from inbox.items where source_id = 'm_${n}_late'`,
+    );
+    expect(placed).toEqual([{ part: `inbox.${name}` }]);
+    expect(await inDefault()).toBe(0);
+    expect((await items(database, ORG_A)).map((i) => i.source_id)).toContain(`m_${n}_late`);
+    await expect(
+      withOrg(database.db, ORG_A, (tx) =>
+        inModule(tx, 'inbox', (trx) => sql`select inbox.ensure_partitions(current_date, 0)`.execute(trx)),
+      ),
+    ).rejects.toThrow(/permission denied/);
+    // A second run has nothing to do.
+    const again = await withPlatform(database.db, (tx) =>
+      inModulePlatform(tx, 'inbox', (trx) =>
+        sql<{ n: number }>`select inbox.ensure_partitions(current_date, 3) as n`.execute(trx),
+      ),
+    );
+    expect(again.rows[0]?.n).toBe(0);
   });
 });
 
