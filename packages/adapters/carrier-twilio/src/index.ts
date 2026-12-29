@@ -51,7 +51,7 @@ export type { Fetch } from './http.ts';
 export { TWILIO_API, TWILIO_TRUNKING, TWILIO_VOICE } from './http.ts';
 export { twilioSignature } from './signature.ts';
 
-/** The adapter's ID, as `vendor_bindings` names it (CarrierId). */
+/** The adapter's ID, as `ops.vendor_bindings` names it (CarrierId). */
 export const TWILIO_CARRIER_ID = ADAPTER_ID;
 
 const DEFAULT_TIMEOUT_MS = 15_000;

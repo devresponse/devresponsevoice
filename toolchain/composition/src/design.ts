@@ -28,7 +28,7 @@ function section(markdown: string, heading: string, next: RegExp): string {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-/** Folders in the 20.2 tree under apps/, packages/, infra/ and phase0/, with the owner written beside each. */
+/** Folders in the 20.2 tree under apps/, modules/, packages/, infra/ and phase0/, with the owner written beside each. */
 export function treeFolders(markdown: string): DesignFolder[] {
   const block = /```\n([\s\S]*?)```/.exec(section(markdown, '### 20.2', /\n### /))?.[1];
   if (!block) throw new Error('the 20.2 tree code block was not found');
@@ -47,8 +47,15 @@ export function treeFolders(markdown: string): DesignFolder[] {
     const ownerToken = (match[3] ?? '').replace(/,$/, '');
     // infra/ holds code too (the restore script and the deletion replay, card W1-INFRA). The tree
     // names two owners for it; the first owns the folder and the 20.5 cards give the other its subfolders.
-    const isCode = path.startsWith('apps/') || path.startsWith('packages/') || path === 'phase0' || path === 'infra';
-    if (!isCode || path === 'packages' || path.includes('<')) continue;
+    const isCode =
+      path.startsWith('apps/') ||
+      path.startsWith('modules/') ||
+      path.startsWith('packages/') ||
+      path === 'phase0' ||
+      path === 'infra';
+    // A module's own folder (modules/calls) holds packages; only its subfolders are packages.
+    const moduleFolder = /^modules\/[^/]+$/.test(path);
+    if (!isCode || moduleFolder || path === 'packages' || path.includes('<')) continue;
     let owner: string | null = OWNER.test(ownerToken) ? ownerToken : null;
     if (path === 'packages/api-client') owner = 'CI';
     if (/^W[1-6]-\*$/.test(ownerToken)) folders.push({ path, owner: null, source: '20.2', umbrella: true });
@@ -94,7 +101,7 @@ export function cardFolders(markdown: string): DesignFolder[] {
         path = `packages/${raw}`;
       } else if (adapterContext && !raw.includes('/')) {
         path = `packages/adapters/${raw}`;
-      } else if (raw.startsWith('apps/')) {
+      } else if (raw.startsWith('apps/') || raw.startsWith('modules/')) {
         path = raw;
       } else {
         path = `packages/${raw}`;

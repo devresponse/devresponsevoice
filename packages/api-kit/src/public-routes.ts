@@ -1,6 +1,6 @@
 // The public chat's routes (design 21.3), under /chat/v1: for visitors with no kit account. Most take
 // no token; the ones of a conversation take the visitor's session token as the bearer, which the
-// handler checks (packages/chat), because only it can look the token up.
+// handler checks (modules/chat/service), because only it can look the token up.
 //
 // `definePublicRoute` declares one, as `defineRoute` does a /v1 route, so it is in the OpenAPI document
 // with its auth (10.8) and refuses a path or method outside the public chat. CORS allows every origin

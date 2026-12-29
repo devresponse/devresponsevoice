@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { type DeletionRecord, deletionLogEntry, deletionLogKey } from '@devresponse/voice-contracts';
-import { createDatabase, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { createDatabase, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { readDeletionLog, replayFrom } from './deletion-log.ts';
 import { directoryLogSource } from './dir-store.ts';
@@ -169,7 +169,7 @@ function containerLogs(name: string): string {
 
 /** The newest report of the backups switch, as the superuser reads it, or null before the first. */
 function backupsSwitch(name: string): { ageMs: number; reportedAt: string } | null {
-  const row = psql(name, "SELECT age_ms || '|' || reported_at FROM dead_mans_switches WHERE name = 'backups'");
+  const row = psql(name, "SELECT age_ms || '|' || reported_at FROM ops.dead_mans_switches WHERE name = 'backups'");
   if (row === '') return null;
   const [age, at] = row.split('|');
   return { ageMs: Number(age), reportedAt: at ?? '' };
@@ -181,7 +181,7 @@ function ageMatches(name: string, backup: ListedBackup): boolean {
     psql(
       name,
       `SELECT age_ms = round(extract(epoch FROM reported_at - '${backup.start_time}'::timestamptz) * 1000)::bigint
-         FROM dead_mans_switches WHERE name = 'backups'`,
+         FROM ops.dead_mans_switches WHERE name = 'backups'`,
     ) === 't'
   );
 }
@@ -198,22 +198,30 @@ async function nextRound(name: string, prefix: string): Promise<ListedBackup[]> 
   return listed(name, prefix);
 }
 
+/** Writes a deletion as the core module's org API does: `stores` keyed `<store>:<adapter>`, each with its place. */
 async function insertDeletion(db: Kysely<VoiceDatabase>, record: DeletionRecord): Promise<void> {
-  await withPlatform(db, async (handle) => {
-    await sql`
-      INSERT INTO deletions (id, org_id, subject, subject_id, actor, status, requested_at, verified_at, stores)
-      VALUES (${record.id}, ${record.org_id}, ${record.subject}, ${record.subject_id}, ${record.actor},
-              ${record.status}, ${record.requested_at}::timestamptz, ${record.verified_at}::timestamptz,
-              ${JSON.stringify(record.stores)}::jsonb)`.execute(platformDb(handle));
-  });
+  const stores = Object.fromEntries(
+    record.stores.map((store, seq) => [`${store.store}:${store.adapter}`, { ...store, seq }]),
+  );
+  await withPlatform(db, (handle) =>
+    inModule(handle, 'core', async (tx) => {
+      await sql`
+        INSERT INTO core.deletions (id, org_id, subject, subject_id, actor, status, requested_at, verified_at, stores)
+        VALUES (${record.id}, ${record.org_id}, ${record.subject}, ${record.subject_id}, ${record.actor},
+                ${record.status}, ${record.requested_at}::timestamptz, ${record.verified_at}::timestamptz,
+                ${JSON.stringify(stores)}::jsonb)`.execute(tx);
+    }),
+  );
 }
 
 async function insertOrg(db: Kysely<VoiceDatabase>, id: string): Promise<void> {
-  await withPlatform(db, async (handle) => {
-    await sql`INSERT INTO orgs (id, name, timezone, locale) VALUES (${id}, ${id}, 'America/Toronto', 'en')`.execute(
-      platformDb(handle),
-    );
-  });
+  await withPlatform(db, (handle) =>
+    inModule(handle, 'core', async (tx) => {
+      await sql`INSERT INTO core.orgs (id, name, timezone, locale) VALUES (${id}, ${id}, 'America/Toronto', 'en')`.execute(
+        tx,
+      );
+    }),
+  );
 }
 
 function writeLog(dir: string, record: DeletionRecord, at: Date): void {
@@ -265,7 +273,7 @@ try {
     psql(first, "SELECT rolsuper::text FROM pg_roles WHERE rolname = 'voice'") === 'false',
     'the services log in as voice, not a superuser',
   );
-  // The first round ran before any migration made voice_report_dead_mans_switch: wait for its report
+  // The first round ran before any migration made ops.report_switch: wait for its report
   // to be tried before migrating, so the order is certain.
   await until("the first round's report of the backups switch", 60, () =>
     containerLogs(first).includes('backups switch') ? true : null,
@@ -356,15 +364,15 @@ try {
   ]);
   await waitReady(second);
   check(
-    psql(second, "SELECT count(*) FROM orgs WHERE id = 'org_before'") === '1',
+    psql(second, "SELECT count(*) FROM core.orgs WHERE id = 'org_before'") === '1',
     'a row written before the minute is back',
   );
   check(
-    psql(second, "SELECT count(*) FROM orgs WHERE id = 'org_after'") === '0',
+    psql(second, "SELECT count(*) FROM core.orgs WHERE id = 'org_after'") === '0',
     'a row written after the minute is not',
   );
   check(
-    psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
+    psql(second, "SELECT count(*) FROM core.deletions WHERE id = 'del_after'") === '0',
     'the restore rewound the later deletion',
   );
 
@@ -379,18 +387,18 @@ try {
   const dry = await replayDeletions(db2, entries, { apply: false });
   check(
     dry.inserted.join() === 'del_after' &&
-      psql(second, "SELECT count(*) FROM deletions WHERE id = 'del_after'") === '0',
+      psql(second, "SELECT count(*) FROM core.deletions WHERE id = 'del_after'") === '0',
     'a dry run writes nothing',
   );
   const report = await replayDeletions(db2, entries, { apply: true });
   await db2.destroy();
   log(`replay: ${JSON.stringify(report)}`);
   check(
-    psql(second, "SELECT status FROM deletions WHERE id = 'del_after'") === 'running',
+    psql(second, "SELECT status FROM core.deletions WHERE id = 'del_after'") === 'running',
     'the later deletion is requested again',
   );
   check(
-    psql(second, "SELECT status FROM deletions WHERE id = 'del_before'") === 'running',
+    psql(second, "SELECT status FROM core.deletions WHERE id = 'del_before'") === 'running',
     'the earlier deletion, replayed again, is running too',
   );
 

@@ -18,7 +18,7 @@
 | `src/route.ts` | `defineRoute(options, config)`: a `createRoute` config with the scope checked against the contracts at load time, the standard headers and error responses, `x-voice-scope` and `x-voice-extra-permissions` in the document. |
 | `src/catalog/` | Every endpoint of design 10.4 and 14.6, declared with full schemas and scopes, and the webhook and tool routes of 10.1 and 10.3 (`catalog/calls.ts`). |
 | `src/call-routes.ts` | `defineCallRoute(options, config)` for the routes a call reaches outside /v1 (below), `callTokenAuth`, which checks the call token on `/mcp` and `/tools/*`, and `callToken(c)`, its claims in a tool handler. |
-| `src/mcp.ts` | `serveMcp(options)`: one request answered by a new, stateless MCP server, in both protocol eras, always as JSON; `calledTools(body)`. For packages/tools and packages/connector. |
+| `src/mcp.ts` | `serveMcp(options)`: one request answered by a new, stateless MCP server, in both protocol eras, always as JSON; `calledTools(body)`. For modules/calls/tools and packages/connector. |
 | `src/public-routes.ts` | `definePublicRoute(options, config)` for the public chat's routes under `/chat/v1` (`catalog/chat.ts`; design 21.3), and their CORS (QUESTIONS.md Q18). |
 | `src/call-token.ts` | `createCallTokens({ keys })`: signs and checks the call token (6.3), HS256 with WebCrypto, with one or two keys from `CALL_TOKEN_KEYS` (`parseCallTokenKeys`). The server wires the instance as `domain(services, 'callTokens')` (contracts QUESTIONS.md Q259). |
 | `src/sealed-secret.ts` | `sealRowSecret` and `openRowSecret`: a secret kept in one table row, encrypted with a data key of its own that the `keys` service wraps, so a copy in another row doesn't open. |
@@ -54,6 +54,7 @@ The routes a call reaches outside /v1 are declared in `src/catalog/calls.ts` wit
 | `POST /hooks/twilio/{routeToken}/{kind}` | The same | 1 MB | W1-TW |
 | `POST /hooks/ultravox/{routeToken}`, `POST /hooks/telnyx/{routeToken}/{kind}` | The same | 1 MB | Their adapters' packages (phase 3) |
 | `POST /hooks/elevenlabs/{routeToken}/{kind}` | The same | 32 MB: the post-call webhook carries the audio | Its adapter's package (phase 3) |
+| `POST /hooks/email/{routeToken}` | `Authorization: Bearer` EMAIL_INBOUND_SECRET, checked by the handler | 36 MB: attachments come base64 | W2-EMAIL (modules/email/service) |
 | `POST /mcp`, `POST /tools/{name}` | The call token, checked by `callTokenAuth` before the handler | 1 MB | W1-TOOLS |
 
 A webhook's signature covers the body's exact bytes, so a call route declares no request body: the handler reads `await c.req.arrayBuffer()` (or `c.req.raw`) and checks the signature over those bytes before it parses anything. `services(c)` works as on /v1. None of /v1's CORS, kit tokens, rate limit, audit log, idempotency keys or ETags applies, so a webhook handler is idempotent on the vendor's event ID itself (10.1).
@@ -87,7 +88,7 @@ A handler never opens a database pool, an adapter lookup or a jobs handle, and n
 | `logger` | The server's logger. |
 | `domains` | Other packages' services by contracts interface, as the server has wired them so far. Read one with `domain(services(c), key)`, which throws `ServiceNotWiredError` (a logged 500) while its package hasn't merged. |
 
-The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `dialer` (W2-DIAL), `callTokens` (this package's `createCallTokens`, wired by the server; contracts Q259), `handoff` (W1-RUN; contracts Q258, Q260), `toolDispatcher` (W1-TOOLS; the runner's client delegation calls it), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
+The keys of `domains` (`DomainServices`) are `events` and `platformEvents` (W1-EVT), `keys`, `credentials` and `terminationSecrets` (W1-CRED), `failover` and `health` (W1-FAIL), `greetings` (W1-PARSE), `uploads` (W1-UPL), `people` and `contacts` (W1-API), `limits` (W1-LIM), `email` (W2-EMAIL), `dialer` (W2-DIAL), `callTokens` (this package's `createCallTokens`, wired by the server; contracts Q259), `handoff` (W1-RUN; contracts Q258, Q260), `toolDispatcher` (W1-TOOLS; the runner's client delegation calls it), `deletionLog` (the integrator's, in apps/server; contracts Q254), and the tool services `knowledge`, `messages`, `appointments`, `verification`, `consent`, `calls` and `tasks` (contracts `ToolServices`). A package that implements one exports a factory for it, and the integrator wires it. Adding a key is a contract change request.
 
 ```ts
 // packages/<yours>/src/routes.ts

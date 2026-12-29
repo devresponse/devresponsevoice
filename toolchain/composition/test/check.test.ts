@@ -3,6 +3,7 @@ import { checkRepository, includedBy, isTestFile, type Rule } from '../src/check
 import { importsOf } from '../src/imports.ts';
 import { LayoutSchema } from '../src/layout.ts';
 import { matches, packageOf } from '../src/patterns.ts';
+import { coveredByGlobs } from '../src/workspace.ts';
 import { baseLayout, C, CORE, DB, Fixture, type FixturePackage } from './fixture.ts';
 
 const contracts = { path: 'packages/contracts', name: C, owner: 'F3', kind: 'contracts' };
@@ -554,5 +555,14 @@ describe('helpers', () => {
     expect(matches('@aws-sdk/*', '@aws-sdk/client-kms')).toBe(true);
     expect(matches('ultravox*', 'ultravox-client')).toBe(true);
     expect(matches('pg', 'pg-boss')).toBe(false);
+  });
+});
+
+describe('module packages, one folder deep under modules/<module>/', () => {
+  it('expands and covers modules/*/* like Bun', () => {
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls/runner')).toBe(true);
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls')).toBe(false);
+    expect(coveredByGlobs(['modules/*/*'], 'modules/calls/runner/src')).toBe(false);
+    expect(coveredByGlobs(['packages/*'], 'packages/db')).toBe(true);
   });
 });

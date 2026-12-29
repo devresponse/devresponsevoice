@@ -17,7 +17,7 @@
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type { AdapterLevel, Carrier, CredentialResolver, DefaultCredentialId } from '@devresponse/voice-contracts';
 import { type EnvSource, newId } from '@devresponse/voice-core';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { inModule, withPlatform } from '@devresponse/voice-db';
 import { env as serverEnv } from './env.ts';
 
 /**
@@ -164,14 +164,16 @@ async function keepTrunkAt(
     s.adapters.adapter('carrier.numbers', carrierId, { credential }) ??
     probe;
   const rows = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('trunks')
-      .select(['id', 'name', 'origination'])
-      .where('org_id', 'is', null)
-      .where('carrier', '=', carrierId)
-      .where('credential_id', '=', credential.id)
-      .orderBy('id')
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .selectFrom('core.trunks')
+        .select(['id', 'name', 'origination'])
+        .where('org_id', 'is', null)
+        .where('carrier', '=', carrierId)
+        .where('credential_id', '=', credential.id)
+        .orderBy('id')
+        .execute(),
+    ),
   );
   // Buying a number takes the account's first operator trunk (org-api `chooseTrunk`), so a second one
   // under a new name would get no numbers while the first stopped following the binding.
@@ -192,25 +194,27 @@ async function keepTrunkAt(
   const ref = await carrier.ensureTrunk({ name, origination: pass.origination });
   const origination = JSON.stringify(pass.origination);
   await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .insertInto('trunks')
-      .values({
-        id: newId('trunk', s.now().getTime()),
-        org_id: null,
-        name,
-        carrier: ref.carrier,
-        carrier_trunk_id: ref.carrierTrunkId,
-        credential_id: ref.credentialId,
-        origination,
-        termination_uri: ref.terminationUri,
-      })
-      .onConflict((conflict) =>
-        conflict
-          .columns(['carrier', 'credential_id', 'name'])
-          .doUpdateSet({ carrier_trunk_id: ref.carrierTrunkId, origination, termination_uri: ref.terminationUri })
-          .where('trunks.org_id', 'is', null),
-      )
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .insertInto('core.trunks')
+        .values({
+          id: newId('trunk', s.now().getTime()),
+          org_id: null,
+          name,
+          carrier: ref.carrier,
+          carrier_trunk_id: ref.carrierTrunkId,
+          credential_id: ref.credentialId,
+          origination,
+          termination_uri: ref.terminationUri,
+        })
+        .onConflict((conflict) =>
+          conflict
+            .columns(['carrier', 'credential_id', 'name'])
+            .doUpdateSet({ carrier_trunk_id: ref.carrierTrunkId, origination, termination_uri: ref.terminationUri })
+            .where('core.trunks.org_id', 'is', null),
+        )
+        .execute(),
+    ),
   );
   const engines = pass.origination.length;
   if (row === undefined) {

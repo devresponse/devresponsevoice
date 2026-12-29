@@ -100,8 +100,8 @@ export interface FakeCallbackFailure {
  * The error is reported, as the interface requires: the fake keeps it for `callbackFailures`.
  *
  * recordVoicemail stores a `voicemail` message as the interface says (QUESTIONS.md Q266), with
- * `createdAt` the voicemail's `receivedAt`, not the clock's time. The fake has no events or staff
- * emails.
+ * `createdAt` the voicemail's `receivedAt`, not the clock's time, and the given `voicemailId` as its ID
+ * (refusing one it already made a message). The fake has no events or staff emails.
  *
  * Test controls: `messagesOf`, `callbackFailures`, `seedMessage`.
  */
@@ -169,8 +169,13 @@ export class FakeMessageService implements MessageService {
       throw new TypeError('a voicemail has the time it was received (receivedAt)');
     }
     const body = voicemailMessageBody(input.durationSeconds);
+    // A row the import job stored is the message, with its ID, and becomes one once.
+    const given = input.voicemailId as MessageId | undefined;
+    if (given !== undefined && this.#messages(tx.orgId).has(given)) {
+      throw new Error(`voicemail ${given} is already a message`);
+    }
     const message: MessageRecord = {
-      id: this.#newId(),
+      id: given ?? this.#newId(),
       source: 'voicemail',
       callId: null,
       conversationId: null,

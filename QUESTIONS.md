@@ -4,7 +4,7 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 
 ## Q1. Where do the toolchain packages live?
 
-**Design.** 20.2 gives F1 "root, `AGENTS.md`, CI" but no folder for the shared test API, the composition check or the CI scripts. A root `tools/` folder would clash by name with `packages/tools`, W1-TOOLS's tool server.
+**Design.** 20.2 gives F1 "root, `AGENTS.md`, CI" but no folder for the shared test API, the composition check or the CI scripts. A root `tools/` folder would clash by name with `modules/calls/tools`, W1-TOOLS's tool server.
 
 **Reading.** `toolchain/testing`, `toolchain/composition` and `toolchain/ci`, all owned by F1 and listed in `workspace-layout.json` with the kind `toolchain`. They aren't product code and are never imported by it, except the test API.
 
@@ -36,7 +36,7 @@ Questions the design didn't answer while building F1, with the reading chosen (A
 
 **Design.** Code never names a vendor outside an adapter (design 3, 7.2). W1-SAFE's safety net is the carrier's own fallback, configured at Twilio (IN-10), so it is Twilio-specific by nature.
 
-**Reading.** `packages/safety-net` may import `twilio` and nothing else from the vendor list. The composition check allows exactly that one SDK there. When Telnyx's safety net is built, it gets the same one-SDK exception, recorded here.
+**Reading.** `modules/calls/safety-net` may import `twilio` and nothing else from the vendor list. The composition check allows exactly that one SDK there. When Telnyx's safety net is built, it gets the same one-SDK exception, recorded here.
 
 ## Q7. When does `phase0/` join the workspace?
 

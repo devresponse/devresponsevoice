@@ -23,9 +23,8 @@ import {
   VOICE_PERMISSIONS,
 } from '@devresponse/voice-contracts';
 import { countMetric, createLogger, findRepoRoot } from '@devresponse/voice-core';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
-import type { ObservabilityTables } from '@devresponse/voice-observability';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { buildEdgeApp } from '../src/app.ts';
 import { callCapacity, ENGINE_CALL_LIMITS, engineCallLimit } from '../src/capacity.ts';
@@ -63,6 +62,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'contacts',
   'credentials',
   'deletionLog',
+  'email',
   'events',
   'failover',
   'greetings',
@@ -75,6 +75,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'messages',
   'people',
   'platformEvents',
+  'sms',
   'tasks',
   'terminationSecrets',
   'toolDispatcher',
@@ -151,7 +152,9 @@ describe('composeServices', () => {
     await composed.start();
     try {
       const bound = await withPlatform(database.db, (tx) =>
-        platformDb(tx).selectFrom('vendor_bindings').select(['dependency', 'active', 'mode']).execute(),
+        inModule(tx, 'ops', (trx) =>
+          trx.selectFrom('ops.vendor_bindings').select(['dependency', 'active', 'mode']).execute(),
+        ),
       );
       expect(Object.fromEntries(bound.map((row) => [row.dependency, row.active]))).toEqual(FIRST_BINDINGS);
       expect(bound.filter((row) => row.mode === 'manual').map((row) => row.dependency)).toEqual(['carrier.numbers']);
@@ -198,7 +201,7 @@ describe('composeServices', () => {
       );
       await write.body?.cancel();
       const audited = await withPlatform(database.db, (tx) =>
-        platformDb(tx).selectFrom('audit_log').select(['org_id', 'actor', 'status']).execute(),
+        inModule(tx, 'core', (trx) => trx.selectFrom('core.audit_log').select(['org_id', 'actor', 'status']).execute()),
       );
       expect(audited).toContainEqual({ org_id: 'org_wiring', actor: 'user_wiring', status: write.status });
 
@@ -237,19 +240,20 @@ describe('composeServices', () => {
       await composed.stop();
     }
     const points = await withPlatform(database.db, (tx) =>
-      platformDb<ObservabilityTables>(tx)
-        .selectFrom('observability_metric_points')
-        .select(['attributes', 'value'])
-        .where('metric', '=', METRICS.INBOUND_CALLS.name)
-        .execute(),
+      inModule(tx, 'ops', (trx) =>
+        trx
+          .selectFrom('ops.metric_points')
+          .select(['attributes', 'value'])
+          .where('metric', '=', METRICS.INBOUND_CALLS.name)
+          .execute(),
+      ),
     );
     expect(points).toEqual([{ attributes: { answered_by: 'agent' }, value: 1 }]);
     // The evaluator ran once at start under this copy's lease, and gave the lease up on stop.
     const lease = await withPlatform(database.db, (tx) =>
-      platformDb<ObservabilityTables>(tx)
-        .selectFrom('observability_evaluator')
-        .select(['last_run_at', 'lease_expires_at'])
-        .execute(),
+      inModule(tx, 'ops', (trx) =>
+        trx.selectFrom('ops.alert_evaluator').select(['last_run_at', 'lease_expires_at']).execute(),
+      ),
     );
     expect(lease).toHaveLength(1);
     expect(lease[0]?.lease_expires_at.getTime()).toBeLessThanOrEqual(Date.now());
@@ -296,11 +300,13 @@ describe('the capacity check before an automatic switch', () => {
     expect(await fits('voice.inbound', 'elevenlabs')).toBe(true);
     expect(await fits('voice.inbound', 'unknown-engine')).toBe(false);
     await withPlatform(database.db, async (tx) => {
-      const db = platformDb(tx);
-      await db
-        .insertInto('agents')
-        .values({ id: 'agent_capacity', org_id: 'org_capacity', name: 'Front desk' })
-        .execute();
+      await inModule(tx, 'core', async (trx) => {
+        await trx
+          .insertInto('core.agents')
+          .values({ id: 'agent_capacity', org_id: 'org_capacity', name: 'Front desk' })
+          .execute();
+        await trx.insertInto('core.contacts').values({ id: 'contact_capacity', org_id: 'org_capacity' }).execute();
+      });
       // Four inbound calls not ended, one ended, and one outbound: 4 > 80% of ElevenLabs' 4.
       const call = (id: string, direction: 'inbound' | 'outbound', ended: boolean) => ({
         id,
@@ -313,17 +319,33 @@ describe('the capacity check before an automatic switch', () => {
         ...(direction === 'outbound' ? { task_id: 'task_capacity' } : {}),
         ...(ended ? { ended_at: new Date() } : {}),
       });
-      await db
-        .insertInto('calls')
-        .values([
-          call('call_c1', 'inbound', false),
-          call('call_c2', 'inbound', false),
-          call('call_c3', 'inbound', false),
-          call('call_c4', 'inbound', false),
-          call('call_c5', 'inbound', true),
-          call('call_c6', 'outbound', false),
-        ])
-        .execute();
+      await inModule(tx, 'calls', async (trx) => {
+        // An outbound call belongs to its task (calls_outbound_has_task).
+        await trx
+          .insertInto('calls.tasks')
+          .values({
+            id: 'task_capacity',
+            org_id: 'org_capacity',
+            contact_id: 'contact_capacity',
+            phone: '+16045550123',
+            purpose: 'follow_up',
+            goal: 'Ask how it went.',
+            not_before: new Date(),
+            status: 'in_progress',
+          })
+          .execute();
+        await trx
+          .insertInto('calls.calls')
+          .values([
+            call('call_c1', 'inbound', false),
+            call('call_c2', 'inbound', false),
+            call('call_c3', 'inbound', false),
+            call('call_c4', 'inbound', false),
+            call('call_c5', 'inbound', true),
+            call('call_c6', 'outbound', false),
+          ])
+          .execute();
+      });
     });
     expect(await fits('voice.inbound', 'elevenlabs')).toBe(false);
     expect(await fits('voice.inbound', 'gpt-live')).toBe(true);

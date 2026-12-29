@@ -4,10 +4,9 @@
 // Node 24, which is F5's evidence for design 19's "pg-boss on Bun" (QUESTIONS.md Q7).
 
 import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import { FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { inModule, orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import pg from 'pg';
@@ -26,7 +25,7 @@ import {
 
 const database = useTestDatabase();
 const logger = createLogger({ level: 'error', write: () => undefined });
-const events = new FakeEventSink<PlatformTransaction>();
+const events = new ModuleEventSink<PlatformTransaction>();
 
 const ORG: OrgId = 'org_jobs_a';
 /** What the server passes as `services`: opaque to this library, handed to every run as is. */
@@ -50,7 +49,9 @@ const echo = defineJob({
   async run(job) {
     // Work on Voice tables runs as the organization, on the service's pool.
     const org = await withOrg(job.db, job.data.orgId, (tx) =>
-      orgDb(tx).selectFrom('orgs').select('name').where('id', '=', job.data.orgId).executeTakeFirst(),
+      inModule(tx, 'core', (trx) =>
+        trx.selectFrom('core.orgs').select('name').where('id', '=', job.data.orgId).executeTakeFirst(),
+      ),
     );
     seen.echo.push({
       id: job.id,
@@ -301,19 +302,21 @@ describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle";
     async () => {
       let id: string | null = null;
       let seenBeforeCommit: unknown = 'unread';
-      await withOrg(database.db, ORG, async (tx) => {
-        id = await edge.send(echo, { orgId: ORG, ref: 'tx_commit' }, { tx });
-        // pg-boss's own pool, another connection, doesn't see it yet.
-        seenBeforeCommit = id === null ? null : await edge.get(id);
-        const { rows } = await sql<{
-          role: string;
-          org: string;
-        }>`select current_user as role, current_setting('voice.org_id') as org`.execute(orgDb(tx));
-        expect(rows[0]).toEqual({ role: 'voice_app', org: ORG });
-        // Row-level security still holds: the organization reads its own row, as before the send.
-        const org = await orgDb(tx).selectFrom('orgs').select('name').where('id', '=', ORG).executeTakeFirst();
-        expect(org?.name).toBe('Jobs Org A');
-      });
+      await withOrg(database.db, ORG, (tx) =>
+        inModule(tx, 'calls', async (trx) => {
+          id = await edge.send(echo, { orgId: ORG, ref: 'tx_commit' }, { tx });
+          // pg-boss's own pool, another connection, doesn't see it yet.
+          seenBeforeCommit = id === null ? null : await edge.get(id);
+          const { rows } = await sql<{
+            role: string;
+            org: string;
+          }>`select current_user as role, current_setting('voice.org_id') as org`.execute(trx);
+          expect(rows[0]).toEqual({ role: 'voice_calls', org: ORG });
+          // Row-level security still holds: the organization reads its own row, as before the send.
+          const org = await trx.selectFrom('core.orgs').select('name').where('id', '=', ORG).executeTakeFirst();
+          expect(org?.name).toBe('Jobs Org A');
+        }),
+      );
       expect(id).not.toBeNull();
       expect(seenBeforeCommit).toBeNull();
       expect((await edge.get(id as unknown as string))?.name).toBe('sample.echo');
@@ -327,10 +330,12 @@ describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle";
     async () => {
       let id: string | null = null;
       await expect(
-        withOrg(database.db, ORG, async (tx) => {
-          id = await edge.send(echo, { orgId: ORG, ref: 'tx_rollback' }, { tx });
-          throw new Error('rolled back');
-        }),
+        withOrg(database.db, ORG, (tx) =>
+          inModule(tx, 'calls', async () => {
+            id = await edge.send(echo, { orgId: ORG, ref: 'tx_rollback' }, { tx });
+            throw new Error('rolled back');
+          }),
+        ),
       ).rejects.toThrow('rolled back');
       expect(id).not.toBeNull();
       expect(await edge.get(id as unknown as string)).toBeNull();
@@ -344,11 +349,13 @@ describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle";
     "sends in the platform's transaction too, and a run's job.send takes it the same way",
     async () => {
       let id: string | null = null;
-      await withPlatform(database.db, async (tx) => {
-        id = await runner.send(echo, { orgId: ORG, ref: 'tx_platform' }, { tx });
-        const { rows } = await sql<{ role: string }>`select current_user as role`.execute(platformDb(tx));
-        expect(rows[0]?.role).toBe('voice_platform');
-      });
+      await withPlatform(database.db, (tx) =>
+        inModule(tx, 'calls', async (trx) => {
+          id = await runner.send(echo, { orgId: ORG, ref: 'tx_platform' }, { tx });
+          const { rows } = await sql<{ role: string }>`select current_user as role`.execute(trx);
+          expect(rows[0]?.role).toBe('voice_calls_platform');
+        }),
+      );
       await until('the job sent in the platform transaction', () => seen.echo.some((entry) => entry.id === id));
     },
     { timeout: 30_000 },
@@ -358,18 +365,20 @@ describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle";
     const later = new Date(Date.now() + 3_600_000);
     let first: string | null = null;
     let second: string | null = 'unsent';
-    await withOrg(database.db, ORG, async (tx) => {
-      first = await edge.send(
-        unique,
-        { orgId: ORG, ref: 'tx_single' },
-        { tx, singletonKey: 'tx-key', startAfter: later },
-      );
-      second = await edge.send(
-        unique,
-        { orgId: ORG, ref: 'tx_single_2' },
-        { tx, singletonKey: 'tx-key', startAfter: later },
-      );
-    });
+    await withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', async () => {
+        first = await edge.send(
+          unique,
+          { orgId: ORG, ref: 'tx_single' },
+          { tx, singletonKey: 'tx-key', startAfter: later },
+        );
+        second = await edge.send(
+          unique,
+          { orgId: ORG, ref: 'tx_single_2' },
+          { tx, singletonKey: 'tx-key', startAfter: later },
+        );
+      }),
+    );
     expect(first).not.toBeNull();
     expect(second).toBeNull();
     expect(await edge.cancel(first as unknown as string)).toBe(true);
@@ -383,6 +392,12 @@ describe('sending in the caller\'s transaction (SendOptions.tx; 7.7 "Lifecycle";
     await expect(edge.send(echo, { orgId: ORG, ref: 'tx_late' }, { tx: kept as OrgTransaction })).rejects.toThrow(
       /ended/,
     );
+  });
+
+  it("refuses a send outside the sending module's inModule", async () => {
+    await expect(
+      withOrg(database.db, ORG, (tx) => edge.send(echo, { orgId: ORG, ref: 'tx_no_module' }, { tx })),
+    ).rejects.toThrow(/inModule/);
   });
 });
 
@@ -498,7 +513,7 @@ describe("pg-boss's role (Q1)", () => {
     try {
       const own = await client.query(`SELECT count(*)::int AS n FROM ${JOBS_SCHEMA}.queue`);
       expect(own.rows[0].n).toBeGreaterThan(0);
-      for (const table of ['orgs', 'vendor_bindings', 'calls']) {
+      for (const table of ['core.orgs', 'ops.vendor_bindings', 'calls.calls']) {
         await expect(client.query(`SELECT 1 FROM ${table} LIMIT 1`)).rejects.toThrow(/permission denied/);
       }
     } finally {
@@ -509,7 +524,9 @@ describe("pg-boss's role (Q1)", () => {
 
 describe("pg-boss's schema is closed to the service roles (Q1, Q4)", () => {
   // pg-boss's rows carry every organization's job IDs with no row-level security, so the only guard
-  // is that voice_app and voice_platform hold nothing on its schema. A future grant fails here.
+  // is that a transaction starts as voice_none, which holds nothing on its schema: only a module's
+  // own code, inside inModule, reaches the queue, by switching to voice_jobs for pg-boss's statements
+  // (no module role is a member of it).
   for (const table of ['job', 'queue']) {
     it(`refuses ${JOBS_SCHEMA}.${table} inside withOrg`, async () => {
       await expect(

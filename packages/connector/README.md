@@ -7,7 +7,7 @@
 | Organization | `<VOICE_PUBLIC_ORIGIN>/mcp/voice` | One organization's calls, messages, appointments, agents, knowledge, chat, contacts and settings |
 | Operator | `<VOICE_PUBLIC_ORIGIN>/mcp/operator` | The platform: health, customers, vendors, jobs, costs |
 
-It isn't the tool server of calls (`POST /mcp`, packages/tools), which the voice engines use with a call's own token.
+It isn't the tool server of calls (`POST /mcp`, modules/calls/tools), which the voice engines use with a call's own token.
 
 ## What's here
 

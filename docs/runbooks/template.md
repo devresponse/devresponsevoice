@@ -14,7 +14,7 @@ What a caller, or an organization's staff, hears or sees now. "Nothing yet" is a
 
 ## First checks
 
-Numbered, cheapest first, each with the exact route, command or query (as the platform: `withPlatform`, or `psql` as `voice_platform`) and what each answer means. Never paste a caller's number, name or words, or a key, into an incident note.
+Numbered, cheapest first, each with the exact route, command or query (as the platform: `withPlatform` and `inModule`, or `psql` as the owning module's `voice_<module>_platform`) and what each answer means. Never paste a caller's number, name or words, or a key, into an incident note.
 
 ## The fix
 

@@ -6,7 +6,7 @@ import { DATABASE_VOLUME } from '@devresponse/voice-contracts';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import pg from 'pg';
-import { orgDb, platformDb, withOrg, withPlatform } from '../src/transactions.ts';
+import { inModule, withOrg, withPlatform } from '../src/transactions.ts';
 import { readVolumeReports, reportVolume } from '../src/volumes.ts';
 import { useTestDatabase } from './harness.ts';
 
@@ -49,17 +49,19 @@ describe('volume reports', () => {
     await database.seedOrg('org_volume_test');
     await expect(
       withOrg(database.db, 'org_volume_test', (tx) =>
-        sql`select voice_report_volume('postgres', 5, 10)`.execute(orgDb(tx)),
+        inModule(tx, 'ops', (db) => sql`select ops.report_volume('postgres', 5, 10)`.execute(db)),
       ),
     ).rejects.toThrow();
     await expect(
-      withOrg(database.db, 'org_volume_test', (tx) => sql`select * from volume_reports`.execute(orgDb(tx))),
+      withOrg(database.db, 'org_volume_test', (tx) =>
+        inModule(tx, 'ops', (db) => sql`select * from ops.volume_reports`.execute(db)),
+      ),
     ).rejects.toThrow();
     // The Postgres image's backup loop reports by psql, as the database's owner, outside withPlatform.
-    const owner = new pg.Client({ connectionString: database.url });
+    const owner = new pg.Client({ connectionString: database.adminUrl });
     await owner.connect();
     try {
-      await owner.query("select voice_report_volume('postgres', 40000000000, 50000000000)");
+      await owner.query("select ops.report_volume('postgres', 40000000000, 50000000000)");
     } finally {
       await owner.end();
     }
@@ -67,7 +69,9 @@ describe('volume reports', () => {
       [40 * GB, 50 * GB],
     ]);
     await expect(
-      withPlatform(database.db, (tx) => sql`select voice_report_volume('Bad Name', 0)`.execute(platformDb(tx))),
+      withPlatform(database.db, (tx) =>
+        inModule(tx, 'ops', (db) => sql`select ops.report_volume('Bad Name', 0)`.execute(db)),
+      ),
     ).rejects.toThrow();
   });
 });

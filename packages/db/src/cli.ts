@@ -1,15 +1,19 @@
-// `bun src/cli.ts migrate`: applies every package's pending migrations to DATABASE_URL.
-// `bun src/cli.ts spec`: writes SCHEMA.md from the schema spec.
-// `bun src/cli.ts drift`: lists where the migrated database at DATABASE_URL and the spec differ
-// (spec/drift.ts), and exits 1 when they do.
-// All run on Node 24 too: `node packages/db/src/cli.ts migrate`.
+// `bun src/cli.ts migrate`: applies db/migrations to DATABASE_URL, under the runner's advisory lock and
+// honouring `-- voice:no-transaction` (migrations.ts). With APP_LOGIN set, it then sets up that login
+// as the app's: granted the roles the app switches to, never their rights (db/README.md, "The app
+// login"); with APP_LOGIN_PASSWORD too, it creates the login, or sets its password, first. db/apply.sh
+// runs this command.
+// `bun src/cli.ts types`: rewrites src/schema/*.ts from the database at DATABASE_URL, which must be
+// built from db/migrations (codegen.ts).
+// Both run on Node 24 too: `node packages/db/src/cli.ts migrate`.
 
-import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findRepoRoot } from '@devresponse/voice-core';
+import { writeTypes } from './codegen.ts';
 import { env } from './env.ts';
-import { discoverMigrations, migrate } from './migrations.ts';
-import { schemaDrift } from './spec/drift.ts';
-import { renderSchema } from './spec/render.ts';
+import { discoverMigrations, migrate, setUpAppLogin } from './migrations.ts';
 
 const command = process.argv[2];
 
@@ -19,18 +23,21 @@ if (command === 'migrate') {
     onApplied: (m) => process.stdout.write(`applied ${m.path}\n`),
   });
   process.stdout.write(`${applied.length} migration${applied.length === 1 ? '' : 's'} applied\n`);
-} else if (command === 'spec') {
-  writeFileSync(fileURLToPath(new URL('../SCHEMA.md', import.meta.url)), renderSchema());
-  process.stdout.write('wrote packages/db/SCHEMA.md\n');
-} else if (command === 'drift') {
+  // Read here, not in env.ts: only this command reads them, never the edge or the runner.
+  const login = process.env.APP_LOGIN;
+  if (login !== undefined && login !== '') {
+    const password = process.env.APP_LOGIN_PASSWORD;
+    await setUpAppLogin(DATABASE_URL, login, password === undefined || password === '' ? {} : { password });
+    process.stdout.write(`app login ${login} may switch to the Voice roles\n`);
+  }
+} else if (command === 'types') {
   const { DATABASE_URL } = env.read();
-  const differences = await schemaDrift(DATABASE_URL);
-  for (const line of differences) process.stdout.write(`${line}\n`);
-  process.stdout.write(
-    differences.length === 0 ? 'the spec matches the database\n' : `${differences.length} differences\n`,
-  );
-  if (differences.length > 0) process.exitCode = 1;
+  const written = await writeTypes(DATABASE_URL, fileURLToPath(new URL('./schema', import.meta.url)));
+  // Formatted as the rest of the repository, so `biome ci` passes on a fresh run.
+  const root = findRepoRoot();
+  execFileSync(join(root, 'node_modules/.bin/biome'), ['check', '--write', ...written], { cwd: root, stdio: 'ignore' });
+  process.stdout.write(`wrote ${written.length} files in packages/db/src/schema\n`);
 } else {
-  process.stderr.write('usage: cli.ts migrate | spec | drift\n');
+  process.stderr.write('usage: cli.ts migrate | types\n');
   process.exitCode = 2;
 }

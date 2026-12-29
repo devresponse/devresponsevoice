@@ -7,7 +7,7 @@ import { sql } from 'kysely';
 import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
 import { readDeadMansSwitches, reportDeadMansSwitch } from '../src/switches.ts';
-import { orgDb, platformDb, withOrg, withPlatform } from '../src/transactions.ts';
+import { inModule, withOrg, withPlatform } from '../src/transactions.ts';
 import { useTestDatabase } from './harness.ts';
 
 const database = useTestDatabase();
@@ -56,17 +56,19 @@ describe("dead man's switches", () => {
     await database.seedOrg('org_switch_test');
     await expect(
       withOrg(database.db, 'org_switch_test', (tx) =>
-        sql`select voice_report_dead_mans_switch('backups', 5)`.execute(orgDb(tx)),
+        inModule(tx, 'ops', (db) => sql`select ops.report_switch('backups', 5)`.execute(db)),
       ),
     ).rejects.toThrow();
     await expect(
-      withOrg(database.db, 'org_switch_test', (tx) => sql`select * from dead_mans_switches`.execute(orgDb(tx))),
+      withOrg(database.db, 'org_switch_test', (tx) =>
+        inModule(tx, 'ops', (db) => sql`select * from ops.dead_mans_switches`.execute(db)),
+      ),
     ).rejects.toThrow();
     // The Postgres image's backup loop reports by psql, as the database's owner, outside withPlatform.
-    const owner = new pg.Client({ connectionString: database.url });
+    const owner = new pg.Client({ connectionString: database.adminUrl });
     await owner.connect();
     try {
-      await owner.query("select voice_report_dead_mans_switch('backups', 86400000)");
+      await owner.query("select ops.report_switch('backups', 86400000)");
     } finally {
       await owner.end();
     }
@@ -75,7 +77,7 @@ describe("dead man's switches", () => {
     // A name the table's check refuses fails at the database too.
     await expect(
       withPlatform(database.db, (tx) =>
-        sql`select voice_report_dead_mans_switch('Bad Name', 0)`.execute(platformDb(tx)),
+        inModule(tx, 'ops', (db) => sql`select ops.report_switch('Bad Name', 0)`.execute(db)),
       ),
     ).rejects.toThrow();
   });

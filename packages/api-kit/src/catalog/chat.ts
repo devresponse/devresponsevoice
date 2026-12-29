@@ -1,5 +1,5 @@
 // The public chat API (design 21.3): the widget's files, and a visitor's conversation. W2-CHAT
-// implements it (packages/chat). The message request and its stream are AG-UI's; their schemas, and the
+// implements it (modules/chat/service). The message request and its stream are AG-UI's; their schemas, and the
 // rest of the wire format the widget shares, are the contracts' (src/chat.ts there).
 
 import {

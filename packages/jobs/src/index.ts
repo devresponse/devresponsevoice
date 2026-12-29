@@ -3,4 +3,5 @@
 export * from './definition.ts';
 export { env as jobsEnv } from './env.ts';
 export * from './lookup.ts';
+export * from './relay.ts';
 export * from './runner.ts';

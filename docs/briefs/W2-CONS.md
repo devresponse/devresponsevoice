@@ -11,7 +11,7 @@ design sections 2.3, 8 (`consents`, `do_not_call`, `dncl_scrubs`) and 11.3 ("Opt
 rows of 10.3 (`recordPreference`), 10.4 ("Consents", "Do-not-call" and "Act as an organization")
 and 12 ("Retention") that the endpoints and the purge need, in docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
-You own: packages/outbound/consent/. Write nowhere else. Need a contract change? Open a contract
+You own: modules/calls/consent/. Write nowhere else. Need a contract change? Open a contract
 change request.
 Build: the `consents` (append-only), `do_not_call` (by HMAC, with key rotation) and `dncl_scrubs`
 tables; the ConsentService (recordPreference's service and "stop calling me" during a call, the
@@ -23,7 +23,7 @@ Done when: consentServiceContract passes on Bun and Node 24 against Postgres wit
 tested; one organization never reads or changes another's records; plus the definition of done in
 AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/outbound/consent/QUESTIONS.md, choose the
+Record anything the design doesn't answer in modules/calls/consent/QUESTIONS.md, choose the
 most conservative reading, and flag it in the pull request.
 ```
 
@@ -47,7 +47,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w2-cons-<slug>` (AGENTS.md rule 8). A suggested order: the tables and the service, passing the suite; then the routes and the event; then the purge and the runbook.
-- **The folder doesn't exist yet.** `packages/outbound/consent/` is `@devresponse/voice-outbound-consent`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
+- **The folder doesn't exist yet.** `modules/calls/consent/` is `@devresponse/voice-outbound-consent`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
 - **The service and its wiring.** Export a factory, such as `createConsentService(services)`, that the integrator wires as `domains.consent` (AGENTS.md "Services"). Read the other services when a method runs, with `domain(services, key)`: `verification` (W1-APPT's CallerVerification), `contacts` (W1-API) and `events` (W1-EVT). Never construct them: the verification service asks yours before it texts a code, so the two need each other, and the server builds each once. Times come from `services.now`, never the database's clock. Your test harness passes fakes, and drives the suite's `confirmSubject` through the verification it gives the service. Once your service merges, the integrator wires it, and the tool server's `recordPreference` and the outbound `opted_out` outcome reach it.
 - **Your tables.** `consents`, `do_not_call` and `dncl_scrubs` are in the schema spec (`packages/db/SCHEMA.md`, "W2"): create them in your own migrations as the spec gives them, with forced row-level security. `consents` is append-only (`voice_org_table('consents', true)`), and the organization purge deletes it as the platform, so also call `voice_platform_may_purge('consents')` (packages/db README). Migrations are named `<UTC timestamp>_outbound-consent_<what>.sql` (AGENTS.md rule 5), later than the latest on `main`. Tables beyond the spec need the integrator to add them to `SCHEMA.md` after the merge.
 - **The HMAC and its keys** (`QUESTIONS.md` Q39). A number is kept as HMAC-SHA-256 of its E.164 string, made with `node:crypto`, never stored or logged in the clear. The keys are your own variable `DO_NOT_CALL_HMAC_KEYS` in your `env.ts`, read by the edge and the runner, in the same form as the API kit's `CALL_TOKEN_KEYS` (`packages/api-kit/src/call-token.ts`, `parseCallTokenKeys`), but with no upper limit on how many: `kid:secret` pairs separated by commas, newest first. The first key makes every new HMAC; lookups try every key (`e164_hmac = any(...)`); each row keeps its kid in `key_id`. Adding a number that is on the list under an older key deletes that row and inserts the number under the newest key, in one transaction. Keep the secrets in the contracts' `Secret` wrapper, so no log line can print one. `apps/server/check-env.json` already has a made-up value for the checks.

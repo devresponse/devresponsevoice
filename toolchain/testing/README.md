@@ -36,6 +36,6 @@ Add it to `Matchers` in `src/index.ts` only after checking that `bun:test` and J
 
 ## Running tests on Node 24
 
-`bun run test:node` runs every `*.test.ts` file in the repository; pass folders or files to run fewer: `node toolchain/testing/src/run-node.ts packages/events`. It runs on Node only and refuses to start on Bun.
+`bun run test:node` runs every `*.test.ts` file in the repository; pass folders or files to run fewer: `node toolchain/testing/src/run-node.ts modules/webhooks/service`. It runs on Node only and refuses to start on Bun.
 
 `bun test` also picks up files named `*.spec.ts`, `*_test.ts`, `*_spec.ts`, and the same with `.tsx`, `.js`, `.jsx`, `.mts`, `.cts`, `.mjs` and `.cjs`. Node can't run some of them and the convention is `*.test.ts`, so the runner fails, naming the files, when it finds one: otherwise that file would be tested on Bun only.

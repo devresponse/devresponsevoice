@@ -162,6 +162,7 @@ describe('the OpenAPI document', () => {
     expect(callOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
       'POST /hooks/chat/{routeToken}',
       'POST /hooks/elevenlabs/{routeToken}/{kind}',
+      'POST /hooks/email/{routeToken}',
       'POST /hooks/openai/{routeToken}',
       'POST /hooks/telnyx/{routeToken}/{kind}',
       'POST /hooks/twilio/{routeToken}/{kind}',

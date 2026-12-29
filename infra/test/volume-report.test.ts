@@ -9,10 +9,10 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DATABASE_VOLUME } from '@devresponse/voice-contracts';
-import { readVolumeReports } from '@devresponse/voice-db';
+import { createDatabase, readVolumeReports } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { sql } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 const database = useTestDatabase();
 
@@ -76,11 +76,28 @@ function variables(args: string[] | null): Record<string, string> {
   return out;
 }
 
+/**
+ * Runs `work` on a connection as the database's owner, the backup loop's role: the admin in the test
+ * harness, not the app's login, which owns nothing (db/README.md, "The app login").
+ */
+async function asOwner<T>(work: (owner: Kysely<unknown>) => Promise<T>): Promise<T> {
+  const owner = createDatabase<unknown>({
+    connectionString: database.adminUrl,
+    max: 2,
+    applicationName: 'voice-infra-owner',
+  });
+  try {
+    return await owner.connection().execute(work);
+  } finally {
+    await owner.destroy();
+  }
+}
+
 /** Runs the SQL as psql does with `-v used=… -v size=…`, as the owner, the backup loop's role. */
 async function runScript(used: string, size: string): Promise<void> {
   const quote = (value: string) => `'${value.replaceAll("'", "''")}'`;
   const statement = script.replaceAll(":'used'", quote(used)).replaceAll(":'size'", quote(size));
-  await database.db.connection().execute(async (owner) => {
+  await asOwner(async (owner) => {
     await sql`SET ROLE NONE`.execute(owner);
     try {
       await sql.raw(statement).execute(owner);

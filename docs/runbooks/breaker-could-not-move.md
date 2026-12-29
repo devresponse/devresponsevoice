@@ -1,10 +1,10 @@
 # Runbook: a breaker opened and new work couldn't move
 
-**Page:** `[DevResponse Voice] log:breaker_could_not_move` (rule `breaker_could_not_move`, packages/observability `src/signals.ts`). Design 7.3, 13.4 "Paging and response"; docs/briefs QUESTIONS.md Q37.
+**Page:** `[DevResponse Voice] log:breaker_could_not_move` (rule `breaker_could_not_move`, modules/ops/observability `src/signals.ts`). Design 7.3, 13.4 "Paging and response"; docs/briefs QUESTIONS.md Q37.
 
 ## What fired
 
-packages/failover logged `vendor breaker opened and new work could not move; paging the operator` in the last 10 minutes: a vendor's breaker on the platform's account opened, and the automatic switch to its fallback didn't happen. The line, in the edge's or runner's log, names the dependency, the adapter and the outcome (`manual_mode`, `no_ready_adapter`, `no_capacity` or `switch_failed`). The page counts the lines; it resolves 5 minutes after the last one leaves the window.
+modules/ops/failover logged `vendor breaker opened and new work could not move; paging the operator` in the last 10 minutes: a vendor's breaker on the platform's account opened, and the automatic switch to its fallback didn't happen. The line, in the edge's or runner's log, names the dependency, the adapter and the outcome (`manual_mode`, `no_ready_adapter`, `no_capacity` or `switch_failed`). The page counts the lines; it resolves 5 minutes after the last one leaves the window.
 
 ## What callers notice
 
@@ -17,7 +17,7 @@ New work on that adapter is refused for 5 minutes at a time: inbound calls go to
 
 ## The fix
 
-By the outcome: [packages/failover/runbook.md, "A breaker opened and nothing moved"](../../packages/failover/runbook.md#a-breaker-opened-and-nothing-moved-paged-manual_mode-no_ready_adapter-no_capacity-switch_failed).
+By the outcome: [modules/ops/failover/runbook.md, "A breaker opened and nothing moved"](../../modules/ops/failover/runbook.md#a-breaker-opened-and-nothing-moved-paged-manual_mode-no_ready_adapter-no_capacity-switch_failed).
 
 ## How to confirm
 

@@ -18,6 +18,7 @@ import type {
   CredentialResolver,
   DeletionLog,
   DialerProgress,
+  EmailService,
   EventSink,
   Failover,
   GreetingConverter,
@@ -26,6 +27,7 @@ import type {
   KnowledgePurge,
   OrgTransaction,
   PeopleDirectory,
+  SmsService,
   TerminationSecrets,
   ToolDispatcher,
   ToolServices,
@@ -77,8 +79,18 @@ export interface DomainServices extends ToolServices {
    * outside the database before the rows go, and the vector indexes' upkeep after (7.7; contracts Q257).
    */
   knowledgePurge: KnowledgePurge;
+  /**
+   * W2-EMAIL: mail to an organization's contacts, written as the email module in the caller's
+   * transaction and sent by its job (modules/email/service). Staff notices don't use it.
+   */
+  email: EmailService;
   /** W2-DIAL: how a placed call's legs went (11.2). */
   dialer: DialerProgress;
+  /**
+   * W2-SMS: texts out from the organization's numbers, and the carriers' `sms` webhooks that call
+   * setup verified (modules/sms/service; contracts domains/sms.ts).
+   */
+  sms: SmsService;
   /**
    * The integrator (api-kit's `createCallTokens`, from CALL_TOKEN_KEYS): call setup and the dialer
    * sign each call's token with it (6.3; contracts Q259). The tool routes check tokens with the same

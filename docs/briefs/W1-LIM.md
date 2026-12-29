@@ -10,7 +10,7 @@ and QUESTIONS.md entries listed under "The contracts W1-LIM reads" in docs/brief
 design sections 14.1, 14.3 ("Call limit"), 14.4 ("What counts") and 14.5, and the "Billing rating"
 row of 16, in docs/design/devresponse-voice-design.md. Read nothing else of the design unless a
 question forces you to.
-You own: packages/billing-limits/. Write nowhere else. Need a contract change? Open a contract
+You own: modules/billing/limits/. Write nowhere else. Need a contract change? Open a contract
 change request.
 Build: billing_accounts and billing_periods for managed plans, with each account's call limit;
 counters from usage; the inbound and outbound checks; 5-minute outbound reservations (used in
@@ -19,7 +19,7 @@ delete). Your BillingLimits passes billingLimitsContract, on Bun and Node 24.
 Done when: the rating-rule tests in section 16 that apply to counters pass, plus the definition of
 done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/billing-limits/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/billing/limits/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -41,7 +41,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 
 ## Notes for this repository as it is today
 
-- **The folder doesn't exist yet.** `packages/billing-limits/` is `@devresponse/voice-billing-limits`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every method runs in the organization's transaction it is given (`OrgTransaction`), and reads and moves only that organization's rows.
+- **The folder doesn't exist yet.** `modules/billing/limits/` is `@devresponse/voice-billing-limits`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every method runs in the organization's transaction it is given (`OrgTransaction`), and reads and moves only that organization's rows.
 - **The tables are yours.** `billing_accounts` and `billing_periods` are listed in `packages/db/SCHEMA.md` with W1-LIM as their owner, with every column (`call_limit_seconds` and `paid_until` included); your own migrations create them with `voice_org_table(...)`. CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **The routes.** `putManagedAccount` (`PUT /v1/ops/billing/accounts/{org}/managed`) and `deleteManagedAccount` (`DELETE`, after which Free limits apply) are declared in `packages/api-kit/src/catalog/ops/billing.ts`; the put's body is `ManagedAccountPutSchema`: allowances and an optional call limit, 30 minutes when left out. Pass the catalog's own route objects to `createRouter` in your `src/routes.ts`. W1-OPS's operator screen calls them (Q196). The other operator billing routes there are W4-BAPI's.
 - **The operator's organization routes read you.** W1-API's `GET` and `PATCH /v1/ops/orgs/{id}` show and change a managed account's allowances and the outbound switch through `managedTerms` and `changeManagedTerms` (Q253), and its number routes read the `phoneNumbers` allowance from them. An organization the operator has just enabled has no account: every method treats it as `free`, its first cycle starting when the service first reads it, as `FakeBillingLimits` does, so enabling an organization opens nothing (Q253).

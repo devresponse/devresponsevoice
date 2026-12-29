@@ -21,7 +21,7 @@ import {
   REQUIRED_WITH_API_KIT,
   runEverywhere,
 } from '../src/scripts.ts';
-import { ROLES, smokeRole } from '../src/smoke.ts';
+import { ROLES, smokeRole, staleDatabaseHint } from '../src/smoke.ts';
 
 const onBun = typeof process.versions.bun === 'string';
 
@@ -73,6 +73,18 @@ describe('smoke', () => {
     },
     { timeout: 20_000 },
   );
+});
+
+describe("the smoke's migrations", () => {
+  it('say what to do when the database holds an earlier build of the baselines, and only then', () => {
+    expect(
+      staleDatabaseHint(
+        'MigrationError: the migrations and the database disagree; nothing was applied:\n  db/migrations/20261229000700_knowledge_baseline.sql changed after it was applied',
+      ),
+    ).toContain('new, empty database');
+    expect(staleDatabaseHint('  20261201000000_gone was applied but its file is gone')).toContain('DATABASE_URL');
+    expect(staleDatabaseHint('connect ECONNREFUSED 127.0.0.1:5432')).toBeNull();
+  });
 });
 
 describe('the environment the checks give the server', () => {
@@ -163,10 +175,10 @@ describe('generated files', () => {
   });
 
   it('refuses generated files in a pull request, except the first lock file', () => {
-    const changed = ['bun.lock', 'packages/api-kit/openapi.json', 'packages/events/src/index.ts'];
+    const changed = ['bun.lock', 'packages/api-kit/openapi.json', 'modules/webhooks/service/src/index.ts'];
     expect(forbiddenChanges(changed, () => true)).toEqual(['bun.lock', 'packages/api-kit/openapi.json']);
     expect(forbiddenChanges(changed, (path) => path !== 'bun.lock')).toEqual(['packages/api-kit/openapi.json']);
-    expect(forbiddenChanges(['packages/events/src/index.ts'], () => true)).toEqual([]);
+    expect(forbiddenChanges(['modules/webhooks/service/src/index.ts'], () => true)).toEqual([]);
   });
 
   it('lets the merge bot commit generated files only, and know its own commit by them', () => {
@@ -174,7 +186,7 @@ describe('generated files', () => {
     expect(notGenerated(['bun.lock', '.github/workflows/ci.yml'])).toEqual(['.github/workflows/ci.yml']);
     expect(isRegeneration(['bun.lock'])).toBe(true);
     expect(isRegeneration(['bun.lock', 'packages/api-kit/openapi.json', 'packages/api-client/src/a.ts'])).toBe(true);
-    expect(isRegeneration(['bun.lock', 'packages/events/package.json'])).toBe(false);
+    expect(isRegeneration(['bun.lock', 'modules/webhooks/service/package.json'])).toBe(false);
     expect(isRegeneration([])).toBe(false);
   });
 });
@@ -187,7 +199,11 @@ describe('regenerate', () => {
 
   it('finds the generators by their script, in layout order, whatever packages define one', () => {
     withScratchRepo(
-      { 'apps/server': { generate: 'x' }, 'packages/events': { test: 'x' }, 'packages/cli': { generate: 'y' } },
+      {
+        'apps/server': { generate: 'x' },
+        'modules/webhooks/service': { test: 'x' },
+        'packages/cli': { generate: 'y' },
+      },
       (root) => {
         expect(generators(root)).toEqual(['apps/server', 'packages/cli']);
         expect(packagesWithScript(root, 'openapi:check')).toEqual([]);
@@ -206,7 +222,7 @@ describe('regenerate', () => {
         { command: 'bun', args: ['install', '--frozen-lockfile'], cwd: root },
       ]);
     });
-    withScratchRepo({ 'packages/events': {} }, (root) => {
+    withScratchRepo({ 'modules/webhooks/service': {} }, (root) => {
       expect(regenerationSteps(root).map((step) => step.args.join(' '))).toEqual([
         'install',
         'install --frozen-lockfile',
@@ -217,7 +233,7 @@ describe('regenerate', () => {
 
 describe('scripts every package may define', () => {
   it('are optional until the API kit package exists', () => {
-    withScratchRepo({ 'packages/events': {} }, (root) => {
+    withScratchRepo({ 'modules/webhooks/service': {} }, (root) => {
       for (const script of REQUIRED_WITH_API_KIT) expect(missingRequiredScript(root, script)).toBeNull();
       expect(runEverywhere(root, 'openapi:check')).toBe(0);
     });

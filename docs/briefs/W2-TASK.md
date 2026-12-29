@@ -12,7 +12,7 @@ design sections 2.2 and 10.4 ("Call tasks", "Act as an organization" and the exa
 call task), with the paragraph after the table in 10.3 (callbacks) and 11.1, which the callback's
 consent basis needs, in docs/design/devresponse-voice-design.md. Read nothing else of the design
 unless a question forces you to.
-You own: packages/outbound/tasks/. Write nowhere else. Need a contract change? Open a contract
+You own: modules/calls/tasks/. Write nowhere else. Need a contract change? Open a contract
 change request.
 Build: the `call_tasks` table; the TaskService, whole, as its contract suite defines it (tasks made
 by owners, callbacks made by takeMessage, the attempts the dialer will start and finish, retries and
@@ -25,7 +25,7 @@ Done when: taskServiceContract passes on Bun and Node 24 against Postgres with e
 listed; one organization never reads or changes another's tasks; plus the definition of done in
 AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/outbound/tasks/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/calls/tasks/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -51,7 +51,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w2-task-<slug>` (AGENTS.md rule 8). A suggested order: the table and the service, passing the suite; then the routes and the events.
-- **The folder doesn't exist yet.** `packages/outbound/tasks/` is `@devresponse/voice-outbound-tasks`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
+- **The folder doesn't exist yet.** `modules/calls/tasks/` is `@devresponse/voice-outbound-tasks`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources.
 - **What waits for Wave 2** (`QUESTIONS.md` Q38). Build the whole service now: the suite defines every method, and the attempt methods are changes to your own rows that nothing calls until the dialer (W2-DIAL) exists. Booking reminders (the tasks made from W1-APPT's appointments with `reminder_call`), the dialer and the inputs it gathers for mayCall come in Wave 2.
 - **mayCall.** `create` and `createCallback` ask mayCall before storing a task (contracts Q113, Q160, Q231). Take it as a factory option with the shape of the fake's `FakeTaskMayCall`, defined in your own package: `(tx, task: MayCallTask, now: Date) => Promise<MayCallResult>`. Only a standing reason (`MayCallStandingReasonSchema`) changes what the service does. Your test harness passes a stub that answers what the suite's `setMayCallAnswer` set. In Wave 1 the server passes a stand-in that answers `{ allow: false, reason: 'outbound_disabled', nextAttemptAt: null }` for every task, which is what the rules engine would answer anyway, since nothing sets `orgs.outbound_enabled_at` before Wave 2. So every callback is `held` and its message says `staff_will_call`, and `POST /v1/call-tasks` answers 422. In Wave 2 the integrator passes the dialer's gatherer over W2-RULES's mayCall instead, with no change to your package.
 - **The service and its wiring.** Export a factory, such as `createTaskService(services, { callbackDelaySeconds, mayCall })`, that the integrator wires as `domains.tasks` with `callbackDelaySeconds` 900 (contracts Q111). Read the other services when a method runs, with `domain(services, key)`: `contacts` (W1-API), `messages` and `appointments` (W1-APPT), `consent` (W2-CONS, built beside you) and `events` (W1-EVT). Never construct them: the message service calls yours from `takeMessage`, so the two need each other, and the server builds each once. `orgs.auto_callback` is read from the organization's own row in its transaction. Times come from `services.now`, never the database's clock. Your test harness passes fakes; the suite's `recordPreference` and `consentHistory` go to the consent service you give it.

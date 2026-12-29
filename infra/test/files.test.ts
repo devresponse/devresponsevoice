@@ -54,7 +54,7 @@ describe('the Postgres image (4.4, NF-17)', () => {
 
   it("reports the backups dead man's switch only after a backup and its delete both succeeded (13.4)", () => {
     expect(DEAD_MANS_SWITCHES.backups.owner).toBe('W1-INFRA');
-    expect(read('postgres/voice-backups-switch.sql')).toContain("voice_report_dead_mans_switch('backups', age_ms)");
+    expect(read('postgres/voice-backups-switch.sql')).toContain("ops.report_switch('backups', age_ms)");
     expect(dockerfile).toContain(
       'COPY infra/postgres/voice-backups-switch.sql infra/postgres/voice-volume-report.sql /usr/local/share/voice/',
     );

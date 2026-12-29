@@ -47,7 +47,7 @@ const DATABASE_URL: VariableSpec = {
 /**
  * Where the edge and the runner reach the parser (7.7 "Where": its own service, only on the private
  * network), built by Railway from the parser service's private host name. Without it, document
- * extraction fails, naming `PARSER_URL` (packages/parser).
+ * extraction fails, naming `PARSER_URL` (modules/knowledge/parser).
  */
 const PARSER_URL: VariableSpec = { literal: `http://\${{parser.RAILWAY_PRIVATE_DOMAIN}}:${PORT}` };
 

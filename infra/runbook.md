@@ -42,10 +42,10 @@ The edge and the runner don't start without these.
 | Variable | What to set |
 | --- | --- |
 | `CALL_TOKEN_KEYS` | A kid such as `2026-12`, a colon, then a new secret from `openssl rand -base64 32`, a different one in each environment (docs/briefs/QUESTIONS.md Q39, decided 9 December 2026). Rotation: packages/api-kit runbook, "Rotating the call token keys". |
-| `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (packages/outbound/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
+| `DO_NOT_CALL_HMAC_KEYS` | The same form, with a secret of its own. Keep every key as long as entries made under it are kept, or those numbers can't be found on the list again (modules/calls/consent runbook, "Rotating the do-not-call key"; docs/briefs/QUESTIONS.md Q39). |
 | `KIT_URL` | DevResponse Kit's public origin, which is also the `iss` of its tokens (kit `docs/configuration.md`, "Connecting Voice, step by step", step 2): the one kit's in both environments until staging has a kit of its own (below, "One kit, then a kit for staging"). |
-| `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; packages/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
-| `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (packages/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
+| `KMS_KEY_ID` | The ARN of the AWS KMS key, or of its alias, that wraps organization keys: a symmetric key in `ca-central-1` with our own key material, escrowed offline (7.5; modules/ops/credentials runbook, "KMS"). Staging needs one too: the local key wrapper refuses to start where `NODE_ENV` is `production`, which the file sets everywhere. |
+| `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | From the environment's own OpenAI project: an API key of that project, the project's ID (`proj_…`), and the `whsec_` secret of the project's webhook, whose URL is `https://<edge domain>/hooks/openai/env_openai` (modules/ops/credentials runbook, "The operator's own keys"). Each environment needs its own project, since a project sends every incoming call to its webhook. |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | From the environment's own Twilio account or subaccount: its `AC…` SID, an API key made in it (`SK…` and its secret), and its auth token, which checks Twilio's webhook signatures. Each environment needs its own account, since the safety net keeps one Function and one map per account under fixed names (apps/server QUESTIONS.md Q12). |
 
 ### Before Check 1 on staging
@@ -57,14 +57,14 @@ The roles start without these, but the part named fails until they are set.
 | `VOICE_PUBLIC_ORIGIN` | `https://staging.voice.devresponse.com`, or `https://api.voice.devresponse.com` in production: the edge's domain (step 6), with no path or trailing slash. Vendors send webhooks there and engines reach the tools there; buying a number refuses without it. The kit's own `VOICE_PUBLIC_ORIGIN` names the same origin. |
 | `VOICE_PLATFORM_TRUNK_NAME` | `voice-staging`, or `voice-production` in production. The runner makes the operator's trunk at the carrier under that name within a minute, which buying a number needs (apps/server runbook, "Buying a number answers 503, or the runner logs "platform trunk: ...""). |
 | `VOICE_OPERATOR_ORG_ID` | The kit ID of DevResponse's own organization, the same UUID as the kit's `VOICE_OPERATOR_ORG_ID`. The operator keys count only on its tokens, so `/v1/ops` refuses everyone without it. |
-| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (packages/org-api runbook). The kit allows one active platform client, so until staging has a kit of its own (below), staging holds it and production waits. |
+| `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | The platform client the kit shows once when it is registered (kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). The organization sync and the people lookups behind staff emails use it (modules/core/org-api runbook). The kit allows one active platform client, so until staging has a kit of its own (below), staging holds it and production waits. |
 | `VOICE_UI_ORIGIN` | The Voice UI's origin, once `app-voice` is deployed: a browser origin the API allows (10.8). |
 | `API_BROWSER_ORIGINS` | Unset. Other products' sites that call `/v1` from their own pages, separated by commas, such as `https://www.allopages.com`. The text chat's widget doesn't need it. |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | The Cloudflare account ID, `voice-files-<env>`, and an R2 token with Object Read & Write on that bucket only (step 1): uploads, documents, greetings and recordings. |
 | `R2_DELETION_LOG_BUCKET`, `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | `voice-deletion-log-<env>` and a second token with Object Read & Write on that bucket only (step 1): the deletion log a restore replays. |
 | `SES_FROM`, `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`, `SES_REGION`, `SES_CONFIGURATION_SET` | Email's live adapter: a sender on a verified SES identity, such as `DevResponse <alerts@voice.devresponse.com>`, and the access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity`. The region defaults to `ca-central-1`; the configuration set is optional. An account still in SES's sandbox sends only to verified addresses, which is enough for staging; production needs SES's production access. |
 | `KMS_AWS_ACCESS_KEY_ID`, `KMS_AWS_SECRET_ACCESS_KEY`, `KMS_REGION` | The access key of an IAM user allowed only `kms:Encrypt` and `kms:Decrypt` on that key, since Railway has no AWS role to take. The region defaults to `ca-central-1`. |
-| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated: for the pilot, Yuri's own address in both, on staging and production (packages/observability QUESTIONS.md Q5, decided 9 December 2026). Unset, pages and the digest are off (packages/observability runbook). |
+| `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Where pages and the daily digest go, comma separated: for the pilot, Yuri's own address in both, on staging and production (modules/ops/observability QUESTIONS.md Q5, decided 9 December 2026). Unset, pages and the digest are off (modules/ops/observability runbook). |
 
 ### Before production takes calls
 
@@ -73,9 +73,10 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | Variable | What to set |
 | --- | --- |
 | `POSTMARK_SERVER_TOKEN`, `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Email's fallback: the Server API token of the Postmark server that sends, and a sender on a confirmed signature or domain. The stream defaults to `outbound`. |
+| `EMAIL_INBOUND_SECRET` | The secret the receiving mail service sends with each mail it posts to `/hooks/email/{routeToken}` (`Authorization: Bearer …`), from `openssl rand -base64 32`, a different one in each environment. Unset, the email channel takes no mail in (modules/email/service runbook). |
 | `ANTHROPIC_API_KEY`, `ANTHROPIC_TEXT_MODEL`, `ANTHROPIC_CHAT_MODEL` | The fallback of the LLM jobs and of text chat answers: the platform's Anthropic key. Both models default to `claude-haiku-5-5`. |
-| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (packages/observability runbook, "Probe calls and API checks"). |
-| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (packages/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
+| `OBSERVABILITY_PROBE_ORG_ID`, `OBSERVABILITY_PROBE_FROM`, `OBSERVABILITY_PROBE_TO`, `OBSERVABILITY_PROBE_PASSPHRASE` | The probe calls, a real call every 5 minutes to a test organization, counted in the SLOs during the pilot (docs/briefs/QUESTIONS.md Q35); with any one unset they are off (modules/ops/observability runbook, "Probe calls and API checks"). |
+| `OBSERVABILITY_HEARTBEAT_URL` | The paging tool's heartbeat address. Before production, Yuri chooses a paging tool that takes email and checks a heartbeat (modules/ops/observability QUESTIONS.md Q5); its email address then goes into `OBSERVABILITY_PAGE_EMAILS`. |
 
 ### Later
 
@@ -84,7 +85,7 @@ Email and LLM jobs have their fallbacks Ready from phase 1 (7.4), and production
 | `COHERE_API_KEY`, `VOYAGE_API_KEY` | The embeddings' fallbacks, Coded in phase 1 (7.4): a key when one is made Ready. |
 | `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Storage's fallback, Coded in phase 1: the AWS bucket and an IAM user limited to it. The region defaults to `ca-central-1`. |
 | `ULTRAVOX_API_KEY`, `ULTRAVOX_WEBHOOK_SECRET`, `ELEVENLABS_API_KEY`, `ELEVENLABS_WEBHOOK_SECRET`, `TELNYX_API_KEY`, `TELNYX_WEBHOOK_SECRET` | The phase 3 voice engines and carrier, once their adapters are Ready. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Export to a monitoring provider, if one is used: Voice keeps its own metric store either way (packages/observability runbook, "The OTLP export"). |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` | Export to a monitoring provider, if one is used: Voice keeps its own metric store either way (modules/ops/observability runbook, "The OTLP export"). |
 
 ### Leave as they are
 
@@ -104,7 +105,8 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `CHAT_ON_EDGE` | On: the edge serves the text chat too. Set `false` on `edge` once the `chat` service answers on its own domain and every website's script tag names that domain (QUESTIONS.md Q16). |
 | `CHAT_CLIENT_IP_HEADER` | `x-real-ip`, which Railway's proxy sets: the visitor's address, for the text chat's limits. |
 | `CHAT_WIDGET_DIR` | Unset: the image has the built widget in its default folder. |
-| `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (packages/chat runbook). |
+| `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (modules/chat/service runbook). |
+| `EMAIL_SENDING_DOMAINS` | The domains the email vendors may send from, comma separated, such as `mail.devresponse.com`. Unset: every organization's mail goes from the email adapter's own sender with Reply-To its mailbox (modules/email/service runbook). |
 | `RUNNER_CLIENT_DELEGATION` | Off: tools go through Responses delegation unless phase 0 measures client delegation at least 300 ms faster (4.3; 20.1 row 10). |
 | `OBSERVABILITY_SWITCHES_OFF` | Only where nothing archives, such as a developer's computer: on Railway, Postgres archives. |
 
@@ -159,21 +161,21 @@ Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2
 
 ### Alert: the `backups` dead man's switch (13.4)
 
-After each daily base backup **and** its `wal-g delete` both succeed, the loop reports the age of the oldest base backup kept, counted from its start and leaving out legal holds, to `dead_mans_switches` in the voice database (`postgres/voice-backups-switch.sql`), and logs `voice-backup: reported the backups switch: the oldest base backup kept is <ms> ms old`. W1-OPS pages when no report came for **26 hours**, or a report's age passes **32 days** (contracts `DEAD_MANS_SWITCHES.backups`; QUESTIONS.md Q14). The newest report, in the postgres service's shell:
+After each daily base backup **and** its `wal-g delete` both succeed, the loop reports the age of the oldest base backup kept, counted from its start and leaving out legal holds, to `ops.dead_mans_switches` in the voice database (`postgres/voice-backups-switch.sql`), and logs `voice-backup: reported the backups switch: the oldest base backup kept is <ms> ms old`. W1-OPS pages when no report came for **26 hours**, or a report's age passes **32 days** (contracts `DEAD_MANS_SWITCHES.backups`; QUESTIONS.md Q14). The newest report, in the postgres service's shell:
 
 ```sh
-psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FROM dead_mans_switches WHERE name = 'backups'"
+psql -U postgres -d voice -c "SELECT age_ms / 86400000.0 AS days, reported_at FROM ops.dead_mans_switches WHERE name = 'backups'"
 ```
 
 - **No report for 26 hours.** Read the last `voice-backup:` lines in `postgres`'s log; the error just above each says why.
   - `base backup failed` or `retention failed`: usually the R2 token, the bucket's lock or the network. Fix it, then take a round now: `rm /var/lib/postgresql/voice/last-backup` in the postgres shell; the loop backs up within 10 minutes, deletes and reports.
-  - `could not report the backups switch`: the backup and the delete worked, the report didn't. On a new server before its first migration this is expected: the function doesn't exist yet. Otherwise check the function is there (`psql -U postgres -d voice -c '\df voice_report_dead_mans_switch'`) and the database accepts writes, then take a round as above.
+  - `could not report the backups switch`: the backup and the delete worked, the report didn't. On a new server before its first migration this is expected: the function doesn't exist yet. Otherwise check the function is there (`psql -U postgres -d voice -c '\df ops.report_switch'`) and the database accepts writes, then take a round as above.
   - No `voice-backup:` line for a day: the loop isn't running. Redeploy `postgres`; the loop starts with the server. WAL archiving is watched apart from this, by the `wal_archive` switch.
 - **Age past 32 days.** The deletes run but keep a backup they shouldn't: `wal-g backup-list --detail` shows which. If it is held on purpose, mark it permanent (above) and write down why. Otherwise read the delete's output in the log, and ask the integrator before deleting anything by hand: only `wal-g delete` may delete, and the bucket's lock refuses anything younger than 30 days.
 
 ## The database is full (13.4)
 
-**Page:** `volume:postgres`, while the volume holds 80% of its size or more. The backup loop measures what the volume holds every 10 minutes (`du` of `/var/lib/postgresql`) and reports it with `VOICE_VOLUME_BYTES` (`volume_reports`; docs/briefs/QUESTIONS.md Q44); W1-OPS's evaluator pages from the newest report. With `VOICE_VOLUME_BYTES` unset, or no report for an hour, nothing pages and the daily digest says why: `voice-backup: could not report what the volume holds` in Postgres's log says the loop couldn't send one. Railway's own count can run ahead of `du`'s (First checks, 1): if its metrics show more than the reports do, set `VOICE_VOLUME_BYTES` lower by the difference, so the page still comes at 80% of what Railway counts. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
+**Page:** `volume:postgres`, while the volume holds 80% of its size or more. The backup loop measures what the volume holds every 10 minutes (`du` of `/var/lib/postgresql`) and reports it with `VOICE_VOLUME_BYTES` (`ops.volume_reports`; docs/briefs/QUESTIONS.md Q44); W1-OPS's evaluator pages from the newest report. With `VOICE_VOLUME_BYTES` unset, or no report for an hour, nothing pages and the daily digest says why: `voice-backup: could not report what the volume holds` in Postgres's log says the loop couldn't send one. Railway's own count can run ahead of `du`'s (First checks, 1): if its metrics show more than the reports do, set `VOICE_VOLUME_BYTES` lower by the difference, so the page still comes at 80% of what Railway counts. The likeliest cause pages first, as `switch:wal_archive`. Once Postgres is down Voice can't page (its evaluator needs the database), so the paging tool's heartbeat check pages instead ([heartbeat-quiet.md](../docs/runbooks/heartbeat-quiet.md)). Railway's own warning and monitor are under "First checks" and "Afterwards". Design 13.4.
 
 Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/lib/postgresql` on `postgres`: the data with its WAL (`18/docker`, with `pg_wal` inside) and the backup loop's marker (`voice/`). The backups are in R2, not on the volume. `infra/railway/project.ts` gives the volume no size, so it has Railway's default (5 GB on Hobby, 50 GB on Pro) until someone grows it.
 
@@ -230,20 +232,20 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 
 | Job | When (UTC) | Deletes |
 | --- | --- | --- |
-| `retention.purge` | 03:17 daily | Each organization's call turns (`call_turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `usage` older than 7 years |
-| `appointments.retention` | 03:27 daily | Messages and proof words past each organization's transcript retention |
+| `retention.purge` | 03:17 daily | Each organization's call turns (`calls.turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `billing.usage` older than 7 years |
+| `calls.messages_retention` | 03:27 daily | Messages (calls' callback requests, safety-net voicemails with no recording kept, chat hand-offs) and proof words past each organization's transcript retention |
 | `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
 | `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
-| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
-| `chat.retention` | 04:07 daily | Text chats (`chat_conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
-| `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
+| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`calls.do_not_call`) past their `expires_at`, 1,000 per transaction |
+| `chat.retention` | 04:07 daily | Text chats (`chat.conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
+| `knowledge.drift` | 04:13 daily | Unanswered questions (`knowledge.unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
-| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`observability_metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
+| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`ops.metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
 | `uploads.cleanup` | every 15 minutes | Uploads left unattached for 24 hours |
 | pg-boss's upkeep | in each runner | Finished jobs older than 7 days (schema `pgboss`; pg-boss's default) |
 
-Tables no job trims by age, such as the knowledge tables (`kb_*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
+Tables no job trims by age, such as the knowledge module's tables (`knowledge.*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
 
 Deleted rows don't give room back to the volume: once a vacuum has passed, Postgres reuses it for the same table's new rows. So purges slow the growth; they don't lower the use, and they can't help once the volume is full. Autovacuum runs on its own; after a large purge, `VACUUM (VERBOSE) <table>` makes the room reusable at once. `VACUUM FULL <table>` copies a table to give its room back to the file system, but it blocks the table's reads and writes while it runs, it needs room for the copy, and Railway's count may not go down: use it only for a table that is mostly dead rows, once the volume has room, and with the integrator. A `CHECKPOINT` frees next to nothing. Never delete files under `/var/lib/postgresql/18/docker` (the data, with `pg_wal`) or run `pg_resetwal`: recovery and restores need that WAL.
 
@@ -253,7 +255,7 @@ Deleted rows don't give room back to the volume: once a vacuum has passed, Postg
 
 - `df -h /var/lib/postgresql` and Railway's count both show room: weeks of it at the growth per day.
 - `pg_stat_archiver` shows `last_archived_time` within the last minute and `failed_count` no longer rising; WAL is back under about 1 GB, with a file or two waiting.
-- `SELECT name, age_ms, reported_at FROM dead_mans_switches ORDER BY name` shows each switch reported within its stale time (5 minutes, or 26 hours for `storage_reconciler` and `backups`), and the pages resolve.
+- `SELECT name, age_ms, reported_at FROM ops.dead_mans_switches ORDER BY name` shows each switch reported within its stale time (5 minutes, or 26 hours for `storage_reconciler` and `backups`), and the pages resolve.
 - `GET /v1/ops/health` lists the copies and the queues drain (`queue_depth`), the paging tool hears the heartbeat again, and the safety net stops taking calls.
 
 **Who to tell.** If Postgres went down, callers got the safety net: follow the incident steps in [the runbook index](../docs/runbooks/README.md#incidents). If archiving was fixed before anything filled, nobody outside.

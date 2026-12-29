@@ -178,80 +178,87 @@
       "database": "driver"
     },
     {
-      "path": "packages/failover",
+      "path": "modules/ops/failover",
       "name": "@devresponse/voice-failover",
       "owner": "W1-FAIL",
       "kind": "domain"
     },
     {
-      "path": "packages/credentials",
+      "path": "modules/ops/credentials",
       "name": "@devresponse/voice-credentials",
       "owner": "W1-CRED",
       "kind": "domain"
     },
     {
-      "path": "packages/events",
+      "path": "modules/webhooks/service",
       "name": "@devresponse/voice-events",
       "owner": "W1-EVT",
       "kind": "domain"
     },
     {
-      "path": "packages/uploads",
+      "path": "modules/core/uploads",
       "name": "@devresponse/voice-uploads",
       "owner": "W1-UPL",
       "kind": "domain"
     },
     {
-      "path": "packages/knowledge",
+      "path": "modules/knowledge/service",
       "name": "@devresponse/voice-knowledge",
       "owner": "W1-KNOW",
       "kind": "domain"
     },
     {
-      "path": "packages/parser",
+      "path": "modules/knowledge/parser",
       "name": "@devresponse/voice-parser",
       "owner": "W1-PARSE",
       "kind": "service"
     },
     {
-      "path": "packages/appointments",
+      "path": "modules/appointments/service",
       "name": "@devresponse/voice-appointments",
       "owner": "W1-APPT",
       "kind": "domain"
     },
     {
-      "path": "packages/calls/setup",
+      "path": "modules/calls/messages",
+      "name": "@devresponse/voice-calls-messages",
+      "owner": "W1-APPT",
+      "kind": "domain",
+      "note": "Messages (callbacks, safety-net voicemails, the chat hand-offs listed with them), caller verification, the voicemail email and message retention, in the calls schema."
+    },
+    {
+      "path": "modules/calls/setup",
       "name": "@devresponse/voice-calls-setup",
       "owner": "W1-SETUP",
       "kind": "domain"
     },
     {
-      "path": "packages/calls/runner",
+      "path": "modules/calls/runner",
       "name": "@devresponse/voice-calls-runner",
       "owner": "W1-RUN",
       "kind": "domain"
     },
     {
-      "path": "packages/tools",
+      "path": "modules/calls/tools",
       "name": "@devresponse/voice-tools",
       "owner": "W1-TOOLS",
       "kind": "domain",
       "note": "The MCP and HTTPS tool server (design 10.3). Not the toolchain/ folder."
     },
     {
-      "path": "packages/org-api",
+      "path": "modules/core/org-api",
       "name": "@devresponse/voice-org-api",
       "owner": "W1-API",
       "kind": "domain"
     },
     {
-      "path": "packages/billing-limits",
+      "path": "modules/billing/limits",
       "name": "@devresponse/voice-billing-limits",
       "owner": "W1-LIM",
       "kind": "domain"
     },
     {
-      "path": "packages/safety-net",
+      "path": "modules/calls/safety-net",
       "name": "@devresponse/voice-safety-net",
       "owner": "W1-SAFE",
       "kind": "domain",
@@ -259,60 +266,86 @@
       "note": "Twilio-specific by design (7.1, 9.1): the Function and the map pushed to Twilio Sync. See QUESTIONS.md."
     },
     {
-      "path": "packages/observability",
+      "path": "modules/ops/observability",
       "name": "@devresponse/voice-observability",
       "owner": "W1-OPS",
       "kind": "domain"
     },
     {
-      "path": "packages/outbound/rules",
+      "path": "modules/calls/rules",
       "name": "@devresponse/voice-outbound-rules",
       "owner": "W2-RULES",
       "kind": "domain",
       "note": "mayCall() is pure (design 11.2); it should need contracts only."
     },
     {
-      "path": "packages/outbound/consent",
+      "path": "modules/calls/consent",
       "name": "@devresponse/voice-outbound-consent",
       "owner": "W2-CONS",
       "kind": "domain"
     },
     {
-      "path": "packages/outbound/tasks",
+      "path": "modules/calls/history",
+      "name": "@devresponse/voice-calls-history",
+      "owner": "W1-API",
+      "kind": "domain"
+    },
+    {
+      "path": "modules/calls/tasks",
       "name": "@devresponse/voice-outbound-tasks",
       "owner": "W2-TASK",
       "kind": "domain"
     },
     {
-      "path": "packages/outbound/dialer",
+      "path": "modules/calls/dialer",
       "name": "@devresponse/voice-outbound-dialer",
       "owner": "W2-DIAL",
       "kind": "domain"
     },
     {
-      "path": "packages/outbound/voicemail",
+      "path": "modules/calls/voicemail",
       "name": "@devresponse/voice-outbound-voicemail",
       "owner": "W2-VM",
       "kind": "domain"
     },
     {
-      "path": "packages/outbound/caller-id",
+      "path": "modules/calls/caller-id",
       "name": "@devresponse/voice-outbound-caller-id",
       "owner": "W2-CID",
       "kind": "domain"
     },
     {
-      "path": "packages/chat",
+      "path": "modules/chat/service",
       "name": "@devresponse/voice-chat",
       "owner": "W2-CHAT",
       "kind": "domain"
     },
     {
-      "path": "packages/chat-widget",
+      "path": "modules/sms/service",
+      "name": "@devresponse/voice-sms-service",
+      "owner": "W2-SMS",
+      "kind": "domain"
+    },
+    {
+      "path": "modules/inbox/service",
+      "name": "@devresponse/voice-inbox-service",
+      "owner": "W2-INBOX",
+      "kind": "domain",
+      "note": "The unified inbox: a read model built from the channels' events (db/README.md, \"The inbox\"). It writes only the inbox schema; replies and \"mark handled\" go out as inbox events."
+    },
+    {
+      "path": "modules/chat/widget",
       "name": "@devresponse/voice-chat-widget",
       "owner": "W2-CHAT",
       "kind": "widget",
       "note": "Browser code: the loader and the panel (design 21.2). Bundled when the image is built."
+    },
+    {
+      "path": "modules/email/service",
+      "name": "@devresponse/voice-email-service",
+      "owner": "W2-EMAIL",
+      "kind": "domain",
+      "note": "The email channel with contacts: mailboxes, threads, mails in object storage, the inbound webhook, bounces and suppressions, inbox replies, retention. Staff notices stay on withFailover('email')."
     },
     {
       "path": "packages/connector",
@@ -322,32 +355,32 @@
       "note": "The MCP servers a person connects to Claude (design 10.11). It has no table; it calls /v1 in the same process."
     },
     {
-      "path": "packages/campaigns",
+      "path": "modules/calls/campaigns",
       "name": "@devresponse/voice-campaigns",
       "owner": "W5-CAMP",
       "kind": "domain"
     },
     {
-      "path": "packages/billing/catalog",
+      "path": "modules/billing/catalog",
       "name": "@devresponse/voice-billing-catalog",
       "owner": "W4-CAT",
       "kind": "domain",
       "note": "Holds billing/catalog.json (design 14.3). See QUESTIONS.md."
     },
     {
-      "path": "packages/billing/rating",
+      "path": "modules/billing/rating",
       "name": "@devresponse/voice-billing-rating",
       "owner": "W4-RATE",
       "kind": "domain"
     },
     {
-      "path": "packages/billing/api",
+      "path": "modules/billing/api",
       "name": "@devresponse/voice-billing-api",
       "owner": "W4-BAPI",
       "kind": "domain"
     },
     {
-      "path": "packages/drills",
+      "path": "modules/ops/drills",
       "name": "@devresponse/voice-drills",
       "owner": "W3-DRILL",
       "kind": "domain",

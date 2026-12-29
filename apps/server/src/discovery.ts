@@ -2,6 +2,7 @@
 // each package, never from a central list.
 //   src/routes.ts      exports `routes`, an OpenAPIHono router (or as its default export)
 //   src/jobs.ts        exports `jobs`, the package's job definitions (F5 runs them)
+//   src/consumers.ts   exports `consumers`, the module events it applies (the event relay runs them)
 //   runbook.md         the package's runbook (W1-OPS indexes them)
 // The workspace's packages, the environment declarations (`src/env.ts`) and the service folders come
 // from @devresponse/voice-core; migrations from @devresponse/voice-db. The toolchain and the phase 0
@@ -68,6 +69,23 @@ export async function discoverJobs(packages: readonly WorkspacePackage[]): Promi
     if (module === null) continue;
     if (!('jobs' in module)) throw new Error(`${pkg.path}/src/jobs.ts must export \`jobs\` (AGENTS.md rule 4)`);
     out.push({ package: pkg.name, jobs: module.jobs });
+  }
+  return out;
+}
+
+export interface DiscoveredConsumers {
+  package: string;
+  consumers: unknown;
+}
+
+/** Every package's `src/consumers.ts` export `consumers`: the module events it applies (the relay's). */
+export async function discoverConsumers(packages: readonly WorkspacePackage[]): Promise<DiscoveredConsumers[]> {
+  const out: DiscoveredConsumers[] = [];
+  for (const pkg of packages) {
+    const module = await importIfExists(pkg, 'src/consumers.ts');
+    if (module === null) continue;
+    if (!('consumers' in module)) throw new Error(`${pkg.path}/src/consumers.ts must export \`consumers\``);
+    out.push({ package: pkg.name, consumers: module.consumers });
   }
   return out;
 }

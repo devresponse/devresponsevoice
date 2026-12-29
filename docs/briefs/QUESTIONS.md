@@ -225,7 +225,7 @@ Questions the design didn't answer while the integrator filled in and corrected 
 
 **Design.** 13.4: "Alerts on the burn rate of each SLO (fast burn pages, slow burn goes to the digest)." The design gives no rates or windows.
 
-**Reading.** The multiwindow burn rates of Google's SRE workbook, for a month's budget. A page when 2% of the budget burns in an hour (a burn rate of 14.4 over the last hour and over the last 5 minutes) or 5% in 6 hours (6 over 6 hours and over 30 minutes); the digest when 10% burns in 3 days (1 over 3 days and over 6 hours). A page also needs at least 3 bad events in its long window, so at the pilot's volume one failed call doesn't wake anybody; a real outage still pages through the probes, two failed in a row. An alert resolves after its condition has been false for 5 minutes in a row. The numbers are constants in `packages/observability`, for Yuri to change.
+**Reading.** The multiwindow burn rates of Google's SRE workbook, for a month's budget. A page when 2% of the budget burns in an hour (a burn rate of 14.4 over the last hour and over the last 5 minutes) or 5% in 6 hours (6 over 6 hours and over 30 minutes); the digest when 10% burns in 3 days (1 over 3 days and over 6 hours). A page also needs at least 3 bad events in its long window, so at the pilot's volume one failed call doesn't wake anybody; a real outage still pages through the probes, two failed in a row. An alert resolves after its condition has been false for 5 minutes in a row. The numbers are constants in `modules/ops/observability`, for Yuri to change.
 
 **Decided** (Yuri, 9 December 2026, item 13 of the open decisions after Wave 1): as read.
 

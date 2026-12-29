@@ -140,7 +140,7 @@ const KNOWLEDGE = anyOf('voice.knowledge.manage');
 const OUTBOUND = anyOf('voice.outbound.manage');
 /**
  * Call tasks are read by the staff who read messages too, so they see the callbacks held for them
- * (Yuri, 9 December 2026; packages/outbound/tasks QUESTIONS.md Q5).
+ * (Yuri, 9 December 2026; modules/calls/tasks QUESTIONS.md Q5).
  */
 const CALL_TASKS_READ = anyOf('voice.outbound.manage', 'voice.calls.read', 'voice.calls.manage');
 const CREDENTIALS = anyOf('voice.credentials.manage');
@@ -181,10 +181,14 @@ export const ROUTE_GROUPS = [
   'campaigns',
   'appointments',
   'messages',
+  'sms',
+  'inbox',
   'chat.widgets',
   'chat.channels',
   'chat.conversations',
   'chat.usage',
+  'email.mailboxes',
+  'email.threads',
   'dashboard',
   'usage',
   'billing.plans',
@@ -352,6 +356,14 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   /** 10.4 "Messages": taken by agents on calls (IN-3); updating one is `voice.calls.manage` (review item 54). */
   messages: { api: 'v1', paths: ['/v1/messages'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
+  /** Text threads and their messages (W2-SMS): what texts leave behind, read like calls and messages. */
+  sms: { api: 'v1', paths: ['/v1/sms'], read: CALLS_READ, write: null, actAs: 'read_only' },
+  /**
+   * The unified inbox (db/README.md, "The inbox"): every channel's conversations in one list, read with
+   * the keys that read calls and messages; the team's work on them (status, assignee, snooze, labels,
+   * notes, replies, saved views) is `voice.calls.manage`, like marking a message handled.
+   */
+  inbox: { api: 'v1', paths: ['/v1/inbox'], read: CALLS_READ, write: CALL_OUTPUTS_WRITE, actAs: 'read_write' },
   /** 21.4 "Chat widgets": how an agent answers on a website, so the key that configures agents. */
   'chat.widgets': { api: 'v1', paths: ['/v1/chat/widgets'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
   /** 21.7 step 4: an organization's accounts in messaging apps, whose keys are secrets as credentials are (QUESTIONS.md Q277). */
@@ -378,6 +390,20 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     read: anyOf('voice.agents.manage', 'voice.billing.read', 'voice.billing.manage'),
     write: null,
     actAs: 'read_only',
+  },
+  /**
+   * The email channel's mailboxes (modules/email/service): the addresses an organization writes to its
+   * contacts from and receives their mail at. They configure how the organization answers, as a
+   * widget does, so the key that configures agents.
+   */
+  'email.mailboxes': { api: 'v1', paths: ['/v1/email/mailboxes'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
+  /** The email channel's threads and their mails: what contacts wrote, with the rules of calls' records. */
+  'email.threads': {
+    api: 'v1',
+    paths: ['/v1/email/threads', '/v1/email/messages'],
+    read: CALLS_READ,
+    write: null,
+    actAs: 'read_write',
   },
   /**
    * 10.4 "Dashboard" (NF-21): totals of what other groups list. Any key that reads one of those opens it,

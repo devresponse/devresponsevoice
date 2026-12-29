@@ -13,7 +13,7 @@
 // W1-OPS's telemetry starts first in `start()`, before any work, since core's metric and span helpers
 // do nothing until it runs; it stops last but the database, so the last minute reaches the metric
 // store. The runner's evaluator starts once the jobs run (it reads their metrics and pages through
-// `failover`) and stops first (packages/observability README, "What the server wires").
+// `failover`) and stops first (modules/ops/observability README, "What the server wires").
 
 import { kmsKeyWrapperFromEnv } from '@devresponse/voice-adapter-kms-aws';
 import { createR2Store, r2DeletionLogSettingsFromEnv } from '@devresponse/voice-adapter-storage-r2';
@@ -25,12 +25,9 @@ import {
   type RequestAudit,
   type Services,
 } from '@devresponse/voice-api-kit';
-import {
-  createAppointmentService,
-  createMessageService,
-  createVerificationService,
-} from '@devresponse/voice-appointments';
+import { createAppointmentService } from '@devresponse/voice-appointments';
 import { createBillingLimits } from '@devresponse/voice-billing-limits';
+import { createMessageService, createVerificationService } from '@devresponse/voice-calls-messages';
 import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-runner';
 import {
   type BlobStore,
@@ -48,13 +45,16 @@ import {
   watchCredentialChanges,
 } from '@devresponse/voice-credentials';
 import { createDatabase, createNotifications } from '@devresponse/voice-db';
+import { createEmailService } from '@devresponse/voice-email-service';
 import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 import { createFailoverServices } from '@devresponse/voice-failover';
 import {
   type AdapterFactories,
   bindingStore,
+  collectConsumers,
   collectJobs,
   createAdapterLookup,
+  createRelayJobs,
   type JobSender,
   type Jobs,
   startJobs,
@@ -73,13 +73,14 @@ import {
 import { createConsentService } from '@devresponse/voice-outbound-consent';
 import { createTaskService, outboundDisabledMayCall } from '@devresponse/voice-outbound-tasks';
 import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
+import { createSmsService } from '@devresponse/voice-sms-service';
 import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
 import { createUploadService } from '@devresponse/voice-uploads';
 import { type CodedAdaptersOptions, codedAdapters } from './adapters.ts';
 import { callTokensFromConfig } from './app.ts';
 import { callCapacity } from './capacity.ts';
 import { createDeletionLog } from './deletion-log.ts';
-import { discoverJobs, servicePackages } from './discovery.ts';
+import { discoverConsumers, discoverJobs, servicePackages } from './discovery.ts';
 import { platformTrunkSwitchEffect } from './jobs.ts';
 import { currentRuntime } from './role.ts';
 
@@ -113,6 +114,13 @@ export interface ComposeOptions {
    * passes the vendors' fakes, and reads the entries a deletion logged.
    */
   deletionLogStore?: BlobStore;
+  /**
+   * How often the runner's job scheduler checks for due schedules, in seconds (packages/jobs
+   * `startJobs`). Default: pg-boss's (30). On a new database the scheduler first reads the schedules on
+   * its next check, and only then runs the event relay every second; tests that wait on a module's
+   * events pass 1.
+   */
+  cronMonitorIntervalSeconds?: number;
 }
 
 export interface ComposedServices {
@@ -249,6 +257,8 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   domains.knowledgePurge = createKnowledgePurge({ db, adapters: lookup, now, logger });
   domains.appointments = createAppointmentService(services);
   domains.messages = createMessageService(services);
+  // W2-EMAIL: mail with contacts; staff notices still send through `failover` directly.
+  domains.email = createEmailService(services);
   // W2-RULES's guard replaces the contracts' reference one when it merges (appointments QUESTIONS.md Q16).
   domains.verification = createVerificationService(services, { numberGuard: referenceNumberGuard });
   domains.calls = createCallCommands(services);
@@ -258,6 +268,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   // `outbound_disabled`, so every callback is held for the staff, until W2-DIAL wires its gatherer
   // over W2-RULES's mayCall here (briefs QUESTIONS.md Q38).
   domains.consent = createConsentService(services);
+  // W2-SMS: texts out (caller verification's codes, inbox replies) and the carriers' sms webhooks call
+  // setup verified. Each text goes through the carrier and account that hold its number.
+  domains.sms = createSmsService(services);
   domains.tasks = createTaskService(services, {
     callbackDelaySeconds: CALLBACK_DELAY_SECONDS,
     mayCall: outboundDisabledMayCall,
@@ -297,11 +310,17 @@ export function composeServices(options: ComposeOptions): ComposedServices {
       jobs = await startJobs({
         db,
         services,
-        definitions: collectJobs(await discoverJobs(servicePackages())),
+        definitions: [
+          ...collectJobs(await discoverJobs(servicePackages())),
+          ...createRelayJobs(collectConsumers(await discoverConsumers(servicePackages()))),
+        ],
         work: role === 'runner',
         ...(role === 'runner' ? { events: platformEvents } : {}),
         logger,
         applicationName: `voice-${role}-jobs`,
+        ...(options.cronMonitorIntervalSeconds === undefined
+          ? {}
+          : { cronMonitorIntervalSeconds: options.cronMonitorIntervalSeconds }),
         ...connection,
       });
       services.jobs = jobs;

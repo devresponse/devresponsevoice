@@ -24,7 +24,7 @@ export type { Fetch } from '@devresponse/voice-adapter-embed-http';
 export { env } from './env.ts';
 
 export const VOYAGE_EMBEDDING_MODEL = 'voyage-3.5';
-/** The adapter's ID, as `vendor_bindings` names it. */
+/** The adapter's ID, as `ops.vendor_bindings` names it. */
 export const VOYAGE_EMBEDDER_ID = 'voyage';
 
 /**

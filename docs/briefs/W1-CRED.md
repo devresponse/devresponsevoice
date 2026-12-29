@@ -9,7 +9,7 @@ Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts 
 and QUESTIONS.md entries listed under "The contracts W1-CRED reads" in docs/briefs/W1-CRED.md; and
 design sections 7.5 and 12, and the "Credentials" rows of 10.4 and 16, in
 docs/design/devresponse-voice-design.md. Read nothing else of the design unless a question forces you to.
-You own: packages/credentials/ and packages/adapters/kms-aws/. Write nowhere else. Need a contract
+You own: modules/ops/credentials/ and packages/adapters/kms-aws/. Write nowhere else. Need a contract
 change? Open a contract change request.
 Build: envelope encryption with KMS wrapping and a data-key cache; credentialFor, with no fallback
 for an organization's own carrier account (7.5 "Resolution"); a cache cleared by NOTIFY
@@ -18,7 +18,7 @@ emails. Your resolver is the contracts' CredentialResolver and passes credential
 the AWS KMS adapter and your local wrapper pass keyWrapperContract, on Bun and Node 24.
 Done when: the test list in section 16 ("Credentials") passes, plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/credentials/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/ops/credentials/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -43,7 +43,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 
 ## Notes for this repository as it is today
 
-- **The folders don't exist yet.** `packages/credentials/` is `@devresponse/voice-credentials`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API. `packages/adapters/kms-aws/` is `@devresponse/voice-adapter-kms-aws`, an adapter, the only kind that may import a vendor SDK; it may import the contracts, `packages/core` and the test API (`workspace-layout.json`).
+- **The folders don't exist yet.** `modules/ops/credentials/` is `@devresponse/voice-credentials`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API. `packages/adapters/kms-aws/` is `@devresponse/voice-adapter-kms-aws`, an adapter, the only kind that may import a vendor SDK; it may import the contracts, `packages/core` and the test API (`workspace-layout.json`).
 - Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every query runs inside `withOrg` or `withPlatform`; a pooled connection starts with no privilege at all.
 - **The table is yours.** `credentials` is listed in `packages/db/SCHEMA.md` with W1-CRED as its owner; your own migration creates it with `voice_org_table(...)`. One row per version, as Q5 and Q73 say. CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **The key wrapper.** The AWS KMS adapter wraps each row's data key with the row's ID in the encryption context. The "local fake" on your card is a wrapper of your own for development, such as one whose key comes from the environment; the contracts' `FakeKeyWrapper` can't serve, because the contracts' fakes may be imported by tests only (`testOnlyImports` in `workspace-layout.json`). It must never run in production: the role refuses to start with it there. Record how it knows. Unwrapped data keys are cached in memory, so KMS is not on the call path (7.5).

@@ -7,6 +7,8 @@
     "packages/*/test",
     "packages/*/*/src",
     "packages/*/*/test",
+    "modules/*/*/src",
+    "modules/*/*/test",
     "toolchain/*/src",
     "toolchain/*/test",
     "phase0/src",
@@ -14,9 +16,10 @@
     "apps/*/*.ts",
     "packages/*/*.ts",
     "packages/*/*/*.ts",
+    "modules/*/*/*.ts",
     "toolchain/*/*.ts",
     "phase0/*.ts",
     "infra/**/*.ts"
   ],
-  "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts", "packages/chat-widget"]
+  "exclude": ["**/node_modules", "toolchain/testing/src/bun.ts", "modules/chat/widget"]
 }

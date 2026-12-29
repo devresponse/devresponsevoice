@@ -1,12 +1,12 @@
 name: Devices
 
 # The website widget on phones, tablets and windows of many sizes, in the engines people browse with
-# (packages/chat/README.md, "Devices"). Only when the widget or what serves it changes.
+# (modules/chat/service/README.md, "Devices"). Only when the widget or what serves it changes.
 on:
   pull_request:
     paths:
-      - packages/chat/**
-      - packages/chat-widget/**
+      - modules/chat/service/**
+      - modules/chat/widget/**
       - .github/workflows/devices.yml
   workflow_dispatch:
 
@@ -56,7 +56,7 @@ jobs:
       # A download here sometimes hangs for as long as the job may run, so each part gets a time
       # limit and a second try. The system packages need root to be stopped.
       - name: Install the browser
-        working-directory: packages/chat
+        working-directory: modules/chat/service
         run: |
           packages() { sudo env "PATH=$PATH" timeout -k 10 240 bunx playwright install-deps "$ENGINE"; }
           browser() { timeout -k 10 180 bunx playwright install "$ENGINE"; }
@@ -66,11 +66,11 @@ jobs:
           ENGINE: ${{ matrix.engine }}
 
       - name: Build the widget
-        working-directory: packages/chat-widget
+        working-directory: modules/chat/widget
         run: bun run build
 
       - name: Open it on every device
-        working-directory: packages/chat
+        working-directory: modules/chat/service
         run: bun run devices --engine ${{ matrix.engine }} --shots ${{ runner.temp }}/shots
 
       - name: Keep the screenshots

@@ -13,24 +13,30 @@ describe('the design (docs/design)', () => {
     const find = (path: string, source: string) => folders.find((f) => f.path === path && f.source === source);
     expect(find('packages/contracts', '20.2')?.owner).toBe('F3');
     expect(find('apps/server', '20.2')?.owner).toBe('F4');
-    expect(find('packages/calls/runner', '20.2')?.owner).toBe('W1-RUN');
+    expect(find('modules/calls/runner', '20.2')?.owner).toBe('W1-RUN');
     expect(find('packages/api-client', '20.2')?.owner).toBe('CI');
     expect(find('phase0', '20.2')?.owner).toBe('P0-1');
     expect(find('infra', '20.2')?.owner).toBe('W1-INFRA');
     expect(find('infra', '20.5')?.owner).toBe('W1-INFRA');
     expect(find('infra/aws', '20.5')?.owner).toBe('W3-AWS');
     expect(find('infra/dns-2', '20.5')?.owner).toBe('W3-AWS');
-    expect(find('packages/billing', '20.2')?.umbrella).toBe(true);
+    expect(find('modules/billing/catalog', '20.2')?.owner).toBe('W4-CAT');
     expect(find('packages/adapters/email-postmark', '20.5')?.owner).toBe('W1-SUPA');
     expect(find('packages/adapters/search-postgres', '20.5')?.owner).toBe('W1-KNOW');
-    expect(find('packages/drills', '20.5')?.owner).toBe('W3-DRILL');
+    expect(find('modules/ops/drills', '20.5')?.owner).toBe('W3-DRILL');
     expect(folders.some((f) => f.path.startsWith('packages/docs') || f.path.startsWith('packages/infra'))).toBe(false);
   });
 
   it('counts infra/ as code, so a layout without it fails', () => {
     const layout = loadLayout(repo);
     const without = { ...layout, packages: layout.packages.filter((p) => !p.path.startsWith('infra')) };
-    expect(checkDesign(repo, without).map((v) => `${v.rule} ${v.package}`)).toEqual([
+    // Only what leaving infra/ out adds: whatever else the repository and the design disagree on is
+    // the next test's.
+    const already = new Set(checkDesign(repo, layout).map((v) => `${v.rule} ${v.package}`));
+    const added = checkDesign(repo, without)
+      .map((v) => `${v.rule} ${v.package}`)
+      .filter((violation) => !already.has(violation));
+    expect(added).toEqual([
       'design.missing-folder infra',
       'design.missing-folder infra',
       'design.missing-folder infra/aws',

@@ -5,7 +5,8 @@
 // instance per process serves every lookup. No adapter needs its settings to be built: a missing
 // setting fails the adapter's calls, naming it (each adapter's README).
 //
-// The binding of each dependency (`vendor_bindings`, migrations/) names which of these is live.
+// The binding of each dependency (`ops.vendor_bindings`, seeded by the ops baseline in db/migrations)
+// names which of these is live.
 
 import { twilioCarrierFactory } from '@devresponse/voice-adapter-carrier-twilio';
 import { createPostmarkMailer } from '@devresponse/voice-adapter-email-postmark';

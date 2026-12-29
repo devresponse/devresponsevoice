@@ -1,7 +1,7 @@
 // The public chat's wire format (design 21.3), which the server, the widget and any other client share.
 // The request and the events are AG-UI's (https://docs.ag-ui.com, protocol of `@ag-ui/core` 1.0.x):
 // `RunAgentInput` in, a stream of server-sent events out, of which Voice sends the ones below.
-// packages/chat tests them against AG-UI's own schemas. JSON here follows AG-UI, so it is camelCase.
+// modules/chat/service tests them against AG-UI's own schemas. JSON here follows AG-UI, so it is camelCase.
 
 import { z } from 'zod';
 import { type E164, IdSchema, TimestampSchema } from './common.ts';

@@ -101,15 +101,23 @@ export class FakeSes {
       }
     }
     const replyTo = body.ReplyToAddresses as unknown[] | undefined;
-    const tag = headers.find((header) => String(header.Name).toLowerCase() === 'x-dr-tag')?.Value;
+    const header = (name: string) => headers.find((one) => String(one.Name).toLowerCase() === name)?.Value;
+    const tag = header('x-dr-tag');
+    const inReplyTo = header('in-reply-to');
+    const references = header('references');
+    const cc = (body.Destination as { CcAddresses?: unknown } | undefined)?.CcAddresses;
     this.bodies.push(body);
     this.#sent.push({
       to: [...(to as string[])],
+      ...(Array.isArray(cc) && cc.length > 0 ? { cc: cc.map(String) } : {}),
+      from,
       subject,
       text: parts.Text.Data,
       ...(typeof parts.Html?.Data === 'string' ? { html: parts.Html.Data } : {}),
       ...(Array.isArray(replyTo) && typeof replyTo[0] === 'string' ? { replyTo: replyTo[0] } : {}),
       ...(typeof tag === 'string' ? { tag } : {}),
+      ...(typeof inReplyTo === 'string' ? { inReplyTo } : {}),
+      ...(typeof references === 'string' ? { references: references.split(' ') } : {}),
     });
     return json(200, { MessageId: `0100019a-fake-${this.#sent.length}` });
   }

@@ -2,7 +2,7 @@
 // until phase 0's recorded traffic replaces it (20.1 row 1).
 
 import { VendorError, type VendorFailureKind } from '../vendors/errors.ts';
-import type { Mail, Mailer } from '../vendors/mailer.ts';
+import type { Mail, Mailer, MailReceipt } from '../vendors/mailer.ts';
 
 type MailerMethod = 'send' | 'check';
 
@@ -30,8 +30,9 @@ export class FakeMailer implements Mailer {
     this.id = options.id ?? 'fake';
   }
 
-  async send(mail: Mail): Promise<void> {
-    if (mail.idempotencyKey !== undefined && this.#keys.has(mail.idempotencyKey)) return;
+  /** Answers a receipt `<id>-<n>`, n counting the mails sent; nothing for a key already sent. */
+  async send(mail: Mail): Promise<MailReceipt | undefined> {
+    if (mail.idempotencyKey !== undefined && this.#keys.has(mail.idempotencyKey)) return undefined;
     this.#failures.throwIfPlanned(this.id, 'send');
     if (mail.to.length === 0) {
       throw new VendorError({
@@ -43,6 +44,7 @@ export class FakeMailer implements Mailer {
     }
     this.#sent.push(copyMail(mail));
     if (mail.idempotencyKey !== undefined) this.#keys.add(mail.idempotencyKey);
+    return { providerMessageId: `${this.id}-${this.#sent.length}` };
   }
 
   async check(): Promise<void> {
@@ -89,7 +91,12 @@ export class FakeMailer implements Mailer {
 }
 
 function copyMail(mail: Mail): Mail {
-  return { ...mail, to: [...mail.to] };
+  return {
+    ...mail,
+    to: [...mail.to],
+    ...(mail.cc === undefined ? {} : { cc: [...mail.cc] }),
+    ...(mail.references === undefined ? {} : { references: [...mail.references] }),
+  };
 }
 
 /** Planned failures (a test control): the first rule that matches a call throws, until it runs out. */

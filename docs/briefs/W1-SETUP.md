@@ -11,7 +11,7 @@ design sections 6.2, 6.3, 7.5 ("Resolution", "Per call"), 9.1, 9.2 ("Out-B bridg
 14.3 ("Call limit") and 14.5, and requirements IN-1, IN-7 and IN-10, in
 docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
-You own: packages/calls/setup/. Write nowhere else. Need a contract change? Open a contract change
+You own: modules/calls/setup/. Write nowhere else. Need a contract change? Open a contract change
 request.
 Build: a handler for every webhook route in the call route catalog (10.1). An engine's: check the
 signature with the route token's credential; find the organization from the dialled number, or an
@@ -24,7 +24,7 @@ Done when: every reject path is tested; call setup's p95 is under 300 ms in a lo
 webhook touches only the rows of the organization its number or task names; plus the definition of
 done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/calls/setup/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/calls/setup/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -49,7 +49,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w1-setup-<slug>` (AGENTS.md rule 8). A suggested order: the engine webhook with every reject path and the plan, on the GPT-Live fake; then the hand-over and the engine events; then the carrier webhooks; then the benchmark.
-- **The folder doesn't exist yet.** `packages/calls/setup/` is `@devresponse/voice-calls-setup`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db` and `packages/api-kit`, not their sources. It owns no table: `calls`, `agents`, `phone_numbers`, `orgs` and `contacts` are F2's shared tables (packages/db SCHEMA.md), which you read and, for `calls`, write.
+- **The folder doesn't exist yet.** `modules/calls/setup/` is `@devresponse/voice-calls-setup`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db` and `packages/api-kit`, not their sources. It owns no table: `calls`, `agents`, `phone_numbers`, `orgs` and `contacts` are F2's shared tables (packages/db SCHEMA.md), which you read and, for `calls`, write.
 - **The routes are declared.** `openAiHook`, `twilioHook`, `ultravoxHook`, `elevenLabsHook` and `telnyxHook` are in `packages/api-kit/src/catalog/calls.ts` (briefs QUESTIONS.md Q18); serve them from your `src/routes.ts` with the catalog's own route objects. They take the raw body, because a signature covers its exact bytes. Every engine route runs one handler written against `VoiceEngine` and every carrier route one written against `Carrier`, with the adapter named by the route: `adapter('voice.inbound', 'gpt-live')` and so on. A vendor with no adapter yet (Ultravox, ElevenLabs and Telnyx come in phase 3) answers 404, as an unknown route token does. A signature that fails answers 401, and the vendor retries.
 - **Whose organization.** `verifyWebhook` gives the credential the webhook came through. Find the number's organization with a `withPlatform` read of `phone_numbers` by `e164` (a number names its organization before any organization transaction can open), then do everything else in `withOrg` for that organization only. A webhook through an organization's own credential is accepted only for that organization's numbers and tasks; through the operator's default credential, for any organization (7.5; the same rule for Out-B tasks, Q12). A number not served (none, or one with no agent, or whose agent or organization was deleted) is `reject(call, SIP_REJECT_STATUS.NUMBER_NOT_SERVED)`.
 - **The checks, in order** (6.2; IN-7). A blocked caller (`ContactService.findByNumber`, `blockedAt` set) is `reject(…, BLOCKED_CALLER)`. Then `BillingLimits.checkInbound`: a refusal (out of minutes, suspended) is `reject(…, PASS_ON)` on every engine, so the carrier ends at the safety net (IN-10). The hours never refuse a call (briefs QUESTIONS.md Q19): `KnowledgeService.openingHours` tells the instructions whether the organization is open now, so the agent says so and offers a message. Which refused calls leave a call row is briefs QUESTIONS.md Q20.

@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { jobs as chatJobs } from '@devresponse/voice-chat';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -26,12 +26,17 @@ import {
   visitorChat,
 } from './connector-stack.ts';
 
+let stack: ConnectorStack;
+// Registered before the database's own afterAll, which drops it WITH (FORCE): Bun runs a file's
+// afterAll hooks in the order they were registered, and a pool cut off under a running stack throws.
+afterAll(async () => {
+  await (stack as ConnectorStack | undefined)?.stop();
+});
 const database = useTestDatabase();
 const ORG = 'org_connector_maple';
 const SECOND_ORG = 'org_connector_birch';
 const LONG = { timeout: 180_000 };
 
-let stack: ConnectorStack;
 let owner: Person;
 let operator: Person;
 /** The second organization's owner. */
@@ -131,10 +136,6 @@ beforeAll(async () => {
       permissions: ['voice.ops.read', 'voice.ops.manage', 'voice.billing.manage'],
     },
   ]);
-});
-
-afterAll(async () => {
-  await stack.stop();
 });
 
 describe("an organization's connector", () => {
@@ -318,9 +319,11 @@ describe("an organization's connector", () => {
       done.add('createCallTask');
       // A callback the agent took on a call, held for the staff.
       await withOrg(database.db, ORG, (tx) =>
-        sql`INSERT INTO call_tasks (id, org_id, contact_id, phone, purpose, goal, not_before, status)
-            VALUES ('ct_connector_1', ${ORG}, ${ids.contact}, '+15145550130', 'callback', 'Call about a bill.', now(), 'held')`.execute(
-          orgDb(tx),
+        inModule(tx, 'calls', (trx) =>
+          sql`INSERT INTO calls.tasks (id, org_id, contact_id, phone, purpose, goal, not_before, status)
+              VALUES ('ct_connector_1', ${ORG}, ${ids.contact}, '+15145550130', 'callback', 'Call about a bill.', now(), 'held')`.execute(
+            trx,
+          ),
         ),
       );
       await run('list_scheduled_calls', 'getCallTask', { id: 'ct_connector_1' });
@@ -443,6 +446,39 @@ describe("an organization's connector", () => {
         'no field key',
       );
       await run('delete_record', 'deleteChatChannel', { id: made });
+    },
+    LONG,
+  );
+
+  it(
+    'works the inbox, where the chat shows as a conversation',
+    async () => {
+      // The inbox is built from the chat's events, so the conversation shows once the relay has run.
+      const list = await eventually(
+        () => run('read_inbox', 'listInboxConversations', { status: 'open,done' }),
+        (answer) => answer.data.items.some((one: { channels: string[] }) => one.channels.includes('chat')),
+      );
+      const conversation = list.data.items.find((one: { channels: string[] }) => one.channels.includes('chat'));
+      const id = conversation.id as string;
+      expect(JSON.stringify((await run('read_inbox', 'getInboxConversation', { id })).data)).toContain(
+        'Do you take new patients?',
+      );
+      await run('work_inbox', 'markInboxConversationRead', { id });
+      await run('work_inbox', 'createInboxNote', { id, body: 'Call back about the new patient form.' });
+      const label = await run('work_inbox', 'createInboxLabel', { name: 'New patients' });
+      await run('work_inbox', 'patchInboxLabel', { id: label.data.id, color: '#224466' });
+      await run('work_inbox', 'addInboxConversationLabel', { id, label_id: label.data.id });
+      expect((await run('read_inbox', 'listInboxLabels')).data.items).toHaveLength(1);
+      await run('work_inbox', 'removeInboxConversationLabel', { id, label_id: label.data.id });
+      await run('reply_in_inbox', 'createInboxReply', { id, channel: 'chat', body_text: 'We open at nine.' });
+      await eventually(
+        () => run('list_chats', 'getChatConversation', { id: ids.chat }),
+        (answer) => JSON.stringify(answer.data).includes('We open at nine.'),
+      );
+      await run('work_inbox', 'patchInboxConversation', { id, status: 'done' });
+      await run('delete_record', 'deleteInboxLabel', { id: label.data.id });
+      await refusal(run('read_inbox', 'getEmailMessageBody', { id: 'eml_none' }), 'not_found');
+      done.add('getEmailMessageBody');
     },
     LONG,
   );
@@ -597,11 +633,13 @@ describe("an organization's connector", () => {
 /** A second mailer to switch to; the first bindings name only what is live. */
 async function twoMailers(): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .updateTable('vendor_bindings')
-      .set({ adapter_order: ['ses', 'second'], levels: JSON.stringify({ ses: 'live', second: 'coded' }) as never })
-      .where('dependency', '=', 'email')
-      .execute(),
+    inModule(tx, 'ops', (trx) =>
+      trx
+        .updateTable('ops.vendor_bindings')
+        .set({ adapter_order: ['ses', 'second'], levels: JSON.stringify({ ses: 'live', second: 'coded' }) as never })
+        .where('dependency', '=', 'email')
+        .execute(),
+    ),
   );
   for (const services of [stack.services, stack.runner]) {
     await (services.adapters as { refresh?: () => Promise<void> }).refresh?.();

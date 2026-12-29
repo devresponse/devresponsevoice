@@ -47,8 +47,20 @@ async function waitForHealth(port: number, child: ChildProcess, timeoutMs: numbe
 }
 
 /**
+ * What to do about a migration run that failed because the database was migrated with other copies
+ * of the baselines (db/migrations): while the module baselines are a first build they are edited in
+ * place (db/README.md), so a database kept from an earlier build refuses them. Null for any other
+ * failure.
+ */
+export function staleDatabaseHint(output: string): string | null {
+  if (!/changed after it was applied|was applied but its file is gone/.test(output)) return null;
+  return 'the database in DATABASE_URL was migrated with other copies of db/migrations: give the smoke a new, empty database (DROP DATABASE … WITH (FORCE); CREATE DATABASE …) and run it again';
+}
+
+/**
  * Applies every package's migrations to the database in `env` (DATABASE_URL), on `runtime`. Resolves
- * once they are applied; rejects with the command's output otherwise.
+ * once they are applied; rejects with the command's output otherwise, and with what to do when the
+ * database holds another build's baselines (`staleDatabaseHint`).
  */
 export async function migrateDatabase(runtime: string, env: Env): Promise<void> {
   const child = spawn(runtime, [migrateCli, 'migrate'], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -60,7 +72,10 @@ export async function migrateDatabase(runtime: string, env: Env): Promise<void> 
     output += String(chunk);
   });
   const [code] = (await once(child, 'exit')) as [number | null];
-  if (code !== 0) throw new Error(`the migrations failed (exit ${code}):\n${output}`);
+  if (code !== 0) {
+    const hint = staleDatabaseHint(output);
+    throw new Error(`the migrations failed (exit ${code})${hint === null ? '' : `: ${hint}`}:\n${output}`);
+  }
 }
 
 /**

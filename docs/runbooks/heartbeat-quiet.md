@@ -4,7 +4,7 @@
 
 ## What fired
 
-The evaluator (packages/observability `src/evaluator.ts`) runs every minute in one runner copy and requests the heartbeat URL after each run in which every rule evaluated and every page it owed went out. A quiet heartbeat means one of:
+The evaluator (modules/ops/observability `src/evaluator.ts`) runs every minute in one runner copy and requests the heartbeat URL after each run in which every rule evaluated and every page it owed went out. A quiet heartbeat means one of:
 
 - no runner copy is running, or none can reach the database (the evaluator needs it for its lease);
 - a rule fails to evaluate (`observability.rule_failed` in the runner's log);
@@ -19,8 +19,8 @@ Nothing by itself. But Voice can't page anybody now, so whatever else is wrong g
 
 1. `GET /v1/ops/health`: are runner copies up and recently seen? If the API doesn't answer either, the edge or the database is down: see the incident steps in [the index](README.md).
 2. The runner's log, last minutes: `observability.evaluator_failed`, `observability.rule_failed`, `observability.page_failed`, `observability.heartbeat_failed`.
-3. Who holds the evaluator's lease, and when it last ran: `select holder, lease_expires_at, last_run_at from observability_evaluator;` (as the platform). `last_run_at` older than 3 minutes with runner copies up means the timer isn't running: restart the runner.
-4. The alerts owed a page: `select key, fired_at, resolved_at from observability_alerts where fired_page_sent_at is null or (resolved_at is not null and resolved_page_sent_at is null);` Read their summaries there: they are what you would have been paged for.
+3. Who holds the evaluator's lease, and when it last ran: `select holder, lease_expires_at, last_run_at from ops.alert_evaluator;` (as `voice_ops_platform`). `last_run_at` older than 3 minutes with runner copies up means the timer isn't running: restart the runner.
+4. The alerts owed a page: `select key, fired_at, resolved_at from ops.alerts where fired_page_sent_at is null or (resolved_at is not null and resolved_page_sent_at is null);` Read their summaries there: they are what you would have been paged for.
 
 ## The fix
 
@@ -31,7 +31,7 @@ Nothing by itself. But Voice can't page anybody now, so whatever else is wrong g
 
 ## How to confirm
 
-The paging tool shows the heartbeat again, and `observability_evaluator.last_run_at` moves every minute.
+The paging tool shows the heartbeat again, and `ops.alert_evaluator.last_run_at` moves every minute.
 
 ## Who to tell
 

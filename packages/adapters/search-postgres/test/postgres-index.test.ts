@@ -1,15 +1,15 @@
 // The Postgres SearchIndex against searchIndexContract (10.6; contracts Q92) on the test database,
-// whose migrations include W1-KNOW's knowledge tables. The driver writes the source tables the
+// whose migrations include the knowledge module's tables. The driver writes the source tables the
 // adapter searches (`sourceWrites`), creates an organization per space, and slows searches past their
-// timeout by holding a lock on `kb_vectors`. Vendor failures (`failures`) can't be injected into our
+// timeout by holding a lock on `knowledge.vectors`. Vendor failures (`failures`) can't be injected into our
 // own database: they are skipped and reported as such.
 
 import type { IndexedChunk, IndexSpace, OrgTransaction } from '@devresponse/voice-contracts';
 import { type SearchIndexDriver, searchIndexContract } from '@devresponse/voice-contracts/suites';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type ModuleTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { type Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
 import { createPostgresSearchIndex, vectorText } from '../src/index.ts';
 
 const database = useTestDatabase();
@@ -20,53 +20,70 @@ type Removal = { chunkIds: string[] } | { docId: string };
 /** Writes the source tables as W1-KNOW's pipeline does: a chunk, its owner, and its row in the space's generation. */
 async function writeChunks(space: IndexSpace, chunks: IndexedChunk[]): Promise<void> {
   await withOrg(database.db, space.orgId, async (tx) => {
-    const db = sqlDb(tx);
-    for (const chunk of chunks) {
-      if (chunk.kind === 'document') {
-        await sql`INSERT INTO kb_docs (id, org_id, upload_id, type, status)
-          VALUES (${chunk.docId}, ${space.orgId}, 'upl_test', 'txt', 'ready') ON CONFLICT (id) DO NOTHING`.execute(db);
-      } else {
-        await sql`INSERT INTO org_facts (id, org_id, kind, payload)
-          VALUES (${chunk.docId}, ${space.orgId}, ${chunk.kind}, '{}'::jsonb) ON CONFLICT (id) DO NOTHING`.execute(db);
-      }
-      const docId = chunk.kind === 'document' ? chunk.docId : null;
-      const factId = chunk.kind === 'document' ? null : chunk.docId;
-      await sql`INSERT INTO kb_chunks (id, org_id, kind, doc_id, fact_id, seq, text, language, token_count, source)
-        VALUES (${chunk.id}, ${space.orgId}, ${chunk.kind}, ${docId}, ${factId}, 0, ${chunk.text}, ${chunk.lang}, 1,
-          ${chunk.kind === 'document' ? 'text_layer' : 'fact'})
-        ON CONFLICT (id) DO UPDATE SET text = excluded.text, language = excluded.language`.execute(db);
-      await sql`INSERT INTO kb_vectors (org_id, chunk_id, generation, fingerprint, embedding)
-        VALUES (${space.orgId}, ${chunk.id}, ${space.generation}, ${space.fingerprint}, ${vectorText(chunk.vector)}::vector)
-        ON CONFLICT (chunk_id, generation) DO UPDATE SET embedding = excluded.embedding`.execute(db);
-    }
+    if (chunks.some((chunk) => chunk.kind === 'document')) await seedUpload(tx, space.orgId);
+    await inModule(tx, 'knowledge', (db) => writeRows(db, space, chunks));
   });
+}
+
+function uploadOf(orgId: string): string {
+  return `upl_${orgId}`;
+}
+
+/** The upload every test document of the organization names (knowledge.docs refers to core.uploads), written as core. */
+async function seedUpload(tx: OrgTransaction, orgId: string): Promise<void> {
+  await inModule(tx, 'core', (db) =>
+    sql`INSERT INTO core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, staging_key,
+          storage_id, status, checked_type, size_bytes, final_key, expires_at)
+        VALUES (${uploadOf(orgId)}, ${orgId}, 'knowledge_document', 'test.txt', 'text/plain', 1, 'staging/test', 'r2',
+          'attached', 'txt', 1, 'final/test', now() + interval '1 day')
+        ON CONFLICT (id) DO NOTHING`.execute(db),
+  );
+}
+
+async function writeRows(db: ModuleTransaction<'knowledge'>, space: IndexSpace, chunks: IndexedChunk[]): Promise<void> {
+  for (const chunk of chunks) {
+    if (chunk.kind === 'document') {
+      await sql`INSERT INTO knowledge.docs (id, org_id, upload_id, type, status)
+        VALUES (${chunk.docId}, ${space.orgId}, ${uploadOf(space.orgId)}, 'txt', 'ready') ON CONFLICT (id) DO NOTHING`.execute(
+        db,
+      );
+    } else {
+      await sql`INSERT INTO knowledge.facts (id, org_id, kind, payload)
+        VALUES (${chunk.docId}, ${space.orgId}, ${chunk.kind}, '{}'::jsonb) ON CONFLICT (id) DO NOTHING`.execute(db);
+    }
+    const docId = chunk.kind === 'document' ? chunk.docId : null;
+    const factId = chunk.kind === 'document' ? null : chunk.docId;
+    await sql`INSERT INTO knowledge.chunks (id, org_id, kind, doc_id, fact_id, seq, text, language, token_count, source)
+      VALUES (${chunk.id}, ${space.orgId}, ${chunk.kind}, ${docId}, ${factId}, 0, ${chunk.text}, ${chunk.lang}, 1,
+        ${chunk.kind === 'document' ? 'text_layer' : 'fact'})
+      ON CONFLICT (id) DO UPDATE SET text = excluded.text, language = excluded.language`.execute(db);
+    await sql`INSERT INTO knowledge.vectors (org_id, chunk_id, generation, fingerprint, embedding)
+      VALUES (${space.orgId}, ${chunk.id}, ${space.generation}, ${space.fingerprint}, ${vectorText(chunk.vector)}::vector)
+      ON CONFLICT (chunk_id, generation) DO UPDATE SET embedding = excluded.embedding`.execute(db);
+  }
 }
 
 /** Takes chunks out of the space's generation, then deletes chunks no generation holds any more. */
 async function removeChunks(space: IndexSpace, by: Removal | null): Promise<void> {
-  await withOrg(database.db, space.orgId, async (tx) => {
-    const db = sqlDb(tx);
-    if (by === null) {
-      await sql`DELETE FROM kb_vectors WHERE generation = ${space.generation}`.execute(db);
-    } else if ('chunkIds' in by) {
-      await sql`DELETE FROM kb_vectors WHERE generation = ${space.generation} AND chunk_id = ANY(${by.chunkIds}::text[])`.execute(
-        db,
-      );
-    } else {
-      await sql`DELETE FROM kb_vectors v USING kb_chunks c
-        WHERE c.id = v.chunk_id AND v.generation = ${space.generation} AND coalesce(c.doc_id, c.fact_id) = ${by.docId}`.execute(
-        db,
-      );
-    }
-    await sql`DELETE FROM kb_chunks c WHERE NOT EXISTS (SELECT 1 FROM kb_vectors v WHERE v.chunk_id = c.id)`.execute(
-      db,
-    );
-  });
+  await withOrg(database.db, space.orgId, (tx) => inModule(tx, 'knowledge', (db) => removeRows(db, space, by)));
 }
 
-/** The organization's transaction, without table types: the driver writes with raw SQL. */
-function sqlDb(tx: OrgTransaction): Kysely<unknown> {
-  return orgDb<unknown>(tx) as unknown as Kysely<unknown>;
+async function removeRows(db: ModuleTransaction<'knowledge'>, space: IndexSpace, by: Removal | null): Promise<void> {
+  if (by === null) {
+    await sql`DELETE FROM knowledge.vectors WHERE generation = ${space.generation}`.execute(db);
+  } else if ('chunkIds' in by) {
+    await sql`DELETE FROM knowledge.vectors WHERE generation = ${space.generation} AND chunk_id = ANY(${by.chunkIds}::text[])`.execute(
+      db,
+    );
+  } else {
+    await sql`DELETE FROM knowledge.vectors v USING knowledge.chunks c
+      WHERE c.id = v.chunk_id AND v.generation = ${space.generation} AND coalesce(c.doc_id, c.fact_id) = ${by.docId}`.execute(
+      db,
+    );
+  }
+  await sql`DELETE FROM knowledge.chunks c WHERE NOT EXISTS (SELECT 1 FROM knowledge.vectors v WHERE v.chunk_id = c.id)`.execute(
+    db,
+  );
 }
 
 searchIndexContract('postgres', {
@@ -88,7 +105,7 @@ searchIndexContract('postgres', {
         remove: (space, by) => removeChunks(space, by),
         dropSpace: (space) => removeChunks(space, null),
       },
-      // A lock on kb_vectors that every search waits on, until its statement timeout cancels it.
+      // A lock on knowledge.vectors that every search waits on, until its statement timeout cancels it.
       slowSearches: async () => {
         let locked: () => void = () => {};
         const taken = new Promise<void>((resolve) => {
@@ -97,11 +114,13 @@ searchIndexContract('postgres', {
         const released = new Promise<void>((resolve) => {
           release = resolve;
         });
-        held = withPlatform(database.db, async (tx) => {
-          await sql`LOCK TABLE kb_vectors IN ACCESS EXCLUSIVE MODE`.execute(platformDb(tx));
-          locked();
-          await released;
-        });
+        held = withPlatform(database.db, (tx) =>
+          inModule(tx, 'knowledge', async (db) => {
+            await sql`LOCK TABLE knowledge.vectors IN ACCESS EXCLUSIVE MODE`.execute(db);
+            locked();
+            await released;
+          }),
+        );
         await taken;
       },
     };

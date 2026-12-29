@@ -14,7 +14,7 @@ import { Kysely, PostgresDialect } from 'kysely';
 import pg from 'pg';
 import { env } from './env.ts';
 import { DB_ROLES } from './roles.ts';
-import type { VoiceDatabase } from './tables.ts';
+import type { AllTables } from './schema/index.ts';
 
 export interface DatabaseOptions {
   /** The Voice database (design 6.4). Default: DATABASE_URL. */
@@ -36,7 +36,7 @@ export const IDLE_CONNECTION_LOST = 'an idle database connection was dropped; th
 const DEFAULT_POOL_MAX = 10;
 
 /** A Kysely instance on a new pool. Call `destroy()` on it to close the pool. */
-export function createDatabase<DB = VoiceDatabase>(options: DatabaseOptions = {}): Kysely<DB> {
+export function createDatabase<DB = AllTables>(options: DatabaseOptions = {}): Kysely<DB> {
   const fromEnv = options.connectionString === undefined ? env.read() : null;
   const connectionString = options.connectionString ?? fromEnv?.DATABASE_URL;
   const max = options.max ?? fromEnv?.DATABASE_POOL_MAX ?? DEFAULT_POOL_MAX;
@@ -59,3 +59,6 @@ export function createDatabase<DB = VoiceDatabase>(options: DatabaseOptions = {}
   });
   return new Kysely<DB>({ dialect: new PostgresDialect({ pool }) });
 }
+
+/** Every table of every module: what a `Kysely` handed to a module's code is typed with. */
+export type VoiceDatabase = AllTables;

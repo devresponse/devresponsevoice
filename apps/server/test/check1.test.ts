@@ -52,7 +52,7 @@ import {
   TELEPHONY_FAKE_EDGE_ORIGIN,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, findRepoRoot } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { createLocalDocumentExtractor, createParserApp, type ParserApp } from '@devresponse/voice-parser';
@@ -77,7 +77,7 @@ const CALLER = '+15145550120' as E164;
 const SECOND_CALLER = '+15145550121' as E164;
 const THIRD_CALLER = '+15145550122' as E164;
 const FOURTH_CALLER = '+15145550123' as E164;
-/** The operator's default OpenAI credential's route token (packages/credentials, defaults.ts). */
+/** The operator's default OpenAI credential's route token (modules/ops/credentials, defaults.ts). */
 const ROUTE_TOKEN = 'env_openai';
 const EDGE = TELEPHONY_FAKE_EDGE_ORIGIN;
 const WEEK = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -222,6 +222,9 @@ async function compose(role: 'edge' | 'runner'): Promise<ComposedServices> {
     connectionString: database.url,
     adapters: fakeAdapters,
     deletionLogStore: deletionLogBucket,
+    // The relay carries a module's events to the others every second, once the scheduler has read its
+    // schedule: on a new database that is the scheduler's next pass, so it checks every second here.
+    cronMonitorIntervalSeconds: 1,
     // Two roles in one process: the telemetry and the evaluator are W1-OPS's own tests'.
     observability: false,
   });
@@ -469,10 +472,12 @@ function turnsOf(detail: { turns: Array<{ speaker: string; text: string }> }): s
   return detail.turns.map((turn) => [turn.speaker, turn.text]);
 }
 
-/** Who holds a call of the first organization now, and at which epoch (9.3; call_state, while the call is up). */
+/** Who holds a call of the first organization now, and at which epoch (9.3; calls.state, while the call is up). */
 async function leaseOf(callId: CallId): Promise<{ holder: string | null; epoch: number } | undefined> {
   const row = await withOrg(database.db, ORG_A, (tx) =>
-    orgDb(tx).selectFrom('call_state').select(['holder', 'epoch']).where('call_id', '=', callId).executeTakeFirst(),
+    inModule(tx, 'calls', (trx) =>
+      trx.selectFrom('calls.state').select(['holder', 'epoch']).where('call_id', '=', callId).executeTakeFirst(),
+    ),
   );
   return row === undefined ? undefined : { holder: row.holder, epoch: Number(row.epoch) };
 }
@@ -497,7 +502,9 @@ async function documentText(documentId: string): Promise<string> {
 /** The IDs of a first-organization document's chunks, read as that organization. */
 async function chunksOf(documentId: string): Promise<string[]> {
   const { rows } = await withOrg(database.db, ORG_A, (tx) =>
-    sql<{ id: string }>`select id from kb_chunks where doc_id = ${documentId} order by id`.execute(orgDb(tx)),
+    inModule(tx, 'knowledge', (trx) =>
+      sql<{ id: string }>`select id from knowledge.chunks where doc_id = ${documentId} order by id`.execute(trx),
+    ),
   );
   return rows.map((row) => row.id);
 }
@@ -506,8 +513,10 @@ async function chunksOf(documentId: string): Promise<string[]> {
 async function vectorsOf(chunkIds: string[]): Promise<number> {
   if (chunkIds.length === 0) return 0;
   const { rows } = await withOrg(database.db, ORG_A, (tx) =>
-    sql<{ n: string }>`select count(*) as n from kb_vectors where chunk_id in (${sql.join(chunkIds)})`.execute(
-      orgDb(tx),
+    inModule(tx, 'knowledge', (trx) =>
+      sql<{ n: string }>`select count(*) as n from knowledge.vectors where chunk_id in (${sql.join(chunkIds)})`.execute(
+        trx,
+      ),
     ),
   );
   return Number(rows[0]?.n ?? 0);
@@ -543,7 +552,7 @@ async function preparePlatformTrunk(): Promise<void> {
   expect(trunk?.account).toBe('env:twilio');
   expect(trunk?.origination).toEqual([{ uri: await engine.sipUri(openai), priority: 0 }]);
   const rows = await withPlatform(database.db, (tx) =>
-    platformDb(tx).selectFrom('trunks').selectAll().where('org_id', 'is', null).execute(),
+    inModule(tx, 'core', (trx) => trx.selectFrom('core.trunks').selectAll().where('org_id', 'is', null).execute()),
   );
   expect(rows).toHaveLength(1);
   expect(rows[0]).toMatchObject({ name: PLATFORM_TRUNK, carrier: 'twilio', credential_id: 'env:twilio' });
@@ -597,7 +606,9 @@ async function setUpOrg(
 /** How many of an organization's chunks have their vector, the embedding job's work, read as that organization. */
 async function embeddedChunks(orgId: string): Promise<number> {
   const { rows } = await withOrg(database.db, orgId, (tx) =>
-    sql<{ n: string }>`select count(*) as n from kb_vectors where embedding is not null`.execute(orgDb(tx)),
+    inModule(tx, 'knowledge', (trx) =>
+      sql<{ n: string }>`select count(*) as n from knowledge.vectors where embedding is not null`.execute(trx),
+    ),
   );
   return Number(rows[0]?.n ?? 0);
 }
@@ -839,7 +850,9 @@ describe('Check 1 on fakes: inbound calls through the assembled server', () => {
       expect(fakes().engine.rejectedWith(engineCallId)).toBe(503);
       // The refusal leaves an ended call, never answered, which no runner takes.
       const calls = await withOrg(database.db, ORG_B, (tx) =>
-        orgDb(tx).selectFrom('calls').select(['id', 'status', 'outcome', 'answered_at']).execute(),
+        inModule(tx, 'calls', (trx) =>
+          trx.selectFrom('calls.calls').select(['id', 'status', 'outcome', 'answered_at']).execute(),
+        ),
       );
       expect(calls).toHaveLength(1);
       expect(calls[0]).toMatchObject({ status: 'ended', outcome: 'out_of_minutes', answered_at: null });

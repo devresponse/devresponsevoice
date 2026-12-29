@@ -9,7 +9,7 @@ Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts 
 and QUESTIONS.md entries listed under "The contracts W1-TOOLS reads" in docs/briefs/W1-TOOLS.md; and
 design sections 6.3 and 10.3 in docs/design/devresponse-voice-design.md.
 Read nothing else of the design unless a question forces you to.
-You own: packages/tools/. Write nowhere else. Need a contract change? Open a contract change
+You own: modules/calls/tools/. Write nowhere else. Need a contract change? Open a contract change
 request.
 Build: the ToolDispatcher that src/domains/tool-dispatcher.ts describes, which runs one tool call in
 one transaction as the organization and passes toolDispatcherContract on Bun and Node 24; the routes
@@ -21,7 +21,7 @@ Done when: each tool is tested through both routes with the service fakes; a tok
 organization can't read or change another organization's data; plus the definition of done in
 AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/tools/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/calls/tools/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -41,7 +41,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 ## Notes for this repository as it is today
 
 - **Several pull requests.** One branch per pull request, each `wp/w1-tools-<slug>` (AGENTS.md rule 8). A suggested order: the dispatcher with its suite; then `/tools/{name}`; then `/mcp`. The runner (W1-RUN) calls the dispatcher directly with client delegation, so export its factory as soon as its suite passes.
-- **The folder doesn't exist yet.** `packages/tools/` is `@devresponse/voice-tools`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db` and `packages/api-kit`, not their sources. It owns no table.
+- **The folder doesn't exist yet.** `modules/calls/tools/` is `@devresponse/voice-tools`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db` and `packages/api-kit`, not their sources. It owns no table.
 - **The routes are declared.** `mcpTools` (`POST /mcp`) and `runTool` (`POST /tools/{name}`) are in `packages/api-kit/src/catalog/calls.ts`; serve them from your `src/routes.ts` with the catalog's own route objects. The app checks the call token before your handler runs (`callTokenAuth`, api-kit `src/call-routes.ts`): 401 without a valid one, 503 when the server has no keys. Read the claims with `callToken(c)`. What is left to you: refuse a tool the token's `tools` claim doesn't name (403), and a token whose call has ended (6.3: "revoked when the call ends"; 401, as an expired token), both as problem+json, never as a tool error (Q25). Read the token's call as the organization on every request, before the dispatcher runs (Q259): `calls.ended_at` set means the token is revoked, and the same row gives the call's context. On `/mcp`, `tools/list` answers only the tools the token names, and a `tools/call` for any other is refused the same way.
 - **The call's context.** Build `CallContext` from the token (`org`, `agent`, `call`, `direction`, `task`) and the call row: `phone` is the caller's number inbound (`calls.from_number`, null when withheld) and the callee's outbound (`calls.to_number`), and `keypad` is `can.keypadEvents` of the call's own engine, `adapter('voice.inbound', calls.engine)` inbound or `adapter('voice.outbound', calls.engine)` outbound, never of `adapterFor` (7.1 "Per call"). Every service gets the context after the transaction (Q24).
 - **One transaction per tool, as the organization** (10.3). Open it with `withOrg` from the database in `services(c)`, for the token's organization only: the token names the organization, and nothing in the request may change it. The isolation test: a token for organization A, and rows of organization B with the same shapes, through every tool that reads or writes (AGENTS.md "Tenant isolation").

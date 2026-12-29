@@ -9,13 +9,13 @@ Read first: AGENTS.md; packages/contracts/README.md, then in packages/contracts 
 and QUESTIONS.md entries listed under "The contracts W1-UPL reads" in docs/briefs/W1-UPL.md; and
 design sections 7.7 (file checks), 10.9 ("Signed uploads") and 12, and the "Uploads" row of 16, in
 docs/design/devresponse-voice-design.md. Read nothing else of the design unless a question forces you to.
-You own: packages/uploads/. Write nowhere else. Need a contract change? Open a contract change request.
+You own: modules/core/uploads/. Write nowhere else. Need a contract change? Open a contract change request.
 Build: POST /v1/uploads; …/complete with the real size and first-bytes check and the copy to the
 final key; cleanup of unfinished and never-attached uploads. Your UploadService (get, attach,
 release, liveKeys) passes uploadServiceContract, on Bun and Node 24.
 Done when: the upload tests in section 16 pass, plus the definition of done in AGENTS.md.
 Use only the fakes in packages/contracts for vendors and other domains.
-Record anything the design doesn't answer in packages/uploads/QUESTIONS.md, choose the most
+Record anything the design doesn't answer in modules/core/uploads/QUESTIONS.md, choose the most
 conservative reading, and flag it in the pull request.
 ```
 
@@ -35,7 +35,7 @@ Paths are in `packages/contracts/`. Don't read the rest of the package: it is ab
 
 ## Notes for this repository as it is today
 
-- **The folder doesn't exist yet.** `packages/uploads/` is `@devresponse/voice-uploads`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every query runs inside `withOrg` or `withPlatform`.
+- **The folder doesn't exist yet.** `modules/core/uploads/` is `@devresponse/voice-uploads`, a domain package, which may import the contracts, `packages/core`, `packages/db`, the API kit, `packages/jobs` and the test API (`workspace-layout.json`). Read the READMEs of `packages/core`, `packages/db`, `packages/api-kit` and `packages/jobs`, not their sources. Every query runs inside `withOrg` or `withPlatform`.
 - **The table is yours.** `uploads` is listed in `packages/db/SCHEMA.md` with W1-UPL as its owner; your own migration creates it with `voice_org_table(...)`, with the `file_name` column Q183 adds. Nothing has a foreign key to it (Q191: `agents.greeting_upload_id` and `kb_docs.upload_id` are plain IDs). CI refuses a migration that sorts before or with the latest one on `main` (AGENTS.md rule 5).
 - **Routes.** `createUpload` and `completeUpload` are declared in `packages/api-kit/src/catalog/v1/files.ts`. Pass the catalog's own route objects to `createRouter` in your `src/routes.ts`. The routes run on the edge.
 - **Storage.** Reach it through the adapter lookup (`adapterFor('storage')`), never a named store: W1-SUPB builds the R2 and S3 adapters this wave. `signPut` fixes the declared content type, for `UPLOAD_LIMITS.SIGNED_PUT_TTL_SECONDS` (10.9 step 2). Use `FakeBlobStore` and `FakeAdapterLookup` in tests.

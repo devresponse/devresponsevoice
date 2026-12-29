@@ -15,9 +15,9 @@ import {
   ROOT_OWNER,
 } from '../src/ownership.ts';
 
-const KNOWLEDGE = 'packages/knowledge';
+const KNOWLEDGE = 'modules/knowledge/service';
 const SEARCH = 'packages/adapters/search-postgres';
-const EVENTS = 'packages/events';
+const EVENTS = 'modules/webhooks/service';
 const INFRA = 'infra';
 const INFRA_AWS = 'infra/aws';
 const CLIENT = 'packages/api-client';
@@ -30,7 +30,7 @@ const folders: OwnedFolder[] = [
   { path: EVENTS, owner: 'W1-EVT' },
   { path: 'packages/adapters/email-ses', owner: 'W1-SUPA' },
   { path: 'packages/adapters/storage-r2', owner: 'W1-SUPB' },
-  { path: 'packages/observability', owner: 'W1-OPS' },
+  { path: 'modules/ops/observability', owner: 'W1-OPS' },
   { path: INFRA, owner: 'W1-INFRA' },
   { path: INFRA_AWS, owner: 'W3-AWS' },
   { path: 'phase0', owner: 'P0-1' },
@@ -199,7 +199,7 @@ describe('ownership: a work package writes only in its folders (AGENTS.md rule 1
   });
 
   it('lets W1-OPS keep the runbook index', () => {
-    expect(refused('wp/w1-ops-slos', ['docs/runbooks/README.md', 'packages/observability/src/a.ts'])).toEqual([]);
+    expect(refused('wp/w1-ops-slos', ['docs/runbooks/README.md', 'modules/ops/observability/src/a.ts'])).toEqual([]);
     expect(refused('wp/w1-know-search', ['docs/runbooks/knowledge.md'])).toEqual(['docs/runbooks/knowledge.md']);
   });
 

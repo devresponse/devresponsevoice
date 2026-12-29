@@ -15,7 +15,7 @@
 
 ## What it does
 
-- `send` is `POST /email`: every address in `to` (at most 50) as one list, the subject, `TextBody`, `HtmlBody` when there is one, `ReplyTo`, `Tag`, and the message stream (`outbound` by default).
+- `send` is `POST /email`: `From` from `from` when given (a confirmed sender signature) or else `POSTMARK_FROM`, every address in `to` as one list and `cc` as `Cc` (at most 50 together), the subject, `TextBody`, `HtmlBody` when there is one, `ReplyTo`, `Tag`, `messageId`, `inReplyTo` and `references` as the Message-ID, In-Reply-To and References headers, and the message stream (`outbound` by default). The receipt is Postmark's `MessageID`.
 - Postmark has no idempotency keys: a repeated `idempotencyKey` is sent at most once per process, a failed send doesn't use it up, and the suite's `idempotency-keys` feature is skipped (QUESTIONS.md Q3).
 - `check` is `GET /server`: it checks the token and sends nothing (QUESTIONS.md Q6).
 - Failures are `VendorError`s read from Postmark's `ErrorCode`: an account out of credits or not approved is `quota`, a bad token `auth`, a 429 `rate_limited`, maintenance and 5xx `unavailable`, no answer within 10 seconds `timeout` (Q6, Q194; QUESTIONS.md Q5).

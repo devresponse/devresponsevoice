@@ -9,16 +9,23 @@
 // `job.dead` events. The edge passes `work: false` and only sends. Both create any queue that is
 // missing, so a job can be sent as soon as either role is up.
 //
-// pg-boss runs on a pool of its own, whose connections start in the `voice_jobs` role
-// (migrations/20261208231000_jobs_role_and_schema.sql). That role owns the `pgboss` schema and holds no
-// privilege on any Voice table, so pg-boss's connections touch only its own schema; a job's work on
-// Voice tables goes through `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
+// pg-boss runs on a pool of its own, whose connections start in the `voice_jobs_owner` role
+// (db/migrations/*_jobs_baseline.sql). That role owns the `pgboss` schema, since pg-boss creates its
+// tables (and one per queue) at run time, and holds no privilege on any Voice table, so pg-boss's
+// connections touch only its own schema. A job sent inside a module's transaction runs pg-boss's
+// statements as `voice_jobs`, which changes rows only. A job's work on Voice tables goes through
+// `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
 
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import {
+  createNotifications,
+  currentModule,
   DB_ROLES,
   dbEnv,
+  inModule,
+  type Notifications,
+  type NotificationsHandle,
   type PlatformTransaction,
   transactionOf,
   type VoiceDatabase,
@@ -32,10 +39,12 @@ export type { SendOptions } from './definition.ts';
 
 import { env } from './env.ts';
 
-/** pg-boss's schema, owned by the `voice_jobs` role (packages/db SCHEMA.md, `pgboss.*`). */
+/** pg-boss's schema, owned by the `voice_jobs_owner` role (packages/db SCHEMA.md, `pgboss.*`). */
 export const JOBS_SCHEMA = 'pgboss';
-/** The role pg-boss's connections run as: its own schema, nothing else. */
-export const JOBS_ROLE = 'voice_jobs';
+/** The role a job sent in a caller's transaction runs as: pg-boss's rows, no DDL, nothing else. */
+export const JOBS_ROLE = DB_ROLES.jobs;
+/** The role pg-boss's own pool runs as: owns its schema, so it may create its tables; nothing else. */
+export const JOBS_OWNER_ROLE = DB_ROLES.jobsOwner;
 /** Where every job goes once its retries are used up (design 5 "dead letters"; event `job.dead`). */
 export const DEAD_LETTER_QUEUE = `${RESERVED_PREFIX}dead`;
 /**
@@ -147,7 +156,15 @@ export interface StartJobsOptions {
    * Default: pg-boss's own (30). Tests pass 1, so a scheduled run arrives in seconds.
    */
   cronMonitorIntervalSeconds?: number;
+  /**
+   * Where the runner LISTENs for the jobs that have `wakeOn`. Default: a connection of its own, opened
+   * only when a definition has `wakeOn`, and closed by `stop`.
+   */
+  notifications?: Notifications;
 }
+
+/** After a wake's send is turned away (the job is already waiting or running), one more try this much later. */
+export const WAKE_RETRY_MS = 1_000;
 
 /** The started jobs: send, operate and stop. */
 export interface Jobs {
@@ -175,7 +192,7 @@ export interface Jobs {
 /**
  * pg-boss's `db` option over the caller's open transaction (`SendOptions.tx`; QUESTIONS.md Q10). Each
  * statement pg-boss runs for the send runs in that transaction as voice_jobs, the only role with rights
- * on pg-boss's schema, and the transaction's own role (voice_app or voice_platform) is put back right
+ * on pg-boss's schema, and the transaction's own role (the module's, `voice_<module>` or `voice_<module>_platform`) is put back right
  * after, so the caller's work goes on under row-level security. The organization setting is left as
  * it was. A statement that fails aborts the caller's transaction, which then rolls back with its
  * role; nothing is put back on a transaction that can't run another statement.
@@ -186,8 +203,8 @@ function inTransaction(tx: OrgTransaction | PlatformTransaction): Db {
     async executeSql(text: string, values: unknown[] = []) {
       const before = await sql<{ role: string }>`select current_setting('role') as role`.execute(trx);
       const role = before.rows[0]?.role;
-      if (role !== DB_ROLES.app && role !== DB_ROLES.platform) {
-        throw new Error(`jobs: sending in a transaction needs one withOrg or withPlatform opened, not role ${role}`);
+      if (currentModule(tx) === null || role === undefined || !role.startsWith('voice_') || role === DB_ROLES.none) {
+        throw new Error(`jobs: send in a transaction inside the sending module's inModule, not as role ${role}`);
       }
       await sql`select set_config('role', ${JOBS_ROLE}, true)`.execute(trx);
       const result = await trx.executeQuery(CompiledQuery.raw(text, values));
@@ -215,12 +232,12 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
   const boss = new PgBoss({
     connectionString: options.connectionString ?? dbEnv.read().DATABASE_URL,
     schema: JOBS_SCHEMA,
-    // A startup parameter, like the service pool's voice_none: every connection is voice_jobs from
-    // its first query.
-    options: `-c role=${JOBS_ROLE}`,
+    // A startup parameter, like the service pool's voice_none: every connection is voice_jobs_owner
+    // from its first query.
+    options: `-c role=${JOBS_OWNER_ROLE}`,
     max: options.poolMax ?? settings.JOBS_POOL_MAX,
     ...(options.applicationName === undefined ? {} : { application_name: options.applicationName }),
-    // The migration creates the schema for voice_jobs; pg-boss creates and upgrades its tables in it,
+    // The migration creates the schema for voice_jobs_owner; pg-boss creates and upgrades its tables in it,
     // under an advisory lock, so runners starting together migrate once (QUESTIONS.md Q1).
     createSchema: false,
     migrate: true,
@@ -275,6 +292,18 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     }
   }
 
+  /** Each queue's worker, for `notifyWorker`. */
+  const workers = new Map<string, string>();
+  /** Notifications on each `wakeOn` job's channel so far (JobContext.wakes). */
+  const wakeCounts = new Map<string, number>();
+  const wakeCount = (definition: JobDefinition): (() => number) | undefined =>
+    definition.wakeOn === null ? undefined : () => wakeCounts.get(definition.name) ?? 0;
+  const listeners: Array<() => Promise<void>> = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let notifications: Notifications | undefined;
+  let ownNotifications: NotificationsHandle | undefined;
+  let stopped = false;
+
   const send: JobSender = async (definition, data, sendOptions = {}) => {
     if (definitions.get(definition.name) === undefined) {
       throw new TypeError(`job ${definition.name} was not given to startJobs`);
@@ -292,7 +321,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     const events = options.events as EventSink<PlatformTransaction>;
     const pollingIntervalSeconds = pollIntervalMs / 1_000;
     for (const definition of definitions.values()) {
-      await boss.work(
+      const worker = await boss.work(
         definition.name,
         {
           pollingIntervalSeconds,
@@ -301,8 +330,10 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           includeMetadata: true,
           perJobResults: true,
         },
-        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, send, options.services, logger),
+        (batch: JobWithMetadata<unknown>[]) =>
+          runBatch(definition, batch, options.db, send, options.services, logger, wakeCount(definition)),
       );
+      workers.set(definition.name, worker);
     }
     await boss.work(
       DEAD_LETTER_QUEUE,
@@ -312,9 +343,67 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
       },
     );
     await syncSchedules(boss, definitions, logger);
+    for (const definition of definitions.values()) {
+      if (definition.wakeOn === null) continue;
+      if (notifications === undefined && options.notifications !== undefined) notifications = options.notifications;
+      if (notifications === undefined) {
+        ownNotifications = openNotifications(options, logger);
+        notifications = ownNotifications;
+      }
+      const wake = waker(definition);
+      listeners.push(
+        await notifications.listen(definition.wakeOn, { onNotify: () => wake(true), onReconnect: () => wake(true) }),
+      );
+      // Once at start: whatever was written while no runner listened runs now, not at the next schedule.
+      wake(false);
+    }
   }
 
-  let stopped = false;
+  /**
+   * Runs a `wakeOn` job now: sends it with its first schedule's data and wakes its worker. A send the
+   * policy turns away (one is already waiting or running) is tried once more WAKE_RETRY_MS later, so
+   * a notification that lands as a run ends still gets a run. Sends don't overlap.
+   */
+  function waker(definition: JobDefinition): (counted: boolean) => void {
+    const data = definition.schedules[0]?.data ?? {};
+    let sending = false;
+    let again = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const go = async (retrying: boolean): Promise<void> => {
+      if (stopped) return;
+      if (sending) {
+        again = true;
+        return;
+      }
+      sending = true;
+      try {
+        do {
+          again = false;
+          const id = await send(definition, data);
+          const worker = workers.get(definition.name);
+          if (worker !== undefined) boss.notifyWorker(worker);
+          if (id === null && !retrying && retry === undefined && !stopped) {
+            const timer = setTimeout(() => {
+              timers.delete(timer);
+              retry = undefined;
+              void go(true);
+            }, WAKE_RETRY_MS);
+            retry = timer;
+            timers.add(timer);
+          }
+        } while (again && !stopped);
+      } catch (error) {
+        logger.warn('jobs: could not wake a job', { job: definition.name, error: errorName(error) });
+      } finally {
+        sending = false;
+      }
+    };
+    return (counted) => {
+      if (counted) wakeCounts.set(definition.name, (wakeCounts.get(definition.name) ?? 0) + 1);
+      void go(false);
+    };
+  }
+
   return {
     send,
     async retry(id) {
@@ -383,9 +472,22 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     async stop() {
       if (stopped) return;
       stopped = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      for (const unlisten of listeners.splice(0)) await unlisten().catch(() => undefined);
+      await ownNotifications?.close().catch(() => undefined);
       await boss.stop({ graceful: true, timeout: stopTimeoutMs, close: true });
     },
   };
+}
+
+/** The runner's own LISTEN connection, for the `wakeOn` jobs when no `notifications` was given. */
+function openNotifications(options: StartJobsOptions, logger: Logger): NotificationsHandle {
+  return createNotifications({
+    ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
+    applicationName: `${options.applicationName ?? 'voice-jobs'}-listen`,
+    logger,
+  });
 }
 
 /** One attempt of one job: check the data, run it, and report the outcome to pg-boss. */
@@ -396,6 +498,7 @@ async function runBatch(
   send: JobSender,
   services: unknown,
   parent: Logger,
+  wakes: (() => number) | undefined,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
   for (const job of batch) {
@@ -429,6 +532,7 @@ async function runBatch(
         db,
         send,
         services,
+        ...(wakes === undefined ? {} : { wakes }),
       });
       logger.info('job completed', { ms: Date.now() - started });
       results.push({ id: job.id, status: 'completed' });
@@ -458,7 +562,9 @@ async function reportDead(
   const orgId = orgIdOf(dead.data);
   const attempts = (dead.sourceRetryCount ?? 0) + 1;
   await withPlatform(db, (tx) =>
-    events.emit(tx, { type: 'job.dead', data: { job_id: jobId, job_name: jobName, org_id: orgId, attempts } }),
+    inModule(tx, 'ops', () =>
+      events.emit(tx, { type: 'job.dead', data: { job_id: jobId, job_name: jobName, org_id: orgId, attempts } }),
+    ),
   );
   logger.error('job dead-lettered', {
     job: jobName,
@@ -495,7 +601,7 @@ async function syncSchedules(
 
 /**
  * What `Jobs.list` and `Jobs.get` read of pg-boss's job table, through pg-boss's own pool, since only
- * the `voice_jobs` role may read it (Q1). Of the data, only its `orgId` is read.
+ * pg-boss's roles may read it, never a module's (Q1). Of the data, only its `orgId` is read.
  */
 const JOB_RECORD_COLUMNS = [
   'id::text AS id',

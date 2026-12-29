@@ -1,16 +1,16 @@
 // The Postgres knowledge search index (design 7.6 `postgres`; 10.6 SearchIndex): full-text search on
-// `kb_chunks.tsv` and pgvector on `kb_vectors.embedding`, in Voice's own database, fused by
+// `knowledge.chunks.tsv` and pgvector on `knowledge.vectors.embedding`, in Voice's own database, fused by
 // reciprocal rank fusion (RRF) in one SQL query. Live, and always the automatic fallback.
 //
 // It searches the source tables directly, so it "needs no writes" (7.6 "Writes"): `upsert`, `remove`
-// and `dropSpace` only check the space, and W1-KNOW's own writes to `kb_chunks` and `kb_vectors` are
+// and `dropSpace` only check the space, and W1-KNOW's own writes to `knowledge.chunks` and `knowledge.vectors` are
 // what it finds. A chunk is in a space (an organization at one generation) exactly when it has a
-// `kb_vectors` row for that generation; the row's embedding is null while the chunk is there by
-// keyword only, during a re-embed (packages/knowledge QUESTIONS.md Q8).
+// `knowledge.vectors` row for that generation; the row's embedding is null while the chunk is there by
+// keyword only, during a re-embed (modules/knowledge/service QUESTIONS.md Q8).
 //
-// Every query runs in its own transaction as the space's organization (`withOrg`), so forced
-// row-level security drops anything another organization owns, whatever IDs a query names (7.6
-// "Tenancy"). A search past its `timeoutMs` is cancelled by the database (`statement_timeout`) and
+// Every query runs in its own transaction as the space's organization (`withOrg`), as the knowledge
+// module whose tables these are (`inModule(tx, 'knowledge')`), so forced row-level security drops
+// anything another organization owns, whatever IDs a query names (7.6 "Tenancy"). A search past its `timeoutMs` is cancelled by the database (`statement_timeout`) and
 // fails as a VendorError of kind `timeout`, which counts toward the breaker (7.3).
 
 import {
@@ -22,11 +22,14 @@ import {
   VendorError,
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 
-/** The adapter's ID in `vendor_bindings` (7.1). */
+/** The adapter's ID in `ops.vendor_bindings` (7.1). */
 export const POSTGRES_SEARCH_INDEX_ID = 'postgres';
+
+/** The module whose tables the index reads, and whose role it runs as. */
+const KNOWLEDGE = 'knowledge';
 
 /** RRF's constant: each list adds 1 / (k + rank), rank from 1 (Cormack et al.; turbopuffer and Kosha use 60 too). */
 export const RRF_K = 60;
@@ -55,7 +58,7 @@ export class PostgresSearchIndex implements SearchIndex {
     checkSpace(space);
   }
 
-  /** Nothing to send: the chunks are already in `kb_chunks` and `kb_vectors` (7.6 "Writes"). */
+  /** Nothing to send: the chunks are already in `knowledge.chunks` and `knowledge.vectors` (7.6 "Writes"). */
   async upsert(space: IndexSpace, _chunks: IndexedChunk[]): Promise<void> {
     checkSpace(space);
   }
@@ -100,8 +103,8 @@ export class PostgresSearchIndex implements SearchIndex {
         kw AS (
           SELECT c.id,
             row_number() OVER (ORDER BY (c.tsv @@ q.every) DESC, ts_rank_cd(c.tsv, q.query) DESC, c.id) AS r
-          FROM kb_vectors v
-          JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+          FROM knowledge.vectors v
+          JOIN knowledge.chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
           CROSS JOIN q
           WHERE v.org_id = ${space.orgId}
             AND v.generation = ${space.generation}
@@ -116,7 +119,7 @@ export class PostgresSearchIndex implements SearchIndex {
         vec AS (
           SELECT v.chunk_id AS id,
             row_number() OVER (ORDER BY (v.embedding <#> ${vector}::vector)::float8, v.chunk_id) AS r
-          FROM kb_vectors v
+          FROM knowledge.vectors v
           WHERE ${vector}::vector IS NOT NULL
             AND v.org_id = ${space.orgId}
             AND v.generation = ${space.generation}
@@ -124,7 +127,7 @@ export class PostgresSearchIndex implements SearchIndex {
             AND (
               (${docIds}::text[] IS NULL AND ${lang}::text IS NULL)
               OR EXISTS (
-                SELECT 1 FROM kb_chunks c
+                SELECT 1 FROM knowledge.chunks c
                 WHERE c.org_id = v.org_id AND c.id = v.chunk_id
                   AND (${docIds}::text[] IS NULL OR coalesce(c.doc_id, c.fact_id) = ANY(${docIds}::text[]))
                   AND (${lang}::text IS NULL OR c.language = ${lang}::text)
@@ -156,8 +159,8 @@ export class PostgresSearchIndex implements SearchIndex {
     return this.#run(space.orgId, async (tx) => {
       const result = await sql<{ n: string }>`
         SELECT count(*) AS n
-        FROM kb_vectors v
-        JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+        FROM knowledge.vectors v
+        JOIN knowledge.chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
         WHERE v.org_id = ${space.orgId}
           AND v.generation = ${space.generation}
           AND (${docId}::text IS NULL OR coalesce(c.doc_id, c.fact_id) = ${docId}::text)
@@ -172,7 +175,7 @@ export class PostgresSearchIndex implements SearchIndex {
     return this.#run(space.orgId, async (tx) => {
       const result = await sql<{ chunk_id: string }>`
         SELECT v.chunk_id
-        FROM kb_vectors v
+        FROM knowledge.vectors v
         WHERE v.org_id = ${space.orgId}
           AND v.generation = ${space.generation}
           AND v.chunk_id = ANY(${chunkIds}::text[])
@@ -184,19 +187,21 @@ export class PostgresSearchIndex implements SearchIndex {
   /** A read-only query on the search tables, as the platform (13.4). */
   async check(): Promise<void> {
     try {
-      await withPlatform(this.#db, async (tx) => {
-        await sql`select set_config('statement_timeout', '5000', true)`.execute(platformDb(tx));
-        await sql`SELECT 1 FROM kb_vectors LIMIT 1`.execute(platformDb(tx));
-      });
+      await withPlatform(this.#db, (tx) =>
+        inModule(tx, KNOWLEDGE, async (trx) => {
+          await sql`select set_config('statement_timeout', '5000', true)`.execute(trx);
+          await sql`SELECT 1 FROM knowledge.vectors LIMIT 1`.execute(trx);
+        }),
+      );
     } catch (error) {
       throw vendorErrorOf(error);
     }
   }
 
   /** One read-only transaction as the organization; database failures become VendorErrors. */
-  async #run<T>(orgId: string, work: (tx: ReturnType<typeof orgDb>) => Promise<T>): Promise<T> {
+  async #run<T>(orgId: string, work: (tx: ModuleTransaction<'knowledge'>) => Promise<T>): Promise<T> {
     try {
-      return await withOrg(this.#db, orgId, (tx) => work(orgDb(tx)));
+      return await withOrg(this.#db, orgId, (tx) => inModule(tx, KNOWLEDGE, work));
     } catch (error) {
       throw vendorErrorOf(error);
     }
