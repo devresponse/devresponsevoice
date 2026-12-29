@@ -222,3 +222,147 @@ describe('calls_contact_links', () => {
     expect(await links(ORG)).toEqual({ [call]: null });
   });
 });
+
+describe('calls_contact_links on a merge (review item 27)', () => {
+  beforeEach(async () => {
+    await asPlatform(database.db, async (db) => {
+      await db.deleteFrom('calls.voicemails').execute();
+      await db.deleteFrom('calls.callback_requests').execute();
+    });
+  });
+
+  /** Writes one of everything this module keeps for a contact, on call `call`. */
+  async function keepFor(contactId: string, call: string, tag: string): Promise<void> {
+    await asOrg(database.db, ORG, async (db) => {
+      await db
+        .insertInto('calls.voicemails')
+        .values({ id: `vm_${tag}`, org_id: ORG, contact_id: contactId, source: 'agent', received_at: new Date() })
+        .execute();
+      await db
+        .insertInto('calls.callback_requests')
+        .values({ id: `cb_${tag}`, org_id: ORG, contact_id: contactId, body: 'Call me back.' })
+        .execute();
+      await db
+        .insertInto('calls.tasks')
+        .values({
+          id: `task_${tag}`,
+          org_id: ORG,
+          contact_id: contactId,
+          phone: CALLER,
+          purpose: 'appointment_reminder',
+          goal: 'Remind the caller.',
+          not_before: new Date('2026-12-01T00:00:00Z'),
+          status: 'in_progress',
+        })
+        .execute();
+      await db
+        .insertInto('calls.verification_codes')
+        .values({ org_id: ORG, contact_id: contactId, call_id: call })
+        .execute();
+      await db
+        .insertInto('calls.verifications')
+        .values({ org_id: ORG, call_id: call, attempts_left: 3 })
+        .onConflict((oc) => oc.columns(['org_id', 'call_id']).doNothing())
+        .execute();
+      await db
+        .insertInto('calls.verified_contacts')
+        .values({ org_id: ORG, call_id: call, contact_id: contactId, method: 'pin', verified_at: new Date() })
+        .execute();
+      await db
+        .insertInto('calls.contact_pins')
+        .values({ org_id: ORG, contact_id: contactId, pin_hash: `hash_${tag}`, set_by: 'test' })
+        .execute();
+    });
+  }
+
+  async function holdings(contactId: string) {
+    return asOrg(database.db, ORG, async (db) => {
+      const ids = async (table: 'calls.voicemails' | 'calls.callback_requests' | 'calls.tasks') =>
+        (await db.selectFrom(table).select('id').where('contact_id', '=', contactId).orderBy('id').execute()).map(
+          (r) => r.id,
+        );
+      return {
+        voicemails: await ids('calls.voicemails'),
+        callbacks: await ids('calls.callback_requests'),
+        tasks: await ids('calls.tasks'),
+        codes: (
+          await db
+            .selectFrom('calls.verification_codes')
+            .select('call_id')
+            .where('contact_id', '=', contactId)
+            .execute()
+        ).length,
+        verified: (
+          await db.selectFrom('calls.verified_contacts').select('call_id').where('contact_id', '=', contactId).execute()
+        ).length,
+        pin: (
+          await db
+            .selectFrom('calls.contact_pins')
+            .select('pin_hash')
+            .where('contact_id', '=', contactId)
+            .executeTakeFirst()
+        )?.pin_hash,
+      };
+    });
+  }
+
+  async function merge(loser: string, into: string): Promise<void> {
+    await asOrg(
+      database.db,
+      ORG,
+      (db) => db.updateTable('core.contacts').set({ merged_into_id: into }).where('id', '=', loser).execute(),
+      'core',
+    );
+  }
+
+  it("moves everything of the merged contact's to the end of its merge chain; the survivor's PIN wins", async () => {
+    for (const id of ['con_a', 'con_b', 'con_c']) await contact(ORG, id, []);
+    const shared = await inboundFrom(ORG, CALLER);
+    const other = await inboundFrom(ORG, NEW_NUMBER);
+    await asOrg(database.db, ORG, (db) =>
+      db.updateTable('calls.calls').set({ contact_id: 'con_a' }).where('id', '=', shared).execute(),
+    );
+    await keepFor('con_a', shared, 'a');
+    await keepFor('con_c', other, 'c');
+    // con_c was verified on the shared call the same way too: that row stays con_c's, once.
+    await asOrg(database.db, ORG, (db) =>
+      db
+        .insertInto('calls.verified_contacts')
+        .values({ org_id: ORG, call_id: shared, contact_id: 'con_c', method: 'pin', verified_at: new Date() })
+        .execute(),
+    );
+    // con_a went into con_b, then con_b into con_c, before the first event was applied.
+    await merge('con_a', 'con_b');
+    await merge('con_b', 'con_c');
+    await emitContact(ORG, 'merged', { contact_id: 'con_a', identities: [], merged_into_id: 'con_b' });
+    await relay();
+    expect(await links(ORG)).toEqual({ [shared]: 'con_c', [other]: null });
+    expect(await holdings('con_a')).toEqual({
+      voicemails: [],
+      callbacks: [],
+      tasks: [],
+      codes: 0,
+      verified: 0,
+      pin: undefined,
+    });
+    expect(await holdings('con_c')).toEqual({
+      voicemails: ['vm_a', 'vm_c'],
+      callbacks: ['cb_a', 'cb_c'],
+      tasks: ['task_a', 'task_c'],
+      codes: 2,
+      verified: 2,
+      pin: 'hash_c',
+    });
+  });
+
+  it('a survivor with no PIN takes the merged contact’s', async () => {
+    for (const id of ['con_a', 'con_b']) await contact(ORG, id, []);
+    const call = await inboundFrom(ORG, CALLER);
+    await keepFor('con_a', call, 'a');
+    await merge('con_a', 'con_b');
+    await emitContact(ORG, 'merged', { contact_id: 'con_a', identities: [], merged_into_id: 'con_b' });
+    await relay();
+    expect((await holdings('con_b')).pin).toBe('hash_a');
+    expect((await holdings('con_a')).pin).toBeUndefined();
+  });
+});
