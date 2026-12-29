@@ -86,7 +86,8 @@ describe('text', () => {
 
   it('keeps no tag from broken or nested markup, and stays fast on any text (CodeQL)', () => {
     expect(htmlToText('<scr<script>x()</script>ipt>alert(1)')).not.toContain('<');
-    expect(htmlToText('a < b, <SCRIPT type="x">bad()</Script >ok')).toBe('a < b, ok');
+    expect(htmlToText('a &lt; b, <SCRIPT type="x">bad()</Script >ok')).toBe('a < b, ok');
+    expect(htmlToText('<<b>script>x')).toBe('scriptx');
     expect(htmlToText('<head>never closed')).toBe('');
     const started = performance.now();
     htmlToText('<head'.repeat(50_000));

@@ -122,8 +122,9 @@ export function htmlToText(html: string): string {
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
       .replace(/<[^>]*>/g, '')
-      // A `<` that starts a tag with no `>` after it is what is left of a broken tag: never kept.
-      .replace(/<(?=[a-z/!?])/gi, '')
+      // A raw `<` or `>` left now is part of a broken tag: never kept. One in the text is written `&lt;`
+      // or `&gt;`, and decoded below, into text that is never read as HTML.
+      .replace(/[<>]/g, '')
       .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
         if (name.startsWith('#x') || name.startsWith('#X')) return codePoint(Number.parseInt(name.slice(2), 16), whole);
         if (name.startsWith('#')) return codePoint(Number.parseInt(name.slice(1), 10), whole);
