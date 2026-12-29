@@ -277,7 +277,9 @@ CREATE TABLE calls.callback_requests (
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
   FOREIGN KEY (org_id, voicemail_id) REFERENCES calls.voicemails (org_id, id) ON DELETE SET NULL (voicemail_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
-  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id)
+  -- A closed task is purged with the organization's retention, or erased with its contact; the request
+  -- (the message) stays and loses its task.
+  FOREIGN KEY (org_id, callback_task_id) REFERENCES calls.tasks (org_id, id) ON DELETE SET NULL (callback_task_id)
 );
 CREATE INDEX callback_requests_open ON calls.callback_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
 SELECT voice.track_updated_at('calls.callback_requests');
