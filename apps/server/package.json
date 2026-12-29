@@ -39,6 +39,7 @@
     "@devresponse/voice-core": "workspace:*",
     "@devresponse/voice-credentials": "workspace:*",
     "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-email-service": "workspace:*",
     "@devresponse/voice-events": "workspace:*",
     "@devresponse/voice-failover": "workspace:*",
     "@devresponse/voice-jobs": "workspace:*",
