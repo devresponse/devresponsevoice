@@ -4,11 +4,11 @@
 // (`env:twilio`) and each organization's own.
 
 import type { TwilioCredential } from '@devresponse/voice-contracts';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely, Selectable, Updateable } from 'kysely';
+import { type AllTables, inModule, type PlatformTransaction, withPlatform } from '@devresponse/voice-db';
+import type { Selectable, Transaction, Updateable } from 'kysely';
 import type { SafetyNetDeps } from './deps.ts';
 import { FUNCTION_PATH, functionHash, functionSource, SYNC_NAMES } from './function.ts';
-import type { SafetyNetAccountsTable, SafetyNetTables } from './tables.ts';
+import type { SafetyNetAccountsTable } from './tables.ts';
 import { TwilioAccount } from './twilio.ts';
 
 /** The carrier adapter whose accounts hold the safety net (Telnyx's comes with W3-TX; contracts Q8). */
@@ -33,18 +33,24 @@ export const FUNCTION_BUILD = {
 export const BUILD_WAIT = { pollMs: 3_000, maxPolls: 100 } as const;
 
 export type AccountRow = Selectable<SafetyNetAccountsTable>;
-type Db = Kysely<SafetyNetTables & VoiceDatabase>;
 
-function db(tx: Parameters<typeof platformDb>[0]): Db {
-  return platformDb<SafetyNetTables & VoiceDatabase>(tx) as unknown as Db;
+/**
+ * Runs `work` in a platform transaction of its own as the calls module (voice_calls_platform), which
+ * owns `calls.safety_net_accounts` and reads core's trunks and numbers.
+ */
+export function asCalls<T>(
+  deps: Pick<SafetyNetDeps, 'db'>,
+  work: (trx: Transaction<AllTables>, tx: PlatformTransaction) => Promise<T>,
+): Promise<T> {
+  return withPlatform(deps.db, (tx) => inModule(tx, 'calls', (trx) => work(trx, tx)));
 }
 
 /** Every Twilio account that holds a Voice trunk or number, by credential ID, sorted. */
 export async function accountsInUse(deps: Pick<SafetyNetDeps, 'db'>): Promise<string[]> {
-  return withPlatform(deps.db, async (tx) => {
-    const trunks = await db(tx).selectFrom('trunks').select('credential_id').where('carrier', '=', CARRIER).execute();
-    const numbers = await db(tx)
-      .selectFrom('phone_numbers')
+  return asCalls(deps, async (trx) => {
+    const trunks = await trx.selectFrom('core.trunks').select('credential_id').where('carrier', '=', CARRIER).execute();
+    const numbers = await trx
+      .selectFrom('core.phone_numbers')
       .select('credential_id')
       .where('carrier', '=', CARRIER)
       .execute();
@@ -53,8 +59,12 @@ export async function accountsInUse(deps: Pick<SafetyNetDeps, 'db'>): Promise<st
 }
 
 export async function accountRow(deps: Pick<SafetyNetDeps, 'db'>, credentialId: string): Promise<AccountRow | null> {
-  const row = await withPlatform(deps.db, (tx) =>
-    db(tx).selectFrom('safety_net_accounts').selectAll().where('credential_id', '=', credentialId).executeTakeFirst(),
+  const row = await asCalls(deps, (trx) =>
+    trx
+      .selectFrom('calls.safety_net_accounts')
+      .selectAll()
+      .where('credential_id', '=', credentialId)
+      .executeTakeFirst(),
   );
   return row ?? null;
 }
@@ -64,9 +74,9 @@ async function saveRow(
   credentialId: string,
   changes: Omit<Updateable<SafetyNetAccountsTable>, 'credential_id' | 'created_at' | 'updated_at'>,
 ): Promise<AccountRow> {
-  return withPlatform(deps.db, (tx) =>
-    db(tx)
-      .insertInto('safety_net_accounts')
+  return asCalls(deps, (trx) =>
+    trx
+      .insertInto('calls.safety_net_accounts')
       .values({ credential_id: credentialId, ...changes })
       .onConflict((oc) => oc.column('credential_id').doUpdateSet({ credential_id: credentialId, ...changes }))
       .returningAll()
@@ -173,14 +183,15 @@ export async function deployAccount(deps: SafetyNetDeps, credentialId: string): 
 /**
  * Points every trunk of the account at the account's safety net (briefs Q24): `ensureTrunk` with only
  * `disasterRecoveryUrl`, a patch that keeps the rest of the trunk, then the same URL in
- * `trunks.disaster_recovery_url`. Only trunks whose URL differs are touched. Returns how many.
+ * `core.trunks.disaster_recovery_url` (setTrunkDisasterRecoveryUrl, a core write). Only trunks whose URL
+ * differs are touched. Returns how many.
  */
 export async function pointTrunks(deps: SafetyNetDeps, account: AccountRow): Promise<number> {
   const url = account.url;
   if (url === null) return 0;
-  const trunks = await withPlatform(deps.db, (tx) =>
-    db(tx)
-      .selectFrom('trunks')
+  const trunks = await asCalls(deps, (trx) =>
+    trx
+      .selectFrom('core.trunks')
       .select(['id', 'carrier', 'name', 'disaster_recovery_url'])
       .where('carrier', '=', CARRIER)
       .where('credential_id', '=', account.credential_id)
@@ -195,11 +206,24 @@ export async function pointTrunks(deps: SafetyNetDeps, account: AccountRow): Pro
     const carrier = deps.adapters.adapter('carrier', trunk.carrier, { credential });
     if (carrier === null) throw new Error(`no carrier adapter ${trunk.carrier}`);
     await carrier.ensureTrunk({ name: trunk.name, disasterRecoveryUrl: url });
-    await withPlatform(deps.db, (tx) =>
-      db(tx).updateTable('trunks').set({ disaster_recovery_url: url }).where('id', '=', trunk.id).execute(),
-    );
+    await withPlatform(deps.db, (tx) => setTrunkDisasterRecoveryUrl(tx, trunk.id, url));
     pointed++;
   }
   deps.logger.info('trunks pointed at the safety net', { credential_id: account.credential_id, trunks: pointed });
   return pointed;
+}
+
+/**
+ * Records the trunk's disaster-recovery URL in `core.trunks`, as the core module's platform role in the
+ * caller's platform transaction: the safety net's one write into core (a cross-module call of kind (b);
+ * core.trunks spans organizations, the operator's shared trunk has none).
+ */
+export async function setTrunkDisasterRecoveryUrl(
+  tx: PlatformTransaction,
+  trunkId: string,
+  url: string,
+): Promise<void> {
+  await inModule(tx, 'core', (trx) =>
+    trx.updateTable('core.trunks').set({ disaster_recovery_url: url }).where('id', '=', trunkId).execute(),
+  );
 }

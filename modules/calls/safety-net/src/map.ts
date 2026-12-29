@@ -25,7 +25,7 @@ export function languageOf(locale: string): SafetyNetLanguage {
   return /^fr(-|$)/i.test(locale) ? 'fr' : 'en';
 }
 
-/** The organization's settings, as `orgs` holds them (8). */
+/** The organization's settings, as `calls.org_settings` and `core.orgs` hold them (8). */
 export interface OrgSafetyNetSettings {
   safety_net_mode: string;
   backup_number: string | null;
@@ -34,7 +34,7 @@ export interface OrgSafetyNetSettings {
 
 /**
  * The map item for a number of the organization. `forward` with no backup number is `voicemail`
- * (8 `orgs.safety_net_mode`), and a mode the database shouldn't hold is `voicemail` too.
+ * (8 `calls.org_settings.safety_net_mode`), and a mode the database shouldn't hold is `voicemail` too.
  */
 export function mapItemFor(org: OrgSafetyNetSettings): SafetyNetMapItem {
   const parsed = SafetyNetModeSchema.safeParse(org.safety_net_mode);

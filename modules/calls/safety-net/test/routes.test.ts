@@ -7,15 +7,11 @@
 
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import { type KitCaller, type OrgId, UPLOAD_LIMITS, type VoicePermission } from '@devresponse/voice-contracts';
-import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { Kysely } from 'kysely';
 import { routes } from '../src/routes.ts';
-import type { SafetyNetTables } from '../src/tables.ts';
 import { type World, world } from './helpers.ts';
-
-type Db = Kysely<SafetyNetTables & VoiceDatabase>;
 
 const database = useTestDatabase();
 const A = 'org_playback_a';
@@ -42,7 +38,10 @@ function caller(permissions: VoicePermission[], orgId: OrgId, now: Date): KitCal
   };
 }
 
-/** A voicemail the import made: its row, its message's ID and, when a store is named, the recording there. */
+/**
+ * A voicemail the import made: its `calls.voicemails` row, the message (`calls.callback_requests` row)
+ * naming it and, when a store is named, the recording there.
+ */
 async function voicemail(
   orgId: string,
   n: number,
@@ -50,21 +49,32 @@ async function voicemail(
 ): Promise<{ messageId: string; key: string | null }> {
   const key = opts.key === undefined ? `orgs/${orgId}/voicemails/vm_play_${n}/recording.mp3` : opts.key;
   await withPlatform(database.db, (tx) =>
-    (platformDb(tx) as unknown as Db)
-      .insertInto('safety_net_voicemails')
-      .values({
-        id: `vm_play_${n}`,
-        org_id: orgId,
-        phone_number_id: `num_play_${n}`,
-        from_number: '+15145550191',
-        carrier: 'twilio',
-        carrier_call_id: `CA_play_${n}`,
-        recording_key: key,
-        duration_seconds: 12,
-        received_at: w.clock.now(),
-        message_id: `msg_play_${n}`,
-      })
-      .execute(),
+    inModule(tx, 'calls', async (trx) => {
+      await trx
+        .insertInto('calls.voicemails')
+        .values({
+          id: `vm_play_${n}`,
+          org_id: orgId,
+          source: 'safety_net',
+          from_number: '+15145550191',
+          carrier: 'twilio',
+          carrier_call_id: `CA_play_${n}`,
+          recording_key: key,
+          duration_seconds: 12,
+          received_at: w.clock.now(),
+        })
+        .execute();
+      await trx
+        .insertInto('calls.callback_requests')
+        .values({
+          id: `msg_play_${n}`,
+          org_id: orgId,
+          voicemail_id: `vm_play_${n}`,
+          from_number: '+15145550191',
+          body: 'Voicemail, 12 seconds.',
+        })
+        .execute();
+    }),
   );
   const store = opts.store === undefined ? 'r2' : opts.store;
   if (key !== null && store !== null) w.stores[store].seed(key, AUDIO, 'audio/mpeg');
@@ -79,7 +89,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await withPlatform(database.db, (tx) =>
-    (platformDb(tx) as unknown as Db).deleteFrom('safety_net_voicemails').where('id', 'like', 'vm_play_%').execute(),
+    inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.callback_requests').where('id', 'like', 'msg_play_%').execute();
+      await trx.deleteFrom('calls.voicemails').where('id', 'like', 'vm_play_%').execute();
+    }),
   );
   w = world(database);
   const now = w.clock.now();

@@ -1,7 +1,16 @@
 // Shared test setup: the test database, the fake Twilio cloud, the contracts' fakes for credentials,
-// the carrier, the stores and messages, and the safety net's deps over them.
+// the carrier, the stores and messages, and the safety net's deps over them. One stand-in is not a
+// plain fake of the contracts: `DbMessageService` is the contracts' FakeMessageService that also stores
+// each voicemail's message as a `calls.callback_requests` row with the message's ID, as the calls
+// module's message service does, since the import names the voicemail on that row.
 
-import type { Credential, TwilioCredential } from '@devresponse/voice-contracts';
+import type {
+  Credential,
+  MessageRecord,
+  OrgTransaction,
+  TwilioCredential,
+  VoicemailMessageInput,
+} from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeBlobStore,
@@ -11,9 +20,8 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Kysely } from 'kysely';
 import type { SafetyNetDeps } from '../src/deps.ts';
 import { FakeTwilioCloud } from './fake-twilio-api.ts';
 
@@ -45,12 +53,26 @@ export function twilioSeed(orgId: string, n: number) {
   };
 }
 
+/** FakeMessageService whose voicemail messages are also `calls.callback_requests` rows (module comment). */
+export class DbMessageService extends FakeMessageService {
+  override async recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord> {
+    const message = await super.recordVoicemail(tx, input);
+    await inModule(tx, 'calls', (trx) =>
+      trx
+        .insertInto('calls.callback_requests')
+        .values({ id: message.id, org_id: tx.orgId, from_number: input.from, body: message.body })
+        .execute(),
+    );
+    return message;
+  }
+}
+
 export interface World {
   cloud: FakeTwilioCloud;
   credentials: FakeCredentialResolver;
   carrier: FakeCarrier;
   stores: { r2: FakeBlobStore; s3: FakeBlobStore };
-  messages: FakeMessageService;
+  messages: DbMessageService;
   adapters: FakeAdapterLookup;
   clock: ReturnType<typeof movableClock>;
   log: ReturnType<typeof memoryLogger>;
@@ -67,7 +89,7 @@ export function world(database: TestDatabaseHandle): World {
     r2: new FakeBlobStore({ id: 'r2', now: clock.now }),
     s3: new FakeBlobStore({ id: 's3', now: clock.now }),
   };
-  const messages = new FakeMessageService({ tasks: {} as never, now: clock.now });
+  const messages = new DbMessageService({ tasks: {} as never, now: clock.now });
   const adapters = new FakeAdapterLookup({
     bindings: [fakeBinding('carrier', ['twilio']), fakeBinding('storage', ['r2', 's3'])],
     adapters: {
@@ -99,8 +121,6 @@ export function ownAccount(w: World, orgId: string, n: number): TwilioCredential
   return credential;
 }
 
-type Db = Kysely<VoiceDatabase>;
-
 export async function seedTrunk(
   database: TestDatabaseHandle,
   w: World,
@@ -112,18 +132,20 @@ export async function seedTrunk(
     ...(t.url === undefined ? {} : { disasterRecoveryUrl: t.url }),
   });
   await withPlatform(database.db, (tx) =>
-    (platformDb(tx) as Db)
-      .insertInto('trunks')
-      .values({
-        id: t.id,
-        org_id: t.orgId,
-        carrier: 'twilio',
-        carrier_trunk_id: ref.carrierTrunkId,
-        credential_id: t.credential.id,
-        name: t.name,
-        disaster_recovery_url: t.url ?? null,
-      })
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .insertInto('core.trunks')
+        .values({
+          id: t.id,
+          org_id: t.orgId,
+          carrier: 'twilio',
+          carrier_trunk_id: ref.carrierTrunkId,
+          credential_id: t.credential.id,
+          name: t.name,
+          disaster_recovery_url: t.url ?? null,
+        })
+        .execute(),
+    ),
   );
 }
 
@@ -132,18 +154,20 @@ export async function seedNumber(
   n: { id: string; orgId: string; e164: string; credentialId: string; trunkId: string | null; carrier?: string },
 ): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    (platformDb(tx) as Db)
-      .insertInto('phone_numbers')
-      .values({
-        id: n.id,
-        org_id: n.orgId,
-        e164: n.e164,
-        carrier: n.carrier ?? 'twilio',
-        carrier_number_id: `PN${n.id}`,
-        credential_id: n.credentialId,
-        trunk_id: n.trunkId,
-      })
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .insertInto('core.phone_numbers')
+        .values({
+          id: n.id,
+          org_id: n.orgId,
+          e164: n.e164,
+          carrier: n.carrier ?? 'twilio',
+          carrier_number_id: `PN${n.id}`,
+          credential_id: n.credentialId,
+          trunk_id: n.trunkId,
+        })
+        .execute(),
+    ),
   );
 }
 
@@ -152,25 +176,42 @@ export async function setSafetyNet(
   orgId: string,
   s: { mode: 'forward' | 'voicemail' | 'message'; backup?: string | null; locale?: string },
 ): Promise<void> {
+  await setCallsSettings(database, orgId, { safety_net_mode: s.mode, backup_number: s.backup ?? null });
+  if (s.locale !== undefined) {
+    const locale = s.locale;
+    await withPlatform(database.db, (tx) =>
+      inModule(tx, 'core', (trx) => trx.updateTable('core.orgs').set({ locale }).where('id', '=', orgId).execute()),
+    );
+  }
+}
+
+/** Sets the organization's calls settings (`calls.org_settings`), making its row if needed. */
+export async function setCallsSettings(
+  database: TestDatabaseHandle,
+  orgId: string,
+  settings: { safety_net_mode?: string; backup_number?: string | null; recording_retention_days?: number | null },
+): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    (platformDb(tx) as Db)
-      .updateTable('orgs')
-      .set({
-        safety_net_mode: s.mode,
-        backup_number: s.backup ?? null,
-        ...(s.locale === undefined ? {} : { locale: s.locale }),
-      })
-      .where('id', '=', orgId)
-      .execute(),
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .insertInto('calls.org_settings')
+        .values({ org_id: orgId, ...settings })
+        .onConflict((oc) => oc.column('org_id').doUpdateSet(settings))
+        .execute(),
+    ),
   );
 }
 
 /** Empties every table this package's tests write, for a fresh test. */
 export async function clearAll(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
-    const db = platformDb(tx) as Db;
-    await db.deleteFrom('safety_net_accounts' as never).execute();
-    await db.deleteFrom('phone_numbers').execute();
-    await db.deleteFrom('trunks').execute();
+    await inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.safety_net_accounts').execute();
+      await trx.deleteFrom('calls.org_settings').execute();
+    });
+    await inModule(tx, 'core', async (trx) => {
+      await trx.deleteFrom('core.phone_numbers').execute();
+      await trx.deleteFrom('core.trunks').execute();
+    });
   });
 }

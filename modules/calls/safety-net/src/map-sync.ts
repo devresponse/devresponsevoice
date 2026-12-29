@@ -5,17 +5,12 @@
 // records when the account's map was last confirmed, for W1-OPS's dead man's switch.
 
 import { createHash } from 'node:crypto';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
-import { type AccountRow, accountClient, CARRIER, saveAccountRow, twilioCredential } from './accounts.ts';
+import { type AccountRow, accountClient, asCalls, CARRIER, saveAccountRow, twilioCredential } from './accounts.ts';
 import type { SafetyNetDeps } from './deps.ts';
 import { SYNC_NAMES } from './function.ts';
 import { mapItemFor, type SafetyNetMapItem } from './map.ts';
-import type { SafetyNetTables } from './tables.ts';
 
 const DAY_MS = 86_400_000;
-
-type Db = Kysely<SafetyNetTables & VoiceDatabase>;
 
 export interface MapSyncResult {
   written: number;
@@ -29,22 +24,36 @@ export function itemHash(item: SafetyNetMapItem): string {
     .digest('hex');
 }
 
-/** The map the account should hold: every number it holds at the carrier, with its organization's settings. */
+/**
+ * The map the account should hold: every number it holds at the carrier, with its organization's
+ * settings: the mode and backup number from `calls.org_settings` (no row: `voicemail`, the column's
+ * default), the language from the organization's locale in `core.orgs`.
+ */
 export async function desiredMap(
   deps: Pick<SafetyNetDeps, 'db'>,
   credentialId: string,
 ): Promise<Map<string, SafetyNetMapItem>> {
-  const rows = await withPlatform(deps.db, (tx) =>
-    (platformDb<SafetyNetTables & VoiceDatabase>(tx) as unknown as Db)
-      .selectFrom('phone_numbers as p')
-      .innerJoin('orgs as o', 'o.id', 'p.org_id')
-      .select(['p.e164', 'o.safety_net_mode', 'o.backup_number', 'o.locale'])
+  const rows = await asCalls(deps, (trx) =>
+    trx
+      .selectFrom('core.phone_numbers as p')
+      .innerJoin('core.orgs as o', 'o.id', 'p.org_id')
+      .leftJoin('calls.org_settings as s', 's.org_id', 'p.org_id')
+      .select(['p.e164', 's.safety_net_mode', 's.backup_number', 'o.locale'])
       .where('p.carrier', '=', CARRIER)
       .where('p.credential_id', '=', credentialId)
       .orderBy('p.e164')
       .execute(),
   );
-  return new Map(rows.map((row) => [row.e164, mapItemFor(row)]));
+  return new Map(
+    rows.map((row) => [
+      row.e164,
+      mapItemFor({
+        safety_net_mode: row.safety_net_mode ?? 'voicemail',
+        backup_number: row.backup_number,
+        locale: row.locale,
+      }),
+    ]),
+  );
 }
 
 /**
@@ -58,7 +67,7 @@ export async function syncMap(deps: SafetyNetDeps, account: AccountRow): Promise
   const now = deps.now();
   const full = account.map_rewritten_at === null || now.getTime() - account.map_rewritten_at.getTime() >= DAY_MS;
   const wanted = await desiredMap(deps, account.credential_id);
-  const pushed: Record<string, string> = { ...account.map_item_hashes };
+  const pushed: Record<string, string> = { ...(account.map_item_hashes as Record<string, string>) };
   const twilio = accountClient(deps, await twilioCredential(deps, account.credential_id));
 
   const toRemove = new Set(Object.keys(pushed).filter((number) => !wanted.has(number)));
