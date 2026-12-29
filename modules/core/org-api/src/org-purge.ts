@@ -405,6 +405,27 @@ async function countRows(s: Services, module: ModuleName, table: string, orgId: 
 }
 
 /**
+ * The nullable columns, other than org_id, of a table's foreign keys into itself (core.contacts'
+ * merged_into_id, inbox.labels' parent_id). The purge clears them before deleting in batches:
+ * otherwise a batch that deletes a row another row still points at fails (23503, a merged contact),
+ * or cascades to rows it then doesn't count (a label's children), and the table never purges.
+ */
+async function selfReferences(s: Services, module: ModuleName, table: string): Promise<string[]> {
+  const result = await withPlatform(s.db, (tx) =>
+    inModulePlatform(tx, module, (db) =>
+      sql<{ name: string }>`
+        select distinct a.attname as name
+        from pg_constraint k
+        join pg_attribute a on a.attrelid = k.conrelid and a.attnum = any (k.conkey)
+        where k.contype = 'f' and k.conrelid = ${table}::regclass and k.confrelid = k.conrelid
+          and a.attname <> 'org_id' and not a.attnotnull
+        order by 1`.execute(db),
+    ),
+  );
+  return result.rows.map((row) => row.name);
+}
+
+/**
  * Step 4: the rows of every table, module by module (PURGE_MODULES), in batches, each table counted
  * first and checked empty after. Each table's count is saved on the record as soon as it is done
  * (summed with an earlier attempt's), by its `countKey` (`<schema>_<table>`), and the store verified once the
@@ -414,6 +435,14 @@ async function purgeRows(s: Services, deletionId: string, orgId: string): Promis
   const database = { store: 'database' as const, adapter: 'postgres' };
   for (const module of PURGE_MODULES) {
     for (const table of await purgeTables(s, module)) {
+      for (const column of await selfReferences(s, module, table)) {
+        await withPlatform(s.db, (tx) =>
+          inModulePlatform(tx, module, (db) =>
+            sql`update ${sql.table(table)} set ${sql.ref(column)} = null
+                 where org_id = ${orgId} and ${sql.ref(column)} is not null`.execute(db),
+          ),
+        );
+      }
       const counted = await countRows(s, module, table, orgId);
       let deleted = 0;
       while (counted > 0) {
