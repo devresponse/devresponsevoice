@@ -3,7 +3,11 @@
 // (calls.org_settings) or the defaults (RETENTION_DEFAULTS):
 // - recordings older than its recording retention: the object in every store, then `recording_key`
 //   set to null; a recording a store failed to delete keeps its key, so the next night tries again;
-// - turns and summaries older than its transcript retention (days, or 1 calendar year by default).
+// - turns and summaries older than its transcript retention (days, or 1 calendar year by default);
+// - engine events (`calls.engine_events`) of every ended call, whatever its age: the finish deletes a
+//   call's events, and call setup drops those that arrive later, but rows left by an older build, or
+//   by a finish that ran before that check, would keep the caller's words past their retention
+//   (review item 13).
 // Ages count from the call's start. Everything runs with `withPlatform` as the calls module, whose
 // platform role may delete from the append-only `calls.turns`. Usage past 7 years is the org API's
 // `retention.purge`, on billing.usage; other owners purge their own tables.
@@ -24,6 +28,7 @@ export interface CallPurgeCounts {
   recordingsKept: number;
   turns: number;
   summaries: number;
+  engineEvents: number;
 }
 
 interface OrgRetention {
@@ -126,9 +131,30 @@ async function purgeTranscripts(s: Services, orgId: string, before: Date, counts
   );
 }
 
+/** Deletes the engine events of ended calls, PURGE_BATCH at a time. */
+async function purgeEndedEngineEvents(s: Services, counts: CallPurgeCounts): Promise<void> {
+  for (;;) {
+    const deleted = await withPlatform(s.db, (tx) =>
+      calls(tx, (db) =>
+        sql<{ n: string }>`
+        with batch as (
+          select e.call_id, e.event_id from calls.engine_events e
+            join calls.calls c on c.id = e.call_id and c.org_id = e.org_id
+           where c.ended_at is not null
+           limit ${PURGE_BATCH})
+        delete from calls.engine_events e using batch
+         where e.call_id = batch.call_id and e.event_id = batch.event_id`.execute(db),
+      ),
+    );
+    const n = Number(deleted.numAffectedRows ?? 0n);
+    counts.engineEvents += n;
+    if (n < PURGE_BATCH) return;
+  }
+}
+
 /** One run of the call content purge over every organization with calls. */
 export async function purgeExpiredCalls(s: Services): Promise<CallPurgeCounts> {
-  const counts: CallPurgeCounts = { recordings: 0, recordingsKept: 0, turns: 0, summaries: 0 };
+  const counts: CallPurgeCounts = { recordings: 0, recordingsKept: 0, turns: 0, summaries: 0, engineEvents: 0 };
   // An organization with no calls has nothing to purge; one with no settings row keeps the defaults.
   const orgs: OrgRetention[] = await withPlatform(s.db, (tx) =>
     calls(tx, (db) =>
@@ -145,6 +171,7 @@ export async function purgeExpiredCalls(s: Services): Promise<CallPurgeCounts> {
     await purgeRecordings(s, org.org_id, recordings, counts);
     await purgeTranscripts(s, org.org_id, transcripts, counts);
   }
+  await purgeEndedEngineEvents(s, counts);
   if (counts.recordingsKept > 0) {
     s.logger.error('retention purge left recordings a store could not delete: they are tried again tomorrow', {
       kept: counts.recordingsKept,

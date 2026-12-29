@@ -5,8 +5,8 @@
 // A hand-over is the call's `calls.state` row with no holder yet, written in the caller's transaction,
 // plus a NOTIFY on HANDOFF_CHANNEL that wakes the runners once it commits. The sweeper on every
 // runner copy takes any row without a live lease, so a lost NOTIFY only delays the pick-up by one
-// sweep (QUESTIONS.md Q2). Webhook events go to `calls.engine_events`, once per provider event ID
-// within the call, numbered per call under the call's row lock (so `seq` grows in commit order and the
+// sweep (QUESTIONS.md Q2). Webhook events go to `calls.engine_events` while the call is live (events
+// for an ended call are dropped), once per provider event ID within the call, numbered per call under the call's row lock (so `seq` grows in commit order and the
 // runner's cursor never skips one), and a NOTIFY on EVENTS_CHANNEL with the call's ID wakes the copy
 // that holds it. Everything runs as the calls module.
 
@@ -53,11 +53,14 @@ export class PostgresCallHandoff implements CallHandoff {
       // The call's row lock serializes deliveries for one call, so each takes the next numbers in turn.
       const call = await db
         .selectFrom('calls.calls')
-        .select('id')
+        .select(['id', 'ended_at'])
         .where('id', '=', callId)
         .forNoKeyUpdate()
         .executeTakeFirst();
       if (call === undefined) throw new DomainError('not_found', 'No such call.');
+      // A call that has ended has no runner to read them (review item 13): a vendor's late callbacks
+      // are dropped, so the caller's words they carry never outlive the call outside calls.turns.
+      if (call.ended_at !== null) return;
       const seen = new Set<string>();
       const fresh: VoiceEvent[] = [];
       for (const event of events) {

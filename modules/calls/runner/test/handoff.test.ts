@@ -86,6 +86,18 @@ describe('PostgresCallHandoff on its database', () => {
     expect(await driver().waiting()).toEqual([]);
   });
 
+  it("drops the engine's events for a call that has ended (review 13)", async () => {
+    const id = callId();
+    await withOrg(database.db, 'org_a', async (tx) => {
+      await insertCall(tx, id);
+      await inModule(tx, 'calls', (db) =>
+        db.updateTable('calls.calls').set({ ended_at: new Date(), status: 'ended' }).where('id', '=', id).execute(),
+      );
+    });
+    await withOrg(database.db, 'org_a', (tx) => handoff.deliverEvents(tx, id, [said]));
+    expect(await driver().delivered('org_a', id)).toEqual([]);
+  });
+
   it("numbers each call's events in delivery order, from 1, skipping repeats", async () => {
     const first = callId();
     const second = callId();

@@ -60,7 +60,7 @@ describe('calls.retention_purge', () => {
       );
     }
     const counts = await purgeExpiredCalls(servicesFor(database, { now: clock.now, adapters }));
-    expect(counts).toEqual({ recordings: 3, recordingsKept: 0, turns: 1, summaries: 1 });
+    expect(counts).toEqual({ recordings: 3, recordingsKept: 0, turns: 1, summaries: 1, engineEvents: 0 });
     const calls = await asPlatform(database, 'calls', (db) =>
       db.selectFrom('calls.calls').select(['id', 'recording_key', 'summary']).orderBy('id').execute(),
     );
@@ -114,5 +114,35 @@ describe('calls.retention_purge', () => {
     expect(log.lines.map((line) => line.msg ?? line.message)).toContain(
       'retention purge left recordings a store could not delete: they are tried again tomorrow',
     );
+  });
+
+  it('deletes the engine events of ended calls, whatever their age, and keeps a live call’s (review 13)', async () => {
+    await seedCall(database, { id: 'call_ret_ended', orgId: ORG, startedAt: '2026-12-06T00:00:00Z' });
+    await seedCall(database, { id: 'call_ret_live', orgId: ORG, startedAt: '2026-12-06T00:00:00Z', endedAt: null });
+    for (const id of ['call_ret_ended', 'call_ret_live']) {
+      await asOrg(database, ORG, 'calls', (db) =>
+        db
+          .insertInto('calls.engine_events')
+          .values(
+            [1, 2].map((seq) => ({
+              org_id: ORG,
+              call_id: id,
+              event_id: `ev_${seq}`,
+              seq: String(seq),
+              event: JSON.stringify({ id: `ev_${seq}`, type: 'said', who: 'caller', text: 'Hi', final: true, at: 0 }),
+            })),
+          )
+          .execute(),
+      );
+    }
+    const counts = await purgeExpiredCalls(servicesFor(database, { now: clock.now, adapters }));
+    expect(counts.engineEvents).toBe(2);
+    const left = await asPlatform(database, 'calls', (db) =>
+      db.selectFrom('calls.engine_events').select(['call_id', 'event_id']).orderBy('event_id').execute(),
+    );
+    expect(left).toEqual([
+      { call_id: 'call_ret_live', event_id: 'ev_1' },
+      { call_id: 'call_ret_live', event_id: 'ev_2' },
+    ]);
   });
 });
