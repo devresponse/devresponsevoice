@@ -5,7 +5,7 @@ import type { Services } from '@devresponse/voice-api-kit';
 import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { emit, FakeNotifications, inModule, withOrg } from '@devresponse/voice-db';
-import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, untilRelayable, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { callsInboxClosedConsumer, closedRequestIds, consumers } from '../src/consumers.ts';
@@ -67,6 +67,7 @@ async function close(requests: Array<{ source_module: string; source_id: string;
       }),
     ),
   );
+  await untilRelayable(database);
   const result = await relayOnce({
     db: database.db,
     consumers,

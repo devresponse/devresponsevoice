@@ -94,6 +94,8 @@ SELECT voice.platform_table('ops.vendor_bindings');
 
 -- The starting binding of every dependency (design 15.4): the order adapters are tried in, how far each
 -- is built ('live' or only 'coded'), and the live one in use. Without a row, a dependency has no adapter.
+-- The table forces row-level security on its owner too, so the rows are written as the platform role.
+SET LOCAL ROLE voice_ops_platform;
 INSERT INTO ops.vendor_bindings (dependency, adapter_order, levels, mode, active) VALUES
   ('voice.inbound', ARRAY['gpt-live', 'ultravox', 'elevenlabs'],
     '{"gpt-live": "live", "ultravox": "coded", "elevenlabs": "coded"}', 'auto', 'gpt-live'),
@@ -110,6 +112,7 @@ INSERT INTO ops.vendor_bindings (dependency, adapter_order, levels, mode, active
     '{"postgres": "live", "turbopuffer": "coded", "kosha": "coded"}', 'auto', 'postgres'),
   ('storage', ARRAY['r2', 's3'], '{"r2": "live", "s3": "coded"}', 'auto', 'r2'),
   ('document.extraction', ARRAY['local', 'azure_di'], '{"local": "live", "azure_di": "coded"}', 'auto', 'local');
+RESET ROLE;
 
 CREATE TABLE ops.vendor_health (
   id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,

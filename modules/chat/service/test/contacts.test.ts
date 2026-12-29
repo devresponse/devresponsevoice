@@ -4,7 +4,7 @@
 
 import { createLogger } from '@devresponse/voice-core';
 import { emit, inModule, withOrg } from '@devresponse/voice-db';
-import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, untilRelayable, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -84,6 +84,7 @@ async function publish(
       }),
     ),
   );
+  await untilRelayable(database);
   const result = await relayOnce({
     db: database.db,
     consumers,
@@ -96,6 +97,7 @@ async function publish(
 
 /** Runs the relay over chat's own outbox, with chat's consumers. */
 async function relayChat(): Promise<void> {
+  await untilRelayable(database);
   const result = await relayOnce({
     db: database.db,
     consumers,

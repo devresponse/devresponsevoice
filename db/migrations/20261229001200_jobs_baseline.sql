@@ -29,14 +29,17 @@ BEGIN
 END
 $$;
 CREATE SCHEMA IF NOT EXISTS pgboss AUTHORIZATION voice_jobs_owner;
-GRANT USAGE ON SCHEMA pgboss TO voice_jobs;
 -- What pg-boss creates later (its tables, each queue's table, their sequences) is open to voice_jobs
 -- for rows only. Functions and types are open to every role by default, and pg-boss's run as the
--- caller, so they need nothing more.
-ALTER DEFAULT PRIVILEGES FOR ROLE voice_jobs_owner IN SCHEMA pgboss
+-- caller, so they need nothing more. Granted as the owner itself: a migrating user that is not a
+-- superuser holds the owner's role without its privileges (INHERIT FALSE).
+SET LOCAL ROLE voice_jobs_owner;
+GRANT USAGE ON SCHEMA pgboss TO voice_jobs;
+ALTER DEFAULT PRIVILEGES IN SCHEMA pgboss
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO voice_jobs;
-ALTER DEFAULT PRIVILEGES FOR ROLE voice_jobs_owner IN SCHEMA pgboss
+ALTER DEFAULT PRIVILEGES IN SCHEMA pgboss
   GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO voice_jobs;
+RESET ROLE;
 
 -- The relay reads every module's outbox (oldest unpublished first), hands each event to the
 -- consumers that subscribe to its type, and marks it published. One row per module records how far

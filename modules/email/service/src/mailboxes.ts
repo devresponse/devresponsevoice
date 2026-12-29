@@ -20,7 +20,10 @@ export function newRouteToken(): string {
 
 /** The inbound webhook's URL for a mailbox, or null while the public origin isn't set. */
 export function inboundUrl(origin: string | undefined, routeToken: string): string | null {
-  return origin === undefined ? null : `${origin.replace(/\/+$/, '')}/hooks/email/${routeToken}`;
+  if (origin === undefined) return null;
+  let end = origin.length;
+  while (end > 0 && origin[end - 1] === '/') end -= 1;
+  return `${origin.slice(0, end)}/hooks/email/${routeToken}`;
 }
 
 /** A mailbox as the API shows it. */

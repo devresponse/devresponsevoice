@@ -15,7 +15,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle, untilRelayable } from '@devresponse/voice-db/testing';
 import { type ConsumerDefinition, type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { expect } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
@@ -106,9 +106,10 @@ export async function publish(
 
 /** One relay pass with the inbox's consumers (or others), which must hold nothing. */
 export async function relay(
-  database: Pick<TestDatabaseHandle, 'db'>,
+  database: Pick<TestDatabaseHandle, 'db' | 'owner'>,
   options: { consumers?: readonly ConsumerDefinition[]; modules?: readonly ModuleName[] } = {},
 ): Promise<number> {
+  await untilRelayable(database);
   const result = await relayOnce({
     db: database.db,
     consumers: options.consumers ?? inboxConsumers,
@@ -122,7 +123,7 @@ export async function relay(
 
 /** Publishes, then relays. */
 export async function deliver(
-  database: Pick<TestDatabaseHandle, 'db'>,
+  database: Pick<TestDatabaseHandle, 'db' | 'owner'>,
   module: ModuleName,
   orgId: string,
   ...events: Published[]

@@ -83,4 +83,15 @@ describe('text', () => {
       ),
     ).toBe('Hi & welcome\nLine 2\n3 € A');
   });
+
+  it('keeps no tag from broken or nested markup, and stays fast on any text (CodeQL)', () => {
+    expect(htmlToText('<scr<script>x()</script>ipt>alert(1)')).not.toContain('<');
+    expect(htmlToText('a < b, <SCRIPT type="x">bad()</Script >ok')).toBe('a < b, ok');
+    expect(htmlToText('<head>never closed')).toBe('');
+    const started = performance.now();
+    htmlToText('<head'.repeat(50_000));
+    htmlToText(`re${'\t'.repeat(50_000)}`);
+    normalizeSubject(`re${'\t'.repeat(50_000)}x`);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
 });

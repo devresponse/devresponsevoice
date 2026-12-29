@@ -55,7 +55,8 @@ export function formatMailbox(address: string, name: string | null): string {
   return /[^\w .'-]/.test(clean) ? `"${clean}" <${address}>` : `${clean} <${address}>`;
 }
 
-const REPLY_PREFIX = /^\s*(?:(?:re|fwd?|aw|sv|antw|tr|rv|vs)\s*(?:\[\d+\])?\s*:\s*)+/i;
+// Each part has one way to match, so a long run of spaces can't make it slow.
+const REPLY_PREFIX = /^\s*(?:(?:re|fwd?|aw|sv|antw|tr|rv|vs)\s*(?:\[\d+\]\s*)?:\s*)+/i;
 
 /** A subject without its Re:/Fwd: prefixes, its spaces collapsed, in lower case: how a thread is matched. */
 export function normalizeSubject(subject: string | null): string {
@@ -116,19 +117,58 @@ const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>',
 
 /** The readable text of an HTML body: no scripts, styles or tags; line breaks where blocks end. */
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style|head)[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
-    .replace(/<[^>]*>/g, '')
-    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
-      if (name.startsWith('#x') || name.startsWith('#X')) return codePoint(Number.parseInt(name.slice(2), 16), whole);
-      if (name.startsWith('#')) return codePoint(Number.parseInt(name.slice(1), 10), whole);
-      return ENTITIES[name.toLowerCase()] ?? whole;
-    })
-    .replace(/[ \t]+/g, ' ')
-    .replace(/\n\s*\n\s*(\n\s*)+/g, '\n\n')
-    .trim();
+  return (
+    withoutElements(html, HIDDEN_ELEMENTS)
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n')
+      .replace(/<[^>]*>/g, '')
+      // A `<` that starts a tag with no `>` after it is what is left of a broken tag: never kept.
+      .replace(/<(?=[a-z/!?])/gi, '')
+      .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
+        if (name.startsWith('#x') || name.startsWith('#X')) return codePoint(Number.parseInt(name.slice(2), 16), whole);
+        if (name.startsWith('#')) return codePoint(Number.parseInt(name.slice(1), 10), whole);
+        return ENTITIES[name.toLowerCase()] ?? whole;
+      })
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n\s*\n\s*(\n\s*)+/g, '\n\n')
+      .trim()
+  );
+}
+
+const HIDDEN_ELEMENTS = ['script', 'style', 'head'] as const;
+
+/**
+ * `html` without these elements and what they hold, each replaced by a space: one pass from left to
+ * right, so the time grows with the length whatever the text (no regular expression to backtrack).
+ * An element that is never closed takes the rest of the text with it.
+ */
+function withoutElements(html: string, names: readonly string[]): string {
+  let out = '';
+  let at = 0;
+  for (;;) {
+    const open = html.indexOf('<', at);
+    if (open === -1) return out + html.slice(at);
+    const name = names.find((one) => startsTag(html, open + 1, one));
+    if (name === undefined) {
+      out += html.slice(at, open + 1);
+      at = open + 1;
+      continue;
+    }
+    out += `${html.slice(at, open)} `;
+    let close = html.indexOf('</', open);
+    while (close !== -1 && !startsTag(html, close + 2, name)) close = html.indexOf('</', close + 2);
+    if (close === -1) return out;
+    const end = html.indexOf('>', close);
+    if (end === -1) return out;
+    at = end + 1;
+  }
+}
+
+/** Whether `name` starts at `at`, in any case, as a whole tag name. */
+function startsTag(html: string, at: number, name: string): boolean {
+  if (html.slice(at, at + name.length).toLowerCase() !== name) return false;
+  const next = html[at + name.length];
+  return next === undefined || !/[a-z0-9-]/i.test(next);
 }
 
 function codePoint(value: number, fallback: string): string {

@@ -35,7 +35,7 @@ export class FakeEmailService implements EmailService {
       if (first !== undefined) return { ...first.queued };
     }
     const answering = input.threadId !== undefined && input.threadId !== null && input.to.trim() === '';
-    if (!answering && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.to.trim())) {
+    if (!answering && !/^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/.test(input.to.trim())) {
       throw new DomainError('invalid_input', 'Give an email address, such as name@example.com.');
     }
     if (input.bodyText.trim() === '' || Array.from(input.bodyText).length > EMAIL_BODY_MAX_CHARS) {

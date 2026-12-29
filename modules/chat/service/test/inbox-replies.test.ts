@@ -3,7 +3,7 @@
 // back as chat.reply.failed.v1.
 
 import { emit, inModule, withOrg } from '@devresponse/voice-db';
-import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, untilRelayable, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { chatInboxRepliesConsumer, consumers } from '../src/consumers.ts';
@@ -61,6 +61,7 @@ async function requestReply(fields: Record<string, unknown>): Promise<void> {
       }),
     ),
   );
+  await untilRelayable(database);
   const result = await relayOnce({
     db: database.db,
     consumers,
@@ -81,6 +82,7 @@ describe('the chat_inbox_replies consumer', () => {
     const session = await h.start((await h.widget(ORG_A)).key);
     await requestReply({ source_thread_id: session.conversation_id });
     // The relay applies an event once per consumer, whatever runs again.
+    await untilRelayable(database);
     await relayOnce({ db: database.db, consumers, job: jobContext(), failures: new Map(), modules: ['inbox'] });
     const staff = (await rows(database, 'chat.messages')).filter(
       (row) => row.conversation_id === session.conversation_id && row.sender === 'staff',

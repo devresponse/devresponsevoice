@@ -20,7 +20,7 @@ import {
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { inModuleSend, sendNothing, type TestDatabaseHandle, untilRelayable } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { consumers } from '../src/consumers.ts';
 import { routes } from '../src/routes.ts';
@@ -94,7 +94,10 @@ const PERMISSIONS: VoicePermission[] = [
 
 let keys = 0;
 
-export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Partial<EmailRuntime> = {}): Harness {
+export function harness(
+  database: Pick<TestDatabaseHandle, 'db' | 'owner'>,
+  runtime: Partial<EmailRuntime> = {},
+): Harness {
   const clock = new ManualClock();
   const mailer = new FakeMailer({ id: 'ses' });
   const postmark = new FakeMailer({ id: 'postmark' });
@@ -228,6 +231,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
         send: sendNothing(),
         services,
       };
+      await untilRelayable(database);
       const result = await relayOnce({ db: database.db, consumers, job, failures: new Map(), modules });
       if (result.held.length > 0) throw new Error(`relay held ${JSON.stringify(result.held)}`);
     },

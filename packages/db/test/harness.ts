@@ -24,10 +24,11 @@ import type { EmittableEventType, EventId, EventInput, OrgId, OrgTransaction } f
 import { FakeEventSink, type FakeOperatorTransaction } from '@devresponse/voice-contracts/fakes';
 import type { TransactionDriver } from '@devresponse/voice-contracts/suites';
 import { afterAll, beforeAll } from '@devresponse/voice-testing';
-import { Kysely, PostgresDialect } from 'kysely';
+import { Kysely, PostgresDialect, sql } from 'kysely';
 import pg from 'pg';
 import { createDatabase } from '../src/database.ts';
 import { discoverMigrations, type Migration, migrate, setUpAppLogin } from '../src/migrations.ts';
+import { MODULE_NAMES } from '../src/modules.ts';
 import type { AllTables } from '../src/schema/index.ts';
 import { currentModule, inModule, isOpenTransaction, withOrg, withPlatform } from '../src/transactions.ts';
 
@@ -229,6 +230,37 @@ export function assertInModule(tx: unknown, what: string): void {
   if (typeof tx !== 'object' || tx === null || !isOpenTransaction(tx)) return;
   if (currentModule(tx as OrgTransaction) === null) {
     throw new Error(`${what} in a transaction outside any module's inModule`);
+  }
+}
+
+/**
+ * Waits, for up to `timeoutMs`, until every committed event still unpublished in `modules`' outboxes
+ * is below the relay's horizon, so `relayOnce` sees it. The relay reads only below the oldest
+ * transaction still running anywhere on the server (packages/jobs/src/relay.ts), and on Node the test
+ * files run at the same time on one server: another file's open transaction holds that back for a
+ * moment. Then it returns all the same, for a test that holds a transaction open on purpose. Call it
+ * before each relay a test expects to deliver.
+ */
+export async function untilRelayable(
+  database: Pick<TestDatabaseHandle, 'owner'>,
+  modules: readonly string[] = MODULE_NAMES,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  for (;;) {
+    let waiting = false;
+    for (const module of modules) {
+      const { rows } = await sql<{ waiting: boolean }>`select exists (
+          select 1 from ${sql.table(`${module}.outbox`)}
+           where published_at is null and xid >= pg_snapshot_xmin(pg_current_snapshot())
+        ) as waiting`.execute(database.owner);
+      if (rows[0]?.waiting === true) {
+        waiting = true;
+        break;
+      }
+    }
+    if (!waiting || Date.now() >= until) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 

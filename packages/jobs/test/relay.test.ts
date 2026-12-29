@@ -5,7 +5,7 @@
 
 import { createLogger } from '@devresponse/voice-core';
 import { emit, inModule, transactionOf, type VoiceEvent, withOrg, withPlatform } from '@devresponse/voice-db';
-import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, untilRelayable, useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import {
@@ -172,6 +172,7 @@ describe('relayOnce', () => {
     await emitCall('calls.task.updated.v1', 'task_1');
     const consumers: ConsumerDefinition[] = [all.consumer, ended.consumer];
     const failures = new Map<string, number>();
+    await untilRelayable(database);
     const first = await relayOnce({ db: database.db, consumers, job: jobContext(), failures });
     expect(first).toMatchObject({ published: 3, applied: 3, held: [] });
     expect(all.seen).toEqual([
@@ -179,6 +180,7 @@ describe('relayOnce', () => {
       { type: 'calls.call.ended.v1', role: 'voice_inbox', org: ORG },
     ]);
     expect(ended.seen.map((e) => e.type)).toEqual(['calls.call.ended.v1']);
+    await untilRelayable(database);
     const again = await relayOnce({ db: database.db, consumers, job: jobContext(), failures });
     expect(again).toMatchObject({ published: 0, applied: 0 });
     const state = await withPlatform(database.db, async (tx) => {
@@ -199,6 +201,7 @@ describe('relayOnce', () => {
     await emitCall('calls.call.ended.v1', 'call_2', 2);
     const consumers = [flaky.consumer, steady.consumer];
 
+    await untilRelayable(database);
     const first = await relayOnce({ db: database.db, consumers, job: jobContext() });
     // The other consumer goes on; the rows stay unpublished while one consumer is behind them.
     expect(first).toMatchObject({ applied: 2, published: 0, held: ['calls'], deadLettered: 0 });
@@ -208,6 +211,7 @@ describe('relayOnce', () => {
     expect((await attemptOf('inbox_flaky', started))?.wait_ms).toBeGreaterThan(retryDelayMs(1) - 1_000);
 
     // Waiting for its next attempt: not tried, and the later event isn't given to it either.
+    await untilRelayable(database);
     const waiting = await relayOnce({ db: database.db, consumers, job: jobContext() });
     expect(waiting).toMatchObject({ applied: 0, held: ['calls'] });
     expect(flaky.calls).toEqual([started]);
@@ -215,10 +219,12 @@ describe('relayOnce', () => {
     // Due, but already tried in this run: not tried again in it.
     await due('inbox_flaky');
     const tried = new Set([`inbox_flaky ${started}`]);
+    await untilRelayable(database);
     await relayOnce({ db: database.db, consumers, job: jobContext(), tried });
     expect(flaky.calls).toEqual([started]);
 
     // A new run tries it once; the wait doubles.
+    await untilRelayable(database);
     await relayOnce({ db: database.db, consumers, job: jobContext() });
     expect(flaky.calls).toEqual([started, started]);
     const second = await attemptOf('inbox_flaky', started);
@@ -242,11 +248,13 @@ describe('relayOnce', () => {
       letters.push(letter);
     };
     for (let run = 1; run < RELAY_MAX_ATTEMPTS; run += 1) {
+      await untilRelayable(database);
       const result = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), onDeadLetter });
       expect(result).toMatchObject({ published: 0, held: ['calls'], deadLettered: 0 });
       await due('inbox_doomed');
     }
     expect(flaky.seen).toEqual([]);
+    await untilRelayable(database);
     const last = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), onDeadLetter });
     expect(last).toMatchObject({ published: 2, held: [], deadLettered: 1 });
     expect(flaky.seen.map((e) => e.type)).toEqual(['calls.call.started.v1']);
@@ -285,6 +293,7 @@ describe('relayOnce', () => {
     const old = await emitCall('calls.call.started.v1', 'call_7', 1);
     await emitCall('calls.call.ended.v1', 'call_7', 2);
     for (let run = 1; run <= RELAY_MAX_ATTEMPTS; run += 1) {
+      await untilRelayable(database);
       await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext() });
       await due('inbox_late');
     }
@@ -329,6 +338,7 @@ describe('relayOnce', () => {
     expect(during).toMatchObject({ applied: 0, published: 0 });
     release();
     const first = await long;
+    await untilRelayable(database);
     const after = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext() });
     expect(after).toMatchObject({ applied: 2, published: 2 });
     expect(all.calls).toEqual([first, later]);
@@ -342,6 +352,7 @@ describe('relayOnce', () => {
       await emitCall('calls.call.started.v1', 'call_9'),
       await emitCall('calls.call.started.v1', 'call_10'),
     ];
+    await untilRelayable(database);
     const late = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext(), deadline: 0 });
     expect(late).toMatchObject({ applied: 0, stopped: true });
     const aborting = defineConsumer({
@@ -351,6 +362,7 @@ describe('relayOnce', () => {
         controller.abort();
       },
     });
+    await untilRelayable(database);
     const cut = await relayOnce({
       db: database.db,
       consumers: [aborting],
@@ -358,6 +370,7 @@ describe('relayOnce', () => {
       signal: controller.signal,
     });
     expect(cut).toMatchObject({ applied: 1, stopped: true, published: 1 });
+    await untilRelayable(database);
     const rest = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext() });
     expect(rest).toMatchObject({ applied: 2, stopped: false, published: 2 });
     expect(all.calls).toEqual(ids);
@@ -387,6 +400,7 @@ describe('relayOnce', () => {
 
   it('publishes rows no consumer wants', async () => {
     await emitCall('calls.call.started.v1', 'call_3');
+    await untilRelayable(database);
     const result = await relayOnce({ db: database.db, consumers: [], job: jobContext(), failures: new Map() });
     expect(result.published).toBe(1);
   });
@@ -415,6 +429,7 @@ describe('subscriptions and purge', () => {
 
   it('purges published rows past the retention, keeps unpublished ones', async () => {
     await emitCall('calls.call.started.v1', 'call_4');
+    await untilRelayable(database);
     await relayOnce({ db: database.db, consumers: [], job: jobContext(), failures: new Map() });
     await emitCall('calls.call.ended.v1', 'call_4', 2);
     const later = new Date(Date.now() + 8 * 86_400_000);
