@@ -3,17 +3,23 @@
 // which other domains reach as `domain(services, 'uploads')`, plus what this package's own routes and
 // cleanup job do: create an upload and sign its PUT URL, complete it, and delete expired ones.
 //
-// /complete, in one transaction that holds the upload's row lock, so two completes of one upload, or
-// a complete and the cleanup, never interleave (QUESTIONS.md Q7):
-//   1. Refuse an expired pending upload (contracts Q181) and one whose file hasn't arrived.
-//   2. Refuse an empty or oversized staging object by its real size, without copying it.
+// /complete claims the upload in a short transaction that holds its row lock, does the storage work
+// outside any transaction, and marks the row in another short one (review item 31). The claim is a
+// lease (core.uploads.checking_until): another complete waits for it to end and answers what it found,
+// and the cleanup skips the upload until it ends, so two completes of one upload, or a complete and
+// the cleanup, never interleave (QUESTIONS.md Q7):
+//   1. Refuse an expired pending upload (contracts Q181); claim it.
+//   2. Refuse one whose file hasn't arrived, and an empty or oversized staging object by its real
+//      size, without copying it.
 //   3. Copy the staging object to the final key, which no signed URL can write, with the declared
 //      type's content type and `Content-Disposition: attachment` (Q88).
 //   4. Check the copy, not the staging object: its real size and its first bytes. The signed PUT URL
 //      still works until it expires, so a write through it after step 3 can only change the staging
 //      object, never the file that was checked and is kept (section 16).
-//   5. Delete the staging object; a failed delete is logged and left to the R2 lifecycle rule.
-//   6. Mark the upload ready, or, if the copy failed a check, delete the copy and mark it rejected.
+//   5. Mark the upload ready, or, if the copy failed a check, delete the copy and mark it rejected;
+//      either ends the lease. A failure before this ends the lease too, leaving the upload pending.
+//   6. Once that has committed, delete the staging object; a failed delete is logged and left to the
+//      R2 lifecycle rule.
 //
 // The cleanup deletes rows before objects (contracts Q179): one statement deletes the expired,
 // unattached rows, waiting for an attach or a complete in progress and skipping an upload whose attach
@@ -79,6 +85,7 @@ interface Row {
   final_key: string | null;
   storage_id: string;
   status: string;
+  checking_until: Date | null;
   expires_at: Date;
   created_at: Date;
   updated_at: Date;
@@ -158,6 +165,12 @@ export interface UploadsOptions {
 /** Rows the cleanup deletes per statement. */
 export const CLEANUP_BATCH = 500;
 
+/** How long a complete's claim on an upload lasts while it checks the file outside a transaction. */
+export const CHECK_LEASE_MS = 5 * 60_000;
+/** How often, and how many times, a complete that finds another one checking looks again. */
+const CHECK_WAIT_MS = 100;
+const CHECK_WAITS = CHECK_LEASE_MS / CHECK_WAIT_MS;
+
 export class Uploads implements UploadService {
   readonly #db: Kysely<VoiceDatabase>;
   readonly #adapters: AdapterLookup;
@@ -170,6 +183,8 @@ export class Uploads implements UploadService {
     this.#logger = options.logger;
     this.#now = options.now ?? (() => new Date());
   }
+
+  readonly #sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
   // The contracts' UploadService ------------------------------------------------------------------
 
@@ -326,65 +341,152 @@ export class Uploads implements UploadService {
    * Checks the uploaded file and marks the upload ready or rejected (this file's header). `mayUse`
    * says whether the caller may manage uploads of a kind (UPLOAD_KIND_PERMISSIONS); one that may not
    * is refused with not_allowed. A ready or attached upload is answered as it is, so a retry after a
-   * lost answer succeeds; a rejected one is refused with conflict (QUESTIONS.md Q8).
+   * lost answer succeeds; a rejected one is refused with conflict (QUESTIONS.md Q8). A complete that
+   * finds another one checking the file waits for it and answers what it found.
    */
   async complete(orgId: OrgId, id: string, mayUse: (kind: UploadKind) => boolean): Promise<CompleteOutcome> {
-    return withOrg(this.#db, orgId, (tx) => core(tx, (db) => this.#complete(tx, db, orgId, id, mayUse)));
+    for (let wait = 0; ; wait += 1) {
+      const claim = await withOrg(this.#db, orgId, (tx) => core(tx, (db) => this.#claim(db, id, mayUse)));
+      if (claim.kind === 'answered') return claim.outcome;
+      if (claim.kind === 'claimed') return this.#check(orgId, claim.row, claim.until);
+      if (wait >= CHECK_WAITS) {
+        throw new DomainError('conflict', `Upload ${id} is still being checked. Try again shortly.`);
+      }
+      await this.#sleep(CHECK_WAIT_MS);
+    }
   }
 
-  async #complete(
-    tx: OrgTransaction,
+  /**
+   * Step 1, in a short transaction holding the row's lock: the refusals, then the lease that keeps
+   * another complete and the cleanup off the upload while its file is checked outside any transaction.
+   */
+  async #claim(
     db: Transaction<AllTables>,
-    orgId: OrgId,
     id: string,
     mayUse: (kind: UploadKind) => boolean,
-  ): Promise<CompleteOutcome> {
+  ): Promise<
+    { kind: 'answered'; outcome: CompleteOutcome } | { kind: 'claimed'; row: Row; until: Date } | { kind: 'busy' }
+  > {
     const row = await db.selectFrom('core.uploads').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
     if (row === undefined) throw new DomainError('not_found', `No upload ${id}.`);
     const kind = row.kind as UploadKind;
     if (!mayUse(kind)) {
       throw new DomainError('not_allowed', `Completing a ${kind} upload needs ${permissionHint(kind)}.`);
     }
-    if (row.status === 'ready' || row.status === 'attached') return { outcome: 'ready', upload: toView(row) };
+    if (row.status === 'ready' || row.status === 'attached') {
+      return { kind: 'answered', outcome: { outcome: 'ready', upload: toView(row) } };
+    }
     if (row.status === 'rejected') {
       throw new DomainError('conflict', `Upload ${id} was refused. Start a new upload with the file.`);
     }
-    if (this.#now().getTime() >= row.expires_at.getTime()) {
+    const now = this.#now();
+    if (row.checking_until !== null && row.checking_until.getTime() > now.getTime()) return { kind: 'busy' };
+    if (now.getTime() >= row.expires_at.getTime()) {
       throw new DomainError('conflict', `Upload ${id} has expired. Start a new upload with the file.`);
     }
-    const store = this.#store(row.storage_id);
-    const staged = await store.head(row.staging_key);
-    if (staged === null) {
-      throw new DomainError(
-        'conflict',
-        `No file has arrived for upload ${id}. Send it with the PUT URL, then complete the upload.`,
-      );
-    }
-    const declared = declaredFileType(row.declared_type);
-    if (declared === null) throw new Error(`upload ${id} has a declared type this build doesn't take`);
-    const limit = maxBytesOf(kind);
-    const early = staged.size <= 0 ? 'empty' : staged.size > limit ? 'too_large' : null;
-    if (early !== null) return this.#reject(tx, row, store, early, false);
+    const until = new Date(now.getTime() + CHECK_LEASE_MS);
+    await db.updateTable('core.uploads').set({ checking_until: until }).where('id', '=', id).execute();
+    return { kind: 'claimed', row, until };
+  }
 
-    const finalKey = uploadFinalKey(orgId, row.id);
-    await store.copy(row.staging_key, finalKey, {
-      contentType: CONTENT_TYPE_OF[declared],
-      disposition: 'attachment',
-    });
-    const reason = await this.#checkCopy(store, finalKey, declared, limit);
-    if (reason !== null) return this.#reject(tx, row, store, reason, true);
-    const kept = await store.head(finalKey);
-    if (kept === null) throw new Error(`upload ${id}: the checked copy disappeared`);
-    await this.#deleteQuietly(store, row.staging_key, row);
-    const ready = await db
-      .updateTable('core.uploads')
-      .set({ status: 'ready', checked_type: declared, size_bytes: String(kept.size), final_key: finalKey })
-      .where('id', '=', row.id)
-      .where('status', '=', 'pending')
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    this.#logger.info('upload ready', { org_id: orgId, upload_id: row.id, kind, type: declared, size: kept.size });
-    return { outcome: 'ready', upload: toView(ready) };
+  /**
+   * Steps 2 to 6 for a claimed upload: the storage work outside any transaction, the row marked in a
+   * short one that ends the lease, and the staging object deleted only after that commits. A failure
+   * on the way ends the lease, so the upload stays pending and the client can complete it again.
+   */
+  async #check(orgId: OrgId, row: Row, until: Date): Promise<CompleteOutcome> {
+    try {
+      const store = this.#store(row.storage_id);
+      const staged = await store.head(row.staging_key);
+      if (staged === null) {
+        throw new DomainError(
+          'conflict',
+          `No file has arrived for upload ${row.id}. Send it with the PUT URL, then complete the upload.`,
+        );
+      }
+      const declared = declaredFileType(row.declared_type);
+      if (declared === null) throw new Error(`upload ${row.id} has a declared type this build doesn't take`);
+      const kind = row.kind as UploadKind;
+      const limit = maxBytesOf(kind);
+      const early = staged.size <= 0 ? 'empty' : staged.size > limit ? 'too_large' : null;
+      if (early !== null) return await this.#reject(orgId, row, until, store, early, false);
+
+      const finalKey = uploadFinalKey(orgId, row.id);
+      await store.copy(row.staging_key, finalKey, {
+        contentType: CONTENT_TYPE_OF[declared],
+        disposition: 'attachment',
+      });
+      const reason = await this.#checkCopy(store, finalKey, declared, limit);
+      if (reason !== null) return await this.#reject(orgId, row, until, store, reason, true);
+      const kept = await store.head(finalKey);
+      if (kept === null) throw new Error(`upload ${row.id}: the checked copy disappeared`);
+      const ready = await this.#finish(orgId, row.id, until, {
+        status: 'ready',
+        checked_type: declared,
+        size_bytes: String(kept.size),
+        final_key: finalKey,
+      });
+      if (ready === null) {
+        // Its lease ran out and the cleanup took the row: the copy is no one's.
+        await this.#deleteQuietly(store, finalKey, row);
+        throw new DomainError('conflict', `Upload ${row.id} has expired. Start a new upload with the file.`);
+      }
+      await this.#deleteQuietly(store, row.staging_key, row);
+      this.#logger.info('upload ready', { org_id: orgId, upload_id: row.id, kind, type: declared, size: kept.size });
+      return { outcome: 'ready', upload: toView(ready) };
+    } catch (error) {
+      await this.#release(orgId, row, until);
+      throw error;
+    }
+  }
+
+  /**
+   * Marks the claimed upload, ending its lease, in a short transaction. Null when the lease is no
+   * longer this complete's (it ran out and the row was deleted or claimed again).
+   */
+  async #finish(
+    orgId: OrgId,
+    id: string,
+    until: Date,
+    set:
+      | { status: 'ready'; checked_type: UploadFileType; size_bytes: string; final_key: string }
+      | { status: 'rejected' },
+  ): Promise<Row | null> {
+    const row = await withOrg(this.#db, orgId, (tx) =>
+      core(tx, (db) =>
+        db
+          .updateTable('core.uploads')
+          .set({ ...set, checking_until: null })
+          .where('id', '=', id)
+          .where('status', '=', 'pending')
+          .where('checking_until', '=', until)
+          .returningAll()
+          .executeTakeFirst(),
+      ),
+    );
+    return row ?? null;
+  }
+
+  /** Ends this complete's lease after a failure, leaving the upload pending. A failure here is logged. */
+  async #release(orgId: OrgId, row: Row, until: Date): Promise<void> {
+    try {
+      await withOrg(this.#db, orgId, (tx) =>
+        core(tx, (db) =>
+          db
+            .updateTable('core.uploads')
+            .set({ checking_until: null })
+            .where('id', '=', row.id)
+            .where('checking_until', '=', until)
+            .execute(),
+        ),
+      );
+    } catch (error) {
+      this.#logger.warn('upload check lease not ended; it runs out by itself', {
+        org_id: row.org_id,
+        upload_id: row.id,
+        error: error instanceof Error ? error.name : 'unknown',
+      });
+    }
   }
 
   /** The reason the kept copy fails the checks, or null when it passes: its real size, then its first bytes. */
@@ -404,25 +506,21 @@ export class Uploads implements UploadService {
   }
 
   async #reject(
-    tx: OrgTransaction,
+    orgId: OrgId,
     row: Row,
+    until: Date,
     store: BlobStore,
     reason: RejectionReason,
     copied: boolean,
   ): Promise<CompleteOutcome> {
-    // The refused copy goes before the row is marked: a delete that fails throws, the transaction
-    // rolls back and the upload stays pending, so the client can complete it again.
+    // The refused copy goes before the row is marked: a delete that fails throws, the lease ends and
+    // the upload stays pending, so the client can complete it again.
     if (copied) await store.delete(uploadFinalKey(row.org_id, row.id));
+    const rejected = await this.#finish(orgId, row.id, until, { status: 'rejected' });
+    if (rejected === null) {
+      throw new DomainError('conflict', `Upload ${row.id} has expired. Start a new upload with the file.`);
+    }
     await this.#deleteQuietly(store, row.staging_key, row);
-    const rejected = await core(tx, (db) =>
-      db
-        .updateTable('core.uploads')
-        .set({ status: 'rejected' })
-        .where('id', '=', row.id)
-        .where('status', '=', 'pending')
-        .returningAll()
-        .executeTakeFirstOrThrow(),
-    );
     this.#logger.info('upload rejected', { org_id: row.org_id, upload_id: row.id, kind: row.kind, reason });
     return { outcome: 'rejected', upload: toView(rejected), reason };
   }
@@ -472,10 +570,12 @@ export class Uploads implements UploadService {
           WHERE id IN (
             SELECT id FROM core.uploads
             WHERE status <> 'attached' AND expires_at <= ${now}
+              AND (checking_until IS NULL OR checking_until <= ${now})
             ORDER BY expires_at
             LIMIT ${batch}
           )
           AND status <> 'attached' AND expires_at <= ${now}
+          AND (checking_until IS NULL OR checking_until <= ${now})
           RETURNING id, org_id, staging_key, storage_id`.execute(db),
         );
         return rows;
