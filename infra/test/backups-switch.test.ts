@@ -3,10 +3,10 @@
 // here as the loop runs it, as the database's owner with WAL-G's detailed list, against the migrated
 // database. The drill (src/drill.ts) runs the same file inside the image, with WAL-G's real output.
 import { readFileSync } from 'node:fs';
-import { readDeadMansSwitches } from '@devresponse/voice-db';
+import { createDatabase, readDeadMansSwitches } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { sql } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 const database = useTestDatabase();
 
@@ -44,9 +44,26 @@ function backup(startedDaysAgo: number, permanent = false): typeof LISTED {
   };
 }
 
+/**
+ * Runs `work` on a connection as the database's owner, the backup loop's role: the admin in the test
+ * harness, not the app's login, which owns nothing (db/README.md, "The app login").
+ */
+async function asOwner<T>(work: (owner: Kysely<unknown>) => Promise<T>): Promise<T> {
+  const owner = createDatabase<unknown>({
+    connectionString: database.adminUrl,
+    max: 2,
+    applicationName: 'voice-infra-owner',
+  });
+  try {
+    return await owner.connection().execute(work);
+  } finally {
+    await owner.destroy();
+  }
+}
+
 /** Runs the script as the loop does, as the owner (SET ROLE NONE leaves the pool's voice_none). */
 async function runSwitch(list: string): Promise<number[]> {
-  return database.db.connection().execute(async (owner) => {
+  return asOwner(async (owner) => {
     await sql`SET ROLE NONE`.execute(owner);
     try {
       const { rows } = await sql<{
