@@ -45,6 +45,7 @@ export interface KnowledgeDocsTable {
   ocr_page_count: number | null;
   chunk_count: number | null;
   purged_at: Date | null;
+  version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -52,7 +53,7 @@ export interface KnowledgeDocsTable {
 export interface KnowledgeDriftStateTable {
   org_id: string;
   run_id: string;
-  finished_at: Date;
+  finished_at: Generated<Date>;
 }
 
 export interface KnowledgeFactsTable {

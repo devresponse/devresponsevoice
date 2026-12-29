@@ -1,7 +1,8 @@
 // The index outbox for external search indexes (design 7.6 "Writes", "Freshness", "Drift", "Switching
 // to an external index"; 7.7 "Rebuilds"; QUESTIONS.md Q16, Q36 to Q40). Postgres searches its own
 // tables and needs no writes. An external index (turbopuffer, Kosha: Wave 3) gets every chunk change
-// through `kb_index_outbox`, written in the transaction of the change: one row per external space
+// through `knowledge.index_queue` (operations upsert, delete a chunk, delete_doc, drop_space), written
+// in the transaction of the change: one row per external space
 // (adapter and generation) that isn't retired. The `knowledge.index_sync` job applies an
 // organization's rows in order, coalesced per document: an upsert that a later removal supersedes is
 // dropped, and an upsert and a removal for one document never share a request. Upserts read the
@@ -22,14 +23,14 @@ import {
   type SearchIndex,
   VendorError,
 } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob, type JobDefinition, type JobSender } from '@devresponse/voice-jobs';
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
 import { emitDocument, findDocument, updateDocument } from './documents.ts';
 import { POSTGRES_INDEX } from './generations.ts';
 import { orgState } from './org-state.ts';
-import type { KnowledgeDatabase } from './tables.ts';
+import type { IndexOperation } from './tables.ts';
 
 /** Outbox rows an applier batch reads, for one index. */
 export const OUTBOX_BATCH = 500;
@@ -45,7 +46,7 @@ export const ID_SAMPLE = 20;
 
 type SpaceStatus = 'building' | 'active' | 'retired';
 
-/** An external space as `kb_index_state` keeps it. */
+/** An external space as `knowledge.index_state` keeps it. */
 interface SpaceRow {
   adapter: string;
   generation: number;
@@ -61,7 +62,7 @@ export interface ChunkRef {
   docKey: string;
 }
 
-type Operation = 'upsert' | 'remove' | 'drop_space';
+type Operation = IndexOperation;
 
 interface OutboxRow {
   id: string;
@@ -72,7 +73,7 @@ interface OutboxRow {
 }
 
 function db(tx: OrgTransaction) {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
 /**
@@ -90,7 +91,7 @@ export function activeSearchAdapter(s: Pick<Services, 'adapters'>): string {
 /** The organization's external spaces that take writes (not retired), by adapter then generation. */
 async function liveExternalSpaces(tx: OrgTransaction): Promise<SpaceRow[]> {
   const rows = await db(tx)
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select(['adapter', 'generation', 'fingerprint', 'status', 'chunk_count', 'verified_at'])
     .where('adapter', '!=', POSTGRES_INDEX)
     .where('status', '!=', 'retired')
@@ -145,7 +146,7 @@ export async function queueUpserts(
   for (const space of spaces) {
     for (let at = 0; at < chunks.length; at += OUTBOX_BATCH) {
       await db(tx)
-        .insertInto('kb_index_outbox')
+        .insertInto('knowledge.index_queue')
         .values(
           chunks.slice(at, at + OUTBOX_BATCH).map((chunk) => ({
             org_id: tx.orgId,
@@ -171,15 +172,19 @@ export async function queueUpserts(
 export async function queueRemoval(send: JobSender, tx: OrgTransaction, docKey: string): Promise<void> {
   const spaces = await liveExternalSpaces(tx);
   if (spaces.length === 0) return;
-  await db(tx).deleteFrom('kb_index_outbox').where('doc_id', '=', docKey).where('applied_at', 'is', null).execute();
   await db(tx)
-    .insertInto('kb_index_outbox')
+    .deleteFrom('knowledge.index_queue')
+    .where('doc_id', '=', docKey)
+    .where('applied_at', 'is', null)
+    .execute();
+  await db(tx)
+    .insertInto('knowledge.index_queue')
     .values(
       spaces.map((space) => ({
         org_id: tx.orgId,
         adapter: space.adapter,
         generation: space.generation,
-        operation: 'remove' as const,
+        operation: 'delete_doc' as const,
         chunk_id: null,
         doc_id: docKey,
       })),
@@ -204,7 +209,7 @@ export async function rebuildSpace(
 ): Promise<void> {
   if (adapter === POSTGRES_INDEX) throw new TypeError('Postgres searches its own tables: it has no space to build');
   await db(tx)
-    .insertInto('kb_index_state')
+    .insertInto('knowledge.index_state')
     .values({ org_id: tx.orgId, adapter, generation, fingerprint, status: 'building', chunk_count: 0 })
     .onConflict((conflict) =>
       conflict
@@ -213,21 +218,21 @@ export async function rebuildSpace(
     )
     .execute();
   await db(tx)
-    .deleteFrom('kb_index_outbox')
+    .deleteFrom('knowledge.index_queue')
     .where('adapter', '=', adapter)
     .where('generation', '=', generation)
     .where('applied_at', 'is', null)
     .execute();
   await db(tx)
-    .insertInto('kb_index_outbox')
+    .insertInto('knowledge.index_queue')
     .values({ org_id: tx.orgId, adapter, generation, operation: 'drop_space' })
     .execute();
   const written = await sql`
-    INSERT INTO kb_index_outbox (org_id, adapter, generation, operation, chunk_id, doc_id)
+    INSERT INTO knowledge.index_queue (org_id, adapter, generation, operation, chunk_id, doc_id)
     SELECT v.org_id, ${adapter}, ${generation}, 'upsert', v.chunk_id, coalesce(c.doc_id, c.fact_id)
-    FROM kb_vectors v
-    JOIN kb_chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
-    LEFT JOIN kb_docs d ON d.org_id = c.org_id AND d.id = c.doc_id
+    FROM knowledge.vectors v
+    JOIN knowledge.chunks c ON c.org_id = v.org_id AND c.id = v.chunk_id
+    LEFT JOIN knowledge.docs d ON d.org_id = c.org_id AND d.id = c.doc_id
     WHERE v.org_id = ${tx.orgId} AND v.generation = ${generation} AND v.embedding IS NOT NULL
       AND (d.id IS NULL OR d.status <> 'deleting')
     ORDER BY v.chunk_id
@@ -265,19 +270,19 @@ export async function retireExternalSpaces(s: Services, tx: OrgTransaction, gene
   const spaces = (await liveExternalSpaces(tx)).filter((space) => space.generation === generation);
   for (const space of spaces) {
     await db(tx)
-      .updateTable('kb_index_state')
+      .updateTable('knowledge.index_state')
       .set({ status: 'retired' })
       .where('adapter', '=', space.adapter)
       .where('generation', '=', generation)
       .execute();
     await db(tx)
-      .deleteFrom('kb_index_outbox')
+      .deleteFrom('knowledge.index_queue')
       .where('adapter', '=', space.adapter)
       .where('generation', '=', generation)
       .where('applied_at', 'is', null)
       .execute();
     await db(tx)
-      .insertInto('kb_index_outbox')
+      .insertInto('knowledge.index_queue')
       .values({ org_id: tx.orgId, adapter: space.adapter, generation, operation: 'drop_space' })
       .execute();
     await emitSpaceProgress(s, tx, { ...space, status: 'retired' }, { indexed: space.chunk_count, total: null });
@@ -294,7 +299,7 @@ export async function waitsForExternalIndex(s: Services, tx: OrgTransaction): Pr
   const active = activeSearchAdapter(s);
   if (active === POSTGRES_INDEX) return false;
   const space = await db(tx)
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select('generation')
     .where('adapter', '=', active)
     .where('status', '=', 'active')
@@ -332,9 +337,8 @@ export function coalesce(rows: readonly Pick<OutboxRow, 'operation' | 'chunk_id'
   const docRemoved = new Map<string, number>();
   const chunkRemoved = new Map<string, number>();
   live.forEach((row, i) => {
-    if (row.operation !== 'remove') return;
-    if (row.chunk_id !== null) chunkRemoved.set(row.chunk_id, i);
-    else if (row.doc_id !== null) docRemoved.set(row.doc_id, i);
+    if (row.operation === 'delete' && row.chunk_id !== null) chunkRemoved.set(row.chunk_id, i);
+    else if (row.operation === 'delete_doc' && row.doc_id !== null) docRemoved.set(row.doc_id, i);
   });
   const upserts = new Map<string, ChunkRef>();
   live.forEach((row, i) => {
@@ -364,13 +368,13 @@ async function indexedChunks(
   generation: number,
   chunkIds: readonly string[],
 ): Promise<IndexedChunk[]> {
-  const rows = await withOrg(s.db, orgId, (tx) =>
+  const rows = await withKnowledge(s.db, orgId, (tx) =>
     db(tx)
-      .selectFrom('kb_chunks as c')
-      .innerJoin('kb_vectors as v', (join) =>
+      .selectFrom('knowledge.chunks as c')
+      .innerJoin('knowledge.vectors as v', (join) =>
         join.onRef('v.org_id', '=', 'c.org_id').onRef('v.chunk_id', '=', 'c.id').on('v.generation', '=', generation),
       )
-      .leftJoin('kb_docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
+      .leftJoin('knowledge.docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
       .select(['c.id', 'c.doc_id', 'c.fact_id', 'c.text', 'c.language', 'c.kind', 'v.embedding'])
       .where('c.id', 'in', [...chunkIds])
       .where('v.embedding', 'is not', null)
@@ -431,9 +435,9 @@ class SpacePacer {
     if (space.status !== 'building' || upserted === 0) return;
     const key = `${space.adapter}\n${space.generation}`;
     const now = this.#s.now().getTime();
-    await withOrg(this.#s.db, orgId, async (tx) => {
+    await withKnowledge(this.#s.db, orgId, async (tx) => {
       const row = await db(tx)
-        .updateTable('kb_index_state')
+        .updateTable('knowledge.index_state')
         .set((eb) => ({ chunk_count: eb('chunk_count', '+', upserted) }))
         .where('adapter', '=', space.adapter)
         .where('generation', '=', space.generation)
@@ -464,9 +468,9 @@ async function applyIndexRows(
   let applied = 0;
   let upserted = 0;
   for (;;) {
-    const { rows, spaces } = await withOrg(s.db, orgId, async (tx) => ({
+    const { rows, spaces } = await withKnowledge(s.db, orgId, async (tx) => ({
       rows: (await db(tx)
-        .selectFrom('kb_index_outbox')
+        .selectFrom('knowledge.index_queue')
         .select(['id', 'generation', 'operation', 'chunk_id', 'doc_id'])
         .where('adapter', '=', adapter)
         .where('applied_at', 'is', null)
@@ -474,7 +478,7 @@ async function applyIndexRows(
         .limit(OUTBOX_BATCH)
         .execute()) as OutboxRow[],
       spaces: await db(tx)
-        .selectFrom('kb_index_state')
+        .selectFrom('knowledge.index_state')
         .select(['adapter', 'generation', 'fingerprint', 'status', 'chunk_count', 'verified_at'])
         .where('adapter', '=', adapter)
         .execute(),
@@ -494,9 +498,9 @@ async function applyIndexRows(
       await pacer.filled(orgId, state, sent);
       upserted += sent;
     }
-    await withOrg(s.db, orgId, (tx) =>
+    await withKnowledge(s.db, orgId, (tx) =>
       db(tx)
-        .updateTable('kb_index_outbox')
+        .updateTable('knowledge.index_queue')
         .set({ applied_at: s.now() })
         .where(
           'id',
@@ -512,9 +516,11 @@ async function applyIndexRows(
 /** Chunks of the generation that an external space of it must hold: those with a vector, of documents not being deleted. */
 function expectedChunks(tx: OrgTransaction, generation: number) {
   return db(tx)
-    .selectFrom('kb_vectors as v')
-    .innerJoin('kb_chunks as c', (join) => join.onRef('c.org_id', '=', 'v.org_id').onRef('c.id', '=', 'v.chunk_id'))
-    .leftJoin('kb_docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
+    .selectFrom('knowledge.vectors as v')
+    .innerJoin('knowledge.chunks as c', (join) =>
+      join.onRef('c.org_id', '=', 'v.org_id').onRef('c.id', '=', 'v.chunk_id'),
+    )
+    .leftJoin('knowledge.docs as d', (join) => join.onRef('d.org_id', '=', 'c.org_id').onRef('d.id', '=', 'c.doc_id'))
     .where('v.generation', '=', generation)
     .where('v.embedding', 'is not', null)
     .where((eb) => eb.or([eb('d.id', 'is', null), eb('d.status', '!=', 'deleting')]));
@@ -537,7 +543,7 @@ export async function compareSpace(
   index: SearchIndex,
   space: IndexSpace,
 ): Promise<SpaceComparison> {
-  const { expected, sample } = await withOrg(s.db, orgId, async (tx) => {
+  const { expected, sample } = await withKnowledge(s.db, orgId, async (tx) => {
     const counted = await expectedChunks(tx, space.generation)
       .select((eb) => eb.fn.countAll<string>().as('n'))
       .executeTakeFirst();
@@ -556,7 +562,7 @@ export async function compareSpace(
 /** Whether the organization has rows not yet applied for the index's space of the generation. */
 async function hasPending(tx: OrgTransaction, adapter: string, generation: number): Promise<boolean> {
   const row = await db(tx)
-    .selectFrom('kb_index_outbox')
+    .selectFrom('knowledge.index_queue')
     .select('id')
     .where('adapter', '=', adapter)
     .where('generation', '=', generation)
@@ -572,12 +578,12 @@ async function hasPending(tx: OrgTransaction, adapter: string, generation: numbe
  * A space that differs stays `building` (Postgres answers), and the log says by how much.
  */
 async function verifySpaces(s: Services, orgId: string, failed: Set<string>): Promise<number> {
-  const candidates = await withOrg(s.db, orgId, async (tx) => {
+  const candidates = await withKnowledge(s.db, orgId, async (tx) => {
     const building = (await liveExternalSpaces(tx)).filter((space) => space.status === 'building');
     const ready: SpaceRow[] = [];
     for (const space of building) {
       const mirrored = await db(tx)
-        .selectFrom('kb_index_state')
+        .selectFrom('knowledge.index_state')
         .select('status')
         .where('adapter', '=', POSTGRES_INDEX)
         .where('generation', '=', space.generation)
@@ -614,9 +620,9 @@ async function verifySpaces(s: Services, orgId: string, failed: Set<string>): Pr
       });
       continue;
     }
-    const done = await withOrg(s.db, orgId, async (tx) => {
+    const done = await withKnowledge(s.db, orgId, async (tx) => {
       const still = await db(tx)
-        .selectFrom('kb_index_state')
+        .selectFrom('knowledge.index_state')
         .select('status')
         .where('adapter', '=', space.adapter)
         .where('generation', '=', space.generation)
@@ -626,7 +632,7 @@ async function verifySpaces(s: Services, orgId: string, failed: Set<string>): Pr
       if (still?.status !== 'building' || (await hasPending(tx, space.adapter, space.generation))) return false;
       const verifiedAt = s.now();
       await db(tx)
-        .updateTable('kb_index_state')
+        .updateTable('knowledge.index_state')
         .set({ status: 'active', chunk_count: comparison.counted, verified_at: verifiedAt })
         .where('adapter', '=', space.adapter)
         .where('generation', '=', space.generation)
@@ -651,11 +657,11 @@ async function verifySpaces(s: Services, orgId: string, failed: Set<string>): Pr
  * active space holds every one of its chunks that has a vector in that generation.
  */
 async function confirmDocuments(s: Services, orgId: string, failed: Set<string>): Promise<number> {
-  const { waiting, space } = await withOrg(s.db, orgId, async (tx) => {
+  const { waiting, space } = await withKnowledge(s.db, orgId, async (tx) => {
     const active = activeSearchAdapter(s);
     return {
       waiting: await db(tx)
-        .selectFrom('kb_docs')
+        .selectFrom('knowledge.docs')
         .select('id')
         .where('status', '=', 'processing')
         .where('stage', '=', 'indexing')
@@ -667,7 +673,7 @@ async function confirmDocuments(s: Services, orgId: string, failed: Set<string>)
         active === POSTGRES_INDEX
           ? undefined
           : await db(tx)
-              .selectFrom('kb_index_state')
+              .selectFrom('knowledge.index_state')
               .select(['adapter', 'generation', 'fingerprint'])
               .where('adapter', '=', active)
               .where('status', '=', 'active')
@@ -681,11 +687,11 @@ async function confirmDocuments(s: Services, orgId: string, failed: Set<string>)
   let confirmed = 0;
   for (const { id } of waiting) {
     if (space !== undefined && index !== null) {
-      const ids = await withOrg(s.db, orgId, async (tx) =>
+      const ids = await withKnowledge(s.db, orgId, async (tx) =>
         (
           await db(tx)
-            .selectFrom('kb_chunks as c')
-            .innerJoin('kb_vectors as v', (join) =>
+            .selectFrom('knowledge.chunks as c')
+            .innerJoin('knowledge.vectors as v', (join) =>
               join
                 .onRef('v.org_id', '=', 'c.org_id')
                 .onRef('v.chunk_id', '=', 'c.id')
@@ -704,7 +710,7 @@ async function confirmDocuments(s: Services, orgId: string, failed: Set<string>)
       }
       if (present < ids.length) continue;
     }
-    const made = await withOrg(s.db, orgId, async (tx) => {
+    const made = await withKnowledge(s.db, orgId, async (tx) => {
       const row = await findDocument(tx, id, true);
       if (row === null || row.status !== 'processing' || row.stage !== 'indexing' || row.progress !== 100) return false;
       const ready = await updateDocument(tx, id, {
@@ -736,39 +742,34 @@ export interface SyncResult {
 
 /**
  * The `knowledge.index_sync` job's work for one organization: starts the space of each external index
- * Ready or Live that has none at the active generation (Q39); marks applied the rows written before
- * they named an index (Q36); applies each index's rows; verifies the building spaces that caught up;
- * and confirms the documents waiting for the active index. An index that fails keeps its rows, and
+ * Ready or Live that has none at the active generation (Q39); applies each index's rows (every row
+ * names its index: Q36); verifies the building spaces that caught up; and confirms the documents waiting for the active index. An index that fails keeps its rows, and
  * the run fails once the others are done, so the job tries again. For an organization the kit deleted
  * it sends nothing, and only marks its rows applied (`orgState`).
  */
 export async function syncOrg(s: Services, orgId: string): Promise<SyncResult> {
   if ((await orgState(s, orgId)) !== 'live') {
     // Its rows are moot: they are marked applied, so they never count as the outbox's lag.
-    const moot = await withOrg(s.db, orgId, (tx) =>
-      db(tx).updateTable('kb_index_outbox').set({ applied_at: s.now() }).where('applied_at', 'is', null).execute(),
+    const moot = await withKnowledge(s.db, orgId, (tx) =>
+      db(tx)
+        .updateTable('knowledge.index_queue')
+        .set({ applied_at: s.now() })
+        .where('applied_at', 'is', null)
+        .execute(),
     );
     const applied = moot.reduce((sum, result) => sum + Number(result.numUpdatedRows), 0);
     return { started: 0, applied, upserted: 0, verified: 0, confirmed: 0 };
   }
   const started = (await ensureSpaces(s, orgId, currentExternalAdapters(s))).length;
-  const adapters = await withOrg(s.db, orgId, async (tx) => {
-    // A row without an index is a deletion's removal from before the column: the deletion's own job
-    // removes the document from every external index and checks a count of zero (7.7 step 2).
-    await db(tx)
-      .updateTable('kb_index_outbox')
-      .set({ applied_at: s.now() })
-      .where('adapter', 'is', null)
-      .where('applied_at', 'is', null)
-      .execute();
+  const adapters = await withKnowledge(s.db, orgId, async (tx) => {
     const rows = await db(tx)
-      .selectFrom('kb_index_outbox')
+      .selectFrom('knowledge.index_queue')
       .select('adapter')
       .distinct()
       .where('applied_at', 'is', null)
       .orderBy('adapter')
       .execute();
-    return rows.map((row) => row.adapter as string);
+    return rows.map((row) => row.adapter);
   });
   const failed = new Set<string>();
   const pacer = new SpacePacer(s);
@@ -828,7 +829,7 @@ export const indexSyncJob: JobDefinition<typeof OrgSyncData> = defineJob({
 /** The organization's active Postgres generation, or undefined while it has no knowledge. */
 async function activeGeneration(tx: OrgTransaction): Promise<{ generation: number; fingerprint: string } | undefined> {
   return db(tx)
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select(['generation', 'fingerprint'])
     .where('adapter', '=', POSTGRES_INDEX)
     .where('status', '=', 'active')
@@ -854,7 +855,7 @@ function currentExternalAdapters(s: Services): string[] {
  */
 export async function ensureSpaces(s: Services, orgId: string, adapters: readonly string[]): Promise<string[]> {
   if (adapters.length === 0) return [];
-  return withOrg(s.db, orgId, async (tx) => {
+  return withKnowledge(s.db, orgId, async (tx) => {
     const active = await activeGeneration(tx);
     if (active === undefined) return [];
     const live = await liveExternalSpaces(tx);
@@ -879,9 +880,9 @@ export interface DriftComparison {
 
 /** Records a match of an active space: its count, verified now, unless it changed status meanwhile. */
 async function reverify(s: Services, orgId: string, space: SpaceRow, counted: number): Promise<void> {
-  await withOrg(s.db, orgId, (tx) =>
+  await withKnowledge(s.db, orgId, (tx) =>
     db(tx)
-      .updateTable('kb_index_state')
+      .updateTable('knowledge.index_state')
       .set({ chunk_count: counted, verified_at: s.now() })
       .where('adapter', '=', space.adapter)
       .where('generation', '=', space.generation)
@@ -900,7 +901,7 @@ async function reverify(s: Services, orgId: string, space: SpaceRow, counted: nu
 export async function compareExternalSpaces(s: Services, orgId: string): Promise<DriftComparison> {
   if ((await orgState(s, orgId)) !== 'live') return { compared: 0, resynced: 0, started: 0 };
   const started = (await ensureSpaces(s, orgId, currentExternalAdapters(s))).length;
-  const spaces = await withOrg(s.db, orgId, async (tx) => {
+  const spaces = await withKnowledge(s.db, orgId, async (tx) => {
     const active = await activeGeneration(tx);
     if (active === undefined) return [];
     const settled: SpaceRow[] = [];
@@ -949,7 +950,7 @@ export async function compareExternalSpaces(s: Services, orgId: string): Promise
       status: space.status,
       ...comparison,
     });
-    const rebuilt = await withOrg(s.db, orgId, async (tx) => {
+    const rebuilt = await withKnowledge(s.db, orgId, async (tx) => {
       // A write since the comparison waits in the outbox and may be the difference: the next run compares again.
       if (await hasPending(tx, space.adapter, space.generation)) return false;
       await rebuildSpace(s, tx, space.adapter, space.generation, space.fingerprint);
@@ -977,7 +978,7 @@ export async function resyncOrg(
   if (state === 'deleted') {
     throw new DomainError('conflict', 'The kit deleted this organization: its knowledge waits for its purge.');
   }
-  await withOrg(s.db, orgId, async (tx) => {
+  await withKnowledge(s.db, orgId, async (tx) => {
     const active = await activeGeneration(tx);
     if (active === undefined) return;
     const adapters = new Set([
@@ -998,32 +999,32 @@ export async function resyncOrg(
  */
 export async function orgsBehind(s: Services): Promise<string[]> {
   const current = currentExternalAdapters(s);
-  return withPlatform(s.db, async (tx) => {
+  return withKnowledgePlatform(s.db, async (tx) => {
     const result = await sql<{ org_id: string }>`
-      SELECT org_id FROM kb_index_outbox WHERE applied_at IS NULL
+      SELECT org_id FROM knowledge.index_queue WHERE applied_at IS NULL
       UNION
       SELECT behind.org_id FROM (
-        SELECT org_id FROM kb_docs WHERE status = 'processing' AND stage = 'indexing' AND progress = 100
+        SELECT org_id FROM knowledge.docs WHERE status = 'processing' AND stage = 'indexing' AND progress = 100
         UNION
-        SELECT e.org_id FROM kb_index_state e
-        JOIN kb_index_state p
+        SELECT e.org_id FROM knowledge.index_state e
+        JOIN knowledge.index_state p
           ON p.org_id = e.org_id AND p.adapter = ${POSTGRES_INDEX} AND p.generation = e.generation
           AND p.status = 'active'
         WHERE e.adapter <> ${POSTGRES_INDEX} AND e.status = 'building'
         UNION
-        SELECT p.org_id FROM kb_index_state p
+        SELECT p.org_id FROM knowledge.index_state p
         CROSS JOIN unnest(${current}::text[]) AS a(adapter)
         WHERE p.adapter = ${POSTGRES_INDEX} AND p.status = 'active'
           AND NOT EXISTS (
-            SELECT 1 FROM kb_index_state e
+            SELECT 1 FROM knowledge.index_state e
             WHERE e.org_id = p.org_id AND e.adapter = a.adapter AND e.generation = p.generation
               AND e.status <> 'retired'
           )
       ) behind
-      JOIN orgs o ON o.id = behind.org_id
+      JOIN core.orgs o ON o.id = behind.org_id
       WHERE o.kit_status <> 'deleted'
       ORDER BY org_id
-    `.execute(platformDb<KnowledgeDatabase>(tx));
+    `.execute(kdb(tx));
     return result.rows.map((row) => row.org_id);
   });
 }
@@ -1048,21 +1049,21 @@ export interface SearchIndexView {
  * count is read live: the chunks holding a vector in it.
  */
 export async function searchIndexView(s: Services): Promise<SearchIndexView> {
-  return withPlatform(s.db, async (tx) => {
-    const pdb = platformDb<KnowledgeDatabase>(tx);
+  return withKnowledgePlatform(s.db, async (tx) => {
+    const pdb = kdb(tx);
     const rows = await pdb
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select(['org_id', 'adapter', 'generation', 'status', 'chunk_count', 'verified_at'])
       .orderBy('org_id')
       .orderBy('adapter')
       .orderBy('generation')
       .execute();
     const counted = await sql<{ org_id: string; generation: number; n: string }>`
-      SELECT org_id, generation, count(embedding) AS n FROM kb_vectors GROUP BY org_id, generation
+      SELECT org_id, generation, count(embedding) AS n FROM knowledge.vectors GROUP BY org_id, generation
     `.execute(pdb);
     const live = new Map(counted.rows.map((row) => [`${row.org_id}\n${row.generation}`, Number(row.n)]));
     const oldest = await pdb
-      .selectFrom('kb_index_outbox')
+      .selectFrom('knowledge.index_queue')
       .select((eb) => eb.fn.min('created_at').as('at'))
       .where('applied_at', 'is', null)
       .executeTakeFirst();

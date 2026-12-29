@@ -5,11 +5,10 @@ import { EMBEDDING_DIMENSIONS, type IndexSpace, type OrgId } from '@devresponse/
 import { FakeAdapterLookup, FakeSearchIndex, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { type ExternalIndexId, knowledgePurgeContract } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll } from '@devresponse/voice-testing';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { PgKnowledgePurge } from '../src/purge.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
 
 const database = useTestDatabase();
 
@@ -26,8 +25,8 @@ function unitVector(): number[] {
 
 knowledgePurgeContract('PgKnowledgePurge', {
   create: async () => {
-    await withPlatform(database.db, (tx) =>
-      platformDb<KnowledgeDatabase>(tx).deleteFrom('kb_index_state').where('org_id', 'like', 'org_purge_%').execute(),
+    await withKnowledgePlatform(database.db, (tx) =>
+      kdb(tx).deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_purge_%').execute(),
     );
     const indexes: Record<ExternalIndexId, FakeSearchIndex> = {
       turbopuffer: new FakeSearchIndex({ id: 'turbopuffer' }),
@@ -54,18 +53,25 @@ knowledgePurgeContract('PgKnowledgePurge', {
       subject,
       driver: {
         async addSpace(index: ExternalIndexId, space: IndexSpace, chunks: number) {
-          await withOrg(database.db, space.orgId as OrgId, (tx) =>
-            orgDb<KnowledgeDatabase>(tx)
-              .insertInto('kb_index_state')
+          // One active space per index (knowledge.index_state_one_active); the purge drops every status.
+          await withKnowledge(database.db, space.orgId as OrgId, async (tx) => {
+            const active = await kdb(tx)
+              .selectFrom('knowledge.index_state')
+              .select('generation')
+              .where('adapter', '=', index)
+              .where('status', '=', 'active')
+              .executeTakeFirst();
+            await kdb(tx)
+              .insertInto('knowledge.index_state')
               .values({
                 org_id: space.orgId,
                 adapter: index,
                 generation: space.generation,
                 fingerprint: space.fingerprint,
-                status: 'active',
+                status: active === undefined ? 'active' : 'retired',
               })
-              .execute(),
-          );
+              .execute();
+          });
           await indexes[index].ensureSpace(space);
           await indexes[index].upsert(
             space,

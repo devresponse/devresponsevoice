@@ -34,17 +34,22 @@ import {
   uploadFolder,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type DeletionsTable, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Selectable, sql } from 'kysely';
+import { emit } from '@devresponse/voice-db';
+import { sql } from 'kysely';
+import {
+  type DeletionRow,
+  insertDocumentDeletion,
+  lockDocumentDeletion,
+  storesList,
+  updateDocumentDeletion,
+} from './cross-module.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
 import { type DocRow, docs, emitDocument, findDocument, requireDocument, updateDocument } from './documents.ts';
 import { POSTGRES_INDEX } from './generations.ts';
 import { queueRemoval } from './outbox.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 
 /** Rows deleted per statement, each batch in its own transaction, so none holds many locks for long. */
 export const DELETION_BATCH = 1_000;
-
-type DeletionRow = Selectable<DeletionsTable>;
 
 /** What the deletion jobs are given: IDs only. */
 export interface DocumentDeletionTask {
@@ -65,7 +70,7 @@ export class DeletionIncompleteError extends Error {
 }
 
 function db(tx: OrgTransaction) {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
 /** A `deletions` row as the contracts write it (DeletionRecordSchema): what the API answers and the log keeps. */
@@ -79,13 +84,13 @@ export function deletionRecord(row: DeletionRow): DeletionRecord {
     status: row.status,
     requested_at: new Date(row.requested_at).toISOString(),
     verified_at: row.verified_at === null ? null : new Date(row.verified_at).toISOString(),
-    stores: row.stores,
+    stores: storesList(row.stores),
   });
 }
 
 /** The organization's deletion by ID, of any subject (`GET /v1/deletions/{id}`), or null. */
 export async function findDeletion(tx: OrgTransaction, id: string): Promise<DeletionRecord | null> {
-  const row = await db(tx).selectFrom('deletions').selectAll().where('id', '=', id).executeTakeFirst();
+  const row = await db(tx).selectFrom('core.deletions').selectAll().where('id', '=', id).executeTakeFirst();
   return row === undefined ? null : deletionRecord(row);
 }
 
@@ -130,7 +135,7 @@ export async function startDeletion(
   const row = await requireDocument(tx, documentId, true);
   if (row.status === 'deleting') {
     const running = await db(tx)
-      .selectFrom('deletions')
+      .selectFrom('core.deletions')
       .select('id')
       .where('subject', '=', 'knowledge_document')
       .where('subject_id', '=', documentId)
@@ -146,18 +151,12 @@ export async function startDeletion(
   }
   await markDeleting(s, tx, row);
   const now = s.now();
-  const inserted = await db(tx)
-    .insertInto('deletions')
-    .values({
-      id: newId('deletion', now.getTime()),
-      org_id: tx.orgId,
-      subject: 'knowledge_document',
-      subject_id: documentId,
-      actor,
-      requested_at: now,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  const inserted = await insertDocumentDeletion(tx, {
+    id: newId('deletion', now.getTime()),
+    documentId,
+    actor,
+    requestedAt: now,
+  });
   await domain(s, 'deletionLog').append(deletionRecord(inserted));
   await queue(tx, { orgId: tx.orgId, deletionId: inserted.id, documentId });
   return { deletionId: inserted.id, started: true };
@@ -173,14 +172,10 @@ type Save = (store: DeletionStoreRecord) => Promise<void>;
  * `verified_at`, and logs the change once it commits (Q245).
  */
 async function saveStore(s: Services, task: DocumentDeletionTask, store: DeletionStoreRecord): Promise<void> {
-  const row = await withOrg(s.db, task.orgId, async (tx) => {
-    const current = await db(tx)
-      .selectFrom('deletions')
-      .selectAll()
-      .where('id', '=', task.deletionId)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    const stores = (current.stores as DeletionStoreRecord[]).map((known) => ({
+  const row = await withKnowledge(s.db, task.orgId, async (tx) => {
+    const current = await lockDocumentDeletion(tx, task.deletionId);
+    if (current === undefined) throw new Error(`the deletion ${task.deletionId} is gone`);
+    const stores = storesList(current.stores).map((known) => ({
       ...known,
       counts: { ...known.counts },
     }));
@@ -190,12 +185,7 @@ async function saveStore(s: Services, task: DocumentDeletionTask, store: Deletio
       for (const [item, count] of Object.entries(store.counts)) known.counts[item] = (known.counts[item] ?? 0) + count;
       known.verified_at = store.verified_at;
     }
-    return db(tx)
-      .updateTable('deletions')
-      .set({ stores: JSON.stringify(stores) })
-      .where('id', '=', task.deletionId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    return updateDocumentDeletion(tx, task.deletionId, { stores });
   });
   await domain(s, 'deletionLog').append(deletionRecord(row));
 }
@@ -206,9 +196,9 @@ async function saveStore(s: Services, task: DocumentDeletionTask, store: Deletio
  * Answers through `save` one store per index, counting the entries found before the removal.
  */
 async function removeFromIndexes(s: Services, task: DocumentDeletionTask, save: Save): Promise<void> {
-  const rows = await withOrg(s.db, task.orgId, (tx) =>
+  const rows = await withKnowledge(s.db, task.orgId, (tx) =>
     db(tx)
-      .selectFrom('kb_index_state')
+      .selectFrom('knowledge.index_state')
       .select(['adapter', 'generation', 'fingerprint'])
       .where('adapter', '!=', POSTGRES_INDEX)
       .orderBy('adapter')
@@ -247,18 +237,18 @@ async function removeFromIndexes(s: Services, task: DocumentDeletionTask, save: 
   }
 }
 
-/** The tables of step 3, children first: a vector belongs to its chunk. */
+/** The tables of step 3, children first (a vector belongs to its chunk), by their evidence names. */
 const DOCUMENT_TABLES = ['kb_vectors', 'kb_chunks'] as const;
 type DocumentTable = (typeof DOCUMENT_TABLES)[number];
 
 async function countRows(s: Services, task: DocumentDeletionTask, table: DocumentTable): Promise<number> {
   const { documentId } = task;
-  const result = await withOrg(s.db, task.orgId, (tx) =>
+  const result = await withKnowledge(s.db, task.orgId, (tx) =>
     table === 'kb_chunks'
-      ? sql<{ n: string }>`select count(*) as n from kb_chunks where doc_id = ${documentId}`.execute(db(tx))
+      ? sql<{ n: string }>`select count(*) as n from knowledge.chunks where doc_id = ${documentId}`.execute(db(tx))
       : sql<{ n: string }>`
-          select count(*) as n from kb_vectors v
-          join kb_chunks c on c.org_id = v.org_id and c.id = v.chunk_id
+          select count(*) as n from knowledge.vectors v
+          join knowledge.chunks c on c.org_id = v.org_id and c.id = v.chunk_id
           where c.doc_id = ${documentId}`.execute(db(tx)),
   );
   return Number(result.rows[0]?.n ?? 0);
@@ -266,13 +256,13 @@ async function countRows(s: Services, task: DocumentDeletionTask, table: Documen
 
 async function deleteBatch(s: Services, task: DocumentDeletionTask, table: DocumentTable): Promise<number> {
   const { documentId } = task;
-  const result = await withOrg(s.db, task.orgId, (tx) =>
+  const result = await withKnowledge(s.db, task.orgId, (tx) =>
     table === 'kb_chunks'
-      ? sql`delete from kb_chunks where id in (
-              select id from kb_chunks where doc_id = ${documentId} limit ${DELETION_BATCH})`.execute(db(tx))
-      : sql`delete from kb_vectors where (chunk_id, generation) in (
-              select v.chunk_id, v.generation from kb_vectors v
-              join kb_chunks c on c.org_id = v.org_id and c.id = v.chunk_id
+      ? sql`delete from knowledge.chunks where id in (
+              select id from knowledge.chunks where doc_id = ${documentId} limit ${DELETION_BATCH})`.execute(db(tx))
+      : sql`delete from knowledge.vectors where (chunk_id, generation) in (
+              select v.chunk_id, v.generation from knowledge.vectors v
+              join knowledge.chunks c on c.org_id = v.org_id and c.id = v.chunk_id
               where c.doc_id = ${documentId} limit ${DELETION_BATCH})`.execute(db(tx)),
   );
   return Number(result.numAffectedRows ?? 0n);
@@ -333,9 +323,9 @@ async function deleteFiles(s: Services, prefix: string, save: Save): Promise<voi
 // Step 5 and the jobs' work ------------------------------------------------------------------------
 
 async function readDeletion(s: Services, task: DocumentDeletionTask): Promise<DeletionRow | undefined> {
-  return withOrg(s.db, task.orgId, (tx) =>
+  return withKnowledge(s.db, task.orgId, (tx) =>
     db(tx)
-      .selectFrom('deletions')
+      .selectFrom('core.deletions')
       .selectAll()
       .where('id', '=', task.deletionId)
       .where('subject', '=', 'knowledge_document')
@@ -346,7 +336,11 @@ async function readDeletion(s: Services, task: DocumentDeletionTask): Promise<De
 
 /** The upload whose folder is the document's file prefix, read from its row or its tombstone. */
 async function uploadOf(tx: OrgTransaction, documentId: string): Promise<string | null> {
-  const row = await docs(tx).selectFrom('kb_docs').select('upload_id').where('id', '=', documentId).executeTakeFirst();
+  const row = await docs(tx)
+    .selectFrom('knowledge.docs')
+    .select('upload_id')
+    .where('id', '=', documentId)
+    .executeTakeFirst();
   return row?.upload_id ?? null;
 }
 
@@ -355,8 +349,8 @@ async function uploadOf(tx: OrgTransaction, documentId: string): Promise<string 
  * type and status stay, with when it was made and purged. Answers false when it was a tombstone already.
  */
 async function tombstone(tx: OrgTransaction, documentId: string, at: Date): Promise<boolean> {
-  const result = await docs(tx)
-    .updateTable('kb_docs')
+  const row = await docs(tx)
+    .updateTable('knowledge.docs')
     .set({
       status: 'deleting',
       title: null,
@@ -373,8 +367,18 @@ async function tombstone(tx: OrgTransaction, documentId: string, at: Date): Prom
     })
     .where('id', '=', documentId)
     .where('purged_at', 'is', null)
+    .returning(['id', 'upload_id', 'type', 'version'])
     .executeTakeFirst();
-  return Number(result.numUpdatedRows) > 0;
+  if (row === undefined) return false;
+  // The other modules learn the document is gone for good: IDs only, as the tombstone keeps.
+  await emit(tx, {
+    type: 'knowledge.doc.updated.v1',
+    aggregateType: 'doc',
+    aggregateId: row.id,
+    aggregateVersion: row.version,
+    payload: { document_id: row.id, upload_id: row.upload_id, type: row.type, status: 'deleting', purged: true },
+  });
+  return true;
 }
 
 export type DeletionOutcome = 'verified' | 'not_running';
@@ -400,7 +404,7 @@ export async function runDeletion(
   if (row.status !== 'running') return 'not_running';
 
   // A document a restore brought back is marked again; one with no row has no files to name (Q28).
-  const uploadId = await withOrg(s.db, task.orgId, async (tx) => {
+  const uploadId = await withKnowledge(s.db, task.orgId, async (tx) => {
     const live = await findDocument(tx, task.documentId, true);
     if (live !== null) await markDeleting(s, tx, live);
     return uploadOf(tx, task.documentId);
@@ -419,16 +423,11 @@ export async function runDeletion(
     await deleteFiles(s, uploadFolder(task.orgId, uploadId), save);
   }
 
-  const verified = await withOrg(s.db, task.orgId, async (tx) => {
-    const current = await db(tx)
-      .selectFrom('deletions')
-      .select(['status', 'stores'])
-      .where('id', '=', task.deletionId)
-      .forUpdate()
-      .executeTakeFirst();
+  const verified = await withKnowledge(s.db, task.orgId, async (tx) => {
+    const current = await lockDocumentDeletion(tx, task.deletionId);
     if (current?.status !== 'running') return current?.status ?? null;
     // A store an earlier attempt began and this one no longer lists (its settings gone) is unchecked.
-    const unchecked = (current.stores as DeletionStoreRecord[]).filter((store) => store.verified_at === null);
+    const unchecked = storesList(current.stores).filter((store) => store.verified_at === null);
     if (unchecked.length > 0) {
       const names = unchecked.map((store) => `${store.store}:${store.adapter}`).join(', ');
       throw new DeletionIncompleteError(`the record lists stores this run did not check: ${names}`);
@@ -440,12 +439,7 @@ export async function runDeletion(
         data: { document_id: task.documentId, deletion_id: task.deletionId },
       });
     }
-    const updated = await db(tx)
-      .updateTable('deletions')
-      .set({ status: 'verified', verified_at: now })
-      .where('id', '=', task.deletionId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const updated = await updateDocumentDeletion(tx, task.deletionId, { verifiedAt: now });
     await queueRecheck(tx, task, new Date(new Date(updated.requested_at).getTime() + recheckAfterMs));
     return updated;
   });
@@ -487,7 +481,7 @@ export type RecheckOutcome = 'clean' | 'cleaned' | 'not_verified';
 export async function recheckDeletion(s: Services, task: DocumentDeletionTask): Promise<RecheckOutcome> {
   const row = await readDeletion(s, task);
   if (row?.status !== 'verified') return 'not_verified';
-  const uploadId = await withOrg(s.db, task.orgId, (tx) => uploadOf(tx, task.documentId));
+  const uploadId = await withKnowledge(s.db, task.orgId, (tx) => uploadOf(tx, task.documentId));
   const found: DeletionStoreRecord[] = [];
   const save = recheckSaver(s, task, found);
   await removeFromIndexes(s, task, save);
@@ -509,9 +503,9 @@ export interface RunningDeletion extends DocumentDeletionTask {
 
 /** Every `running` document deletion, of every organization, oldest first: the sweep queues them all (infra Q2). */
 export async function runningDeletions(s: Services): Promise<RunningDeletion[]> {
-  const rows = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('deletions')
+  const rows = await withKnowledgePlatform(s.db, (tx) =>
+    kdb(tx)
+      .selectFrom('core.deletions')
       .select(['id', 'org_id', 'subject_id', 'requested_at'])
       .where('subject', '=', 'knowledge_document')
       .where('status', '=', 'running')

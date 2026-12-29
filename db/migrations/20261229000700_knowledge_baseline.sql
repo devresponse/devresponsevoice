@@ -4,20 +4,28 @@
 -- Links out of this module: org_id into core.orgs; upload_id into core.uploads. The conversation a
 -- question came from is source_module and source_id.
 --
--- Events (knowledge.outbox): knowledge.doc.updated.v1, knowledge.question.unanswered.v1.
+-- Events (knowledge.outbox): knowledge.doc.updated.v1, knowledge.question.unanswered.v1, and the public
+-- events it emits through the event sink as knowledge.<public type>.v1 (knowledge_document.*,
+-- search_index.progress).
+-- Consumes: appointments.service.created.v1, appointments.service.updated.v1,
+-- appointments.service.deleted.v1 (a searchable copy of each service as a fact of kind 'service'), and
+-- calls.call.deleted.v1 (the call's unanswered questions go with it).
 
 SELECT voice.create_module('knowledge');
 
 CREATE TABLE knowledge.facts (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES core.orgs (id),
-  kind text NOT NULL CHECK (kind IN ('faq', 'service', 'hours', 'policy', 'other')),
+  kind text NOT NULL CHECK (kind IN ('faq', 'service', 'hours', 'closure', 'policy', 'other')),
   payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id)
 );
-CREATE INDEX facts_org_kind ON knowledge.facts (org_id, kind);
+-- One weekly-hours row per organization (PUT /v1/hours upserts on it).
+CREATE UNIQUE INDEX facts_one_hours ON knowledge.facts (org_id) WHERE kind = 'hours';
+-- Lists read one kind, in the order the organization added them.
+CREATE INDEX facts_kind_order ON knowledge.facts (org_id, kind, created_at, id);
 SELECT voice.track_updated_at('knowledge.facts');
 SELECT voice.org_table('knowledge.facts');
 
@@ -40,13 +48,17 @@ CREATE TABLE knowledge.docs (
   ocr_page_count integer,
   chunk_count integer,
   purged_at timestamptz,
+  version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, upload_id) REFERENCES core.uploads (org_id, id)
 );
 CREATE INDEX docs_org_status ON knowledge.docs (org_id, status, created_at, id);
+-- The queued_document dead man's switch: the wait of the oldest queued document, from its updated_at.
+CREATE INDEX docs_queued ON knowledge.docs (updated_at) WHERE status = 'queued';
 SELECT voice.track_updated_at('knowledge.docs');
+SELECT voice.track_version('knowledge.docs');
 SELECT voice.org_table('knowledge.docs');
 
 CREATE TABLE knowledge.chunks (
@@ -107,26 +119,32 @@ CREATE UNIQUE INDEX index_state_one_active ON knowledge.index_state (org_id, ada
 SELECT voice.track_updated_at('knowledge.index_state');
 SELECT voice.org_table('knowledge.index_state');
 
--- Chunk changes waiting to reach the search index (a work queue inside this module, not events).
+-- Chunk changes waiting to reach an external search index (a work queue inside this module, not
+-- events), one row per external space (adapter and generation): upsert a chunk, delete a chunk
+-- (chunk_id), delete a document's or a FAQ's or service's chunks (delete_doc, doc_id), or drop the
+-- space (drop_space, before a rebuild or after a retirement).
 CREATE TABLE knowledge.index_queue (
   id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   org_id text NOT NULL REFERENCES core.orgs (id),
   adapter text NOT NULL,
   generation integer NOT NULL,
-  operation text NOT NULL CHECK (operation IN ('upsert', 'delete', 'delete_doc')),
+  operation text NOT NULL CHECK (operation IN ('upsert', 'delete', 'delete_doc', 'drop_space')),
   chunk_id text,
   doc_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   applied_at timestamptz
 );
-CREATE INDEX index_queue_pending ON knowledge.index_queue (adapter, id) WHERE applied_at IS NULL;
+CREATE INDEX index_queue_pending ON knowledge.index_queue (org_id, adapter, id) WHERE applied_at IS NULL;
+-- The search_outbox dead man's switch: the age of the oldest row not applied.
+CREATE INDEX index_queue_pending_age ON knowledge.index_queue (created_at) WHERE applied_at IS NULL;
 SELECT voice.org_table('knowledge.index_queue');
 
 CREATE TABLE knowledge.drift_state (
   org_id text PRIMARY KEY REFERENCES core.orgs (id),
   run_id text NOT NULL,
-  finished_at timestamptz NOT NULL
+  finished_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX drift_state_run ON knowledge.drift_state (run_id);
 SELECT voice.org_table('knowledge.drift_state');
 
 CREATE TABLE knowledge.unanswered_questions (
@@ -134,11 +152,12 @@ CREATE TABLE knowledge.unanswered_questions (
   org_id text NOT NULL REFERENCES core.orgs (id),
   source_module text NOT NULL,
   source_id text NOT NULL,
-  question text NOT NULL,
+  question text NOT NULL CHECK (length(question) BETWEEN 1 AND 500),
   answered_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id)
 );
 CREATE INDEX unanswered_questions_open ON knowledge.unanswered_questions (org_id, created_at DESC) WHERE answered_at IS NULL;
+CREATE INDEX unanswered_questions_order ON knowledge.unanswered_questions (org_id, created_at, id);
 CREATE INDEX unanswered_questions_source ON knowledge.unanswered_questions (org_id, source_module, source_id);
 SELECT voice.org_table('knowledge.unanswered_questions');

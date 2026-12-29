@@ -31,13 +31,12 @@ import {
   VendorError,
 } from '@devresponse/voice-contracts';
 import { type Logger, newId } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
 import { type Chunk, chunkPages, normalizeText } from './chunking.ts';
+import { kdb, withKnowledge } from './db.ts';
 import { type DocRow, emitDocument, requireDocument, updateDocument } from './documents.ts';
 import { type ExtractionFile, loadExtraction, readFromStores, saveExtraction } from './extraction-file.ts';
 import { liveGenerations } from './generations.ts';
 import { queueRemoval, queueSync, queueUpserts, waitsForExternalIndex } from './outbox.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
 /**
@@ -146,7 +145,7 @@ async function enterStage(
   progress: number | null,
   extra: Parameters<typeof updateDocument>[2] = {},
 ): Promise<DocRow> {
-  return withOrg(s.db, ref.orgId, async (tx) => {
+  return withKnowledge(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
     if (row === null) throw new Stopped();
     const updated = await updateDocument(tx, ref.documentId, {
@@ -162,7 +161,7 @@ async function enterStage(
 
 /** Records a percentage, and sends its event unless one went out for this document in the last 3 seconds. */
 async function reportProgress(s: Services, ref: DocumentRef, progress: number): Promise<void> {
-  await withOrg(s.db, ref.orgId, async (tx) => {
+  await withKnowledge(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
     if (row === null) throw new Stopped();
     const now = s.now();
@@ -199,7 +198,7 @@ async function original(s: Services, row: DocRow): Promise<Uint8Array> {
 
 /** Counts a kill of the parser on this document; at the limit the document can't be read safely (7.7). */
 async function countKill(s: Services, ref: DocumentRef): Promise<number> {
-  return withOrg(s.db, ref.orgId, async (tx) => {
+  return withKnowledge(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
     if (row === null) throw new Stopped();
     return (await updateDocument(tx, ref.documentId, { parse_kills: row.parse_kills + 1 })).parse_kills;
@@ -218,7 +217,7 @@ async function runParser(
   failedCode: DocErrorCode,
   work: (extractor: DocumentExtractor) => Promise<Extraction>,
 ): Promise<Extract<Extraction, { ok: true }>> {
-  const row = await withOrg(s.db, ref.orgId, (tx) => requireDocument(tx, ref.documentId));
+  const row = await withKnowledge(s.db, ref.orgId, (tx) => requireDocument(tx, ref.documentId));
   if (row.parse_kills >= PARSER_LIMITS.KILLS_BEFORE_FAILURE) throw new DocFailure('parse_limit_exceeded', stage);
   for (;;) {
     checkSignal(attempt.signal, stage);
@@ -347,18 +346,18 @@ async function save(
   embedded: { fingerprint: string; vectors: number[][] },
   queueFill: Attempt['queueFill'],
 ): Promise<'ready' | 'indexing' | null> {
-  return withOrg(s.db, ref.orgId, async (tx) => {
+  return withKnowledge(s.db, ref.orgId, async (tx) => {
     const row = await claim(tx, ref.documentId, ['processing']);
     if (row === null) return null;
-    const db = orgDb<KnowledgeDatabase>(tx);
-    const replaced = await db.deleteFrom('kb_chunks').where('doc_id', '=', ref.documentId).executeTakeFirst();
+    const db = kdb(tx);
+    const replaced = await db.deleteFrom('knowledge.chunks').where('doc_id', '=', ref.documentId).executeTakeFirst();
     if (Number(replaced.numDeletedRows) > 0) await queueRemoval(s.jobs.send, tx, ref.documentId);
     const generations = await liveGenerations(tx, embedded.fingerprint);
     const ids = chunks.map(() => newId('chunk', s.now().getTime()));
     for (let at = 0; at < chunks.length; at += INSERT_BATCH) {
       const slice = chunks.slice(at, at + INSERT_BATCH);
       await db
-        .insertInto('kb_chunks')
+        .insertInto('knowledge.chunks')
         .values(
           slice.map((chunk, i) => ({
             id: ids[at + i] as string,
@@ -378,7 +377,7 @@ async function save(
       for (const generation of generations) {
         const withVectors = generation.fingerprint === embedded.fingerprint;
         await db
-          .insertInto('kb_vectors')
+          .insertInto('knowledge.vectors')
           .values(
             slice.map((_, i) => ({
               org_id: ref.orgId,
@@ -443,7 +442,7 @@ async function finish(s: Services, ref: DocumentRef, file: ExtractionFile, attem
  */
 export async function processDocument(s: Services, ref: DocumentRef, attempt: Attempt): Promise<ProcessOutcome> {
   return handled(s, ref, attempt, 'extracting', async () => {
-    const claimed = await withOrg(s.db, ref.orgId, async (tx) => {
+    const claimed = await withKnowledge(s.db, ref.orgId, async (tx) => {
       const row = await claim(tx, ref.documentId, ['queued', 'processing']);
       if (row === null) return null;
       const updated = await updateDocument(tx, ref.documentId, {
@@ -460,7 +459,7 @@ export async function processDocument(s: Services, ref: DocumentRef, attempt: At
     const file = await extract(s, ref, claimed, attempt);
     const counted = { page_count: file.pages.length, ocr_page_count: file.ocrPages.length };
     if (file.ocrPending.length > 0) {
-      const queued = await withOrg(s.db, ref.orgId, async (tx) => {
+      const queued = await withKnowledge(s.db, ref.orgId, async (tx) => {
         const row = await claim(tx, ref.documentId, ['processing']);
         if (row === null) return false;
         const done = file.ocrPages.length - file.ocrPending.length;
@@ -475,7 +474,7 @@ export async function processDocument(s: Services, ref: DocumentRef, attempt: At
       });
       return queued ? 'ocr_queued' : 'stale';
     }
-    await withOrg(s.db, ref.orgId, async (tx) => {
+    await withKnowledge(s.db, ref.orgId, async (tx) => {
       if ((await claim(tx, ref.documentId, ['processing'])) === null) throw new Stopped();
       await updateDocument(tx, ref.documentId, counted);
     });
@@ -489,7 +488,7 @@ export async function processDocument(s: Services, ref: DocumentRef, attempt: At
  */
 export async function ocrDocument(s: Services, ref: DocumentRef, attempt: Attempt): Promise<ProcessOutcome> {
   return handled(s, ref, attempt, 'extracting', async () => {
-    const claimed = await withOrg(s.db, ref.orgId, async (tx) => {
+    const claimed = await withKnowledge(s.db, ref.orgId, async (tx) => {
       const row = await claim(tx, ref.documentId, ['processing']);
       if (row === null) return null;
       return updateDocument(tx, ref.documentId, { attempts: row.attempts + 1 });
@@ -554,7 +553,7 @@ async function handled(
     const stage = failure.stage;
     const docError = { code: failure.code, message: failure.message, retryable: failure.retryable, stage };
     const final = !failure.retryable || attempt.last;
-    const settled = await withOrg(s.db, ref.orgId, async (tx) => {
+    const settled = await withKnowledge(s.db, ref.orgId, async (tx) => {
       const row = await claim(tx, ref.documentId, ['processing', 'queued']);
       if (row === null) return false;
       if (final) {

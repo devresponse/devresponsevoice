@@ -6,15 +6,17 @@ import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse
 import type { KitCaller, VoicePermission } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup, FakeEmbedder, FakeFailover, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { z } from 'zod';
+import { applyServiceEvent } from '../src/consumers.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { serviceChunkText } from '../src/fact-chunks.ts';
 import { embedFactJob } from '../src/jobs.ts';
 import { routes } from '../src/routes.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { eventOf } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_chunks_a';
@@ -28,10 +30,10 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('org_facts').execute();
-    await db.deleteFrom('kb_index_state').execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.facts').execute();
+    await db.deleteFrom('knowledge.index_state').execute();
   });
 });
 
@@ -143,10 +145,10 @@ interface ChunkRow {
 
 /** The fact's chunks, with each one's place in every generation. */
 async function chunksOf(factId: string, orgId = ORG_A): Promise<ChunkRow[]> {
-  return withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  return withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     const chunks = await db
-      .selectFrom('kb_chunks')
+      .selectFrom('knowledge.chunks')
       .select(['id', 'kind', 'text', 'language', 'source'])
       .where('fact_id', '=', factId)
       .orderBy('seq')
@@ -154,7 +156,7 @@ async function chunksOf(factId: string, orgId = ORG_A): Promise<ChunkRow[]> {
     const rows: ChunkRow[] = [];
     for (const chunk of chunks) {
       const vectors = await db
-        .selectFrom('kb_vectors')
+        .selectFrom('knowledge.vectors')
         .select(['generation', 'fingerprint', 'embedding'])
         .where('chunk_id', '=', chunk.id)
         .orderBy('generation')
@@ -200,8 +202,8 @@ describe('FAQ and service chunks', () => {
     expect(embedder.calls).toEqual([
       { texts: ['Is there parking?\nYes, behind the building.'], inputType: 'document' },
     ]);
-    const state = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).selectFrom('kb_index_state').select(['adapter', 'generation', 'status']).execute(),
+    const state = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.index_state').select(['adapter', 'generation', 'status']).execute(),
     );
     expect(state).toEqual([{ adapter: 'postgres', generation: 1, status: 'active' }]);
   });
@@ -231,17 +233,31 @@ describe('FAQ and service chunks', () => {
     expect(embedder.calls).toHaveLength(2);
   });
 
-  it('a service is one chunk of its name, description, duration and price', async () => {
-    const created = await call('POST', '/v1/services', {
+  it('a service copied from appointments.service.created.v1 is one chunk of its name, description, duration and price', async () => {
+    const service = {
+      id: 'svc_haircut',
       name: 'Haircut',
       description: 'A wash, cut and style',
       duration_minutes: 45,
       price: { amount_minor: 4000, currency: 'CAD' },
+      price_note: null,
       booking: 'book',
-    });
-    expect(created.status).toBe(201);
-    expect((await chunksOf(created.body.id)).map((chunk) => [chunk.kind, chunk.text])).toEqual([
+      created_at: NOW.toISOString(),
+      updated_at: NOW.toISOString(),
+    };
+    const applied = await withKnowledge(database.db, ORG_A, (tx) =>
+      applyServiceEvent(
+        tx,
+        eventOf(ORG_A, 'appointments.service.created.v1', service.id, { service_id: service.id, service }),
+        { now: () => NOW, send: services.jobs.send },
+      ),
+    );
+    expect(applied).toBe('written');
+    expect((await chunksOf(service.id)).map((chunk) => [chunk.kind, chunk.text])).toEqual([
       ['service', 'Haircut. A wash, cut and style. 45 minutes. Price: 40.00 CAD.'],
+    ]);
+    expect(sent).toEqual([
+      { name: 'knowledge.embed_fact', data: { orgId: ORG_A, factId: service.id }, key: service.id, inTx: true },
     ]);
   });
 
@@ -253,9 +269,9 @@ describe('FAQ and service chunks', () => {
   });
 
   it("during a re-embed the vector goes to the generation of the embedder's model, and the old one keeps the chunk by keyword", async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_state')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_state')
         .values([
           { org_id: ORG_A, adapter: 'postgres', generation: 1, fingerprint: 'old-model:1024', status: 'active' },
           { org_id: ORG_A, adapter: 'postgres', generation: 2, fingerprint: embedder.fingerprint, status: 'building' },
@@ -277,9 +293,9 @@ describe('FAQ and service chunks', () => {
   });
 
   it('an embedder that fails fails the job, so it retries, and leaves the chunk searchable by keyword', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .insertInto('kb_index_state')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .insertInto('knowledge.index_state')
         .values({
           org_id: ORG_A,
           adapter: 'postgres',

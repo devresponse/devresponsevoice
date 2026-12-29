@@ -9,13 +9,12 @@
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { knowledgeTokens, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { chunkLanguage, normalizeText } from './chunking.ts';
+import { type KnowledgeTx, kdb, scoped, withKnowledge } from './db.ts';
 import type { Fact, FaqPayload, ServicePayload } from './facts.ts';
 import { liveGenerations, POSTGRES_INDEX } from './generations.ts';
 import { queueRemoval, queueUpserts } from './outbox.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 import { isVector, vectorText } from './vectors.ts';
 
 /** The facts that are searched as chunks. Hours and closures are getOrgHours' alone. */
@@ -60,7 +59,7 @@ export function factChunkText(fact: Fact<'faq'> | Fact<'service'>): string {
 
 /**
  * Replaces the fact's chunk, in the transaction that writes the fact. The new chunk joins every live
- * generation at once by keyword (a `kb_vectors` row without a vector, QUESTIONS.md Q8); its vector
+ * generation at once by keyword (a `knowledge.vectors` row without a vector, QUESTIONS.md Q8); its vector
  * follows from the `knowledge.embed_fact` job, which the caller queues in the same transaction. The
  * chunk it replaces leaves the external indexes through the outbox.
  */
@@ -70,13 +69,22 @@ export async function writeFactChunk(
   now: Date,
   send: JobSender,
 ): Promise<string> {
-  const db = orgDb<KnowledgeDatabase>(tx);
-  const replaced = await db.deleteFrom('kb_chunks').where('fact_id', '=', fact.id).executeTakeFirst();
+  return scoped(tx, (db) => writeChunk(db, tx, fact, now, send));
+}
+
+async function writeChunk(
+  db: KnowledgeTx,
+  tx: OrgTransaction,
+  fact: Fact<'faq'> | Fact<'service'>,
+  now: Date,
+  send: JobSender,
+): Promise<string> {
+  const replaced = await db.deleteFrom('knowledge.chunks').where('fact_id', '=', fact.id).executeTakeFirst();
   if (Number(replaced.numDeletedRows) > 0) await queueRemoval(send, tx, fact.id);
   const text = factChunkText(fact);
   const id = newId('chunk', now.getTime());
   await db
-    .insertInto('kb_chunks')
+    .insertInto('knowledge.chunks')
     .values({
       id,
       org_id: tx.orgId,
@@ -92,14 +100,14 @@ export async function writeFactChunk(
     })
     .execute();
   const generations = await db
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select(['generation', 'fingerprint'])
     .where('adapter', '=', POSTGRES_INDEX)
     .where('status', '!=', 'retired')
     .execute();
   if (generations.length > 0) {
     await db
-      .insertInto('kb_vectors')
+      .insertInto('knowledge.vectors')
       .values(
         generations.map((generation) => ({
           org_id: tx.orgId,
@@ -129,9 +137,9 @@ export async function embedFactChunk(
   ref: FactRef,
   queueFill: (tx: OrgTransaction) => Promise<void>,
 ): Promise<'embedded' | 'gone'> {
-  const chunks = await withOrg(s.db, ref.orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_chunks')
+  const chunks = await withKnowledge(s.db, ref.orgId, (tx) =>
+    kdb(tx)
+      .selectFrom('knowledge.chunks')
       .select(['id', 'text'])
       .where('fact_id', '=', ref.factId)
       .orderBy('seq')
@@ -152,12 +160,12 @@ export async function embedFactChunk(
   if (embedded.vectors.length !== chunks.length || !embedded.vectors.every(isVector)) {
     throw new Error('the embedder answered malformed vectors');
   }
-  return withOrg(s.db, ref.orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  return withKnowledge(s.db, ref.orgId, async (tx) => {
+    const db = kdb(tx);
     const vectors = new Map(chunks.map((chunk, i) => [chunk.id, embedded.vectors[i] as number[]]));
     // Locked, so a concurrent rewrite of the fact waits for this save or this save sees it gone.
     const still = await db
-      .selectFrom('kb_chunks')
+      .selectFrom('knowledge.chunks')
       .select('id')
       .where('fact_id', '=', ref.factId)
       .where('id', 'in', [...vectors.keys()])
@@ -175,7 +183,7 @@ export async function embedFactChunk(
         embedding: withVectors ? vectorText(vectors.get(chunk.id) as number[]) : null,
       }));
       await db
-        .insertInto('kb_vectors')
+        .insertInto('knowledge.vectors')
         .values(rows)
         .onConflict((conflict) =>
           withVectors

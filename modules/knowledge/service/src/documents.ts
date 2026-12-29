@@ -1,5 +1,5 @@
 // Knowledge documents as the API and the events show them (7.7 "Lifecycle", "Thin payloads"; 8
-// `kb_docs`), and the reads and writes every route and job shares. A document whose purge is
+// `knowledge.docs`), and the reads and writes every route and job shares. A document whose purge is
 // verified keeps a tombstone row with IDs only (7.7 step 5) and is gone for every reader here.
 
 import {
@@ -12,11 +12,12 @@ import {
   type EventSink,
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
-import { orgDb } from '@devresponse/voice-db';
+import { emit } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
-import type { KbDocsTable, KnowledgeDatabase } from './tables.ts';
+import { kdb, scoped } from './db.ts';
+import type { DocsTable } from './tables.ts';
 
-export type DocRow = Selectable<KbDocsTable> & {
+export type DocRow = Selectable<DocsTable> & {
   /** `created_at` to the microsecond, for paging (JavaScript dates keep milliseconds). */
   position: string;
 };
@@ -40,6 +41,7 @@ const DOC_COLUMNS = [
   'purged_at',
   'parse_kills',
   'progress_event_at',
+  'version',
   'created_at',
   'updated_at',
 ] as const;
@@ -47,13 +49,13 @@ const DOC_COLUMNS = [
 const POSITION = sql<string>`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('position');
 
 export function docs(tx: OrgTransaction) {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
 /** The documents a reader can see: every one but the tombstones of verified purges. */
 function visible(tx: OrgTransaction) {
   return docs(tx)
-    .selectFrom('kb_docs')
+    .selectFrom('knowledge.docs')
     .select([...DOC_COLUMNS, POSITION])
     .where('purged_at', 'is', null);
 }
@@ -100,7 +102,7 @@ export async function pageDocuments(
 /** How many documents are in each status, whatever the filter (10.4). */
 export async function statusCounts(tx: OrgTransaction): Promise<Record<DocStatus, number>> {
   const rows = await docs(tx)
-    .selectFrom('kb_docs')
+    .selectFrom('knowledge.docs')
     .select(['status', sql<string>`count(*)`.as('n')])
     .where('purged_at', 'is', null)
     .groupBy('status')
@@ -165,9 +167,19 @@ type DocEventType =
   | 'knowledge_document.failed'
   | 'knowledge_document.updated';
 
+/** The document's events that change it for other modules: every one but `progress`. */
+const UPDATING: ReadonlySet<DocEventType> = new Set([
+  'knowledge_document.created',
+  'knowledge_document.ready',
+  'knowledge_document.failed',
+  'knowledge_document.updated',
+]);
+
 /**
- * Emits the document's event in the transaction that changed its row, after the change (7.7 "Order").
- * The event's status rule is the catalog's: `created` queued, `progress` processing, and so on.
+ * Emits the document's event in the transaction that changed its row, after the change (7.7 "Order"),
+ * as the knowledge module: the public event through the event sink, and, for a change other than
+ * progress, the module's own knowledge.doc.updated.v1. The event's status rule is the catalog's:
+ * `created` queued, `progress` processing, and so on.
  */
 export async function emitDocument(
   events: EventSink<OrgTransaction>,
@@ -175,8 +187,27 @@ export async function emitDocument(
   type: DocEventType,
   row: DocRow,
 ): Promise<void> {
-  // The catalog checks each type's statuses at emit; the union here keeps one call site.
-  await events.emit(tx, { type, data: documentState(row) } as Parameters<EventSink<OrgTransaction>['emit']>[1]);
+  await scoped(tx, async () => {
+    // The catalog checks each type's statuses at emit; the union here keeps one call site.
+    await events.emit(tx, { type, data: documentState(row) } as Parameters<EventSink<OrgTransaction>['emit']>[1]);
+    if (UPDATING.has(type)) await emitDocUpdated(tx, row);
+  });
+}
+
+/**
+ * knowledge.doc.updated.v1 (baseline header): the document as it stands, IDs and state only, with the
+ * row's version, so a consumer drops an older one. `purged` once its deletion is verified.
+ */
+export async function emitDocUpdated(tx: OrgTransaction, row: DocRow, purged = false): Promise<void> {
+  await scoped(tx, () =>
+    emit(tx, {
+      type: 'knowledge.doc.updated.v1',
+      aggregateType: 'doc',
+      aggregateId: row.id,
+      aggregateVersion: row.version,
+      payload: { ...documentState(row), upload_id: row.upload_id, type: row.type, purged },
+    }),
+  );
 }
 
 /** Updates the document's row and answers it as it now stands. */
@@ -203,7 +234,7 @@ export async function updateDocument(
   if (error !== undefined) values.error = error === null ? null : JSON.stringify(error);
   if (warnings !== undefined) values.warnings = JSON.stringify(warnings);
   const row = await docs(tx)
-    .updateTable('kb_docs')
+    .updateTable('knowledge.docs')
     .set(values)
     .where('id', '=', id)
     .returning([...DOC_COLUMNS, POSITION])

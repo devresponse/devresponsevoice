@@ -1,6 +1,6 @@
 // The KnowledgeService (contracts domains/knowledge.ts; design 10.3, 7.6; 20.5 W1-KNOW): the facts
 // tools getOrgHours and getServices, noteUnansweredQuestion, openingHours and findService over
-// `org_facts`, and searchKnowledge and warm over the knowledge base (src/search.ts). Every method runs
+// `knowledge.facts`, and searchKnowledge and warm over the knowledge base (src/search.ts). Every method runs
 // in the organization's transaction it is given, so it reads only that organization's rows (12).
 
 import type { DomainServices } from '@devresponse/voice-api-kit';
@@ -24,11 +24,11 @@ import {
   type ToolOkOutput,
 } from '@devresponse/voice-contracts';
 import { type Logger, newPrefixedId } from '@devresponse/voice-core';
-import { orgDb } from '@devresponse/voice-db';
+import { emit } from '@devresponse/voice-db';
+import { scoped } from './db.ts';
 import { closureOf, FactStore, offeredService, toolServiceOf } from './facts.ts';
 import { sortedWeekly, upcomingClosures, wallClock } from './hours.ts';
 import { KnowledgeSearch } from './search.ts';
-import type { KnowledgeDatabase } from './tables.ts';
 
 /** The prefix of an unanswered question's ID (core ID_PREFIXES has none yet; QUESTIONS.md Q1). */
 export const UNANSWERED_QUESTION_ID_PREFIX = 'unq';
@@ -112,16 +112,35 @@ export class PgKnowledgeService implements KnowledgeService {
   ): Promise<ToolOkOutput> {
     assertContextInTransaction(tx, ctx);
     // `created_at` is the transaction's own time, as for facts: questions noted one after another
-    // list in that order even while a test's clock stands still.
-    await orgDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_unanswered_questions')
-      .values({
-        id: newPrefixedId(UNANSWERED_QUESTION_ID_PREFIX, this.#now().getTime()),
-        org_id: tx.orgId,
-        call_id: ctx.callId,
-        question: input.question,
-      })
-      .execute();
+    // list in that order even while a test's clock stands still. The question belongs to the call it
+    // was asked on (source `calls`), and goes out as knowledge.question.unanswered.v1.
+    await scoped(tx, async (db) => {
+      const row = await db
+        .insertInto('knowledge.unanswered_questions')
+        .values({
+          id: newPrefixedId(UNANSWERED_QUESTION_ID_PREFIX, this.#now().getTime()),
+          org_id: tx.orgId,
+          source_module: 'calls',
+          source_id: ctx.callId,
+          question: input.question,
+        })
+        .returning(['id', 'created_at'])
+        .executeTakeFirstOrThrow();
+      await emit(tx, {
+        type: 'knowledge.question.unanswered.v1',
+        aggregateType: 'question',
+        aggregateId: row.id,
+        aggregateVersion: 1,
+        payload: {
+          question_id: row.id,
+          agent_id: ctx.agentId,
+          source_module: 'calls',
+          source_id: ctx.callId,
+          question: input.question,
+          created_at: new Date(row.created_at).toISOString(),
+        },
+      });
+    });
     return { ok: true };
   }
 

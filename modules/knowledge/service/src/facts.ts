@@ -1,6 +1,7 @@
-// The organization's facts (design 8 `org_facts`, IN-2): the weekly hours, closures, services and
-// FAQs, each a row whose `payload` has the shape of its kind. Every read and write runs in the
-// organization's transaction (`withOrg`), so forced row-level security shows only its own rows (12).
+// The organization's facts (`knowledge.facts`, IN-2): the weekly hours, closures, services and FAQs,
+// each a row whose `payload` has the shape of its kind; services are the copy kept from the appointments
+// module's events (src/consumers.ts). Every read and write runs in the organization's transaction as the
+// knowledge module (`withKnowledge`, `scoped`), so forced row-level security shows only its own rows (12).
 //
 // A fact is checked before it is stored, with the shape the tools show it in (contracts
 // ToolOpeningIntervalSchema, ToolClosureSchema, ToolServiceSchema), so one bad row can never make
@@ -23,9 +24,9 @@ import {
   ToolServiceSchema,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb } from '@devresponse/voice-db';
 import { type Kysely, sql, type Transaction } from 'kysely';
 import { z } from 'zod';
+import { kdb, scoped } from './db.ts';
 import type { FactKind, KnowledgeDatabase } from './tables.ts';
 
 // Payloads, as stored -----------------------------------------------------------------------------
@@ -183,10 +184,10 @@ export function closureOf(fact: Fact<'closure'>): OrgClosure {
 type Db = Transaction<KnowledgeDatabase> | Kysely<KnowledgeDatabase>;
 
 function db(tx: OrgTransaction): Db {
-  return orgDb<KnowledgeDatabase>(tx);
+  return kdb(tx);
 }
 
-/** A service fact's ID is the service ID the tools use (SCHEMA.md `org_facts.id`; QUESTIONS.md Q3). */
+/** A service fact's ID is the service ID the tools use (`knowledge.facts.id`; QUESTIONS.md Q3). */
 function newFactId(kind: FactKind, now: Date): string {
   return newId(kind === 'service' ? 'service' : 'orgFact', now.getTime());
 }
@@ -244,37 +245,47 @@ export class FactStore {
 
   /** The organization's time zone (8 `orgs.timezone`). */
   async timeZone(tx: OrgTransaction): Promise<{ timeZone: TimeZone; orgCreatedAt: Date }> {
-    const row = await db(tx)
-      .selectFrom('orgs')
-      .select(['timezone', 'created_at'])
-      .where('id', '=', tx.orgId)
-      .executeTakeFirst();
-    if (row === undefined) throw new DomainError('not_found', 'The organization is not enabled for Voice.');
-    return { timeZone: row.timezone, orgCreatedAt: row.created_at };
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .selectFrom('core.orgs')
+        .select(['timezone', 'created_at'])
+        .where('id', '=', tx.orgId)
+        .executeTakeFirst();
+      if (row === undefined) throw new DomainError('not_found', 'The organization is not enabled for Voice.');
+      return { timeZone: row.timezone, orgCreatedAt: row.created_at };
+    });
   }
 
   /** The weekly hours' row, or null when the organization never set them (Q121). */
   async hours(tx: OrgTransaction): Promise<Fact<'hours'> | null> {
-    const row = await db(tx).selectFrom('org_facts').select(COLUMNS).where('kind', '=', 'hours').executeTakeFirst();
-    return row === undefined ? null : this.#fact('hours', row);
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .selectFrom('knowledge.facts')
+        .select(COLUMNS)
+        .where('kind', '=', 'hours')
+        .executeTakeFirst();
+      return row === undefined ? null : this.#fact('hours', row);
+    });
   }
 
   /** Replaces the weekly hours (PUT /v1/hours), checked first. */
   async putHours(tx: OrgTransaction, weekly: readonly OrgOpeningInterval[]): Promise<Fact<'hours'>> {
-    const payload = JSON.stringify(checkedWeekly(weekly));
-    const now = this.#now();
-    const row = await db(tx)
-      .insertInto('org_facts')
-      .values({ id: newFactId('hours', now), org_id: tx.orgId, kind: 'hours', payload })
-      .onConflict((conflict) =>
-        conflict
-          .column('org_id')
-          .where('kind', '=', 'hours')
-          .doUpdateSet({ payload: (eb) => eb.ref('excluded.payload') }),
-      )
-      .returning(COLUMNS)
-      .executeTakeFirstOrThrow();
-    return this.#required('hours', row);
+    return scoped(tx, async () => {
+      const payload = JSON.stringify(checkedWeekly(weekly));
+      const now = this.#now();
+      const row = await db(tx)
+        .insertInto('knowledge.facts')
+        .values({ id: newFactId('hours', now), org_id: tx.orgId, kind: 'hours', payload })
+        .onConflict((conflict) =>
+          conflict
+            .column('org_id')
+            .where('kind', '=', 'hours')
+            .doUpdateSet({ payload: (eb) => eb.ref('excluded.payload') }),
+        )
+        .returning(COLUMNS)
+        .executeTakeFirstOrThrow();
+      return this.#required('hours', row);
+    });
   }
 
   #required<K extends FactKind>(kind: K, row: FactRow): Fact<K> {
@@ -298,36 +309,40 @@ export class FactStore {
     kind: K,
     page: { limit?: number; after?: { position: string; id: string } },
   ): Promise<{ items: Fact<K>[]; next: { position: string; id: string } | null }> {
-    let query = db(tx)
-      .selectFrom('org_facts')
-      .select(COLUMNS)
-      .where('kind', '=', kind)
-      .orderBy('created_at')
-      .orderBy('id');
-    if (page.after !== undefined) {
-      const { position, id } = page.after;
-      query = query.where(sql<boolean>`(created_at, id) > (${position}::timestamptz, ${id})`);
-    }
-    if (page.limit !== undefined) query = query.limit(page.limit + 1);
-    const rows = await query.execute();
-    const kept = page.limit === undefined ? rows : rows.slice(0, page.limit);
-    const last = kept[kept.length - 1];
-    const next =
-      page.limit !== undefined && rows.length > page.limit && last !== undefined
-        ? { position: last.position, id: last.id }
-        : null;
-    const items = kept.map((row) => this.#fact(kind, row)).filter((fact): fact is Fact<K> => fact !== null);
-    return { items, next };
+    return scoped(tx, async () => {
+      let query = db(tx)
+        .selectFrom('knowledge.facts')
+        .select(COLUMNS)
+        .where('kind', '=', kind)
+        .orderBy('created_at')
+        .orderBy('id');
+      if (page.after !== undefined) {
+        const { position, id } = page.after;
+        query = query.where(sql<boolean>`(created_at, id) > (${position}::timestamptz, ${id})`);
+      }
+      if (page.limit !== undefined) query = query.limit(page.limit + 1);
+      const rows = await query.execute();
+      const kept = page.limit === undefined ? rows : rows.slice(0, page.limit);
+      const last = kept[kept.length - 1];
+      const next =
+        page.limit !== undefined && rows.length > page.limit && last !== undefined
+          ? { position: last.position, id: last.id }
+          : null;
+      const items = kept.map((row) => this.#fact(kind, row)).filter((fact): fact is Fact<K> => fact !== null);
+      return { items, next };
+    });
   }
 
   async get<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string): Promise<Fact<K> | null> {
-    const row = await db(tx)
-      .selectFrom('org_facts')
-      .select(COLUMNS)
-      .where('kind', '=', kind)
-      .where('id', '=', id)
-      .executeTakeFirst();
-    return row === undefined ? null : this.#fact(kind, row);
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .selectFrom('knowledge.facts')
+        .select(COLUMNS)
+        .where('kind', '=', kind)
+        .where('id', '=', id)
+        .executeTakeFirst();
+      return row === undefined ? null : this.#fact(kind, row);
+    });
   }
 
   async require<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string): Promise<Fact<K>> {
@@ -341,19 +356,21 @@ export class FactStore {
    * (`clock_timestamp()`), so several added in one transaction keep the order they were added in.
    */
   async create<K extends ListedFactKind>(tx: OrgTransaction, kind: K, payload: PayloadOf[K]): Promise<Fact<K>> {
-    const row = await db(tx)
-      .insertInto('org_facts')
-      .values({
-        id: newFactId(kind, this.#now()),
-        org_id: tx.orgId,
-        kind,
-        payload: JSON.stringify(payload),
-        created_at: sql<Date>`clock_timestamp()`,
-        updated_at: sql<Date>`clock_timestamp()`,
-      })
-      .returning(COLUMNS)
-      .executeTakeFirstOrThrow();
-    return this.#required(kind, row);
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .insertInto('knowledge.facts')
+        .values({
+          id: newFactId(kind, this.#now()),
+          org_id: tx.orgId,
+          kind,
+          payload: JSON.stringify(payload),
+          created_at: sql<Date>`clock_timestamp()`,
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .returning(COLUMNS)
+        .executeTakeFirstOrThrow();
+      return this.#required(kind, row);
+    });
   }
 
   async update<K extends ListedFactKind>(
@@ -362,25 +379,76 @@ export class FactStore {
     id: string,
     payload: PayloadOf[K],
   ): Promise<Fact<K>> {
-    const row = await db(tx)
-      .updateTable('org_facts')
-      .set({ payload: JSON.stringify(payload) })
-      .where('kind', '=', kind)
-      .where('id', '=', id)
-      .returning(COLUMNS)
-      .executeTakeFirst();
-    if (row === undefined) throw notFound(kind);
-    return this.#required(kind, row);
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .updateTable('knowledge.facts')
+        .set({ payload: JSON.stringify(payload) })
+        .where('kind', '=', kind)
+        .where('id', '=', id)
+        .returning(COLUMNS)
+        .executeTakeFirst();
+      if (row === undefined) throw notFound(kind);
+      return this.#required(kind, row);
+    });
+  }
+
+  /**
+   * Writes the searchable copy of a service the appointments module owns (src/consumers.ts): the row
+   * has the service's ID and, on insert, the service's own creation time, so getServices lists the
+   * services in the order they were added. A row of that ID of another kind is left alone (null).
+   */
+  async putService(
+    tx: OrgTransaction,
+    id: string,
+    payload: ServicePayload,
+    createdAt: Date,
+  ): Promise<Fact<'service'> | null> {
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .insertInto('knowledge.facts')
+        .values({
+          id,
+          org_id: tx.orgId,
+          kind: 'service',
+          payload: JSON.stringify(payload),
+          created_at: createdAt,
+          updated_at: sql<Date>`clock_timestamp()`,
+        })
+        .onConflict((conflict) =>
+          conflict
+            .column('id')
+            .doUpdateSet({ payload: (eb) => eb.ref('excluded.payload') })
+            .where('knowledge.facts.kind', '=', 'service'),
+        )
+        .returning(COLUMNS)
+        .executeTakeFirst();
+      return row === undefined ? null : this.#required('service', row);
+    });
+  }
+
+  /** Deletes a fact of the kind if there is one; answers whether there was. */
+  async remove(tx: OrgTransaction, kind: ListedFactKind, id: string): Promise<boolean> {
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .deleteFrom('knowledge.facts')
+        .where('kind', '=', kind)
+        .where('id', '=', id)
+        .returning('id')
+        .executeTakeFirst();
+      return row !== undefined;
+    });
   }
 
   async delete(tx: OrgTransaction, kind: ListedFactKind, id: string): Promise<void> {
-    const row = await db(tx)
-      .deleteFrom('org_facts')
-      .where('kind', '=', kind)
-      .where('id', '=', id)
-      .returning('id')
-      .executeTakeFirst();
-    if (row === undefined) throw notFound(kind);
+    return scoped(tx, async () => {
+      const row = await db(tx)
+        .deleteFrom('knowledge.facts')
+        .where('kind', '=', kind)
+        .where('id', '=', id)
+        .returning('id')
+        .executeTakeFirst();
+      if (row === undefined) throw notFound(kind);
+    });
   }
 }
 

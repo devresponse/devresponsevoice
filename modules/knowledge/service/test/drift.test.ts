@@ -19,23 +19,16 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import {
-  FakeNotifications,
-  orgDb,
-  platformDb,
-  readDeadMansSwitches,
-  withOrg,
-  withPlatform,
-} from '@devresponse/voice-db';
+import { FakeNotifications, readDeadMansSwitches } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition, JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { sql } from 'kysely';
 import type { z } from 'zod';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { STUCK_DOCUMENT_MS } from '../src/drift.ts';
 import { FactStore } from '../src/facts.ts';
 import { driftJob, driftOrgJob, ORPHAN_AFTER_MS } from '../src/jobs.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { asCore, clearSwitches, clearUploads, seedUpload, setTranscriptRetention } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_drift_a';
@@ -49,22 +42,26 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_chunks').where('org_id', 'like', 'org_drift_%').execute();
-    await db.deleteFrom('kb_docs').where('org_id', 'like', 'org_drift_%').execute();
-    await db.deleteFrom('kb_index_state').where('org_id', 'like', 'org_drift_%').execute();
-    await db.deleteFrom('org_facts').where('org_id', 'like', 'org_drift_%').execute();
-    await db.deleteFrom('kb_unanswered_questions').where('org_id', 'like', 'org_drift_%').execute();
-    await db
-      .updateTable('orgs')
-      .set({ transcript_retention_days: null, kit_status: 'active', kit_status_at: null })
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.chunks').where('org_id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('knowledge.docs').where('org_id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('knowledge.index_state').where('org_id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('knowledge.facts').where('org_id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('knowledge.unanswered_questions').where('org_id', 'like', 'org_drift_%').execute();
+    await db.deleteFrom('knowledge.drift_state').execute();
+  });
+  await clearUploads(database.db, 'org_drift_%');
+  await asCore(database.db, async (trx) => {
+    await trx
+      .updateTable('core.orgs')
+      .set({ kit_status: 'active', kit_status_at: null })
       .where('id', 'like', 'org_drift_%')
       .execute();
-    await db.deleteFrom('kb_drift_state').execute();
-    await db.deleteFrom('deletions').where('subject', '=', 'org').execute();
-    await sql`DELETE FROM dead_mans_switches`.execute(db);
+    await trx.deleteFrom('core.deletions').where('subject', '=', 'org').execute();
   });
+  for (const orgId of [ORG_A, ORG_B]) await setTranscriptRetention(database.db, orgId, null);
+  await clearSwitches(database.db);
 });
 
 /** Starts at the real time: the database stamps `updated_at` with its own clock. */
@@ -158,9 +155,10 @@ async function seedDocument(
   status: 'queued' | 'processing' | 'ready',
   extra: { purged?: boolean } = {},
 ): Promise<void> {
-  await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_docs')
+  await seedUpload(database.db, orgId, `upl_${id}`);
+  await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx)
+      .insertInto('knowledge.docs')
       .values({
         id,
         org_id: orgId,
@@ -178,42 +176,20 @@ async function seedDocument(
 }
 
 async function statusOf(orgId: OrgId, id: string) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx)
-      .selectFrom('kb_docs')
-      .select(['status', 'error'])
-      .where('id', '=', id)
-      .executeTakeFirstOrThrow(),
+  return withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx).selectFrom('knowledge.docs').select(['status', 'error']).where('id', '=', id).executeTakeFirstOrThrow(),
   );
 }
 
 async function seedQuestion(orgId: OrgId, id: string, ageMs: number): Promise<void> {
-  await withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb(tx);
-    await db
-      .insertInto('agents')
-      .values({ id: `agt_${orgId}`, org_id: orgId, name: 'Front desk' })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
-    await db
-      .insertInto('calls')
-      .values({
-        id: `call_${orgId}`,
-        org_id: orgId,
-        agent_id: `agt_${orgId}`,
-        direction: 'inbound',
-        to_number: '+15145550199',
-        engine: 'gpt-live',
-        status: 'completed',
-      })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
-    await orgDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_unanswered_questions')
+  await withKnowledge(database.db, orgId, async (tx) => {
+    await kdb(tx)
+      .insertInto('knowledge.unanswered_questions')
       .values({
         id,
         org_id: orgId,
-        call_id: `call_${orgId}`,
+        source_module: 'calls',
+        source_id: `call_${orgId}`,
         question: 'Do you sell gift cards?',
         created_at: new Date(clock.now().getTime() - ageMs),
       })
@@ -222,8 +198,8 @@ async function seedQuestion(orgId: OrgId, id: string, ageMs: number): Promise<vo
 }
 
 async function questionsOf(orgId: OrgId): Promise<string[]> {
-  const rows = await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx).selectFrom('kb_unanswered_questions').select('id').orderBy('id').execute(),
+  const rows = await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx).selectFrom('knowledge.unanswered_questions').select('id').orderBy('id').execute(),
   );
   return rows.map((row) => row.id);
 }
@@ -268,7 +244,7 @@ describe('documents no job is working on', () => {
 describe('FAQs and services without a chunk', () => {
   it('get their chunk and their embedding job, once', async () => {
     const store = new FactStore({ now: clock.now });
-    const { faq, service } = await withOrg(database.db, ORG_A, async (tx) => ({
+    const { faq, service } = await withKnowledge(database.db, ORG_A, async (tx) => ({
       faq: await store.create(tx, 'faq', { question: 'Do you take walk-ins?', answer: 'Yes, until 5 pm.' }),
       service: await store.create(tx, 'service', {
         name: 'Haircut',
@@ -280,12 +256,8 @@ describe('FAQs and services without a chunk', () => {
       }),
     }));
     await drift(ORG_A);
-    const chunks = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .selectFrom('kb_chunks')
-        .select(['fact_id', 'kind', 'text'])
-        .orderBy('kind')
-        .execute(),
+    const chunks = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.chunks').select(['fact_id', 'kind', 'text']).orderBy('kind').execute(),
     );
     expect(chunks).toEqual([
       { fact_id: faq.id, kind: 'faq', text: 'Do you take walk-ins?\nYes, until 5 pm.' },
@@ -304,24 +276,24 @@ describe('FAQs and services without a chunk', () => {
 describe('an organization the kit deleted', () => {
   it('gets no chunks and no embedding jobs, while its retention and its orphans still run', async () => {
     const store = new FactStore({ now: clock.now });
-    await withOrg(database.db, ORG_B, (tx) =>
+    await withKnowledge(database.db, ORG_B, (tx) =>
       store.create(tx, 'faq', { question: 'Do you take walk-ins?', answer: 'Yes, until 5 pm.' }),
     );
     await seedQuestion(ORG_B, 'unq_b_old', 400 * DAY);
     await seedQuestion(ORG_B, 'unq_b_new', 300 * DAY);
     r2.seed(`${uploadFolder(ORG_B, 'upl_gone')}original`, 'bytes');
     clock.advance(ORPHAN_AFTER_MS + HOUR);
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .updateTable('orgs')
+    await asCore(database.db, (trx) =>
+      trx
+        .updateTable('core.orgs')
         .set({ kit_status: 'deleted', kit_status_at: clock.now() })
         .where('id', '=', ORG_B)
         .execute(),
     );
 
     await drift(ORG_B);
-    const chunks = await withOrg(database.db, ORG_B, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).selectFrom('kb_chunks').select('id').execute(),
+    const chunks = await withKnowledge(database.db, ORG_B, (tx) =>
+      kdb(tx).selectFrom('knowledge.chunks').select('id').execute(),
     );
     expect(chunks).toEqual([]);
     expect(sent).toEqual([]);
@@ -334,9 +306,7 @@ describe('an organization the kit deleted', () => {
 
 describe('unanswered questions', () => {
   it("go once older than the organization's transcript retention, or a year by default", async () => {
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ transcript_retention_days: 30 }).where('id', '=', ORG_A).execute(),
-    );
+    await setTranscriptRetention(database.db, ORG_A, 30);
     await seedQuestion(ORG_A, 'unq_a_old', 31 * DAY);
     await seedQuestion(ORG_A, 'unq_a_new', 29 * DAY);
     await seedQuestion(ORG_B, 'unq_b_old', 400 * DAY);
@@ -358,6 +328,7 @@ describe('objects no upload or document owns', () => {
       checkedType: 'pdf',
       size: 10,
     });
+    await seedUpload(database.db, ORG_A, live.id);
     await seedDocument(ORG_A, 'doc_deleting', 'ready');
     await seedDocument(ORG_A, 'doc_tomb', 'ready', { purged: true });
     const kept = [
@@ -419,12 +390,12 @@ describe('the daily job', () => {
     return (await readDeadMansSwitches(database.db)).find((report) => report.name === 'storage_reconciler');
   }
 
-  /** Starts the purge of each organization given, as far as the drift job can see: its `deletions` row. */
+  /** Starts the purge of each organization given, as far as the drift job can see: its `core.deletions` row. */
   async function purgeStarted(orgIds: readonly string[]): Promise<void> {
-    await withPlatform(database.db, async (tx) => {
+    await asCore(database.db, async (trx) => {
       for (const orgId of orgIds) {
-        await platformDb(tx)
-          .insertInto('deletions')
+        await trx
+          .insertInto('core.deletions')
           .values({ id: `del_${orgId}`, org_id: orgId, subject: 'org', subject_id: orgId, actor: 'operator' })
           .execute();
       }
@@ -453,8 +424,8 @@ describe('the daily job', () => {
     expect(beat?.ageMs).toBe(0);
     expect(lines.filter((line) => line.msg === 'knowledge drift run finished')).toHaveLength(1);
     // Each organization records the last run it finished, as itself.
-    const recorded = await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).selectFrom('kb_drift_state').select(['org_id', 'run_id']).execute(),
+    const recorded = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.drift_state').select(['org_id', 'run_id']).execute(),
     );
     expect(recorded).toEqual([{ org_id: ORG_A, run_id: 'job_1' }]);
   });
@@ -462,8 +433,8 @@ describe('the daily job', () => {
   it('a drift queued outside a run records nothing and beats nothing', async () => {
     await drift(ORG_A);
     expect(await reconcilerBeat()).toBeUndefined();
-    const recorded = await withPlatform(database.db, (tx) =>
-      platformDb<KnowledgeDatabase>(tx).selectFrom('kb_drift_state').selectAll().execute(),
+    const recorded = await withKnowledgePlatform(database.db, (tx) =>
+      kdb(tx).selectFrom('knowledge.drift_state').selectAll().execute(),
     );
     expect(recorded).toEqual([]);
   });
@@ -505,8 +476,8 @@ describe('the daily job', () => {
     expect(await reconcilerBeat()).toBeUndefined();
 
     sent = [];
-    const left = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('orgs').select('id').where('id', '!=', ORG_B).execute(),
+    const left = await asCore(database.db, (trx) =>
+      trx.selectFrom('core.orgs').select('id').where('id', '!=', ORG_B).execute(),
     );
     await purgeStarted(left.map((row) => row.id));
     await job(driftJob, {}, 'job_2');

@@ -30,15 +30,16 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { type KnowledgeServiceDriver, knowledgeServiceContract } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { chunkLanguage } from '../src/chunking.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { checkedClosure, checkedService, FactStore, offeredService } from '../src/facts.ts';
 import { routes } from '../src/routes.ts';
 import { QUERY_EMBEDDING_WAIT_MS } from '../src/search.ts';
 import { createKnowledgeService, type PgKnowledgeService } from '../src/service.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { asCore, seedUpload, setTimezone } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_a';
@@ -133,18 +134,16 @@ function world(options: { activeIndex?: 'turbopuffer' | 'postgres' } = {}): Worl
 
 /** Deletes every row the tests write, so each starts with no facts and no knowledge. */
 async function clean(): Promise<void> {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    // Children first: chunks take their vectors, and calls their questions.
-    await db.deleteFrom('kb_chunks').execute();
-    await db.deleteFrom('kb_docs').execute();
-    await db.deleteFrom('kb_index_state').execute();
-    await db.deleteFrom('org_facts').execute();
-    await db.deleteFrom('kb_unanswered_questions').execute();
-    await platformDb(tx).deleteFrom('calls').execute();
-    await platformDb(tx).deleteFrom('agents').execute();
-    await platformDb(tx).updateTable('orgs').set({ timezone: 'America/Toronto' }).execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    // Children first: chunks take their vectors.
+    await db.deleteFrom('knowledge.chunks').execute();
+    await db.deleteFrom('knowledge.docs').execute();
+    await db.deleteFrom('knowledge.index_state').execute();
+    await db.deleteFrom('knowledge.facts').execute();
+    await db.deleteFrom('knowledge.unanswered_questions').execute();
   });
+  await asCore(database.db, (trx) => trx.updateTable('core.orgs').set({ timezone: 'America/Toronto' }).execute());
 }
 
 let seededChunks = 0;
@@ -158,11 +157,14 @@ async function seed(w: World, orgId: OrgId, query: string, passages: readonly To
   const fingerprint = w.embedder.fingerprint;
   // Another embedder of the same model, so the seeding doesn't count as the service's embedding.
   const vectors = await new FakeEmbedder({ id: 'openai' }).embed(passages.map((passage) => passage.text));
-  const ids = await withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb<KnowledgeDatabase>(tx);
+  for (const passage of passages) {
+    if (passage.kind === 'document') await seedUpload(database.db, orgId, `upl_${passage.document_id}`);
+  }
+  const ids = await withKnowledge(database.db, orgId, async (tx) => {
+    const db = kdb(tx);
     for (const adapter of ['postgres', 'turbopuffer']) {
       await db
-        .insertInto('kb_index_state')
+        .insertInto('knowledge.index_state')
         .values({ org_id: orgId, adapter, generation: 1, fingerprint, status: 'active' })
         .onConflict((conflict) => conflict.columns(['org_id', 'adapter', 'generation']).doNothing())
         .execute();
@@ -175,7 +177,7 @@ async function seed(w: World, orgId: OrgId, query: string, passages: readonly To
       if (passage.kind === 'document') {
         docId = passage.document_id;
         await db
-          .insertInto('kb_docs')
+          .insertInto('knowledge.docs')
           .values({ id: docId as string, org_id: orgId, upload_id: `upl_${docId}`, type: 'txt', status: 'ready' })
           .onConflict((conflict) => conflict.column('id').doNothing())
           .execute();
@@ -195,7 +197,7 @@ async function seed(w: World, orgId: OrgId, query: string, passages: readonly To
       seededChunks += 1;
       const id = `chunk_seeded_${seededChunks}`;
       await db
-        .insertInto('kb_chunks')
+        .insertInto('knowledge.chunks')
         .values({
           id,
           org_id: orgId,
@@ -210,7 +212,7 @@ async function seed(w: World, orgId: OrgId, query: string, passages: readonly To
         })
         .execute();
       await db
-        .insertInto('kb_vectors')
+        .insertInto('knowledge.vectors')
         .values({
           org_id: orgId,
           chunk_id: id,
@@ -231,37 +233,10 @@ async function seed(w: World, orgId: OrgId, query: string, passages: readonly To
   return ids;
 }
 
-/** Makes the call exist for its organization, with an agent, as call setup would (8 `calls`). */
-async function startCall(ctx: CallContext): Promise<void> {
-  await withOrg(database.db, ctx.orgId, async (tx) => {
-    const db = orgDb(tx);
-    await db
-      .insertInto('agents')
-      .values({ id: `agt_${ctx.orgId}`, org_id: ctx.orgId, name: 'Front desk' })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
-    await db
-      .insertInto('calls')
-      .values({
-        id: ctx.callId,
-        org_id: ctx.orgId,
-        agent_id: `agt_${ctx.orgId}`,
-        direction: 'inbound',
-        to_number: '+15145550199',
-        engine: 'gpt-live',
-        status: 'in_progress',
-      })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
-  });
-}
-
 async function setHours(clock: Clock, orgId: OrgId, hours: OrgOpeningHours): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ timezone: hours.timeZone }).where('id', '=', orgId).execute(),
-  );
-  await withOrg(database.db, orgId, async (tx) => {
-    await orgDb<KnowledgeDatabase>(tx).deleteFrom('org_facts').where('kind', 'in', ['hours', 'closure']).execute();
+  await setTimezone(database.db, orgId, hours.timeZone);
+  await withKnowledge(database.db, orgId, async (tx) => {
+    await kdb(tx).deleteFrom('knowledge.facts').where('kind', 'in', ['hours', 'closure']).execute();
     const store = new FactStore({ now: clock.now });
     await store.putHours(tx, hours.weekly);
     for (const closure of hours.closures) await store.create(tx, 'closure', checkedClosure(closure));
@@ -274,7 +249,7 @@ async function addServices(
   services: Array<Omit<OfferedService, 'id'>>,
 ): Promise<OfferedService[]> {
   const store = new FactStore({ now: clock.now });
-  return withOrg(database.db, orgId, async (tx) => {
+  return withKnowledge(database.db, orgId, async (tx) => {
     const added: OfferedService[] = [];
     for (const service of services)
       added.push(offeredService(await store.create(tx, 'service', checkedService(service))));
@@ -297,17 +272,16 @@ knowledgeServiceContract('PgKnowledgeService', {
         await seed(w, orgId, query, passages);
       },
       unansweredQuestions: (orgId) =>
-        withOrg(database.db, orgId, async (tx) =>
+        withKnowledge(database.db, orgId, async (tx) =>
           (
-            await orgDb<KnowledgeDatabase>(tx)
-              .selectFrom('kb_unanswered_questions')
-              .select(['question', 'call_id'])
+            await kdb(tx)
+              .selectFrom('knowledge.unanswered_questions')
+              .select(['question', 'source_id'])
               .orderBy('created_at')
               .orderBy('id')
               .execute()
-          ).map((row) => ({ question: row.question, callId: row.call_id })),
+          ).map((row) => ({ question: row.question, callId: row.source_id })),
         ),
-      startCall,
       failNextSearch: async () => {
         w.active.failNext('timeout', { method: 'search' });
         w.postgres.failNext('timeout', { method: 'search' });
@@ -337,7 +311,9 @@ function callIn(orgId: OrgId): CallContext {
 }
 
 async function search(w: World, orgId: OrgId, query = QUESTION): Promise<ToolPassage[]> {
-  const output = await withOrg(database.db, orgId, (tx) => w.service.searchKnowledge(tx, callIn(orgId), { query }));
+  const output = await withKnowledge(database.db, orgId, (tx) =>
+    w.service.searchKnowledge(tx, callIn(orgId), { query }),
+  );
   return SearchKnowledgeOutputSchema.parse(output).passages;
 }
 
@@ -425,8 +401,8 @@ describe('searchKnowledge', () => {
   it('Postgres answers when the active index holds no space of the organization yet', async () => {
     const w = world();
     await seed(w, ORG_A, QUESTION, [PARKING]);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).deleteFrom('kb_index_state').where('adapter', '=', 'turbopuffer').execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).deleteFrom('knowledge.index_state').where('adapter', '=', 'turbopuffer').execute(),
     );
     expect(await search(w, ORG_A)).toEqual([PARKING]);
     expect(w.active.searches).toHaveLength(0);
@@ -436,8 +412,8 @@ describe('searchKnowledge', () => {
   it('searches by keyword alone, without embedding the question, while the spaces hold another model\'s vectors (7.6 "Generations")', async () => {
     const w = world();
     await seed(w, ORG_A, QUESTION, [PARKING]);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).updateTable('kb_index_state').set({ fingerprint: 'cohere:embed-v4:1024' }).execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.index_state').set({ fingerprint: 'cohere:embed-v4:1024' }).execute(),
     );
     const space = { orgId: ORG_A, generation: 1, fingerprint: 'cohere:embed-v4:1024' };
     w.active.rank(space, QUESTION, await chunkIdsOf(ORG_A));
@@ -490,12 +466,8 @@ describe('searchKnowledge', () => {
     const deleting = document('Parking moved to the garage.', 'doc_deleting');
     const [ready, gone] = await seed(w, ORG_A, QUESTION, [PARKING, deleting]);
     const [foreign] = await seed(w, ORG_B, QUESTION, [document('Org B parks at the back.', 'doc_b')]);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .updateTable('kb_docs')
-        .set({ status: 'deleting' })
-        .where('id', '=', 'doc_deleting')
-        .execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'deleting' }).where('id', '=', 'doc_deleting').execute(),
     );
     const space = { orgId: ORG_A, generation: 1, fingerprint: w.embedder.fingerprint };
     w.active.rank(space, QUESTION, [foreign as string, gone as string, ready as string]);
@@ -514,9 +486,9 @@ describe('searchKnowledge', () => {
     await seed(w, ORG_A, QUESTION, [PARKING]);
     const bare = createKnowledgeService({ now: w.clock.now });
     await expect(
-      withOrg(database.db, ORG_A, (tx) => bare.searchKnowledge(tx, callIn(ORG_A), { query: QUESTION })),
+      withKnowledge(database.db, ORG_A, (tx) => bare.searchKnowledge(tx, callIn(ORG_A), { query: QUESTION })),
     ).rejects.toMatchObject({ code: 'unavailable' });
-    expect(await withOrg(database.db, ORG_A, (tx) => bare.warm(tx))).toBeUndefined();
+    expect(await withKnowledge(database.db, ORG_A, (tx) => bare.warm(tx))).toBeUndefined();
   });
 });
 
@@ -526,22 +498,22 @@ describe('warm', () => {
   it("warms the organization's active space in the active index, and nothing while the document isn't ready", async () => {
     const w = world();
     await seed(w, ORG_A, QUESTION, [PARKING]);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).updateTable('kb_docs').set({ status: 'processing' }).execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'processing' }).execute(),
     );
-    await withOrg(database.db, ORG_A, (tx) => w.service.warm(tx));
+    await withKnowledge(database.db, ORG_A, (tx) => w.service.warm(tx));
     expect(w.active.warmed).toEqual([]);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx).updateTable('kb_docs').set({ status: 'ready' }).execute(),
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).updateTable('knowledge.docs').set({ status: 'ready' }).execute(),
     );
-    await withOrg(database.db, ORG_A, (tx) => w.service.warm(tx));
+    await withKnowledge(database.db, ORG_A, (tx) => w.service.warm(tx));
     expect(w.active.warmed).toEqual([{ orgId: ORG_A, generation: 1, fingerprint: w.embedder.fingerprint }]);
   });
 
   it('asks nothing of the index while Postgres, which needs no warm-up, is active', async () => {
     const w = world({ activeIndex: 'postgres' });
     await seed(w, ORG_A, QUESTION, [PARKING]);
-    await withOrg(database.db, ORG_A, (tx) => w.service.warm(tx));
+    await withKnowledge(database.db, ORG_A, (tx) => w.service.warm(tx));
     expect(w.failover.recorder.samples).toEqual([]);
   });
 });
@@ -608,14 +580,14 @@ describe('POST /v1/knowledge/search', () => {
     const faq: ToolPassage = { text: 'Is there parking?\nYes.', kind: 'faq', document_id: null };
     const notReady = document('Parking moved to the garage.', 'doc_processing');
     const [parking, , , hours] = await seed(w, ORG_A, QUESTION, [PARKING, faq, notReady, HOURS]);
-    await withOrg(database.db, ORG_A, async (tx) => {
-      const db = orgDb<KnowledgeDatabase>(tx);
+    await withKnowledge(database.db, ORG_A, async (tx) => {
+      const db = kdb(tx);
       await db
-        .updateTable('kb_chunks')
+        .updateTable('knowledge.chunks')
         .set({ page: 3 })
         .where('id', '=', parking as string)
         .execute();
-      await db.updateTable('kb_docs').set({ status: 'processing' }).where('id', '=', 'doc_processing').execute();
+      await db.updateTable('knowledge.docs').set({ status: 'processing' }).where('id', '=', 'doc_processing').execute();
     });
     const answer = await post(w, 'admin', { query: QUESTION, limit: 20 });
     expect(answer.status).toBe(200);
@@ -642,9 +614,7 @@ describe('POST /v1/knowledge/search', () => {
 
 /** The organization's chunk IDs, oldest first. */
 async function chunkIdsOf(orgId: OrgId): Promise<string[]> {
-  return withOrg(database.db, orgId, async (tx) =>
-    (await orgDb<KnowledgeDatabase>(tx).selectFrom('kb_chunks').select('id').orderBy('id').execute()).map(
-      (row) => row.id,
-    ),
+  return withKnowledge(database.db, orgId, async (tx) =>
+    (await kdb(tx).selectFrom('knowledge.chunks').select('id').orderBy('id').execute()).map((row) => row.id),
   );
 }

@@ -7,20 +7,14 @@ import type { Services } from '@devresponse/voice-api-kit';
 import { DEAD_MANS_SWITCHES } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import {
-  FakeNotifications,
-  orgDb,
-  platformDb,
-  readDeadMansSwitches,
-  withOrg,
-  withPlatform,
-} from '@devresponse/voice-db';
+import { FakeNotifications, readDeadMansSwitches } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobDefinition } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { deadMansSwitchesJob } from '../src/jobs.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { clearSwitches, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_switch_a';
@@ -35,12 +29,12 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<KnowledgeDatabase>(tx);
-    await db.deleteFrom('kb_index_outbox').execute();
-    await db.deleteFrom('kb_docs').execute();
-    await sql`DELETE FROM dead_mans_switches`.execute(db);
+  await withKnowledgePlatform(database.db, async (tx) => {
+    const db = kdb(tx);
+    await db.deleteFrom('knowledge.index_queue').execute();
+    await db.deleteFrom('knowledge.docs').execute();
   });
+  await clearSwitches(database.db);
 });
 
 let lines: Array<{ level: string; msg: string } & Record<string, unknown>>;
@@ -98,9 +92,9 @@ async function expectAge(name: string, ms: number): Promise<void> {
 
 /** An index outbox row written `minutes` ago by the database's clock, applied or not. */
 async function seedOutboxRow(orgId: string, minutes: number, applied = false): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_index_outbox')
+  await withKnowledgePlatform(database.db, (tx) =>
+    kdb(tx)
+      .insertInto('knowledge.index_queue')
       .values({
         org_id: orgId,
         adapter: 'turbopuffer',
@@ -122,9 +116,10 @@ async function seedDocument(
   status: 'queued' | 'processing' | 'ready',
   minutes: number,
 ): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb<KnowledgeDatabase>(tx)
-      .insertInto('kb_docs')
+  await seedUpload(database.db, orgId, `upl_${id}`);
+  await withKnowledgePlatform(database.db, (tx) =>
+    kdb(tx)
+      .insertInto('knowledge.docs')
       .values({
         id,
         org_id: orgId,
@@ -139,8 +134,8 @@ async function seedDocument(
 }
 
 async function setStatus(orgId: string, id: string, status: 'queued' | 'processing'): Promise<void> {
-  await withOrg(database.db, orgId, (tx) =>
-    orgDb<KnowledgeDatabase>(tx).updateTable('kb_docs').set({ status }).where('id', '=', id).execute(),
+  await withKnowledge(database.db, orgId, (tx) =>
+    kdb(tx).updateTable('knowledge.docs').set({ status }).where('id', '=', id).execute(),
   );
 }
 
@@ -168,9 +163,9 @@ describe('search_outbox', () => {
     await reportNow();
     await expectAge('search_outbox', 12 * MINUTE);
 
-    await withPlatform(database.db, (tx) =>
-      platformDb<KnowledgeDatabase>(tx)
-        .updateTable('kb_index_outbox')
+    await withKnowledgePlatform(database.db, (tx) =>
+      kdb(tx)
+        .updateTable('knowledge.index_queue')
         .set({ applied_at: new Date() })
         .where('org_id', '=', ORG_B)
         .execute(),

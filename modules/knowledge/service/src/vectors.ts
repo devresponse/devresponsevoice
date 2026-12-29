@@ -1,4 +1,4 @@
-// Vectors as the embedders answer them and as pgvector stores them (8 `kb_vectors`).
+// Vectors as the embedders answer them and as pgvector stores them (8 `knowledge.vectors`).
 
 import { EMBEDDING_DIMENSIONS } from '@devresponse/voice-contracts';
 

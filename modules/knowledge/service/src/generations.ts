@@ -1,12 +1,11 @@
 // Index generations as document processing sees them (7.6 "Generations"; QUESTIONS.md Q8). A chunk
-// belongs to a generation when `kb_vectors` has a row for it there; the row's embedding is null while
+// belongs to a generation when `knowledge.vectors` has a row for it there; the row's embedding is null while
 // the chunk is in that generation by keyword only, as generation n is during a re-embed into n+1.
 
 import type { OrgTransaction } from '@devresponse/voice-contracts';
-import { orgDb } from '@devresponse/voice-db';
-import type { KnowledgeDatabase } from './tables.ts';
+import { kdb } from './db.ts';
 
-/** The adapter whose `kb_index_state` rows stand for Voice's own tables (7.6). */
+/** The adapter whose `knowledge.index_state` rows stand for Voice's own tables (7.6). */
 export const POSTGRES_INDEX = 'postgres';
 
 export interface LiveGeneration {
@@ -22,9 +21,9 @@ export interface LiveGeneration {
  * makes the row, in the transaction that saves its chunks.
  */
 export async function liveGenerations(tx: OrgTransaction, fingerprint: string): Promise<LiveGeneration[]> {
-  const db = orgDb<KnowledgeDatabase>(tx);
+  const db = kdb(tx);
   const rows = await db
-    .selectFrom('kb_index_state')
+    .selectFrom('knowledge.index_state')
     .select(['generation', 'fingerprint', 'status'])
     .where('adapter', '=', POSTGRES_INDEX)
     .where('status', '!=', 'retired')
@@ -38,7 +37,7 @@ export async function liveGenerations(tx: OrgTransaction, fingerprint: string): 
     }));
   }
   await db
-    .insertInto('kb_index_state')
+    .insertInto('knowledge.index_state')
     .values({ org_id: tx.orgId, adapter: POSTGRES_INDEX, generation: 1, fingerprint, status: 'active' })
     .onConflict((conflict) => conflict.columns(['org_id', 'adapter', 'generation']).doNothing())
     .execute();

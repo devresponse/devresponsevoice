@@ -15,13 +15,16 @@ import type {
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { CLOCK_CHANGE_OPENING_CASES } from '@devresponse/voice-contracts/suites';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
+import type { JobSender } from '@devresponse/voice-jobs';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { applyCallDeleted, applyServiceEvent, consumers, SERVICE_EVENTS } from '../src/consumers.ts';
+import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { checkedClosure, checkedService, checkedWeekly, FactStore } from '../src/facts.ts';
 import { routes } from '../src/routes.ts';
 import { createKnowledgeService } from '../src/service.ts';
-import type { KnowledgeDatabase } from '../src/tables.ts';
+import { eventOf, setTimezone } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_facts_a';
@@ -33,10 +36,9 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    await platformDb<KnowledgeDatabase>(tx).deleteFrom('org_facts').execute();
-    await platformDb<KnowledgeDatabase>(tx).deleteFrom('kb_unanswered_questions').execute();
-    await platformDb(tx).deleteFrom('calls').execute();
+  await withKnowledgePlatform(database.db, async (tx) => {
+    await kdb(tx).deleteFrom('knowledge.facts').execute();
+    await kdb(tx).deleteFrom('knowledge.unanswered_questions').execute();
   });
 });
 
@@ -47,12 +49,10 @@ class Clock {
 
 /** Sets an organization's time zone, weekly hours and closures, as the facts endpoints would store them. */
 async function setHours(orgId: OrgId, hours: OrgOpeningHours, clock: Clock): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ timezone: hours.timeZone }).where('id', '=', orgId).execute(),
-  );
+  await setTimezone(database.db, orgId, hours.timeZone);
   const store = new FactStore({ now: clock.now });
-  await withOrg(database.db, orgId, async (tx) => {
-    await orgDb<KnowledgeDatabase>(tx).deleteFrom('org_facts').where('kind', 'in', ['hours', 'closure']).execute();
+  await withKnowledge(database.db, orgId, async (tx) => {
+    await kdb(tx).deleteFrom('knowledge.facts').where('kind', 'in', ['hours', 'closure']).execute();
     await store.putHours(tx, hours.weekly);
     for (const closure of hours.closures) await store.create(tx, 'closure', checkedClosure(closure));
   });
@@ -60,35 +60,10 @@ async function setHours(orgId: OrgId, hours: OrgOpeningHours, clock: Clock): Pro
 
 async function addServices(orgId: OrgId, services: Array<Omit<OfferedService, 'id'>>, clock: Clock) {
   const store = new FactStore({ now: clock.now });
-  return withOrg(database.db, orgId, async (tx) => {
+  return withKnowledge(database.db, orgId, async (tx) => {
     const added: string[] = [];
     for (const service of services) added.push((await store.create(tx, 'service', checkedService(service))).id);
     return added;
-  });
-}
-
-/** Makes the call exist for its organization, with an agent, as call setup would (8 `calls`). */
-async function startCall(orgId: OrgId, callId: string): Promise<void> {
-  await withOrg(database.db, orgId, async (tx) => {
-    const db = orgDb(tx);
-    await db
-      .insertInto('agents')
-      .values({ id: `agt_${orgId}`, org_id: orgId, name: 'Front desk' })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
-    await db
-      .insertInto('calls')
-      .values({
-        id: callId,
-        org_id: orgId,
-        agent_id: `agt_${orgId}`,
-        direction: 'inbound',
-        to_number: '+15145550199',
-        engine: 'gpt-live',
-        status: 'in_progress',
-      })
-      .onConflict((conflict) => conflict.column('id').doNothing())
-      .execute();
   });
 }
 
@@ -109,7 +84,7 @@ describe('KnowledgeService: facts', () => {
   it('getOrgHours reads the time zone from the organization and is never open without hours (contracts Q121)', async () => {
     const clock = new Clock();
     const service = createKnowledgeService({ now: clock.now });
-    const hours = await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
+    const hours = await withKnowledge(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
     expect(hours).toEqual({
       time_zone: 'America/Toronto',
       today: '2026-12-04',
@@ -138,7 +113,7 @@ describe('KnowledgeService: facts', () => {
     );
     const openAt = async (iso: string): Promise<boolean> => {
       clock.at = new Date(iso);
-      return (await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}))).open_now;
+      return (await withKnowledge(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}))).open_now;
     };
     expect(await openAt('2026-12-04T13:59:59Z')).toBe(false);
     expect(await openAt('2026-12-04T14:00:00Z')).toBe(true);
@@ -146,7 +121,7 @@ describe('KnowledgeService: facts', () => {
     expect(await openAt('2026-12-04T22:00:00Z')).toBe(false);
     expect(await openAt('2026-12-07T15:00:00Z')).toBe(false);
     clock.at = new Date('2026-12-04T15:00:00Z');
-    const hours = await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
+    const hours = await withKnowledge(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
     expect(hours.weekly.map((interval) => interval.day)).toEqual(['mon', 'fri']);
     expect(hours.closures).toEqual([{ start_date: '2026-12-07', end_date: '2026-12-07', note: 'Training' }]);
   });
@@ -157,7 +132,7 @@ describe('KnowledgeService: facts', () => {
       const service = createKnowledgeService({ now: clock.now });
       await setHours(ORG_A, clockChange.hours, clock);
       clock.at = new Date(clockChange.at);
-      const hours = await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
+      const hours = await withKnowledge(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
       expect([hours.today_weekday, hours.open_now]).toEqual(['sun', clockChange.open]);
       await setHours(ORG_A, { timeZone: 'America/Toronto', weekly: [], closures: [] }, clock);
     });
@@ -180,7 +155,7 @@ describe('KnowledgeService: facts', () => {
       },
       clock,
     );
-    const hours = await withOrg(database.db, ORG_A, (tx) => service.openingHours(tx));
+    const hours = await withKnowledge(database.db, ORG_A, (tx) => service.openingHours(tx));
     expect(hours).toEqual({
       timeZone: 'America/Toronto',
       weekly: [],
@@ -203,7 +178,7 @@ describe('KnowledgeService: facts', () => {
       ],
       clock,
     );
-    const listed = await withOrg(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
+    const listed = await withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
     expect(listed.services.map((s) => s.name)).toEqual(['Haircut', 'Consultation', 'consultation ']);
     expect(listed.services[0]).toEqual({
       id: haircut,
@@ -215,14 +190,14 @@ describe('KnowledgeService: facts', () => {
       booking: 'book',
     });
     expect(haircut?.startsWith('svc_')).toBe(true);
-    await withOrg(database.db, ORG_A, async (tx) => {
+    await withKnowledge(database.db, ORG_A, async (tx) => {
       expect((await service.findService(tx, haircut ?? ''))?.name).toBe('Haircut');
       expect((await service.findService(tx, '  HAIRCUT '))?.id).toBe(haircut);
       expect((await service.findService(tx, consultation ?? ''))?.priceNote).toBe('free');
       expect(await service.findService(tx, 'Consultation')).toBeNull();
       expect(await service.findService(tx, 'Massage')).toBeNull();
     });
-    await withOrg(database.db, ORG_B, async (tx) => {
+    await withKnowledge(database.db, ORG_B, async (tx) => {
       expect(await service.findService(tx, haircut ?? '')).toBeNull();
       expect(await service.getServices(tx, callIn(ORG_B), {})).toEqual({ services: [] });
     });
@@ -231,33 +206,71 @@ describe('KnowledgeService: facts', () => {
   it('noteUnansweredQuestion keeps the question with its call, for its organization only, until the call is deleted', async () => {
     const clock = new Clock();
     const service = createKnowledgeService({ now: clock.now });
-    await startCall(ORG_A, 'call_a1');
-    await startCall(ORG_B, 'call_b1');
-    await withOrg(database.db, ORG_A, (tx) =>
+    await withKnowledge(database.db, ORG_A, (tx) =>
       service.noteUnansweredQuestion(tx, callIn(ORG_A, 'call_a1'), { question: 'Do you sell gift cards?' }),
     );
-    await withOrg(database.db, ORG_B, (tx) =>
+    await withKnowledge(database.db, ORG_B, (tx) =>
       service.noteUnansweredQuestion(tx, callIn(ORG_B, 'call_b1'), { question: 'Can I pay by cheque?' }),
     );
     const read = (orgId: OrgId) =>
-      withOrg(database.db, orgId, (tx) =>
-        orgDb<KnowledgeDatabase>(tx).selectFrom('kb_unanswered_questions').select(['question', 'call_id']).execute(),
+      withKnowledge(database.db, orgId, (tx) =>
+        kdb(tx)
+          .selectFrom('knowledge.unanswered_questions')
+          .select(['question', 'source_module', 'source_id'])
+          .execute(),
       );
-    expect(await read(ORG_A)).toEqual([{ question: 'Do you sell gift cards?', call_id: 'call_a1' }]);
-    expect(await read(ORG_B)).toEqual([{ question: 'Can I pay by cheque?', call_id: 'call_b1' }]);
-    // A question can't name another organization's call.
-    await expect(
-      withOrg(database.db, ORG_B, (tx) =>
-        service.noteUnansweredQuestion(tx, callIn(ORG_B, 'call_a1'), { question: 'Whose call is this?' }),
-      ),
-    ).rejects.toThrow();
-    await withOrg(database.db, ORG_A, (tx) => orgDb(tx).deleteFrom('calls').where('id', '=', 'call_a1').execute());
+    expect(await read(ORG_A)).toEqual([
+      { question: 'Do you sell gift cards?', source_module: 'calls', source_id: 'call_a1' },
+    ]);
+    expect(await read(ORG_B)).toEqual([
+      { question: 'Can I pay by cheque?', source_module: 'calls', source_id: 'call_b1' },
+    ]);
+    // The calls module deletes the call and says so; the question goes with it, and only in its organization.
+    const deleted = await withKnowledge(database.db, ORG_A, (tx) =>
+      applyCallDeleted(tx, eventOf(ORG_A, 'calls.call.deleted.v1', 'call_a1', { call_id: 'call_a1' })),
+    );
+    expect(deleted).toBe(1);
     expect(await read(ORG_A)).toEqual([]);
+    const elsewhere = await withKnowledge(database.db, ORG_B, (tx) =>
+      applyCallDeleted(tx, eventOf(ORG_B, 'calls.call.deleted.v1', 'call_a1', { call_id: 'call_a1' })),
+    );
+    expect(elsewhere).toBe(0);
+    expect(await read(ORG_B)).toHaveLength(1);
+  });
+
+  it('noteUnansweredQuestion says so in the outbox (knowledge.question.unanswered.v1)', async () => {
+    const service = createKnowledgeService({ now: new Clock().now });
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      service.noteUnansweredQuestion(tx, callIn(ORG_A, 'call_a2'), { question: 'Is there parking?' }),
+    );
+    const [question] = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.unanswered_questions').select(['id']).where('source_id', '=', 'call_a2').execute(),
+    );
+    const events = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .selectFrom('knowledge.outbox')
+        .select(['type', 'aggregate_type', 'aggregate_id', 'payload'])
+        .where('type', '=', 'knowledge.question.unanswered.v1')
+        .where('aggregate_id', '=', question?.id ?? '')
+        .execute(),
+    );
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      aggregate_type: 'question',
+      aggregate_id: question?.id,
+      payload: {
+        question_id: question?.id,
+        agent_id: 'agt_1',
+        source_module: 'calls',
+        source_id: 'call_a2',
+        question: 'Is there parking?',
+      },
+    });
   });
 
   it('a call context for another organization than the transaction is refused (contracts Q24)', async () => {
     const service = createKnowledgeService({ now: new Clock().now });
-    await expect(withOrg(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_B), {}))).rejects.toThrow(
+    await expect(withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_B), {}))).rejects.toThrow(
       TypeError,
     );
   });
@@ -357,7 +370,7 @@ describe('/v1/hours', () => {
     expect(put.status).toBe(200);
     expect(put.body.periods).toEqual(periods);
     const service = createKnowledgeService({ now: () => NOW });
-    const hours = await withOrg(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
+    const hours = await withKnowledge(database.db, ORG_A, (tx) => service.getOrgHours(tx, callIn(ORG_A), {}));
     expect(JSON.stringify(hours)).toContain('24:00');
     const backwards = await call('PUT', '/v1/hours', 'manager', {
       periods: [{ day: 'mon', opens: '09:00', closes: '08:00' }],
@@ -398,7 +411,7 @@ describe('/v1/hours', () => {
   });
 });
 
-describe('/v1/closures, /v1/services and /v1/faqs', () => {
+describe('/v1/closures and /v1/faqs', () => {
   it('creates, reads, pages, changes and removes closures, each organization only its own', async () => {
     const created = await call('POST', '/v1/closures', 'manager', {
       starts_on: '2026-12-24',
@@ -415,9 +428,9 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     expect(second.body.items[0].reason).toBeNull();
     expect(second.body.next_cursor).toBeNull();
     // A stored row that fails its check is left out, and never hides the page after it.
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .updateTable('org_facts')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .updateTable('knowledge.facts')
         .set({ payload: JSON.stringify({ broken: true }) })
         .where('id', '=', created.body.id)
         .execute(),
@@ -427,9 +440,9 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     expect(afterBad.body.next_cursor).not.toBeNull();
     const pastBad = await call('GET', `/v1/closures?limit=1&cursor=${afterBad.body.next_cursor}`, 'manager');
     expect(pastBad.body.items[0].reason).toBeNull();
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb<KnowledgeDatabase>(tx)
-        .updateTable('org_facts')
+    await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx)
+        .updateTable('knowledge.facts')
         .set({ payload: JSON.stringify({ startDate: '2026-12-24', endDate: '2026-12-26', note: 'Christmas' }) })
         .where('id', '=', created.body.id)
         .execute(),
@@ -443,61 +456,6 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     expect((await call('DELETE', `/v1/closures/${created.body.id}`, 'other')).status).toBe(404);
     expect((await call('DELETE', `/v1/closures/${created.body.id}`, 'manager')).status).toBe(204);
     expect((await call('GET', `/v1/closures/${created.body.id}`, 'manager')).status).toBe(404);
-  });
-
-  it('a service made through the API is what getServices shows, with no single price', async () => {
-    const created = await call('POST', '/v1/services', 'manager', {
-      name: 'Haircut',
-      duration_minutes: 45,
-      booking: 'book',
-    });
-    expect(created.status).toBe(201);
-    expect(created.body).toMatchObject({ name: 'Haircut', description: null, duration_minutes: 45, booking: 'book' });
-    expect(created.body.id.startsWith('svc_')).toBe(true);
-    const service = createKnowledgeService({ now: () => NOW });
-    const listed = await withOrg(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
-    expect(listed.services).toEqual([
-      {
-        id: created.body.id,
-        name: 'Haircut',
-        description: null,
-        duration_minutes: 45,
-        price: null,
-        price_note: null,
-        booking: 'book',
-      },
-    ]);
-    const patched = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', { booking: 'request' });
-    expect(patched.body.booking).toBe('request');
-  });
-
-  it('takes a price and a price note on create and patch, and getServices gives them', async () => {
-    const created = await call('POST', '/v1/services', 'manager', {
-      name: 'Colour',
-      duration_minutes: 90,
-      price: { amount_minor: 8500, currency: 'CAD' },
-      price_note: 'from $85',
-      booking: 'book',
-    });
-    expect(created.status).toBe(201);
-    expect(created.body).toMatchObject({ price: { amount_minor: 8500, currency: 'CAD' }, price_note: 'from $85' });
-    const cleared = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', { price: null });
-    expect(cleared.body).toMatchObject({ price: null, price_note: 'from $85' });
-    const noted = await call('PATCH', `/v1/services/${created.body.id}`, 'manager', {
-      price: { amount_minor: 9000, currency: 'CAD' },
-      price_note: null,
-    });
-    expect(noted.body).toMatchObject({ price: { amount_minor: 9000, currency: 'CAD' }, price_note: null });
-    const service = createKnowledgeService({ now: () => NOW });
-    const listed = await withOrg(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
-    expect(listed.services[0]).toMatchObject({ price: { amount_minor: 9000, currency: 'CAD' }, price_note: null });
-    const negative = await call('POST', '/v1/services', 'manager', {
-      name: 'Refund',
-      duration_minutes: 10,
-      price: { amount_minor: -1, currency: 'CAD' },
-      booking: 'book',
-    });
-    expect(negative.status).toBe(422);
   });
 
   it('a stale If-Match on a FAQ change is refused with 412; a current one goes ahead', async () => {
@@ -519,5 +477,163 @@ describe('/v1/closures, /v1/services and /v1/faqs', () => {
     });
     expect(stale.status).toBe(412);
     expect((await call('GET', '/v1/faqs', 'other')).body.items).toEqual([]);
+  });
+});
+
+// The service catalogue's copy (appointments.service.*.v1, src/consumers.ts) ---------------------------
+
+describe('the service copy from appointments.service.*.v1', () => {
+  type Sent = { name: string; data: unknown };
+  let sent: Sent[] = [];
+  const send: JobSender = async (definition, data) => {
+    sent.push({ name: definition.name, data });
+    return `job_${sent.length}`;
+  };
+  const warnings: string[] = [];
+  const deps = {
+    now: () => NOW,
+    send,
+    warn: (message: string) => {
+      warnings.push(message);
+    },
+  };
+
+  function serviceJson(id: string, fields: Record<string, unknown> = {}) {
+    return {
+      id,
+      name: 'Haircut',
+      description: null,
+      duration_minutes: 45,
+      price: null,
+      price_note: null,
+      booking: 'book',
+      created_at: '2026-12-01T10:00:00.000Z',
+      updated_at: '2026-12-01T10:00:00.000Z',
+      ...fields,
+    };
+  }
+
+  const apply = (orgId: OrgId, type: string, id: string, service: unknown) =>
+    withKnowledge(database.db, orgId, (tx) =>
+      applyServiceEvent(tx, eventOf(orgId, type, id, { service_id: id, service }), deps),
+    );
+
+  it('a created service is what getServices and findService show, searchable, with its embedding queued', async () => {
+    sent = [];
+    const created = await apply(ORG_A, 'appointments.service.created.v1', 'svc_cut', serviceJson('svc_cut'));
+    expect(created).toBe('written');
+    const service = createKnowledgeService({ now: () => NOW });
+    const listed = await withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
+    expect(listed.services).toEqual([
+      {
+        id: 'svc_cut',
+        name: 'Haircut',
+        description: null,
+        duration_minutes: 45,
+        price: null,
+        price_note: null,
+        booking: 'book',
+      },
+    ]);
+    expect(await withKnowledge(database.db, ORG_A, (tx) => service.findService(tx, 'haircut'))).toMatchObject({
+      id: 'svc_cut',
+    });
+    const fact = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.facts').select(['id', 'kind', 'created_at']).execute(),
+    );
+    expect(fact).toEqual([{ id: 'svc_cut', kind: 'service', created_at: new Date('2026-12-01T10:00:00.000Z') }]);
+    const chunks = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.chunks').select(['fact_id', 'kind', 'text']).execute(),
+    );
+    expect(chunks).toHaveLength(1);
+    expect(chunks[0]).toMatchObject({ fact_id: 'svc_cut', kind: 'service' });
+    expect(chunks[0]?.text).toContain('Haircut');
+    expect(sent.length).toBeGreaterThan(0);
+    // The other organization sees none of it.
+    await withKnowledge(database.db, ORG_B, async (tx) => {
+      expect(await service.getServices(tx, callIn(ORG_B), {})).toEqual({ services: [] });
+    });
+  });
+
+  it('an updated service replaces the copy, price and price note included; a deleted one removes it', async () => {
+    await apply(ORG_A, 'appointments.service.created.v1', 'svc_colour', serviceJson('svc_colour', { name: 'Colour' }));
+    const updated = await apply(
+      ORG_A,
+      'appointments.service.updated.v1',
+      'svc_colour',
+      serviceJson('svc_colour', {
+        name: 'Colour',
+        duration_minutes: 90,
+        price: { amount_minor: 9000, currency: 'CAD' },
+        price_note: 'from $90',
+        booking: 'request',
+      }),
+    );
+    expect(updated).toBe('written');
+    const service = createKnowledgeService({ now: () => NOW });
+    const listed = await withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}));
+    expect(listed.services).toEqual([
+      {
+        id: 'svc_colour',
+        name: 'Colour',
+        description: null,
+        duration_minutes: 90,
+        price: { amount_minor: 9000, currency: 'CAD' },
+        price_note: 'from $90',
+        booking: 'request',
+      },
+    ]);
+    sent = [];
+    expect(await apply(ORG_A, 'appointments.service.deleted.v1', 'svc_colour', null)).toBe('deleted');
+    expect(
+      (await withKnowledge(database.db, ORG_A, (tx) => service.getServices(tx, callIn(ORG_A), {}))).services,
+    ).toEqual([]);
+    const left = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.chunks').select('id').where('fact_id', '=', 'svc_colour').execute(),
+    );
+    expect(left).toEqual([]);
+    // With no external index there is no removal to queue (outbox.test.ts covers the queue).
+    // A second deletion finds nothing to do.
+    expect(await apply(ORG_A, 'appointments.service.deleted.v1', 'svc_colour', null)).toBe('skipped');
+  });
+
+  it('a service the catalog or the tools refuse, or whose ID another fact holds, is logged and left as it was', async () => {
+    warnings.length = 0;
+    expect(await apply(ORG_A, 'appointments.service.created.v1', 'svc_bad', { id: 'svc_bad' })).toBe('skipped');
+    expect(await apply(ORG_A, 'appointments.service.created.v1', 'svc_x', serviceJson('svc_other'))).toBe('skipped');
+    const faq = await withKnowledge(database.db, ORG_A, (tx) =>
+      new FactStore({ now: () => NOW }).create(tx, 'faq', { question: 'Parking?', answer: 'Behind.' }),
+    );
+    expect(await apply(ORG_A, 'appointments.service.created.v1', faq.id, serviceJson(faq.id))).toBe('skipped');
+    expect(warnings).toEqual([
+      'knowledge.service_event_unreadable',
+      'knowledge.service_event_unreadable',
+      'knowledge.service_id_taken',
+    ]);
+    const kinds = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.facts').select('kind').execute(),
+    );
+    expect(kinds).toEqual([{ kind: 'faq' }]);
+  });
+
+  it('the consumers module registers the three service events and the call deletion', () => {
+    const patterns = consumers.flatMap((consumer) => [...consumer.patterns]);
+    expect(patterns).toEqual([...SERVICE_EVENTS, 'calls.call.deleted.v1']);
+    expect(consumers.every((consumer) => consumer.module === 'knowledge')).toBe(true);
+  });
+});
+
+describe('knowledge.facts constraints', () => {
+  it('an organization has at most one hours fact', async () => {
+    const store = new FactStore({ now: () => NOW });
+    await withKnowledge(database.db, ORG_A, (tx) => store.putHours(tx, []));
+    await expect(
+      withKnowledge(database.db, ORG_A, (tx) =>
+        kdb(tx)
+          .insertInto('knowledge.facts')
+          .values({ id: 'fact_hours_2', org_id: ORG_A, kind: 'hours', payload: JSON.stringify({ weekly: [] }) })
+          .execute(),
+      ),
+    ).rejects.toThrow();
   });
 });
