@@ -5,11 +5,15 @@
 -- phone_number_id into core. Nothing outside calls points in here: other modules keep a call as
 -- source_module = 'calls' and source_id = the call's ID.
 --
--- Events (calls.outbox): calls.call.started.v1, calls.call.updated.v1, calls.call.ended.v1,
--- calls.voicemail.received.v1, calls.callback.requested.v1, calls.callback.handled.v1,
--- calls.task.updated.v1, calls.call.deleted.v1, calls.voicemail.handled.v1 (a safety-net voicemail
--- marked handled or new again in /v1/messages). The public message.created event also reaches this
--- outbox, as calls.message.created.v1, through the webhooks module's event sink.
+-- Events (calls.outbox), internal: calls.call.deleted.v1 ({call_id, contact_id}),
+-- calls.voicemail.received.v1 (a safety-net voicemail imported; the import's payload names message_id,
+-- the voicemail's own ID), calls.voicemail.handled.v1 (marked handled or new again in /v1/messages),
+-- calls.callback.requested.v1, calls.callback.handled.v1, calls.task.updated.v1.
+-- Public events (customer webhooks and the stream) reach this outbox through the webhooks module's
+-- event sink as calls.<type>.v1: calls.call.started.v1, calls.call.updated.v1, calls.call.turn.v1,
+-- calls.call.transfer_failed.v1, calls.call.ended.v1, calls.message.created.v1,
+-- calls.consent.changed.v1, calls.call_task.updated.v1, calls.call_task.completed.v1,
+-- calls.call_task.skipped.v1.
 
 SELECT voice.create_module('calls');
 
