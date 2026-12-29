@@ -15,22 +15,24 @@
 // It stopped being in use at the time of the record that ended it: for each purpose (and for the
 // optedOut rule) the earliest later record that ends it, and the latest of those.
 //
-// It runs as the platform, which alone may delete from the append-only `consents`
-// (`voice_platform_may_purge('consents')` in this package's first migration), one organization at a
-// time: every statement filters on the organization, and a record is only ever ended by a record of
-// the same organization, number and channel.
+// It runs as the core module's platform role, which alone may delete from the append-only
+// `core.consents` (`voice.platform_may_purge('core.consents')` in the core baseline): the purge touches
+// only core's table, so each batch is one `inModule(tx, 'core')` call in a platform transaction (a
+// cross-module call of kind (b) of this calls package). One organization at a time: every statement
+// filters on the organization, and a record is only ever ended by a record of the same organization,
+// address and channel. Only the voice and sms records the ConsentService writes are looked at.
 
 import { OutboundPurposeSchema, RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { addCalendarYears } from './service.ts';
-import type { ConsentTables } from './tables.ts';
-
-type Db = ConsentTables & VoiceDatabase;
 
 /** Records looked at per statement, in `seq` order. */
 export const CONSENT_PURGE_BATCH = 500;
+
+/** The channels the ConsentService writes; another module's records (email) are its own to purge. */
+const CHANNELS = ['voice', 'sms'];
 
 /** Every outbound purpose: what a withdrawal for `any` covers. */
 const PURPOSES: readonly string[] = OutboundPurposeSchema.options;
@@ -49,20 +51,20 @@ const ENDED_AT = sql<Date | null>`(
     select case when bool_and(l.m is not null) then max(l.m) end as ended
     from unnest(case when r.purpose = 'any' then ${sql.val(PURPOSES)}::text[] else array[r.purpose] end) as x(p),
     lateral (
-      select min(r2.at) as m from consents r2
-      where r2.org_id = r.org_id and r2.e164 = r.e164 and r2.channel = r.channel
+      select min(r2.at) as m from core.consents r2
+      where r2.org_id = r.org_id and r2.address = r.address and r2.channel = r.channel
         and r2.purpose in (x.p, 'any') and ${LATER}
     ) l
   ),
   by_opt_out as (
     select case
       when r.status = 'granted' then (
-        select coalesce(min(r2.at), 'infinity'::timestamptz) from consents r2
-        where r2.org_id = r.org_id and r2.e164 = r.e164 and r2.channel = r.channel
+        select coalesce(min(r2.at), 'infinity'::timestamptz) from core.consents r2
+        where r2.org_id = r.org_id and r2.address = r.address and r2.channel = r.channel
           and r2.status = 'granted' and (r2.at > r.at or (r2.at = r.at and r2.seq > r.seq)))
       when r.purpose = 'any' then (
-        select coalesce(min(r2.at), 'infinity'::timestamptz) from consents r2
-        where r2.org_id = r.org_id and r2.e164 = r.e164 and r2.channel = r.channel
+        select coalesce(min(r2.at), 'infinity'::timestamptz) from core.consents r2
+        where r2.org_id = r.org_id and r2.address = r.address and r2.channel = r.channel
           and r2.purpose = 'any' and r2.status = 'withdrawn' and (r2.at > r.at or (r2.at = r.at and r2.seq > r.seq)))
       else '-infinity'::timestamptz
     end as ended
@@ -90,30 +92,41 @@ export async function purgeConsentRecords(
 ): Promise<ConsentPurgeResult> {
   const cutoff = addCalendarYears(options.now, -RETENTION_DEFAULTS.CONSENTS_AFTER_LAST_USE_YEARS);
   const orgs = await withPlatform(db, (tx) =>
-    platformDb<Db>(tx).selectFrom('consents').select('org_id').distinct().orderBy('org_id').execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .selectFrom('core.consents')
+        .select('org_id')
+        .where('channel', 'in', CHANNELS)
+        .distinct()
+        .orderBy('org_id')
+        .execute(),
+    ),
   );
   let deleted = 0;
   for (const { org_id: orgId } of orgs) {
     let after = '0';
     for (;;) {
       options.signal?.throwIfAborted();
-      const batch = await withPlatform(db, async (tx) => {
-        const rows = await platformDb<Db>(tx)
-          .selectFrom('consents as r')
-          .select([sql<string>`r.seq::text`.as('seq'), 'r.id', ENDED_AT.as('ended_at')])
-          .where('r.org_id', '=', orgId)
-          .where(sql<boolean>`r.seq > ${after}::bigint`)
-          .orderBy('r.seq')
-          .limit(CONSENT_PURGE_BATCH)
-          .execute();
-        const due = rows
-          .filter((row) => row.ended_at !== null && new Date(row.ended_at).getTime() <= cutoff.getTime())
-          .map((row) => row.id);
-        if (due.length > 0) {
-          await platformDb<Db>(tx).deleteFrom('consents').where('org_id', '=', orgId).where('id', 'in', due).execute();
-        }
-        return { scanned: rows.length, last: rows.at(-1)?.seq ?? after, deleted: due.length };
-      });
+      const batch = await withPlatform(db, (tx) =>
+        inModule(tx, 'core', async (trx) => {
+          const rows = await trx
+            .selectFrom('core.consents as r')
+            .select([sql<string>`r.seq::text`.as('seq'), 'r.id', ENDED_AT.as('ended_at')])
+            .where('r.org_id', '=', orgId)
+            .where('r.channel', 'in', CHANNELS)
+            .where(sql<boolean>`r.seq > ${after}::bigint`)
+            .orderBy('r.seq')
+            .limit(CONSENT_PURGE_BATCH)
+            .execute();
+          const due = rows
+            .filter((row) => row.ended_at !== null && new Date(row.ended_at).getTime() <= cutoff.getTime())
+            .map((row) => row.id);
+          if (due.length > 0) {
+            await trx.deleteFrom('core.consents').where('org_id', '=', orgId).where('id', 'in', due).execute();
+          }
+          return { scanned: rows.length, last: rows.at(-1)?.seq ?? after, deleted: due.length };
+        }),
+      );
       deleted += batch.deleted;
       after = batch.last;
       if (batch.scanned < CONSENT_PURGE_BATCH) break;

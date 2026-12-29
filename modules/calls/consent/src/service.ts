@@ -1,7 +1,10 @@
 // PostgresConsentService (W2-CONS; design 8, 10.3 recordPreference, 11.2 steps 3 and 4, 11.3
-// "Opt-out", L-1, L-2, L-6): the contracts' ConsentService over `consents`, `do_not_call` and
-// `dncl_scrubs`. Every method runs in the organization's transaction its caller passes, so forced
-// row-level security keeps each organization to its own records (L-1: "consent per organization").
+// "Opt-out", L-1, L-2, L-6): the contracts' ConsentService over `core.consents`, `calls.do_not_call`
+// and `calls.dncl_scrubs`. Every method runs in the organization's transaction its caller passes, so
+// forced row-level security keeps each organization to its own records (L-1: "consent per
+// organization"). The service runs as the calls module (`inModule(tx, 'calls')`), which may read
+// core.consents; appending a record is a core write, done by `appendConsentRecord` in a nested
+// `inModule(tx, 'core')` call in the same transaction.
 //
 // - Records are append-only and ordered by their own `at`; at the same `at` a withdrawal wins over a
 //   grant, and otherwise the order appended (`seq`) decides (contracts Q125; QUESTIONS.md Q1).
@@ -41,26 +44,33 @@ import {
   type RecordPreferenceOutput,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase } from '@devresponse/voice-db';
-import { type Kysely, type RawBuilder, type SqlBool, sql } from 'kysely';
+import { type AllTables, inModule } from '@devresponse/voice-db';
+import { type RawBuilder, type SqlBool, sql, type Transaction } from 'kysely';
 import type { ConsentDeps } from './deps.ts';
 import { checkDoNotCallKeys, type DoNotCallKey, digestsOf, type NumberDigest } from './keys.ts';
-import type { ConsentsTable, ConsentTables } from './tables.ts';
+import { sourceColumns, sourceOf } from './tables.ts';
 
-type Db = ConsentTables & VoiceDatabase;
-type ConsentRow = Pick<
-  ConsentsTable,
-  'id' | 'e164' | 'channel' | 'purpose' | 'status' | 'source_kind' | 'source_ref' | 'wording' | 'in_writing' | 'at'
-> & { at: Date; in_writing: boolean };
+interface ConsentRow {
+  id: string;
+  address: string;
+  channel: string;
+  purpose: string;
+  status: string;
+  source_module: string;
+  source_id: string;
+  wording: string;
+  in_writing: boolean;
+  at: Date;
+}
 
 const CONSENT_COLUMNS = [
   'id',
-  'e164',
+  'address',
   'channel',
   'purpose',
   'status',
-  'source_kind',
-  'source_ref',
+  'source_module',
+  'source_id',
   'wording',
   'in_writing',
   'at',
@@ -191,17 +201,20 @@ export class PostgresConsentService implements ConsentService {
     assertE164(phone);
     // Per channel: the latest withdrawal for `any`, and the latest grant of any purpose. An opt-out
     // stands while no grant on its channel came strictly after it (11.2 step 3).
-    const rows = await db(tx)
-      .selectFrom('consents')
-      .select([
-        'channel',
-        sql<Date | null>`max(at) filter (where purpose = 'any' and status = 'withdrawn')`.as('opted_out_at'),
-        sql<Date | null>`max(at) filter (where status = 'granted')`.as('granted_at'),
-      ])
-      .where('org_id', '=', tx.orgId)
-      .where('e164', '=', phone)
-      .groupBy('channel')
-      .execute();
+    const rows = await calls(tx, (trx) =>
+      trx
+        .selectFrom('core.consents')
+        .select([
+          'channel',
+          sql<Date | null>`max(at) filter (where purpose = 'any' and status = 'withdrawn')`.as('opted_out_at'),
+          sql<Date | null>`max(at) filter (where status = 'granted')`.as('granted_at'),
+        ])
+        .where('org_id', '=', tx.orgId)
+        .where('address', '=', phone)
+        .where('channel', 'in', ['voice', 'sms'])
+        .groupBy('channel')
+        .execute(),
+    );
     return rows.some(
       (row) =>
         row.opted_out_at !== null &&
@@ -211,38 +224,43 @@ export class PostgresConsentService implements ConsentService {
 
   async history(tx: OrgTransaction, phone: E164): Promise<ConsentRecord[]> {
     assertE164(phone);
-    const rows = await db(tx)
-      .selectFrom('consents')
-      .select(CONSENT_COLUMNS)
-      .where('org_id', '=', tx.orgId)
-      .where('e164', '=', phone)
-      .orderBy('at', 'asc')
-      .orderBy('seq', 'asc')
-      .execute();
-    return rows.map((row) => recordOf(row as ConsentRow));
+    const rows = await calls(tx, (trx) =>
+      trx
+        .selectFrom('core.consents')
+        .select(CONSENT_COLUMNS)
+        .where('org_id', '=', tx.orgId)
+        .where('address', '=', phone)
+        .where('channel', 'in', ['voice', 'sms'])
+        .orderBy('at', 'asc')
+        .orderBy('seq', 'asc')
+        .execute(),
+    );
+    return rows.map((row) => recordOf(row));
   }
 
   async addDoNotCall(tx: OrgTransaction, input: DoNotCallInput): Promise<DoNotCallEntry> {
     assertE164(input.phone);
     assertSource(input.source);
-    return this.#putOnDoNotCall(tx, input.phone, input.source);
+    return calls(tx, () => this.#putOnDoNotCall(tx, input.phone, input.source));
   }
 
   async doNotCall(tx: OrgTransaction, phone: E164): Promise<DoNotCallEntry | null> {
     assertE164(phone);
     const now = this.#deps.now();
-    const row = await db(tx)
-      .selectFrom('do_not_call')
-      .select(['source_kind', 'source_ref', 'at', 'expires_at'])
-      .where('org_id', '=', tx.orgId)
-      .where(anyDigest(this.#digests(phone)))
-      .where('expires_at', '>', now)
-      .orderBy('at', 'desc')
-      .limit(1)
-      .executeTakeFirst();
+    const row = await calls(tx, (trx) =>
+      trx
+        .selectFrom('calls.do_not_call')
+        .select(['source_module', 'source_id', 'at', 'expires_at'])
+        .where('org_id', '=', tx.orgId)
+        .where(anyDigest(this.#digests(phone)))
+        .where('expires_at', '>', now)
+        .orderBy('at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+    );
     if (row === undefined) return null;
     return {
-      source: { kind: row.source_kind as ConsentSource['kind'], ref: row.source_ref },
+      source: sourceOf(row),
       addedAt: new Date(row.at),
       expiresAt: new Date(row.expires_at),
     };
@@ -250,14 +268,16 @@ export class PostgresConsentService implements ConsentService {
 
   async dnclScrub(tx: OrgTransaction, phone: E164): Promise<DnclScrub | null> {
     assertE164(phone);
-    const row = await db(tx)
-      .selectFrom('dncl_scrubs')
-      .select(['checked_at', 'result'])
-      .where('org_id', '=', tx.orgId)
-      .where(anyDigest(this.#digests(phone)))
-      .orderBy('checked_at', 'desc')
-      .limit(1)
-      .executeTakeFirst();
+    const row = await calls(tx, (trx) =>
+      trx
+        .selectFrom('calls.dncl_scrubs')
+        .select(['checked_at', 'result'])
+        .where('org_id', '=', tx.orgId)
+        .where(anyDigest(this.#digests(phone)))
+        .orderBy('checked_at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+    );
     return row === undefined ? null : { checkedAt: new Date(row.checked_at), listed: row.result };
   }
 
@@ -269,11 +289,13 @@ export class PostgresConsentService implements ConsentService {
    */
   async removeDoNotCall(tx: OrgTransaction, phone: E164): Promise<boolean> {
     assertE164(phone);
-    const removed = await db(tx)
-      .deleteFrom('do_not_call')
-      .where('org_id', '=', tx.orgId)
-      .where(anyDigest(this.#digests(phone)))
-      .executeTakeFirst();
+    const removed = await calls(tx, (trx) =>
+      trx
+        .deleteFrom('calls.do_not_call')
+        .where('org_id', '=', tx.orgId)
+        .where(anyDigest(this.#digests(phone)))
+        .executeTakeFirst(),
+    );
     return Number(removed.numDeletedRows) > 0;
   }
 
@@ -297,99 +319,125 @@ export class PostgresConsentService implements ConsentService {
       throw new TypeError(`not a consent channel: ${query.channel}`);
     if (!ConsentPurposeSchema.safeParse(query.purpose).success)
       throw new TypeError(`not a consent purpose: ${query.purpose}`);
-    const row = await db(tx)
-      .selectFrom('consents')
-      .select(CONSENT_COLUMNS)
-      .where('org_id', '=', tx.orgId)
-      .where('e164', '=', query.phone)
-      .where('channel', '=', query.channel)
-      .where('purpose', 'in', [query.purpose, 'any'])
-      .orderBy('at', 'desc')
-      .orderBy(sql`status = 'withdrawn'`, 'desc')
-      .orderBy('seq', 'asc')
-      .limit(1)
-      .executeTakeFirst();
-    return row === undefined ? null : recordOf(row as ConsentRow);
+    const row = await calls(tx, (trx) =>
+      trx
+        .selectFrom('core.consents')
+        .select(CONSENT_COLUMNS)
+        .where('org_id', '=', tx.orgId)
+        .where('address', '=', query.phone)
+        .where('channel', '=', query.channel)
+        .where('purpose', 'in', [query.purpose, 'any'])
+        .orderBy('at', 'desc')
+        .orderBy(sql`status = 'withdrawn'`, 'desc')
+        .orderBy('seq', 'asc')
+        .limit(1)
+        .executeTakeFirst(),
+    );
+    return row === undefined ? null : recordOf(row);
   }
 
   /**
    * Appends a record and, for "stop calling me", its do-not-call entry, then sends `consent.changed`,
-   * all in the caller's transaction (11.3; L-2).
+   * all in the caller's transaction (11.3; L-2): the record as core (appendConsentRecord), the entry and
+   * the event as calls.
    */
   async #append(tx: OrgTransaction, fields: Omit<ConsentRecord, 'id'>): Promise<ConsentRecord> {
     const record: ConsentRecord = { id: newId('consent'), ...fields };
-    await db(tx)
-      .insertInto('consents')
-      .values({
-        id: record.id,
-        org_id: tx.orgId,
-        e164: record.phone,
-        channel: record.channel,
-        purpose: record.purpose,
-        status: record.status,
-        source_kind: record.source.kind,
-        source_ref: record.source.ref,
-        wording: record.wording,
-        in_writing: record.inWriting,
-        at: record.at,
-      })
-      .execute();
-    if (record.channel === 'voice' && record.purpose === 'any' && record.status === 'withdrawn') {
-      await this.#putOnDoNotCall(tx, record.phone, record.source);
-    }
-    const contact = await this.#deps.contacts().findByNumber(tx, record.phone);
-    await this.#deps.events().emit(tx, {
-      type: 'consent.changed',
-      data: {
-        consent_id: record.id,
-        contact_id: contact?.id ?? null,
-        channel: record.channel,
-        purpose: record.purpose,
-        status: record.status,
-      },
+    return calls(tx, async () => {
+      await appendConsentRecord(tx, record);
+      if (record.channel === 'voice' && record.purpose === 'any' && record.status === 'withdrawn') {
+        await this.#putOnDoNotCall(tx, record.phone, record.source);
+      }
+      const contact = await this.#deps.contacts().findByNumber(tx, record.phone);
+      await this.#deps.events().emit(tx, {
+        type: 'consent.changed',
+        data: {
+          consent_id: record.id,
+          contact_id: contact?.id ?? null,
+          channel: record.channel,
+          purpose: record.purpose,
+          status: record.status,
+        },
+      });
+      return record;
     });
-    return record;
   }
 
   /**
    * Stores the number under the newest key for 1 calendar year from now, in UTC, with the source,
-   * replacing its row under any key, in the caller's transaction (L-2; contracts Q161, Q162).
+   * replacing its row under any key, in the caller's transaction (L-2; contracts Q161, Q162). Runs
+   * inside the caller's `inModule(tx, 'calls')`.
    */
   async #putOnDoNotCall(tx: OrgTransaction, phone: E164, source: ConsentSource): Promise<DoNotCallEntry> {
     const [current, ...older] = this.#digests(phone);
     if (current === undefined) throw new Error('the do-not-call list always has a key');
     const addedAt = this.#deps.now();
     const expiresAt = addCalendarYears(addedAt, RETENTION_DEFAULTS.DO_NOT_CALL_YEARS);
-    if (older.length > 0) {
-      await db(tx).deleteFrom('do_not_call').where('org_id', '=', tx.orgId).where(anyDigest(older)).execute();
-    }
-    await db(tx)
-      .insertInto('do_not_call')
-      .values({
-        org_id: tx.orgId,
-        e164_hmac: current.hmac,
-        key_id: current.kid,
-        source_kind: source.kind,
-        source_ref: source.ref,
-        at: addedAt,
-        expires_at: expiresAt,
-      })
-      .onConflict((oc) =>
-        oc.columns(['org_id', 'e164_hmac']).doUpdateSet({
+    await calls(tx, async (trx) => {
+      if (older.length > 0) {
+        await trx.deleteFrom('calls.do_not_call').where('org_id', '=', tx.orgId).where(anyDigest(older)).execute();
+      }
+      await trx
+        .insertInto('calls.do_not_call')
+        .values({
+          org_id: tx.orgId,
+          e164_hmac: current.hmac,
           key_id: current.kid,
-          source_kind: source.kind,
-          source_ref: source.ref,
+          ...sourceColumns(source),
           at: addedAt,
           expires_at: expiresAt,
-        }),
-      )
-      .execute();
+        })
+        .onConflict((oc) =>
+          oc.columns(['org_id', 'e164_hmac']).doUpdateSet({
+            key_id: current.kid,
+            ...sourceColumns(source),
+            at: addedAt,
+            expires_at: expiresAt,
+          }),
+        )
+        .execute();
+    });
     return { source: { kind: source.kind, ref: source.ref }, addedAt, expiresAt };
   }
 }
 
-function db(tx: OrgTransaction): Kysely<Db> {
-  return orgDb<Db>(tx);
+/** Runs `work` as the calls module, the module this package belongs to. */
+function calls<T>(tx: OrgTransaction, work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+  return inModule(tx, 'calls', work);
+}
+
+/**
+ * Appends one consent record to `core.consents`, as the core module, in the caller's transaction: the
+ * one core write of this package (a cross-module call of kind (b)). The record's contact is the
+ * organization's contact with the number as a phone identity, when there is one; the proof outlives it
+ * (`ON DELETE SET NULL`).
+ */
+export async function appendConsentRecord(tx: OrgTransaction, record: ConsentRecord): Promise<void> {
+  await inModule(tx, 'core', async (trx) => {
+    await trx
+      .insertInto('core.consents')
+      .values({
+        id: record.id,
+        org_id: tx.orgId,
+        contact_id: (eb) =>
+          eb
+            .selectFrom('core.contact_identities')
+            .select('contact_id')
+            .where('org_id', '=', tx.orgId)
+            .where('kind', '=', 'phone')
+            .where('value_norm', '=', record.phone)
+            .limit(1),
+        address: record.phone,
+        channel: record.channel,
+        purpose: record.purpose,
+        status: record.status,
+        ...sourceColumns(record.source),
+        wording: record.wording,
+        in_writing: record.inWriting,
+        at: record.at,
+      })
+      .execute();
+  });
 }
 
 /** Matches a row stored under any of the digests: its kid and its HMAC together. */
@@ -401,11 +449,11 @@ function anyDigest(digests: readonly NumberDigest[]): RawBuilder<SqlBool> {
 function recordOf(row: ConsentRow): ConsentRecord {
   return {
     id: row.id,
-    phone: row.e164,
+    phone: row.address,
     channel: row.channel as ConsentChannel,
     purpose: row.purpose as ConsentPurpose,
     status: row.status as ConsentStatus,
-    source: { kind: row.source_kind as ConsentSource['kind'], ref: row.source_ref },
+    source: sourceOf(row),
     wording: row.wording,
     inWriting: row.in_writing,
     at: new Date(row.at),

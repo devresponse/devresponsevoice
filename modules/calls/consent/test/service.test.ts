@@ -4,14 +4,11 @@
 
 import type { CallContext, OrgId } from '@devresponse/voice-contracts';
 import { expectConcurrentTransactions } from '@devresponse/voice-contracts/suites';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { digestsOf } from '../src/keys.ts';
-import type { ConsentTables } from '../src/tables.ts';
 import { clearConsent, consentDriver, ensureOrg, type Harness, harness, seedContact, seedScrub } from './helpers.ts';
-
-type Db = ConsentTables & VoiceDatabase;
 
 const database = useTestDatabase();
 const ORG_A = 'org_cons_service_a';
@@ -48,7 +45,9 @@ function asOrg<T>(orgId: OrgId, work: Parameters<typeof withOrg<T>>[2]): Promise
 
 function doNotCallRows(orgId: OrgId) {
   return withPlatform(database.db, (tx) =>
-    platformDb<Db>(tx).selectFrom('do_not_call').selectAll().where('org_id', '=', orgId).execute(),
+    inModule(tx, 'calls', (trx) =>
+      trx.selectFrom('calls.do_not_call').selectAll().where('org_id', '=', orgId).execute(),
+    ),
   );
 }
 
@@ -108,6 +107,50 @@ describe('consent.changed', () => {
   });
 });
 
+describe('the record as stored (core.consents)', () => {
+  it('keeps the address, the source as source_module and source_id, and the contact with that number', async () => {
+    const contactId = await seedContact(database, ORG_A, { phone: JANE, name: 'Jane Doe' });
+    await asOrg(ORG_A, (tx) => h.consent.recordFromCall(tx, inbound('call_cons_10', JANE), STOP));
+    await asOrg(ORG_A, (tx) =>
+      h.consent.record(tx, {
+        phone: JOHN,
+        channel: 'sms',
+        purpose: 'reminder',
+        status: 'granted',
+        source: API,
+        wording: 'Yes',
+      }),
+    );
+    const rows = await withPlatform(database.db, (tx) =>
+      inModule(tx, 'core', (db) =>
+        db
+          .selectFrom('core.consents')
+          .select(['address', 'channel', 'source_module', 'source_id', 'contact_id', 'in_writing'])
+          .where('org_id', '=', ORG_A)
+          .orderBy('seq')
+          .execute(),
+      ),
+    );
+    expect(rows).toEqual([
+      {
+        address: JANE,
+        channel: 'voice',
+        source_module: 'calls',
+        source_id: 'call_cons_10',
+        contact_id: contactId,
+        in_writing: false,
+      },
+      { address: JOHN, channel: 'sms', source_module: 'api', source_id: API.ref, contact_id: null, in_writing: false },
+    ]);
+    const [entry] = await doNotCallRows(ORG_A);
+    expect([entry?.source_module, entry?.source_id]).toEqual(['calls', 'call_cons_10']);
+    expect((await asOrg(ORG_A, (tx) => h.consent.history(tx, JANE)))[0]?.source).toEqual({
+      kind: 'call',
+      ref: 'call_cons_10',
+    });
+  });
+});
+
 describe('one transaction', () => {
   it('"stop calling me" and its do-not-call entry commit or roll back together (11.3; L-2)', async () => {
     await expect(
@@ -142,7 +185,8 @@ describe('the HMAC as stored', () => {
     const jane = digestsOf(h.keys, JANE)[0];
     const moved = rows.find((row) => row.key_id === 'k2');
     expect(Buffer.from(moved?.e164_hmac ?? []).equals(jane?.hmac ?? Buffer.alloc(0))).toBe(true);
-    expect(moved?.source_kind).toBe('call');
+    expect(moved?.source_module).toBe('calls');
+    expect(moved?.source_id).toBe('call_cons_5');
     expect(await asOrg(ORG_A, (tx) => h.consent.doNotCall(tx, JOHN))).not.toBeNull();
   });
 
@@ -175,41 +219,48 @@ describe('row-level security (AGENTS.md "Tenant isolation")', () => {
   it("one organization reads none of another's consents, do-not-call entries or scrubs, even by a bare query", async () => {
     await seedOrgA();
     await asOrg(ORG_B, async (tx) => {
-      const db = orgDb<Db>(tx);
-      expect(await db.selectFrom('consents').selectAll().execute()).toEqual([]);
-      expect(await db.selectFrom('do_not_call').selectAll().execute()).toEqual([]);
-      expect(await db.selectFrom('dncl_scrubs').selectAll().execute()).toEqual([]);
+      await inModule(tx, 'core', async (db) => {
+        expect(await db.selectFrom('core.consents').selectAll().execute()).toEqual([]);
+      });
+      await inModule(tx, 'calls', async (db) => {
+        expect(await db.selectFrom('core.consents').selectAll().execute()).toEqual([]);
+        expect(await db.selectFrom('calls.do_not_call').selectAll().execute()).toEqual([]);
+        expect(await db.selectFrom('calls.dncl_scrubs').selectAll().execute()).toEqual([]);
+      });
     });
   });
 
   it("one organization changes and deletes none of another's do-not-call entries or scrubs, and writes none in its name", async () => {
     await seedOrgA();
-    await asOrg(ORG_B, async (tx) => {
-      const db = orgDb<Db>(tx);
-      const updated = await db.updateTable('do_not_call').set({ source_ref: 'usr_b' }).executeTakeFirst();
-      expect(Number(updated.numUpdatedRows)).toBe(0);
-      const deleted = await db.deleteFrom('do_not_call').executeTakeFirst();
-      expect(Number(deleted.numDeletedRows)).toBe(0);
-      const scrubs = await db.deleteFrom('dncl_scrubs').executeTakeFirst();
-      expect(Number(scrubs.numDeletedRows)).toBe(0);
-    });
+    await asOrg(ORG_B, (tx) =>
+      inModule(tx, 'calls', async (db) => {
+        const updated = await db.updateTable('calls.do_not_call').set({ source_id: 'usr_b' }).executeTakeFirst();
+        expect(Number(updated.numUpdatedRows)).toBe(0);
+        const deleted = await db.deleteFrom('calls.do_not_call').executeTakeFirst();
+        expect(Number(deleted.numDeletedRows)).toBe(0);
+        const scrubs = await db.deleteFrom('calls.dncl_scrubs').executeTakeFirst();
+        expect(Number(scrubs.numDeletedRows)).toBe(0);
+      }),
+    );
     await expect(
       asOrg(ORG_B, (tx) =>
-        orgDb<Db>(tx)
-          .insertInto('consents')
-          .values({
-            id: 'cns_cross',
-            org_id: ORG_A,
-            e164: JOHN,
-            channel: 'voice',
-            purpose: 'survey',
-            status: 'granted',
-            source_kind: 'api',
-            source_ref: 'x',
-            wording: 'x',
-            at: NOW,
-          })
-          .execute(),
+        inModule(tx, 'core', (db) =>
+          db
+            .insertInto('core.consents')
+            .values({
+              id: 'cns_cross',
+              org_id: ORG_A,
+              address: JOHN,
+              channel: 'voice',
+              purpose: 'survey',
+              status: 'granted',
+              source_module: 'api',
+              source_id: 'x',
+              wording: 'x',
+              at: NOW,
+            })
+            .execute(),
+        ),
       ),
     ).rejects.toThrow();
     expect(await asOrg(ORG_A, (tx) => h.consent.doNotCall(tx, JANE))).not.toBeNull();
@@ -218,16 +269,24 @@ describe('row-level security (AGENTS.md "Tenant isolation")', () => {
   it('consent records are append-only: an organization can neither change nor delete its own (8 consents)', async () => {
     await seedOrgA();
     await expect(
-      asOrg(ORG_A, (tx) => orgDb<Db>(tx).updateTable('consents').set({ status: 'granted' }).execute()),
+      asOrg(ORG_A, (tx) =>
+        inModule(tx, 'core', (db) => db.updateTable('core.consents').set({ status: 'granted' }).execute()),
+      ),
     ).rejects.toThrow();
-    await expect(asOrg(ORG_A, (tx) => orgDb<Db>(tx).deleteFrom('consents').execute())).rejects.toThrow();
+    await expect(
+      asOrg(ORG_A, (tx) => inModule(tx, 'core', (db) => db.deleteFrom('core.consents').execute())),
+    ).rejects.toThrow();
+    // The calls module, which runs this service, may read the records but never write them.
+    await expect(
+      asOrg(ORG_A, (tx) => inModule(tx, 'calls', (db) => db.deleteFrom('core.consents').execute())),
+    ).rejects.toThrow();
     expect(await asOrg(ORG_A, (tx) => h.consent.history(tx, JANE))).toHaveLength(1);
   });
 
   it('the platform may purge consent records, as the organization purge does', async () => {
     await seedOrgA();
     await withPlatform(database.db, (tx) =>
-      platformDb<Db>(tx).deleteFrom('consents').where('org_id', '=', ORG_A).execute(),
+      inModule(tx, 'core', (db) => db.deleteFrom('core.consents').where('org_id', '=', ORG_A).execute()),
     );
     expect(await asOrg(ORG_A, (tx) => h.consent.history(tx, JANE))).toEqual([]);
   });

@@ -1,9 +1,9 @@
 // Test helpers: PostgresConsentService over the test database, with a clock the test moves and the
 // contracts' fakes for every other domain (AGENTS.md rule 3): FakeCallerVerification over a
 // FakeAppointmentBook for what a call verified, and FakeEventSink for `consent.changed`. One stand-in
-// is not a fake of the contracts, because the database needs real rows: `DbContacts` reads F2's
-// `contacts` table, as W1-API's ContactService does, so a test can delete a contact and see the
-// do-not-call list survive it (L-2).
+// is not a fake of the contracts, because the database needs real rows: `DbContacts` reads core's
+// `core.contacts` and their phone identities, as W1-API's ContactService does, so a test can delete a
+// contact and see the do-not-call list survive it (L-2).
 
 import type {
   CallId,
@@ -18,15 +18,12 @@ import { Secret } from '@devresponse/voice-contracts';
 import { FakeAppointmentBook, FakeCallerVerification, FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { ConsentServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Selectable } from 'kysely';
+import type { Transaction } from 'kysely';
 import type { ConsentDeps } from '../src/deps.ts';
 import { type DoNotCallKey, digestsOf } from '../src/keys.ts';
 import { PostgresConsentService } from '../src/service.ts';
-import type { ConsentTables } from '../src/tables.ts';
-
-type Db = ConsentTables & VoiceDatabase;
 
 /** A clock a test sets and moves by hand. */
 export class ManualClock {
@@ -55,36 +52,46 @@ export function keysText(keys: ReadonlyArray<{ kid: string; fill: string }>): st
   return keys.map((key) => `${key.kid}:${key.fill.repeat(43)}`).join(',');
 }
 
-/** ContactService over F2's `contacts` table (W1-API's reads, as this package needs them). */
+/** ContactService over `core.contacts` and their phone identities (W1-API's reads, as this package needs them). */
 export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber'> {
   async get(tx: OrgTransaction, id: ContactId): Promise<ContactRecord | null> {
-    const row = await orgDb(tx)
-      .selectFrom('contacts')
-      .selectAll()
-      .where('org_id', '=', tx.orgId)
-      .where('id', '=', id)
-      .executeTakeFirst();
-    return row === undefined ? null : contactOf(row);
+    return inModule(tx, 'core', (trx) => contactWhere(trx, tx.orgId, { id }));
   }
 
   async findByNumber(tx: OrgTransaction, phone: E164): Promise<ContactRecord | null> {
-    const row = await orgDb(tx)
-      .selectFrom('contacts')
-      .selectAll()
-      .where('org_id', '=', tx.orgId)
-      .where('e164', '=', phone)
-      .executeTakeFirst();
-    return row === undefined ? null : contactOf(row);
+    return inModule(tx, 'core', (trx) => contactWhere(trx, tx.orgId, { phone }));
   }
 }
 
-function contactOf(row: Selectable<VoiceDatabase['contacts']>): ContactRecord | null {
-  if (row.e164 === null) return null;
+async function contactWhere(
+  trx: Transaction<AllTables>,
+  orgId: OrgId,
+  where: { id?: string; phone?: string },
+): Promise<ContactRecord | null> {
+  let query = trx
+    .selectFrom('core.contacts as c')
+    .innerJoin('core.contact_identities as i', (join) =>
+      join.onRef('i.org_id', '=', 'c.org_id').onRef('i.contact_id', '=', 'c.id').on('i.kind', '=', 'phone'),
+    )
+    .select([
+      'c.id',
+      'i.value_norm as phone',
+      'c.display_name',
+      'c.timezone',
+      'c.locale',
+      'c.blocked_at',
+      'c.created_at',
+    ])
+    .where('c.org_id', '=', orgId);
+  if (where.id !== undefined) query = query.where('c.id', '=', where.id);
+  if (where.phone !== undefined) query = query.where('i.value_norm', '=', where.phone);
+  const row = await query.orderBy('i.is_primary', 'desc').limit(1).executeTakeFirst();
+  if (row === undefined) return null;
   return {
     id: row.id,
-    phone: row.e164,
-    name: row.name,
-    email: row.email,
+    phone: row.phone,
+    name: row.display_name,
+    email: null,
     timeZone: row.timezone,
     locale: row.locale,
     blockedAt: row.blocked_at === null ? null : new Date(row.blocked_at),
@@ -138,29 +145,35 @@ export function harness(): Harness {
   };
 }
 
-/** The organization's `orgs` row, as the operator enables Voice for it, unless it exists. */
+/** The organization's `core.orgs` row, as the operator enables Voice for it, unless it exists. */
 export async function ensureOrg(database: TestDatabaseHandle, orgId: OrgId): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .insertInto('orgs')
-      .values({ id: orgId, name: `Test ${orgId}`, timezone: 'America/Toronto', locale: 'en-CA' })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .insertInto('core.orgs')
+        .values({ id: orgId, name: `Test ${orgId}`, timezone: 'America/Toronto', locale: 'en-CA' })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute(),
+    ),
   );
 }
 
 /** Empties this package's tables and the contacts between tests, as the platform. */
 export async function clearConsent(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
-    const db = platformDb<Db>(tx);
-    await db.deleteFrom('consents').execute();
-    await db.deleteFrom('do_not_call').execute();
-    await db.deleteFrom('dncl_scrubs').execute();
-    await db.deleteFrom('contacts').execute();
+    await inModule(tx, 'core', async (trx) => {
+      await trx.deleteFrom('core.consents').execute();
+      await trx.deleteFrom('core.contact_identities').execute();
+      await trx.deleteFrom('core.contacts').execute();
+    });
+    await inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.do_not_call').execute();
+      await trx.deleteFrom('calls.dncl_scrubs').execute();
+    });
   });
 }
 
-/** A contact with the number, as W1-API writes one. */
+/** A contact with the number as its phone identity, as W1-API writes one. */
 export async function seedContact(
   database: TestDatabaseHandle,
   orgId: OrgId,
@@ -169,7 +182,22 @@ export async function seedContact(
   await ensureOrg(database, orgId);
   const id = newId('contact');
   await withOrg(database.db, orgId, (tx) =>
-    orgDb(tx).insertInto('contacts').values({ id, org_id: orgId, e164: seed.phone, name: seed.name }).execute(),
+    inModule(tx, 'core', async (trx) => {
+      await trx.insertInto('core.contacts').values({ id, org_id: orgId, display_name: seed.name }).execute();
+      await trx
+        .insertInto('core.contact_identities')
+        .values({
+          id: newId('contact'),
+          org_id: orgId,
+          contact_id: id,
+          kind: 'phone',
+          value: seed.phone,
+          value_norm: seed.phone,
+          is_primary: true,
+          source_module: 'core',
+        })
+        .execute();
+    }),
   );
   return id;
 }
@@ -186,16 +214,18 @@ export async function seedScrub(
   const [current] = digestsOf(h.keys, phone);
   if (current === undefined) throw new Error('the harness always has a key');
   await withOrg(database.db, orgId, (tx) =>
-    orgDb<Db>(tx)
-      .insertInto('dncl_scrubs')
-      .values({
-        org_id: orgId,
-        e164_hmac: current.hmac,
-        key_id: current.kid,
-        checked_at: scrub.checkedAt,
-        result: scrub.listed,
-      })
-      .execute(),
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .insertInto('calls.dncl_scrubs')
+        .values({
+          org_id: orgId,
+          e164_hmac: current.hmac,
+          key_id: current.kid,
+          checked_at: scrub.checkedAt,
+          result: scrub.listed,
+        })
+        .execute(),
+    ),
   );
 }
 
@@ -221,12 +251,26 @@ export function consentDriver(database: TestDatabaseHandle, h: Harness): Consent
     seedContact: (orgId, seed) => seedContact(database, orgId, seed),
     deleteContact: async (orgId, phone) => {
       await withOrg(database.db, orgId, (tx) =>
-        orgDb(tx).deleteFrom('contacts').where('org_id', '=', orgId).where('e164', '=', phone).execute(),
+        inModule(tx, 'core', (trx) =>
+          trx
+            .deleteFrom('core.contacts')
+            .where('org_id', '=', orgId)
+            .where('id', 'in', (eb) =>
+              eb
+                .selectFrom('core.contact_identities')
+                .select('contact_id')
+                .where('kind', '=', 'phone')
+                .where('value_norm', '=', phone),
+            )
+            .execute(),
+        ),
       );
     },
     doNotCallRows: (orgId) =>
       withPlatform(database.db, (tx) =>
-        platformDb<Db>(tx).selectFrom('do_not_call').selectAll().where('org_id', '=', orgId).execute(),
+        inModule(tx, 'calls', (trx) =>
+          trx.selectFrom('calls.do_not_call').selectAll().where('org_id', '=', orgId).execute(),
+        ),
       ),
     rotateDoNotCallKey: () => h.rotate(),
   };
