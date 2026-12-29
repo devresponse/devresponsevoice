@@ -256,14 +256,18 @@ export class FactStore {
     });
   }
 
-  /** The weekly hours' row, or null when the organization never set them (Q121). */
-  async hours(tx: OrgTransaction): Promise<Fact<'hours'> | null> {
+  /**
+   * The weekly hours' row, or null when the organization never set them (Q121). `lock` reads it FOR
+   * UPDATE; with no row yet it takes the organization's hours lock instead, so two first PUTs with
+   * If-Match are decided one after the other.
+   */
+  async hours(tx: OrgTransaction, lock = false): Promise<Fact<'hours'> | null> {
     return scoped(tx, async () => {
-      const row = await db(tx)
-        .selectFrom('knowledge.facts')
-        .select(COLUMNS)
-        .where('kind', '=', 'hours')
-        .executeTakeFirst();
+      if (lock) {
+        await sql`select pg_advisory_xact_lock(hashtextextended(${`knowledge:hours:${tx.orgId}`}, 0))`.execute(db(tx));
+      }
+      const query = db(tx).selectFrom('knowledge.facts').select(COLUMNS).where('kind', '=', 'hours');
+      const row = await (lock ? query.forUpdate() : query).executeTakeFirst();
       return row === undefined ? null : this.#fact('hours', row);
     });
   }
@@ -333,20 +337,17 @@ export class FactStore {
     });
   }
 
-  async get<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string): Promise<Fact<K> | null> {
+  /** The fact, or null. `lock` reads it FOR UPDATE, for a change that compares it first (If-Match). */
+  async get<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string, lock = false): Promise<Fact<K> | null> {
     return scoped(tx, async () => {
-      const row = await db(tx)
-        .selectFrom('knowledge.facts')
-        .select(COLUMNS)
-        .where('kind', '=', kind)
-        .where('id', '=', id)
-        .executeTakeFirst();
+      const query = db(tx).selectFrom('knowledge.facts').select(COLUMNS).where('kind', '=', kind).where('id', '=', id);
+      const row = await (lock ? query.forUpdate() : query).executeTakeFirst();
       return row === undefined ? null : this.#fact(kind, row);
     });
   }
 
-  async require<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string): Promise<Fact<K>> {
-    const fact = await this.get(tx, kind, id);
+  async require<K extends ListedFactKind>(tx: OrgTransaction, kind: K, id: string, lock = false): Promise<Fact<K>> {
+    const fact = await this.get(tx, kind, id, lock);
     if (fact === null) throw notFound(kind);
     return fact;
   }
