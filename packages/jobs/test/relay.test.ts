@@ -1,21 +1,29 @@
-// The event relay against Postgres 18: outbox rows reach each matching consumer once, in order,
-// as the consuming module; a failing consumer holds its module's stream and is skipped after
-// RELAY_MAX_ATTEMPTS runs; declarations are written to voice.subscriptions; old rows are purged.
+// The event relay against Postgres 18: outbox rows reach each matching consumer once, in commit
+// order, as the consuming module; a failing consumer is held alone, retried with backoff at most once
+// per run, and dead-lettered (never dropped) after RELAY_MAX_ATTEMPTS, to be replayed; a pass keeps to
+// its deadline and abort signal; declarations are written to voice.subscriptions; old rows are purged.
 
 import { createLogger } from '@devresponse/voice-core';
-import { emit, inModule, transactionOf, withOrg, withPlatform } from '@devresponse/voice-db';
+import { emit, inModule, transactionOf, type VoiceEvent, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import {
+  asJobs,
   type ConsumerDefinition,
   collectConsumers,
   consumes,
+  createRelayJobs,
+  type DeadLetter,
   defineConsumer,
+  discardDeadLetter,
   type JobContext,
+  listDeadLetters,
   purgeOutboxes,
   RELAY_MAX_ATTEMPTS,
   relayOnce,
+  replayDeadLetter,
+  retryDelayMs,
   syncSubscriptions,
 } from '../src/index.ts';
 
@@ -29,14 +37,14 @@ const logger = createLogger({
   },
 });
 
-function jobContext(): JobContext<unknown> {
+function jobContext(signal: AbortSignal = new AbortController().signal): JobContext<unknown> {
   return {
     id: 'job_1',
     name: 'events.relay',
     data: {},
     orgId: null,
     attempt: 1,
-    signal: new AbortController().signal,
+    signal,
     logger,
     db: database.db,
     send: async () => null,
@@ -74,20 +82,45 @@ async function emitCall(type: string, callId: string, version = 1): Promise<stri
   );
 }
 
-function recorder(name: string, patterns: string[], fail?: (type: string) => boolean) {
+function recorder(name: string, patterns: string[], fail?: (type: string, event: VoiceEvent) => boolean) {
   const seen: { type: string; role: string; org: string }[] = [];
+  const calls: string[] = [];
   const consumer = defineConsumer({
     consumer: name,
     module: 'inbox',
     patterns,
     async handle(trx, event) {
-      if (fail?.(event.type)) throw new Error(`refused ${event.type}`);
+      calls.push(event.id);
+      if (fail?.(event.type, event)) throw new Error(`refused ${event.type}`);
       const { rows } = await sql<{ role: string; org: string }>`
         select current_user as role, current_setting('voice.org_id', true) as org`.execute(trx);
       seen.push({ type: event.type, role: rows[0]?.role ?? '', org: rows[0]?.org ?? '' });
     },
   });
-  return { consumer, seen };
+  return { consumer, seen, calls };
+}
+
+/** Runs `work` as voice_jobs (the relay's bookkeeping). */
+function jobsSql<T>(work: (trx: Parameters<Parameters<typeof asJobs>[1]>[0]) => Promise<T>): Promise<T> {
+  return asJobs(database.db, work);
+}
+
+async function attemptOf(consumer: string, eventId: string) {
+  return jobsSql(async (trx) => {
+    const { rows } = await sql<{ attempts: number; wait_ms: number }>`
+      select attempts, (extract(epoch from next_attempt_at - now()) * 1000)::int as wait_ms
+        from voice.relay_attempts where consumer = ${consumer} and event_id = ${eventId}::uuid`.execute(trx);
+    return rows[0] ?? null;
+  });
+}
+
+/** Moves a pending attempt's next time into the past, as if its backoff had run out. */
+async function due(consumer: string): Promise<void> {
+  await jobsSql((trx) =>
+    sql`update voice.relay_attempts set next_attempt_at = now() - interval '1 second' where consumer = ${consumer}`.execute(
+      trx,
+    ),
+  );
 }
 
 describe('defineConsumer', () => {
@@ -159,20 +192,197 @@ describe('relayOnce', () => {
     expect(Number(state)).toBeGreaterThanOrEqual(3);
   });
 
-  it('holds a module at a failing row, then skips it for that consumer after the attempts run out', async () => {
+  it('holds only the failing consumer, retries with backoff, and tries an event at most once per run', async () => {
     const flaky = recorder('inbox_flaky', ['calls.call.*.v1'], (type) => type === 'calls.call.started.v1');
-    await emitCall('calls.call.started.v1', 'call_2');
+    const steady = recorder('inbox_steady', ['calls.call.*.v1']);
+    const started = await emitCall('calls.call.started.v1', 'call_2');
     await emitCall('calls.call.ended.v1', 'call_2', 2);
-    const failures = new Map<string, number>();
+    const consumers = [flaky.consumer, steady.consumer];
+
+    const first = await relayOnce({ db: database.db, consumers, job: jobContext() });
+    // The other consumer goes on; the rows stay unpublished while one consumer is behind them.
+    expect(first).toMatchObject({ applied: 2, published: 0, held: ['calls'], deadLettered: 0 });
+    expect(steady.seen.map((e) => e.type)).toEqual(['calls.call.started.v1', 'calls.call.ended.v1']);
+    expect(flaky.calls).toEqual([started]);
+    expect(await attemptOf('inbox_flaky', started)).toMatchObject({ attempts: 1 });
+    expect((await attemptOf('inbox_flaky', started))?.wait_ms).toBeGreaterThan(retryDelayMs(1) - 1_000);
+
+    // Waiting for its next attempt: not tried, and the later event isn't given to it either.
+    const waiting = await relayOnce({ db: database.db, consumers, job: jobContext() });
+    expect(waiting).toMatchObject({ applied: 0, held: ['calls'] });
+    expect(flaky.calls).toEqual([started]);
+
+    // Due, but already tried in this run: not tried again in it.
+    await due('inbox_flaky');
+    const tried = new Set([`inbox_flaky ${started}`]);
+    await relayOnce({ db: database.db, consumers, job: jobContext(), tried });
+    expect(flaky.calls).toEqual([started]);
+
+    // A new run tries it once; the wait doubles.
+    await relayOnce({ db: database.db, consumers, job: jobContext() });
+    expect(flaky.calls).toEqual([started, started]);
+    const second = await attemptOf('inbox_flaky', started);
+    expect(second?.attempts).toBe(2);
+    expect(second?.wait_ms).toBeGreaterThan(retryDelayMs(2) - 1_000);
+    expect(retryDelayMs(2)).toBe(2 * retryDelayMs(1));
+    expect(logs.some((l) => l.level === 'warn' && l.message.includes('waits for the next attempt'))).toBe(true);
+  });
+
+  it('dead-letters an event after the attempts run out, never drops it, and replays it', async () => {
+    let broken = true;
+    const flaky = recorder(
+      'inbox_doomed',
+      ['calls.call.*.v1'],
+      (_type, event) => broken && event.aggregateId === 'call_5',
+    );
+    const failing = await emitCall('calls.call.started.v1', 'call_5');
+    await emitCall('calls.call.started.v1', 'call_6');
+    const letters: DeadLetter[] = [];
+    const onDeadLetter = async (letter: DeadLetter) => {
+      letters.push(letter);
+    };
     for (let run = 1; run < RELAY_MAX_ATTEMPTS; run += 1) {
-      const result = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), failures });
-      expect(result).toMatchObject({ published: 0, held: ['calls'] });
+      const result = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), onDeadLetter });
+      expect(result).toMatchObject({ published: 0, held: ['calls'], deadLettered: 0 });
+      await due('inbox_doomed');
     }
     expect(flaky.seen).toEqual([]);
-    const last = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), failures });
-    expect(last).toMatchObject({ published: 2, held: [] });
+    const last = await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext(), onDeadLetter });
+    expect(last).toMatchObject({ published: 2, held: [], deadLettered: 1 });
+    expect(flaky.seen.map((e) => e.type)).toEqual(['calls.call.started.v1']);
+    expect(logs.some((l) => l.level === 'error' && l.message.includes('dead-lettered'))).toBe(true);
+    expect(letters).toMatchObject([{ consumer: 'inbox_doomed', eventId: failing, attempts: RELAY_MAX_ATTEMPTS }]);
+    expect(await attemptOf('inbox_doomed', failing)).toBeNull();
+    expect(await listDeadLetters(database.db, { consumer: 'inbox_doomed' })).toMatchObject([
+      { eventId: failing, module: 'calls', eventType: 'calls.call.started.v1', orgId: ORG, status: 'dead' },
+    ]);
+
+    // The purge keeps a dead-lettered event, which the replay reads, however old.
+    expect(await purgeOutboxes(database.db, new Date(Date.now() + 8 * 86_400_000))).toBe(1);
+
+    const job = jobContext();
+    await expect(
+      replayDeadLetter({ consumers: [flaky.consumer], job, consumer: 'inbox_doomed', eventId: failing }),
+    ).rejects.toThrow(/refused/);
+    expect((await listDeadLetters(database.db, { consumer: 'inbox_doomed' }))[0]?.attempts).toBe(
+      RELAY_MAX_ATTEMPTS + 1,
+    );
+    broken = false;
+    expect(
+      await replayDeadLetter({ consumers: [flaky.consumer], job, consumer: 'inbox_doomed', eventId: failing }),
+    ).toBe('applied');
+    expect(flaky.seen.map((e) => e.type)).toEqual(['calls.call.started.v1', 'calls.call.started.v1']);
+    expect(await listDeadLetters(database.db, { consumer: 'inbox_doomed' })).toEqual([]);
+    expect(
+      await replayDeadLetter({ consumers: [flaky.consumer], job, consumer: 'inbox_doomed', eventId: failing }),
+    ).toBe('not_dead');
+    expect(await listDeadLetters(database.db, { consumer: 'inbox_doomed', status: 'replayed' })).toHaveLength(1);
+    expect(await discardDeadLetter(database.db, 'inbox_doomed', failing)).toBe(false);
+  });
+
+  it('replays a dead letter as stale when the consumer has applied a newer version of its aggregate', async () => {
+    const flaky = recorder('inbox_late', ['calls.call.*.v1'], (type) => type === 'calls.call.started.v1');
+    const old = await emitCall('calls.call.started.v1', 'call_7', 1);
+    await emitCall('calls.call.ended.v1', 'call_7', 2);
+    for (let run = 1; run <= RELAY_MAX_ATTEMPTS; run += 1) {
+      await relayOnce({ db: database.db, consumers: [flaky.consumer], job: jobContext() });
+      await due('inbox_late');
+    }
     expect(flaky.seen.map((e) => e.type)).toEqual(['calls.call.ended.v1']);
-    expect(logs.some((l) => l.level === 'error' && l.message.includes('skipped'))).toBe(true);
+    const outcome = await replayDeadLetter({
+      consumers: [flaky.consumer],
+      job: jobContext(),
+      consumer: 'inbox_late',
+      eventId: old,
+    });
+    expect(outcome).toBe('stale');
+    expect(flaky.seen.map((e) => e.type)).toEqual(['calls.call.ended.v1']);
+  });
+
+  it('delivers by commit order: a row of a transaction still open holds back the rows after it', async () => {
+    const all = recorder('inbox_order', ['calls.call.*.v1']);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let written: () => void = () => undefined;
+    const emitted = new Promise<void>((resolve) => {
+      written = resolve;
+    });
+    // A long transaction writes its event first (the lower id) and commits last.
+    const long = withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', async () => {
+        const id = await emit(tx, {
+          type: 'calls.call.started.v1',
+          aggregateType: 'call',
+          aggregateId: 'call_long',
+          payload: {},
+        });
+        written();
+        await gate;
+        return id;
+      }),
+    );
+    await emitted;
+    const later = await emitCall('calls.call.started.v1', 'call_short');
+    const during = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext() });
+    expect(during).toMatchObject({ applied: 0, published: 0 });
+    release();
+    const first = await long;
+    const after = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext() });
+    expect(after).toMatchObject({ applied: 2, published: 2 });
+    expect(all.calls).toEqual([first, later]);
+  });
+
+  it('stops a pass at its deadline or abort signal and keeps what it did', async () => {
+    const controller = new AbortController();
+    const all = recorder('inbox_budget', ['calls.call.*.v1']);
+    const ids = [
+      await emitCall('calls.call.started.v1', 'call_8'),
+      await emitCall('calls.call.started.v1', 'call_9'),
+      await emitCall('calls.call.started.v1', 'call_10'),
+    ];
+    const late = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext(), deadline: 0 });
+    expect(late).toMatchObject({ applied: 0, stopped: true });
+    const aborting = defineConsumer({
+      ...all.consumer,
+      handle: async (trx, event, context) => {
+        await all.consumer.handle(trx, event, context);
+        controller.abort();
+      },
+    });
+    const cut = await relayOnce({
+      db: database.db,
+      consumers: [aborting],
+      job: jobContext(controller.signal),
+      signal: controller.signal,
+    });
+    expect(cut).toMatchObject({ applied: 1, stopped: true, published: 1 });
+    const rest = await relayOnce({ db: database.db, consumers: [all.consumer], job: jobContext() });
+    expect(rest).toMatchObject({ applied: 2, stopped: false, published: 2 });
+    expect(all.calls).toEqual(ids);
+  });
+
+  it('runs the relay job to the end of what is there, and returns quietly once aborted', async () => {
+    const all = recorder('inbox_job', ['calls.call.*.v1']);
+    const [relay] = createRelayJobs([all.consumer]);
+    if (relay === undefined) throw new Error('no relay job');
+    await emitCall('calls.call.started.v1', 'call_11');
+    await relay.run(jobContext());
+    expect(all.seen.map((e) => e.type)).toEqual(['calls.call.started.v1']);
+    await emitCall('calls.call.started.v1', 'call_12');
+    const controller = new AbortController();
+    controller.abort();
+    await relay.run(jobContext(controller.signal));
+    expect(all.seen).toHaveLength(1);
+  });
+
+  it('keeps the relay bookkeeping to voice_jobs, in a transaction of its own', async () => {
+    const role = await asJobs(database.db, async (trx) => {
+      const { rows } = await sql<{ role: string }>`select current_user as role`.execute(trx);
+      return rows[0]?.role;
+    });
+    expect(role).toBe('voice_jobs');
   });
 
   it('publishes rows no consumer wants', async () => {

@@ -5,10 +5,11 @@
 | Path | What |
 | --- | --- |
 | `src/definition.ts` | `defineJob`, `collectJobs`, the job name rule, retry defaults, `checkData` (IDs only) |
-| `src/runner.ts` | `startJobs`: the pg-boss wrapper (retries, backoff, cron, singleton policies, dead letters with `job.dead`, metrics, the operator's job list, and retry and cancel by ID) |
+| `src/runner.ts` | `startJobs`: the pg-boss wrapper (retries, backoff, cron, singleton policies, dead letters with `job.dead`, metrics, the operator's job list, retry and cancel by ID, and `wakeOn`: a job run at once on a NOTIFY) |
+| `src/relay.ts` | The event relay: `defineConsumer`, `relayOnce` (a cursor per consumer and module in commit order, retries with backoff, dead letters), `replayDeadLetter`, `listDeadLetters`, `discardDeadLetter`, `asJobs`, and `createRelayJobs` (`events.relay`, `events.replay_dead_letter`, `events.outbox_purge`) |
 | `src/lookup.ts` | `createAdapterLookup` and `bindingStore`: the contracts' `AdapterLookup` over `ops.vendor_bindings` |
 | `src/env.ts` | `JOBS_POOL_MAX`, `JOBS_POLL_INTERVAL_MS`, `JOBS_STOP_TIMEOUT_MS` (edge and runner) |
-| `migrations/` | The `voice_jobs` role and the `pgboss` schema it owns |
+| `migrations/` | The `voice_jobs` role and the `pgboss` schema it owns (now in `db/migrations/*_jobs_baseline.sql`, with the relay's tables) |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Declaring a job

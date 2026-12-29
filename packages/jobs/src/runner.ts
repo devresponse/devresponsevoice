@@ -17,10 +17,13 @@
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import {
+  createNotifications,
   currentModule,
   DB_ROLES,
   dbEnv,
   inModule,
+  type Notifications,
+  type NotificationsHandle,
   type PlatformTransaction,
   transactionOf,
   type VoiceDatabase,
@@ -149,7 +152,15 @@ export interface StartJobsOptions {
    * Default: pg-boss's own (30). Tests pass 1, so a scheduled run arrives in seconds.
    */
   cronMonitorIntervalSeconds?: number;
+  /**
+   * Where the runner LISTENs for the jobs that have `wakeOn`. Default: a connection of its own, opened
+   * only when a definition has `wakeOn`, and closed by `stop`.
+   */
+  notifications?: Notifications;
 }
+
+/** After a wake's send is turned away (the job is already waiting or running), one more try this much later. */
+export const WAKE_RETRY_MS = 1_000;
 
 /** The started jobs: send, operate and stop. */
 export interface Jobs {
@@ -277,6 +288,18 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     }
   }
 
+  /** Each queue's worker, for `notifyWorker`. */
+  const workers = new Map<string, string>();
+  /** Notifications on each `wakeOn` job's channel so far (JobContext.wakes). */
+  const wakeCounts = new Map<string, number>();
+  const wakeCount = (definition: JobDefinition): (() => number) | undefined =>
+    definition.wakeOn === null ? undefined : () => wakeCounts.get(definition.name) ?? 0;
+  const listeners: Array<() => Promise<void>> = [];
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  let notifications: Notifications | undefined;
+  let ownNotifications: NotificationsHandle | undefined;
+  let stopped = false;
+
   const send: JobSender = async (definition, data, sendOptions = {}) => {
     if (definitions.get(definition.name) === undefined) {
       throw new TypeError(`job ${definition.name} was not given to startJobs`);
@@ -294,7 +317,7 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     const events = options.events as EventSink<PlatformTransaction>;
     const pollingIntervalSeconds = pollIntervalMs / 1_000;
     for (const definition of definitions.values()) {
-      await boss.work(
+      const worker = await boss.work(
         definition.name,
         {
           pollingIntervalSeconds,
@@ -303,8 +326,10 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           includeMetadata: true,
           perJobResults: true,
         },
-        (batch: JobWithMetadata<unknown>[]) => runBatch(definition, batch, options.db, send, options.services, logger),
+        (batch: JobWithMetadata<unknown>[]) =>
+          runBatch(definition, batch, options.db, send, options.services, logger, wakeCount(definition)),
       );
+      workers.set(definition.name, worker);
     }
     await boss.work(
       DEAD_LETTER_QUEUE,
@@ -314,9 +339,67 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
       },
     );
     await syncSchedules(boss, definitions, logger);
+    for (const definition of definitions.values()) {
+      if (definition.wakeOn === null) continue;
+      if (notifications === undefined && options.notifications !== undefined) notifications = options.notifications;
+      if (notifications === undefined) {
+        ownNotifications = openNotifications(options, logger);
+        notifications = ownNotifications;
+      }
+      const wake = waker(definition);
+      listeners.push(
+        await notifications.listen(definition.wakeOn, { onNotify: () => wake(true), onReconnect: () => wake(true) }),
+      );
+      // Once at start: whatever was written while no runner listened runs now, not at the next schedule.
+      wake(false);
+    }
   }
 
-  let stopped = false;
+  /**
+   * Runs a `wakeOn` job now: sends it with its first schedule's data and wakes its worker. A send the
+   * policy turns away (one is already waiting or running) is tried once more WAKE_RETRY_MS later, so
+   * a notification that lands as a run ends still gets a run. Sends don't overlap.
+   */
+  function waker(definition: JobDefinition): (counted: boolean) => void {
+    const data = definition.schedules[0]?.data ?? {};
+    let sending = false;
+    let again = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const go = async (retrying: boolean): Promise<void> => {
+      if (stopped) return;
+      if (sending) {
+        again = true;
+        return;
+      }
+      sending = true;
+      try {
+        do {
+          again = false;
+          const id = await send(definition, data);
+          const worker = workers.get(definition.name);
+          if (worker !== undefined) boss.notifyWorker(worker);
+          if (id === null && !retrying && retry === undefined && !stopped) {
+            const timer = setTimeout(() => {
+              timers.delete(timer);
+              retry = undefined;
+              void go(true);
+            }, WAKE_RETRY_MS);
+            retry = timer;
+            timers.add(timer);
+          }
+        } while (again && !stopped);
+      } catch (error) {
+        logger.warn('jobs: could not wake a job', { job: definition.name, error: errorName(error) });
+      } finally {
+        sending = false;
+      }
+    };
+    return (counted) => {
+      if (counted) wakeCounts.set(definition.name, (wakeCounts.get(definition.name) ?? 0) + 1);
+      void go(false);
+    };
+  }
+
   return {
     send,
     async retry(id) {
@@ -385,9 +468,22 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
     async stop() {
       if (stopped) return;
       stopped = true;
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      for (const unlisten of listeners.splice(0)) await unlisten().catch(() => undefined);
+      await ownNotifications?.close().catch(() => undefined);
       await boss.stop({ graceful: true, timeout: stopTimeoutMs, close: true });
     },
   };
+}
+
+/** The runner's own LISTEN connection, for the `wakeOn` jobs when no `notifications` was given. */
+function openNotifications(options: StartJobsOptions, logger: Logger): NotificationsHandle {
+  return createNotifications({
+    ...(options.connectionString === undefined ? {} : { connectionString: options.connectionString }),
+    applicationName: `${options.applicationName ?? 'voice-jobs'}-listen`,
+    logger,
+  });
 }
 
 /** One attempt of one job: check the data, run it, and report the outcome to pg-boss. */
@@ -398,6 +494,7 @@ async function runBatch(
   send: JobSender,
   services: unknown,
   parent: Logger,
+  wakes: (() => number) | undefined,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
   for (const job of batch) {
@@ -431,6 +528,7 @@ async function runBatch(
         db,
         send,
         services,
+        ...(wakes === undefined ? {} : { wakes }),
       });
       logger.info('job completed', { ms: Date.now() - started });
       results.push({ id: job.id, status: 'completed' });
