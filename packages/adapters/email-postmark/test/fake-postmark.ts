@@ -65,13 +65,29 @@ export class FakePostmark {
     }
     if (body.MessageStream !== 'outbound') return answer(422, 1235, 'The message stream does not exist.');
     this.bodies.push(body);
+    const headers = (Array.isArray(body.Headers) ? body.Headers : []) as Array<{ Name?: unknown; Value?: unknown }>;
+    const header = (name: string) => headers.find((one) => String(one.Name).toLowerCase() === name)?.Value;
+    const messageId = header('message-id');
+    const inReplyTo = header('in-reply-to');
+    const references = header('references');
+    const cc =
+      typeof body.Cc === 'string'
+        ? body.Cc.split(',')
+            .map((item) => item.trim())
+            .filter((item) => item !== '')
+        : [];
     this.#sent.push({
       to,
+      ...(cc.length > 0 ? { cc } : {}),
+      from,
       subject: body.Subject,
       text: body.TextBody,
       ...(typeof body.HtmlBody === 'string' ? { html: body.HtmlBody } : {}),
       ...(typeof body.ReplyTo === 'string' ? { replyTo: body.ReplyTo } : {}),
       ...(typeof body.Tag === 'string' ? { tag: body.Tag } : {}),
+      ...(typeof messageId === 'string' ? { messageId } : {}),
+      ...(typeof inReplyTo === 'string' ? { inReplyTo } : {}),
+      ...(typeof references === 'string' ? { references: references.split(' ') } : {}),
     });
     return json(200, {
       To: body.To,

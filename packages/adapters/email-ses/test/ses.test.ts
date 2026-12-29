@@ -74,7 +74,7 @@ describe('ses mailer: automatic failover with the fallback (7.1, 7.3)', () => {
     return { vendor, partner, clock, lookup, run };
   }
 
-  async function failUntilOpen(fail: () => void, run: () => Promise<void>): Promise<void> {
+  async function failUntilOpen(fail: () => void, run: () => Promise<unknown>): Promise<void> {
     for (let i = 0; i < BREAKER_RULE.MIN_ATTEMPTS; i += 1) {
       fail();
       await run().catch(() => undefined);
@@ -145,6 +145,32 @@ describe('ses mailer', () => {
       ConfigurationSetName: 'voice-events',
     });
     expect(vendor.sent.at(-1)?.tag).toBe('credential.invalid');
+  });
+
+  it('answers its MessageId as the receipt, and sends the sender, copies and threading headers but no Message-ID (10.6)', async () => {
+    const { vendor, make } = setup();
+    const receipt = await make().send({
+      ...ALERT,
+      from: 'Maple Dental <hello@voice.example.com>',
+      cc: ['c@example.com'],
+      messageId: '<eml_1@voice.example.com>',
+      inReplyTo: '<first@example.com>',
+      references: ['<root@example.com>', '<first@example.com>'],
+    });
+    expect(receipt?.providerMessageId).toMatch(/^0100019a-fake-/);
+    expect(vendor.bodies.at(-1)).toMatchObject({
+      FromEmailAddress: 'Maple Dental <hello@voice.example.com>',
+      Destination: { CcAddresses: ['c@example.com'] },
+      Content: {
+        Simple: {
+          Headers: [
+            { Name: 'In-Reply-To', Value: '<first@example.com>' },
+            { Name: 'References', Value: '<root@example.com> <first@example.com>' },
+          ],
+        },
+      },
+    });
+    expect(JSON.stringify(vendor.bodies.at(-1))).not.toContain('eml_1');
   });
 
   it('is refused as auth when its secret is wrong: the fake checks every signature', async () => {
