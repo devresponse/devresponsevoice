@@ -61,7 +61,11 @@ CREATE TABLE webhooks.deliveries (
   delivered_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (endpoint_id, event_id)
+  UNIQUE (endpoint_id, event_id),
+  -- An organization's delivery goes to one of its own endpoints. An operator delivery (org_id null,
+  -- contracts Q31) is checked only by the plain foreign key above; the sink queues it only for the
+  -- operator's endpoints, whose org_id is null too.
+  FOREIGN KEY (org_id, endpoint_id) REFERENCES webhooks.endpoints (org_id, id) ON DELETE CASCADE
 );
 CREATE INDEX deliveries_due ON webhooks.deliveries (next_attempt_at) WHERE status = 'pending';
 SELECT voice.track_updated_at('webhooks.deliveries');

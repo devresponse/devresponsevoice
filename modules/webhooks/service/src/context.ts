@@ -8,6 +8,7 @@ import type { KeyWrapper } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import type { Notifications } from '@devresponse/voice-db';
 import { EventHub, type EventWakeSource } from './hub.ts';
+import type { WebhookFetch } from './pinned-fetch.ts';
 import { EVENTS_NOTIFY_CHANNEL } from './sink.ts';
 import type { HostLookup } from './url-guard.ts';
 
@@ -15,7 +16,7 @@ import type { HostLookup } from './url-guard.ts';
 export interface EventsOverrides {
   hub?: EventHub;
   lookup?: HostLookup;
-  fetch?: typeof fetch;
+  fetch?: WebhookFetch;
 }
 
 const overrides = new WeakMap<Services, EventsOverrides>();

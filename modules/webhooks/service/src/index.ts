@@ -8,6 +8,7 @@ export * from './delivery.ts';
 export * from './hub.ts';
 export { DELIVERY_LOG_RETENTION_MS, purgeExpired } from './jobs.ts';
 export * from './operator.ts';
+export * from './pinned-fetch.ts';
 export * from './reader.ts';
 export * from './secrets.ts';
 export * from './signing.ts';

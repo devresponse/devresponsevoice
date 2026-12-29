@@ -2,7 +2,7 @@
 // conservative reading: `https` only, no credentials in the URL, and never a host that is or resolves
 // to a loopback, private, link-local, shared, multicast, documentation or otherwise internal address.
 // It is checked when an endpoint is saved and again before each delivery, since a name can resolve
-// differently later.
+// differently later; each delivery then connects to the address that check approved (pinned-fetch.ts).
 
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
@@ -134,14 +134,25 @@ export function checkWebhookUrlForm(raw: string): URL {
   return url;
 }
 
+/** A checked URL and the address a request to it must connect to. */
+export interface WebhookTarget {
+  url: URL;
+  address: string;
+  family: 4 | 6;
+}
+
 /**
- * Checks a URL and every address its host resolves to. Throws WebhookUrlError when it may not be
- * used; a lookup that fails counts as refused, so nothing is sent to a host whose address is unknown.
+ * Checks a URL and every address its host resolves to, and returns the address to connect to (the
+ * first one; all were checked). Throws WebhookUrlError when it may not be used; a lookup that fails
+ * counts as refused, so nothing is sent to a host whose address is unknown. A request must connect
+ * to the returned address and not resolve the name again (pinned-fetch.ts), or a host could answer
+ * this check and the request differently.
  */
-export async function checkWebhookUrl(raw: string, lookup: HostLookup = defaultLookup): Promise<URL> {
+export async function resolveWebhookTarget(raw: string, lookup: HostLookup = defaultLookup): Promise<WebhookTarget> {
   const url = checkWebhookUrlForm(raw);
   const host = hostOf(url);
-  if (isIP(host) !== 0) return url;
+  const literal = isIP(host);
+  if (literal !== 0) return { url, address: host, family: literal === 6 ? 6 : 4 };
   let addresses: string[];
   try {
     addresses = await lookup(host);
@@ -152,5 +163,11 @@ export async function checkWebhookUrl(raw: string, lookup: HostLookup = defaultL
   if (addresses.some(isInternalAddress)) {
     throw new WebhookUrlError('Webhook URLs may not point to a private or internal address.');
   }
-  return url;
+  const address = addresses[0] as string;
+  return { url, address, family: isIP(address) === 6 ? 6 : 4 };
+}
+
+/** Checks a URL and every address its host resolves to (when an endpoint is saved). Returns it parsed. */
+export async function checkWebhookUrl(raw: string, lookup: HostLookup = defaultLookup): Promise<URL> {
+  return (await resolveWebhookTarget(raw, lookup)).url;
 }
