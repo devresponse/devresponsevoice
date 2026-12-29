@@ -40,10 +40,24 @@ export const CallRunStateSchema = z.object({
 });
 export type CallRunState = z.infer<typeof CallRunStateSchema>;
 
-/** The state a holder left, or a fresh one; a state that doesn't parse starts fresh. */
+/**
+ * The state a holder left. A state that doesn't parse as a whole (written by another build, say) keeps
+ * every field that parses on its own and starts the others fresh (review item 38): a fresh `turnSeq`
+ * or `webhookSeq` would repeat turn numbers the call already has, or replay its webhook events. The
+ * runner also raises `turnSeq` past the call's last turn when it takes the call (call.ts, `#start`).
+ */
 export function readState(stored: Record<string, unknown>): CallRunState {
   const parsed = CallRunStateSchema.safeParse(stored);
-  return parsed.success ? parsed.data : CallRunStateSchema.parse({});
+  if (parsed.success) return parsed.data;
+  const kept: Record<string, unknown> = {};
+  if (stored !== null && typeof stored === 'object') {
+    for (const [key, field] of Object.entries(CallRunStateSchema.shape)) {
+      if (!(key in stored)) continue;
+      const one = (field as z.ZodType).safeParse((stored as Record<string, unknown>)[key]);
+      if (one.success) kept[key] = one.data;
+    }
+  }
+  return CallRunStateSchema.parse(kept);
 }
 
 /** Keeps an event ID, dropping the oldest past RECENT_IDS_KEPT. */

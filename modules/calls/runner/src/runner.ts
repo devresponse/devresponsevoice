@@ -10,7 +10,8 @@ import { reportDeadMansSwitch } from '@devresponse/voice-db';
 import { HeldCall } from './call.ts';
 import { env } from './env.ts';
 import { EVENTS_CHANNEL, HANDOFF_CHANNEL } from './handoff.ts';
-import { claimCalls } from './leases.ts';
+import { claimCalls, renewLeases } from './leases.ts';
+import { Limiter } from './limiter.ts';
 import { DEFAULT_TIMINGS, type RunnerTimings } from './timing.ts';
 import { errorName } from './util.ts';
 
@@ -25,6 +26,12 @@ export interface CallRunnerOptions {
   /** The most calls this copy holds at once (QUESTIONS.md Q4). Default 200. */
   maxCalls?: number;
   /**
+   * The most transactions the calls this copy holds run at once (review item 15): a few less than the
+   * pool's connections (DATABASE_POOL_MAX), so the sweep and the lease renewal always find one.
+   * Default DEFAULT_MAX_TRANSACTIONS.
+   */
+  maxTransactions?: number;
+  /**
    * Whether the copy runs its own timers. Default true. Tests that move a clock by hand pass false and
    * call `sweep`, `renew`, `tick` and `poll` themselves.
    */
@@ -32,6 +39,8 @@ export interface CallRunnerOptions {
 }
 
 export const DEFAULT_MAX_CALLS = 200;
+/** The pool's default size (DATABASE_POOL_MAX, 10) less two, for the sweep and the lease renewal. */
+export const DEFAULT_MAX_TRANSACTIONS = 8;
 
 export class CallRunner {
   readonly holder: string;
@@ -40,6 +49,7 @@ export class CallRunner {
   readonly #delegation: boolean;
   readonly #maxCalls: number;
   readonly #timers: boolean;
+  readonly #limiter: Limiter;
   readonly #calls = new Map<CallId, HeldCall>();
   readonly #intervals: Array<ReturnType<typeof setInterval>> = [];
   readonly #unlisten: Array<() => Promise<void>> = [];
@@ -57,6 +67,7 @@ export class CallRunner {
     this.#delegation = options.delegation ?? env.read().RUNNER_CLIENT_DELEGATION;
     this.#maxCalls = options.maxCalls ?? DEFAULT_MAX_CALLS;
     this.#timers = options.timers ?? true;
+    this.#limiter = new Limiter(options.maxTransactions ?? DEFAULT_MAX_TRANSACTIONS);
   }
 
   /** The calls this copy holds now. */
@@ -83,8 +94,22 @@ export class CallRunner {
     );
     await this.sweep();
     if (!this.#timers) return;
-    const every = (ms: number, work: () => Promise<unknown>) =>
-      this.#intervals.push(setInterval(() => void work().catch(() => undefined), ms));
+    // Each timer waits for its last run to end before starting another (review item 15): a slow
+    // database or vendor never piles runs up.
+    const every = (ms: number, work: () => Promise<unknown>) => {
+      let running = false;
+      this.#intervals.push(
+        setInterval(() => {
+          if (running) return;
+          running = true;
+          void work()
+            .catch(() => undefined)
+            .finally(() => {
+              running = false;
+            });
+        }, ms),
+      );
+    };
     every(this.timings.sweepMs, () => this.sweep());
     every(this.timings.renewMs, () => this.renew());
     every(this.timings.tickMs, () => this.tick());
@@ -127,6 +152,7 @@ export class CallRunner {
         state: lease.state,
         timings: this.timings,
         delegation: this.#delegation,
+        limiter: this.#limiter,
         onDone: (done) => this.#done(done),
       });
       this.#calls.set(lease.callId, call);
@@ -143,9 +169,23 @@ export class CallRunner {
     return claimed.length;
   }
 
-  /** Renews every lease this copy holds; a call whose lease was taken stops here. */
+  /**
+   * Renews every lease this copy holds in one statement, beside the calls' work queues, so a call
+   * whose work is slow keeps its lease (review item 15); a call whose lease was taken stops here. Then
+   * each call saves its state with a fenced write, in its queue.
+   */
   async renew(): Promise<void> {
-    await Promise.all([...this.#calls.values()].map((call) => call.renew()));
+    const held = [...this.#calls.values()];
+    if (held.length === 0) return;
+    let renewed: Set<CallId>;
+    try {
+      renewed = await renewLeases(this.#services.db, this.holder, this.timings.leaseMs, held);
+    } catch (error) {
+      this.#services.logger.error('renewing the leases failed', { error: errorName(error) });
+      renewed = new Set(held.map((call) => call.callId));
+    }
+    for (const call of held) if (!renewed.has(call.callId)) call.leaseLost();
+    await Promise.all(held.filter((call) => call.active).map((call) => call.save()));
   }
 
   /** Checks every held call's timers. */

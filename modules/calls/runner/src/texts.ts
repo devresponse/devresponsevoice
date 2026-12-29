@@ -42,9 +42,11 @@ export function transferFailureReason(sipCode: number | null): string | null {
 /**
  * The outcomes this package records (8 `calls.outcome`; IN-8; QUESTIONS.md Q11): `completed` (a
  * goodbye, either side hanging up), `transferred`, `silence`, `call_limit`, `no_minutes`, and for an
- * outbound call that never connected `busy`, `no_answer` or `failed`.
+ * outbound call that never connected `busy`, `no_answer` or `failed`; `engine_failed` for a call no
+ * copy can follow because its engine credential is gone (review item 12).
  */
 export type RunnerOutcome =
+  | 'engine_failed'
   | 'completed'
   | 'transferred'
   | 'silence'

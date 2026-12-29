@@ -34,6 +34,41 @@ export interface RunnerTimings {
   transferTimeoutMs: number;
   /** The wait before following a call again after its channel was lost (9.3). */
   refollowMs: number;
+  /**
+   * How long an outbound call may go unanswered, from its start, before the runner ends it as
+   * `no_answer` (review item 36). The carrier rings for CARRIER_DIAL_TIMEOUT_SECONDS (30 s) and the
+   * dialer may first move a leg that makes no progress to the next route (10 s each), so the runner's
+   * deadline sits well past both: it is the backstop for a leg whose end nobody reported.
+   */
+  ringTimeoutMs: number;
+  /**
+   * The longest the runner waits on one engine request (follow, hang-up, transfer, instruction),
+   * shorter than the lease, so a vendor that hangs can't hold the call's work queue (review item 15).
+   */
+  vendorTimeoutMs: number;
+  /** The longest a delegated question may take to answer; it runs beside the call's work queue. */
+  delegationTimeoutMs: number;
+  /** The first wait before a failed finish or hang-up is tried again; it doubles up to `retryMaxMs`. */
+  retryMinMs: number;
+  retryMaxMs: number;
+  /**
+   * How long a call this copy couldn't start (a database or vendor error while reading it) waits
+   * before a sweep takes it again (review item 3).
+   */
+  startRetryMs: number;
+}
+
+/** Tries of a finish that fails before the copy gives the call back for another sweep (review item 2). */
+export const FINISH_ATTEMPTS = 5;
+/**
+ * Tries of a hang-up the engine refuses before the call's record is finished anyway (review item 2):
+ * the engine's own limit (SessionPlan.maxDurationSeconds) ends the call there.
+ */
+export const HANGUP_ATTEMPTS = 6;
+
+/** The wait before try `attempt` (1 for the first retry), doubling from `min` up to `max`. */
+export function backoffMs(timings: Pick<RunnerTimings, 'retryMinMs' | 'retryMaxMs'>, attempt: number): number {
+  return Math.min(timings.retryMaxMs, timings.retryMinMs * 2 ** Math.max(0, Math.min(attempt - 1, 20)));
 }
 
 export const DEFAULT_TIMINGS: Readonly<RunnerTimings> = Object.freeze({
@@ -50,4 +85,10 @@ export const DEFAULT_TIMINGS: Readonly<RunnerTimings> = Object.freeze({
   limitWarningMs: 60_000,
   transferTimeoutMs: 60_000,
   refollowMs: 1_000,
+  ringTimeoutMs: 90_000,
+  vendorTimeoutMs: 5_000,
+  delegationTimeoutMs: 20_000,
+  retryMinMs: 1_000,
+  retryMaxMs: 30_000,
+  startRetryMs: 5_000,
 });
