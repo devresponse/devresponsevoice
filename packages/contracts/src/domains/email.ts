@@ -18,7 +18,10 @@ export const EMAIL_SUBJECT_MAX_CHARS = 998;
 export const EMAIL_BODY_MAX_CHARS = 200_000;
 
 export interface EmailSendInput {
-  /** The recipient's address, such as `ana@example.com`. One recipient: a thread is with one party. */
+  /**
+   * The recipient's address, such as `ana@example.com`. One recipient: a thread is with one party. On an
+   * answer in a thread the mail goes to the thread's counterpart, and `to` may be empty.
+   */
   to: string;
   /**
    * The subject. Empty on an answer in a thread: the thread's own subject with `Re: ` in front. At most

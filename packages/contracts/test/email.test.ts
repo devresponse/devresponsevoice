@@ -31,7 +31,11 @@ describe('FakeEmailService', () => {
       threadId: first.threadId,
     });
     expect(second.threadId).toBe(first.threadId);
-    expect(email.sentBy('org_a')).toHaveLength(2);
+    // An answer in a thread goes to its counterpart: `to` may be empty.
+    const third = await email.send(A, { to: '', subject: '', bodyText: 'Third', threadId: first.threadId });
+    expect(third.threadId).toBe(first.threadId);
+    await expect(email.send(A, { to: '', subject: '', bodyText: 'No thread' })).rejects.toThrow('email address');
+    expect(email.sentBy('org_a')).toHaveLength(3);
     expect(email.sentBy('org_b')).toEqual([]);
   });
 
