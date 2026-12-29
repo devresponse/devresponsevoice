@@ -160,6 +160,29 @@ describe('GET /v1/inbox/conversations/{id}', () => {
 });
 
 describe('PATCH /v1/inbox/conversations/{id}', () => {
+  it('takes the ETag of the conversation as it was read, with its items, until the conversation changes', async () => {
+    const cid = await smsConversation();
+    const at = `/v1/inbox/conversations/${cid}`;
+    const read = await api.call('GET', at, 'manager');
+    const short = await api.call('GET', `${at}?limit=1`, 'manager');
+    const snoozed = await api.call(
+      'PATCH',
+      at,
+      'manager',
+      { snoozed_until: minutes(60).toISOString() },
+      { 'if-match': read.etag as string },
+    );
+    expect(snoozed.status).toBe(200);
+    // Both were read before the change, so neither counts any more.
+    for (const etag of [read.etag, short.etag]) {
+      const late = await api.call('PATCH', at, 'manager', { status: 'done' }, { 'if-match': etag as string });
+      expect(late.status).toBe(412);
+    }
+    const again = await api.call('GET', `${at}?limit=1`, 'manager');
+    const done = await api.call('PATCH', at, 'manager', { status: 'done' }, { 'if-match': again.etag as string });
+    expect(done.status).toBe(200);
+  });
+
   it('snoozes, wakes, assigns and closes, each with its event, and checks If-Match', async () => {
     const cid = await smsConversation();
     const until = minutes(60).toISOString();

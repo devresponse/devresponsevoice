@@ -102,6 +102,21 @@ routes.openapi(inbox.listInboxConversations, async (c) => {
   return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor({ ...page.next }) }, 200);
 });
 
+/**
+ * The ETag of a conversation read with its items: `"<the conversation's>.<the whole answer's>"`. The second
+ * part changes with the items, so a cached answer is never stale; the first is what a change compares, so
+ * the tag of any page of the items serves as its If-Match (`readTag`).
+ */
+function detailTag(conversation: unknown, answer: unknown): string {
+  return `${etagOf(conversation).slice(0, -1)}.${etagOf(answer).slice(1)}`;
+}
+
+/** The tag in `If-Match` that was read with the items of the conversation as it is now, else its own tag. */
+function readTag(header: string | undefined, current: string): string {
+  const tags = (header ?? '').split(',').map((tag) => tag.trim());
+  return tags.find((tag) => tag.startsWith(`${current.slice(0, -1)}.`)) ?? current;
+}
+
 routes.openapi(inbox.getInboxConversation, async (c) => {
   const { id } = c.req.valid('param');
   const query = c.req.valid('query');
@@ -113,14 +128,13 @@ routes.openapi(inbox.getInboxConversation, async (c) => {
       ...(before === undefined ? {} : { before: { at: before.at, id: before.id } }),
     }),
   );
-  return c.json(
-    {
-      ...detail.conversation,
-      items: detail.items,
-      older_items_cursor: detail.older === null ? null : encodeCursor({ ...detail.older }),
-    },
-    200,
-  );
+  const answer = {
+    ...detail.conversation,
+    items: detail.items,
+    older_items_cursor: detail.older === null ? null : encodeCursor({ ...detail.older }),
+  };
+  c.header('etag', detailTag(detail.conversation, answer));
+  return c.json(answer, 200);
 });
 
 routes.openapi(inbox.patchInboxConversation, async (c) => {
@@ -128,7 +142,9 @@ routes.openapi(inbox.patchInboxConversation, async (c) => {
   const body = c.req.valid('json');
   const s = services(c);
   const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
-    patchConversation(tx, actorOf(c.get('caller')), id, body, s.now(), (current) => assertIfMatch(c, etagOf(current))),
+    patchConversation(tx, actorOf(c.get('caller')), id, body, s.now(), (current) =>
+      assertIfMatch(c, readTag(c.req.header('if-match'), etagOf(current))),
+    ),
   );
   c.header('etag', etagOf(changed));
   return c.json(changed, 200);
