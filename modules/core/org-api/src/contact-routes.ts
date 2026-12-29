@@ -1,6 +1,8 @@
 // `/v1/contacts` (design 10.4 "Contacts"). Under `DR-Act-As`, staff may add, correct and block a
 // contact, never unblock or delete one: the API kit's `authorize` refuses those from the path
-// (contracts `ACT_AS_WRITES`, Q242), so these handlers need not check it again.
+// (contracts `ACT_AS_WRITES`, Q242), so these handlers need not check it again. A change sent with
+// `If-Match` reads the contact FOR UPDATE before comparing, so no other change slips in between the
+// comparison and the write (review item 32).
 
 import {
   assertIfMatch,
@@ -73,7 +75,7 @@ export function registerContactRoutes(routes: ReturnType<typeof createRouter>): 
     const { db, now } = services(c);
     const service = new PgContactService({ now });
     const contact = await withOrg(db, c.get('orgId'), async (tx) => {
-      assertIfMatch(c, etagOf(contactJson(await service.require(tx, id))));
+      assertIfMatch(c, etagOf(contactJson(await service.require(tx, id, { lock: true }))));
       return service.update(tx, id, body);
     });
     return c.json(contactJson(contact), 200);
@@ -84,7 +86,7 @@ export function registerContactRoutes(routes: ReturnType<typeof createRouter>): 
     const { db, now } = services(c);
     const service = new PgContactService({ now });
     await withOrg(db, c.get('orgId'), async (tx) => {
-      assertIfMatch(c, etagOf(contactJson(await service.require(tx, id))));
+      assertIfMatch(c, etagOf(contactJson(await service.require(tx, id, { lock: true }))));
       await service.delete(tx, id);
     });
     return c.body(null, 204);

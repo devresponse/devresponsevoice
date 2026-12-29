@@ -18,6 +18,7 @@ import {
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { convertGreeting } from '../src/greetings.ts';
 import { convertGreetingJob } from '../src/jobs.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
@@ -172,6 +173,34 @@ describe('/v1/agents', () => {
     expect(deleted.status).toBe(204);
     expect((await api.call('GET', `/v1/agents/${id}`, 'admin')).status).toBe(404);
     expect(sent).toEqual([]);
+  });
+
+  it('an If-Match change compares against the agent as it is once a concurrent change commits (review item 32)', async () => {
+    const id = (await api.call('POST', '/v1/agents', 'admin', AGENT)).body.id as string;
+    const read = await api.call('GET', `/v1/agents/${id}`, 'admin');
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const other = asOrg(database, ORG, 'core', async (db) => {
+      await db.updateTable('core.agents').set({ name: 'Renamed' }).where('id', '=', id).execute();
+      await gate;
+    });
+    const waiting = () =>
+      database.db.transaction().execute(async (trx) => {
+        await sql`set local role none`.execute(trx);
+        const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
+          trx,
+        );
+        return rows[0]?.n ?? 0;
+      });
+    const ours = api.call('PATCH', `/v1/agents/${id}`, 'admin', { name: 'Mine' }, { 'if-match': read.etag ?? '' });
+    for (let i = 0; i < 200 && (await waiting()) === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(await waiting()).toBeGreaterThan(0);
+    release();
+    await other;
+    expect((await ours).status).toBe(412);
+    expect((await api.call('GET', `/v1/agents/${id}`, 'admin')).body.name).toBe('Renamed');
   });
 
   it('pages agents in ID order', async () => {

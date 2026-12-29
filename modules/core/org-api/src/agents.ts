@@ -122,10 +122,12 @@ export async function listAgents(
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
 
-export async function getAgent(tx: OrgTransaction, id: string): Promise<AgentRow> {
-  const row = await core(tx, (db) =>
-    db.selectFrom('core.agents').selectAll().where('id', '=', id).where('deleted_at', 'is', null).executeTakeFirst(),
-  );
+/** A live agent, or `not_found`. `lock` reads it FOR UPDATE, for a change that compares it first (If-Match). */
+export async function getAgent(tx: OrgTransaction, id: string, lock = false): Promise<AgentRow> {
+  const row = await core(tx, (db) => {
+    const query = db.selectFrom('core.agents').selectAll().where('id', '=', id).where('deleted_at', 'is', null);
+    return (lock ? query.forUpdate() : query).executeTakeFirst();
+  });
   if (row === undefined) throw notFound();
   return row as unknown as AgentRow;
 }

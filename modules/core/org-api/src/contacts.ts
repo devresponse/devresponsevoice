@@ -126,8 +126,33 @@ function contacts(db: CoreDb) {
     });
 }
 
-async function readContact(db: CoreDb, id: string): Promise<ContactRow | undefined> {
-  return (await contacts(db).where('c.id', '=', id).executeTakeFirst()) as ContactRow | undefined;
+async function readContact(db: CoreDb, id: string, lock = false): Promise<ContactRow | undefined> {
+  const query = contacts(db).where('c.id', '=', id);
+  return (await (lock ? query.forUpdate('c') : query).executeTakeFirst()) as ContactRow | undefined;
+}
+
+/** The contact a merged one now is: its `merged_into_id`, followed to the end (core keeps chains one step long). */
+async function survivorOf(db: CoreDb, id: string): Promise<string | null> {
+  let current = id;
+  for (let step = 0; step < 16; step += 1) {
+    const row = await db
+      .selectFrom('core.contacts')
+      .select('merged_into_id')
+      .where('id', '=', current)
+      .executeTakeFirst();
+    if (row === undefined) return null;
+    if (row.merged_into_id === null) return current;
+    current = row.merged_into_id;
+  }
+  return null;
+}
+
+/** A live contact, locked for a change when asked; `not_found` (naming the survivor) for a merged one. */
+async function liveContact(db: CoreDb, id: string, lock = false): Promise<ContactRow> {
+  const row = await readContact(db, id, lock);
+  if (row === undefined) throw contactNotFound();
+  if (row.merged_into_id !== null) throw mergedAway(row.merged_into_id);
+  return row;
 }
 
 async function identitiesOf(db: CoreDb, contactId: string): Promise<ContactIdentityRef[]> {
@@ -178,8 +203,12 @@ export class PgContactService implements ContactService {
     this.#now = options.now ?? (() => new Date());
   }
 
+  /** The contact, or the one it was merged into (a caller may hold a merged contact's ID); null when gone. */
   async get(tx: OrgTransaction, id: ContactId): Promise<ContactRecord | null> {
-    const row = await core(tx, (db) => readContact(db, id));
+    const row = await core(tx, async (db) => {
+      const live = await survivorOf(db, id);
+      return live === null ? undefined : readContact(db, live);
+    });
     return row === undefined ? null : contactRecord(row);
   }
 
@@ -291,8 +320,9 @@ export class PgContactService implements ContactService {
     }
     const now = this.#now();
     return core(tx, async (db) => {
-      const current = await readContact(db, id);
-      if (current === undefined) throw contactNotFound();
+      // Locked, and live: a merged contact's identities went to its survivor, and a change here must
+      // not give it new ones (review item 27).
+      const current = await liveContact(db, id, true);
       let identitiesChanged = false;
       if (fields.phone !== undefined && fields.phone !== current.phone) {
         await setPrimary(db, phoneIdentity(tx.orgId, id, fields.phone, now), numberTaken);
@@ -327,6 +357,7 @@ export class PgContactService implements ContactService {
   async setBlocked(tx: OrgTransaction, id: ContactId, blocked: boolean): Promise<StoredContact> {
     const now = this.#now();
     const changed = await core(tx, async (db) => {
+      await liveContact(db, id, true);
       const row = await db
         .updateTable('core.contacts')
         .set(blocked ? { blocked_at: now, updated_at: now } : { blocked_at: null, updated_at: now })
@@ -345,14 +376,27 @@ export class PgContactService implements ContactService {
    */
   async delete(tx: OrgTransaction, id: ContactId): Promise<void> {
     await core(tx, async (db) => {
+      await liveContact(db, id, true);
       const identities = await identitiesOf(db, id);
-      let deleted: { id: string; version: string } | undefined;
+      // The contacts merged into it are the same person, kept only to point here: they go first
+      // (each with its own event), or their merged_into_id would keep this one.
+      const losers = await db
+        .selectFrom('core.contacts')
+        .select('id')
+        .where('merged_into_id', '=', id)
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+      const deleted: Array<{ id: string; version: string; identities: ContactIdentityRef[] }> = [];
       try {
-        deleted = await db
-          .deleteFrom('core.contacts')
-          .where('id', '=', id)
-          .returning(['id', 'version'])
-          .executeTakeFirst();
+        for (const contactId of [...losers.map((row) => row.id), id]) {
+          const gone = await db
+            .deleteFrom('core.contacts')
+            .where('id', '=', contactId)
+            .returning(['id', 'version'])
+            .executeTakeFirst();
+          if (gone !== undefined) deleted.push({ ...gone, identities: contactId === id ? identities : [] });
+        }
       } catch (error) {
         if (isForeignKeyViolation(error)) {
           throw new DomainError(
@@ -362,11 +406,13 @@ export class PgContactService implements ContactService {
         }
         throw error;
       }
-      if (deleted === undefined) throw contactNotFound();
+      if (!deleted.some((row) => row.id === id)) throw contactNotFound();
       // A delete is no update, so the row's version never moves past its last change: the event takes
       // the next one, so a consumer that applied that change still applies the delete.
-      const gone = { id: deleted.id, version: Number(deleted.version) + 1 };
-      await publish(tx, db, CONTACT_EVENTS.deleted, gone, { identities });
+      for (const row of deleted) {
+        const gone = { id: row.id, version: Number(row.version) + 1 };
+        await publish(tx, db, CONTACT_EVENTS.deleted, gone, { identities: row.identities });
+      }
     });
   }
 
@@ -380,8 +426,17 @@ export class PgContactService implements ContactService {
     if (loserId === winnerId) throw new DomainError('invalid_input', 'A contact cannot be merged into itself.');
     const now = this.#now();
     return core(tx, async (db) => {
-      const winner = await readContact(db, winnerId);
-      const loser = await readContact(db, loserId);
+      // Both rows locked in ID order, so two merges (or a merge and a change) touching the same
+      // contacts never deadlock and see each other's result.
+      const locked = await db
+        .selectFrom('core.contacts')
+        .select(['id', 'merged_into_id'])
+        .where('id', 'in', [loserId, winnerId])
+        .orderBy('id')
+        .forUpdate()
+        .execute();
+      const winner = locked.find((row) => row.id === winnerId);
+      const loser = locked.find((row) => row.id === loserId);
       if (winner === undefined || loser === undefined) throw contactNotFound();
       if (loser.merged_into_id !== null || winner.merged_into_id !== null) {
         throw new DomainError('conflict', 'A merged contact cannot be merged again.');
@@ -415,8 +470,16 @@ export class PgContactService implements ContactService {
         .updateTable('core.contacts')
         .set({ merged_into_id: winnerId, updated_at: now })
         .where('id', '=', loserId)
+        .where('merged_into_id', 'is', null)
         .returning(['id', 'version'])
         .executeTakeFirstOrThrow();
+      // Contacts merged into the loser earlier now point at the winner, so a chain is never longer
+      // than one step. Their events said where they went then; consumers follow merged_into_id.
+      await db
+        .updateTable('core.contacts')
+        .set({ merged_into_id: winnerId, updated_at: now })
+        .where('merged_into_id', '=', loserId)
+        .execute();
       const won = await db
         .updateTable('core.contacts')
         .set({ updated_at: now })
@@ -429,15 +492,18 @@ export class PgContactService implements ContactService {
     });
   }
 
-  /** The contact, or `not_found`. */
-  async require(tx: OrgTransaction, id: ContactId): Promise<StoredContact> {
-    return this.#require(tx, id);
+  /** The live contact, or `not_found`; `{ lock: true }` locks its row for the change that follows. */
+  async require(tx: OrgTransaction, id: ContactId, options: { lock?: boolean } = {}): Promise<StoredContact> {
+    return this.#require(tx, id, options.lock === true);
   }
 
-  async #require(tx: OrgTransaction, id: ContactId): Promise<StoredContact> {
-    const row = await core(tx, (db) => readContact(db, id));
-    if (row === undefined) throw contactNotFound();
-    return storedContact(row);
+  /**
+   * The contact, or `not_found`; a merged one is `not_found` too, naming the contact it was merged
+   * into, as merged contacts are gone from the list (QUESTIONS.md Q36). `lock` reads it FOR UPDATE,
+   * for a change that compares it first (If-Match).
+   */
+  async #require(tx: OrgTransaction, id: ContactId, lock = false): Promise<StoredContact> {
+    return storedContact(await core(tx, (db) => liveContact(db, id, lock)));
   }
 }
 
@@ -510,8 +576,34 @@ async function insertIdentity(db: CoreDb, values: IdentityValues, taken: () => D
   }
 }
 
-/** Puts `values` in place of the contact's primary identity of its kind, or adds it when it has none. */
+/**
+ * Puts `values` in place of the contact's primary identity of its kind, or adds it when it has none.
+ * When the contact already has the value as another identity of that kind (one a merge brought), that
+ * one becomes the primary in place of the old.
+ */
 async function setPrimary(db: CoreDb, values: IdentityValues, taken: () => DomainError): Promise<void> {
+  const own = await db
+    .selectFrom('core.contact_identities')
+    .select(['id', 'is_primary'])
+    .where('contact_id', '=', values.contact_id)
+    .where('kind', '=', values.kind)
+    .where('value_norm', '=', values.value_norm)
+    .executeTakeFirst();
+  if (own !== undefined) {
+    if (own.is_primary) return;
+    await db
+      .deleteFrom('core.contact_identities')
+      .where('contact_id', '=', values.contact_id)
+      .where('kind', '=', values.kind)
+      .where('is_primary', '=', true)
+      .execute();
+    await db
+      .updateTable('core.contact_identities')
+      .set({ is_primary: true, value: values.value, updated_at: values.updated_at })
+      .where('id', '=', own.id)
+      .execute();
+    return;
+  }
   try {
     const changed = await db
       .updateTable('core.contact_identities')
@@ -535,6 +627,10 @@ export function createContactService(options: PgContactServiceOptions = {}): PgC
 
 function contactNotFound(): DomainError {
   return new DomainError('not_found', 'No contact with that ID in this organization.');
+}
+
+function mergedAway(into: string): DomainError {
+  return new DomainError('not_found', `That contact was merged into ${into}; use that one.`);
 }
 
 function numberTaken(): DomainError {
