@@ -230,20 +230,20 @@ Everything Postgres writes is on the `postgres-data` volume, mounted at `/var/li
 
 | Job | When (UTC) | Deletes |
 | --- | --- | --- |
-| `retention.purge` | 03:17 daily | Each organization's call turns (`call_turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `usage` older than 7 years |
+| `retention.purge` | 03:17 daily | Each organization's call turns (`calls.turns`) and summaries past its transcript retention, and recordings past its recording retention (the files, and the key on the row); `billing.usage` older than 7 years |
 | `calls.messages_retention` | 03:27 daily | Messages (calls' callback requests, safety-net voicemails with no recording kept, chat hand-offs) and proof words past each organization's transcript retention |
 | `safety_net.purge` | 03:37 daily | Safety-net voicemail recordings past each organization's recording retention (the files, and the key on the row; the message stays) |
 | `orgs.purge_sweep`, then `orgs.purge` | 03:47 daily | Every row of an organization whose retention has ended since the kit deleted it |
-| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`do_not_call`) past their `expires_at`, 1,000 per transaction |
-| `chat.retention` | 04:07 daily | Text chats (`chat_conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
-| `knowledge.drift` | 04:13 daily | Unanswered questions (`kb_unanswered_questions`) past each organization's transcript retention |
+| `consent.do_not_call_purge` | 03:53 daily | Do-not-call entries (`calls.do_not_call`) past their `expires_at`, 1,000 per transaction |
+| `chat.retention` | 04:07 daily | Text chats (`chat.conversations`) 90 days after their last message, those with no message after a day, and deleted widgets with none left |
+| `knowledge.drift` | 04:13 daily | Unanswered questions (`knowledge.unanswered_questions`) past each organization's transcript retention |
 | `knowledge.deletion_sweep` | hourly at :23 | Nothing itself: it sends each document deletion still running again, and that deletes the document's chunks and vectors |
 | `events.purge` | every 10 minutes | Events older than 24 hours, and finished webhook deliveries older than 30 days |
-| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`observability_metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
+| `observability.roll_up` | hourly at :23 | Rolls metric minutes older than 4 days into hours (`ops.metric_points`), and deletes hours older than 13 months and probe results older than 30 days |
 | `uploads.cleanup` | every 15 minutes | Uploads left unattached for 24 hours |
 | pg-boss's upkeep | in each runner | Finished jobs older than 7 days (schema `pgboss`; pg-boss's default) |
 
-Tables no job trims by age, such as the knowledge tables (`kb_*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
+Tables no job trims by age, such as the knowledge module's tables (`knowledge.*`), grow with what organizations store until they delete it or leave: that growth needs a bigger volume.
 
 Deleted rows don't give room back to the volume: once a vacuum has passed, Postgres reuses it for the same table's new rows. So purges slow the growth; they don't lower the use, and they can't help once the volume is full. Autovacuum runs on its own; after a large purge, `VACUUM (VERBOSE) <table>` makes the room reusable at once. `VACUUM FULL <table>` copies a table to give its room back to the file system, but it blocks the table's reads and writes while it runs, it needs room for the copy, and Railway's count may not go down: use it only for a table that is mostly dead rows, once the volume has room, and with the integrator. A `CHECKPOINT` frees next to nothing. Never delete files under `/var/lib/postgresql/18/docker` (the data, with `pg_wal`) or run `pg_resetwal`: recovery and restores need that WAL.
 

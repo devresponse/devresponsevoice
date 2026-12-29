@@ -472,7 +472,7 @@ function turnsOf(detail: { turns: Array<{ speaker: string; text: string }> }): s
   return detail.turns.map((turn) => [turn.speaker, turn.text]);
 }
 
-/** Who holds a call of the first organization now, and at which epoch (9.3; call_state, while the call is up). */
+/** Who holds a call of the first organization now, and at which epoch (9.3; calls.state, while the call is up). */
 async function leaseOf(callId: CallId): Promise<{ holder: string | null; epoch: number } | undefined> {
   const row = await withOrg(database.db, ORG_A, (tx) =>
     inModule(tx, 'calls', (trx) =>
