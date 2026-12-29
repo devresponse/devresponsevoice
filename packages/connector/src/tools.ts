@@ -449,9 +449,9 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'get_platform_activity',
     title: 'Jobs, audit log, keys and drills',
     description:
-      "Lists background jobs (failed ones need attention), the operators' audit log, customers' vendor keys that need a check, do-not-call list checks, or one drill's result. Without steps it lists failed jobs.",
+      "Lists background jobs (failed ones need attention), events a part of Voice gave up on, the operators' audit log, customers' vendor keys that need a check, do-not-call list checks, or one drill's result. Without steps it lists failed jobs.",
     kind: 'read',
-    actions: ['listJobs', 'listOpsAudit', 'listOpsCredentials', 'listDnclScrubs', 'getDrill'],
+    actions: ['listJobs', 'listDeadLetters', 'listOpsAudit', 'listOpsCredentials', 'listDnclScrubs', 'getDrill'],
     defaults: [{ action: 'listJobs', status: 'failed' }],
   },
   {
@@ -490,9 +490,10 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
   {
     name: 'manage_job',
     title: 'Retry or cancel a job',
-    description: 'Runs a failed background job again, or cancels one.',
+    description:
+      'Runs a failed background job again, or cancels one. Also gives an event that a part of Voice gave up on to it once more, or gives up on it for good.',
     kind: 'write',
-    actions: ['retryJob', 'cancelJob'],
+    actions: ['retryJob', 'cancelJob', 'replayDeadLetter', 'discardDeadLetter'],
   },
   {
     name: 'hang_up_call',

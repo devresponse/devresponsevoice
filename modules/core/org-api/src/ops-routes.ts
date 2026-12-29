@@ -7,7 +7,14 @@
 import { type createRouter, decodeCursor, encodeCursor, opsPlatform, services } from '@devresponse/voice-api-kit';
 import { DomainError } from '@devresponse/voice-contracts';
 import { type AnyTransaction, inModule, withPlatform } from '@devresponse/voice-db';
-import type { JobRecord } from '@devresponse/voice-jobs';
+import {
+  type DeadLetter,
+  discardDeadLetter,
+  getDeadLetter,
+  type JobRecord,
+  listDeadLetters,
+  replayDeadLetterJob,
+} from '@devresponse/voice-jobs';
 import { sql } from 'kysely';
 import { core } from './db.ts';
 import { seenCopies } from './heartbeat.ts';
@@ -131,6 +138,33 @@ async function jobOrMissing(s: ServicesOf, id: string): Promise<JobRecord> {
   return job;
 }
 
+/** A dead letter as the API shows it (DeadLetterSchema). */
+export function deadLetterJson(letter: DeadLetter) {
+  return {
+    consumer: letter.consumer,
+    event_id: letter.eventId,
+    module: letter.module,
+    event_type: letter.eventType,
+    org_id: letter.orgId,
+    attempts: letter.attempts,
+    last_error: letter.lastError,
+    status: letter.status,
+    first_failed_at: letter.firstFailedAt.toISOString(),
+    dead_at: letter.deadAt.toISOString(),
+    resolved_at: letter.resolvedAt?.toISOString() ?? null,
+  };
+}
+
+/** The dead letter, still dead; not_found or conflict otherwise. */
+async function deadLetterOrRefuse(s: ServicesOf, consumer: string, eventId: string): Promise<DeadLetter> {
+  const letter = await getDeadLetter(s.db, consumer, eventId);
+  if (letter === null) throw new DomainError('not_found', 'That consumer gave up on no such event.');
+  if (letter.status !== 'dead') {
+    throw new DomainError('conflict', `That dead letter was already ${letter.status}.`);
+  }
+  return letter;
+}
+
 function jobPosition(cursor: string | undefined): { at: string; id: string } | undefined {
   if (cursor === undefined) return undefined;
   const { at, id } = decodeCursor(cursor);
@@ -179,6 +213,50 @@ export function registerOpsRoutes(routes: Router): void {
     if (!(await s.jobs.cancel(id)))
       throw new DomainError('conflict', 'Only a job that is waiting or running can be cancelled.');
     return c.json(jobJson(await jobOrMissing(s, id)), 200);
+  });
+
+  routes.openapi(opsPlatform.listDeadLetters, async (c) => {
+    const query = c.req.valid('query');
+    const letters = await listDeadLetters(services(c).db, {
+      ...(query.status === undefined ? {} : { status: query.status }),
+      ...(query.consumer === undefined ? {} : { consumer: query.consumer }),
+      ...(query.limit === undefined ? {} : { limit: query.limit }),
+    });
+    return c.json({ items: letters.map(deadLetterJson) }, 200);
+  });
+
+  routes.openapi(opsPlatform.replayDeadLetter, async (c) => {
+    const { consumer, event_id: eventId } = c.req.valid('param');
+    const s = services(c);
+    const letter = await deadLetterOrRefuse(s, consumer, eventId);
+    await s.jobs.send(replayDeadLetterJob, {
+      consumer: letter.consumer,
+      eventId: letter.eventId,
+      ...(letter.orgId === null ? {} : { orgId: letter.orgId }),
+    });
+    s.logger.info('ops: queued the replay of a dead letter', {
+      consumer: letter.consumer,
+      event_id: letter.eventId,
+      event_type: letter.eventType,
+    });
+    return c.json({ status: 'accepted' as const }, 202);
+  });
+
+  routes.openapi(opsPlatform.discardDeadLetter, async (c) => {
+    const { consumer, event_id: eventId } = c.req.valid('param');
+    const s = services(c);
+    await deadLetterOrRefuse(s, consumer, eventId);
+    if (!(await discardDeadLetter(s.db, consumer, eventId))) {
+      throw new DomainError('conflict', 'That dead letter was replayed or discarded meanwhile.');
+    }
+    const letter = await getDeadLetter(s.db, consumer, eventId);
+    if (letter === null) throw new DomainError('not_found', 'That consumer gave up on no such event.');
+    s.logger.info('ops: discarded a dead letter', {
+      consumer: letter.consumer,
+      event_id: letter.eventId,
+      event_type: letter.eventType,
+    });
+    return c.json(deadLetterJson(letter), 200);
   });
 
   routes.openapi(opsPlatform.listOpsAudit, async (c) => {

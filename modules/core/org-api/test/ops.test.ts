@@ -3,9 +3,10 @@
 // hang-up and the purge of call content moved to modules/calls/history.
 
 import type { KitCaller } from '@devresponse/voice-contracts';
-import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
-import type { JobRecord } from '@devresponse/voice-jobs';
+import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { asJobs, type JobRecord } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { createHeartbeat, HEARTBEAT_SEEN_WITHIN_MS } from '../src/heartbeat.ts';
 import { purgeRetentionJob } from '../src/jobs.ts';
 import { purgeExpired } from '../src/retention.ts';
@@ -40,6 +41,20 @@ function jobRecord(status: JobRecord['status']): JobRecord {
 }
 
 let job: JobRecord | null;
+let sent: Array<{ name: string; data: unknown }> = [];
+
+const EVENT_ID = '0d6a3f9e-5b1c-4e8a-9f27-3c4b5a6d7e81';
+const OTHER_EVENT_ID = '1e7b4a0f-6c2d-4f9b-8a38-4d5c6b7e8f92';
+
+async function seedDeadLetter(eventId: string, consumer: string, deadAt: string) {
+  await asJobs(database.db, (trx) =>
+    sql`
+      insert into voice.relay_dead_letters
+        (consumer, event_id, module, event_type, org_id, attempts, last_error, first_failed_at, dead_at)
+      values (${consumer}, ${eventId}::uuid, 'chat', 'chat.handoff.requested.v1', ${ORG}, 8, 'TypeError: boom',
+              ${deadAt}::timestamptz - interval '10 minutes', ${deadAt}::timestamptz)`.execute(trx),
+  );
+}
 let api: TestApi;
 let used = 0;
 
@@ -114,8 +129,13 @@ beforeEach(async () => {
     );
   }
   job = jobRecord('failed');
+  sent = [];
+  await asJobs(database.db, (trx) => sql`delete from voice.relay_dead_letters`.execute(trx));
   const jobs = {
-    send: sendNothing(),
+    send: async (definition: { name: string }, data: unknown) => {
+      sent.push({ name: definition.name, data });
+      return `job_${sent.length}`;
+    },
     metrics: async () => [
       { name: 'greetings.convert', ready: 4, deferred: 1, active: 0, failed: 2, oldestReadySeconds: 12 },
       { name: 'orgs.sync', ready: 0, deferred: 0, active: 1, failed: 0, oldestReadySeconds: null },
@@ -163,6 +183,69 @@ describe('/v1/ops', () => {
     expect((await api.call('POST', '/v1/ops/jobs/00000000-0000-4000-8000-000000000000/retry', 'operator')).status).toBe(
       404,
     );
+  });
+
+  it('lists, replays and discards the events a consumer gave up on', async () => {
+    await seedDeadLetter(EVENT_ID, 'inbox_chat', '2026-12-09T08:30:00Z');
+    await seedDeadLetter(OTHER_EVENT_ID, 'sms_contacts', '2026-12-09T08:10:00Z');
+
+    const list = await api.call('GET', '/v1/ops/jobs/dead-letters', 'reader');
+    expect(list.status).toBe(200);
+    expect(list.body.items.map((one: { consumer: string }) => one.consumer)).toEqual(['sms_contacts', 'inbox_chat']);
+    expect(list.body.items[1]).toEqual({
+      consumer: 'inbox_chat',
+      event_id: EVENT_ID,
+      module: 'chat',
+      event_type: 'chat.handoff.requested.v1',
+      org_id: ORG,
+      attempts: 8,
+      last_error: 'TypeError: boom',
+      status: 'dead',
+      first_failed_at: '2026-12-09T08:20:00.000Z',
+      dead_at: '2026-12-09T08:30:00.000Z',
+      resolved_at: null,
+    });
+    const one = await api.call('GET', '/v1/ops/jobs/dead-letters?consumer=inbox_chat&limit=5', 'reader');
+    expect(one.body.items.map((letter: { event_id: string }) => letter.event_id)).toEqual([EVENT_ID]);
+
+    // Reading is for voice.ops.read; replaying and discarding need voice.ops.manage.
+    expect((await api.call('POST', `/v1/ops/jobs/dead-letters/inbox_chat/${EVENT_ID}/replay`, 'reader')).status).toBe(
+      403,
+    );
+    expect((await api.call('GET', '/v1/ops/jobs/dead-letters', 'member')).status).toBe(403);
+
+    const replay = await api.call('POST', `/v1/ops/jobs/dead-letters/inbox_chat/${EVENT_ID}/replay`, 'operator');
+    expect(replay.status).toBe(202);
+    expect(replay.body).toEqual({ status: 'accepted' });
+    expect(sent).toEqual([
+      { name: 'events.replay_dead_letter', data: { consumer: 'inbox_chat', eventId: EVENT_ID, orgId: ORG } },
+    ]);
+
+    const discarded = await api.call(
+      'POST',
+      `/v1/ops/jobs/dead-letters/sms_contacts/${OTHER_EVENT_ID}/discard`,
+      'operator',
+    );
+    expect(discarded.status).toBe(200);
+    expect(discarded.body).toMatchObject({ consumer: 'sms_contacts', status: 'discarded' });
+    expect(discarded.body.resolved_at).not.toBeNull();
+    // Once resolved, neither can happen again; an unknown one is not found.
+    expect(
+      (await api.call('POST', `/v1/ops/jobs/dead-letters/sms_contacts/${OTHER_EVENT_ID}/discard`, 'operator')).status,
+    ).toBe(409);
+    expect(
+      (await api.call('POST', `/v1/ops/jobs/dead-letters/sms_contacts/${OTHER_EVENT_ID}/replay`, 'operator')).status,
+    ).toBe(409);
+    expect((await api.call('POST', `/v1/ops/jobs/dead-letters/inbox_sms/${EVENT_ID}/discard`, 'operator')).status).toBe(
+      404,
+    );
+    expect((await api.call('POST', '/v1/ops/jobs/dead-letters/Not-A-Name/x/replay', 'operator')).status).toBe(422);
+
+    const still = await api.call('GET', '/v1/ops/jobs/dead-letters', 'reader');
+    expect(still.body.items.map((letter: { consumer: string }) => letter.consumer)).toEqual(['inbox_chat']);
+    const gone = await api.call('GET', '/v1/ops/jobs/dead-letters?status=discarded', 'reader');
+    expect(gone.body.items.map((letter: { consumer: string }) => letter.consumer)).toEqual(['sms_contacts']);
+    expect(sent).toHaveLength(1);
   });
 
   it('sums usage per organization in each one’s own month', async () => {

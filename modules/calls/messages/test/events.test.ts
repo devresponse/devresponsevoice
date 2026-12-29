@@ -114,10 +114,24 @@ describe('calls messages events', () => {
       }),
     );
     await handle(message.id, true);
-    expect((await outbox('chat', message.id)).map((event) => [event.type, event.aggregate_type])).toEqual([
-      ['chat.handoff.requested.v1', 'handoff'],
-      ['chat.handoff.handled.v1', 'handoff'],
+    const events = await outbox('chat', message.id);
+    expect(events.map((event) => [event.type, event.aggregate_type, event.aggregate_version])).toEqual([
+      ['chat.handoff.requested.v1', 'chat_handoff', '1'],
+      ['chat.handoff.handled.v1', 'chat_handoff', '2'],
     ]);
+    // The chat module's own payload: the conversation and the visitor's words, cut to a preview.
+    expect(events[0]?.payload).toMatchObject({
+      org_id: ORG,
+      conversation_id: 'chc_events',
+      handoff_id: message.id,
+      name: 'Visitor',
+      phone: CALLER,
+      text_preview: 'Please call me back.',
+      handled: false,
+      handled_at: null,
+      version: 1,
+    });
+    expect(events[1]?.payload).toMatchObject({ handled: true, version: 2 });
     expect(await outbox('calls', message.id)).toEqual([]);
     expect(h.events.forOrg(ORG).map((event) => event.type)).toEqual(['message.created']);
   });

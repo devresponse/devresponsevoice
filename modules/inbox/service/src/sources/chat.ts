@@ -19,6 +19,7 @@ export const CHAT_PATTERNS = [
   'chat.chat_message.updated.v1',
   'chat.handoff.requested.v1',
   'chat.handoff.handled.v1',
+  'chat.handoff.deleted.v1',
 ] as const;
 
 type Payload = Record<string, unknown>;

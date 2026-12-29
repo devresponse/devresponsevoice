@@ -665,7 +665,7 @@ describe("the operator's connector", () => {
       await run('list_customers', 'getOpsOrg', { id: ORG });
       await run('list_customers', 'getOpsChatOrg', { id: ORG });
       await run('search_all_calls', 'listOpsCalls', { org: ORG });
-      for (const action of ['listJobs', 'listOpsAudit', 'listOpsCredentials']) {
+      for (const action of ['listJobs', 'listDeadLetters', 'listOpsAudit', 'listOpsCredentials']) {
         await run('get_platform_activity', action);
       }
       await run('get_platform_costs', 'getOpsUsage');
@@ -720,6 +720,11 @@ describe("the operator's connector", () => {
       await run('manage_job', 'cancelJob', { id: jobId });
       await refusal(run('manage_job', 'retryJob', { id: jobId }), 'conflict');
       done.add('retryJob');
+      const letter = { consumer: 'inbox_chat', event_id: '2f8c5b1a-7d3e-4a0b-9c49-5e6d7f8a9b03' };
+      await refusal(run('manage_job', 'replayDeadLetter', letter), 'not_found');
+      await refusal(run('manage_job', 'discardDeadLetter', letter), 'not_found');
+      done.add('replayDeadLetter');
+      done.add('discardDeadLetter');
 
       const agent = await asUi(stack, birch, SECOND_ORG, 'POST', '/v1/agents', { name: 'Desk', languages: ['en-CA'] });
       await seedCall(database.db, SECOND_ORG, agent.id, 'call_connector_live', { live: true });
