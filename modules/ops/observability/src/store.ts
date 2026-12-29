@@ -1,11 +1,11 @@
 // Voice's own store of the SLO metrics (docs/briefs QUESTIONS.md Q30; QUESTIONS.md Q1): a push
-// exporter that writes each minute's delta data points into `observability_metric_points`, insert-only,
+// exporter that writes each minute's delta data points into `ops.metric_points`, insert-only,
 // and the reads, roll-up and retention over it. `/v1/ops/slos` and the burn-rate rules read only this
 // store, so the SLOs and the pages never depend on a monitoring provider's query language or uptime.
 
 import { METRICS, type MetricSpec } from '@devresponse/voice-contracts';
 import { type Logger, METER_NAME } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import type { VoiceDatabase } from '@devresponse/voice-db';
 import { type ExportResult, ExportResultCode } from '@opentelemetry/core';
 import {
   AggregationTemporality,
@@ -15,7 +15,7 @@ import {
 } from '@opentelemetry/sdk-metrics';
 import { type Kysely, sql } from 'kysely';
 import { OBSERVABILITY_METRICS } from './metrics.ts';
-import type { ObservabilityTables } from './tables.ts';
+import { platform } from './tables.ts';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -153,9 +153,7 @@ export class MetricStoreExporter implements PushMetricExporter {
 
   async #write(rows: PointRow[]): Promise<void> {
     if (rows.length === 0) return;
-    await withPlatform(this.#db, (tx) =>
-      platformDb<ObservabilityTables>(tx).insertInto('observability_metric_points').values(rows).execute(),
-    );
+    await platform(this.#db, (q) => q.insertInto('ops.metric_points').values(rows).execute());
   }
 
   selectAggregationTemporality(): AggregationTemporality {
@@ -191,10 +189,9 @@ export async function readSeries(
   window: { from: Date; to: Date; metrics: readonly string[] },
 ): Promise<StoredSeries[]> {
   if (window.metrics.length === 0) return [];
-  return withPlatform(db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
+  return platform(db, async (q) => {
     const totals = await q
-      .selectFrom('observability_metric_points')
+      .selectFrom('ops.metric_points')
       .select(['metric', 'attributes', sql<string>`sum(value)`.as('value')])
       .where('metric', 'in', [...window.metrics])
       .where('period_start', '>=', window.from)
@@ -203,7 +200,7 @@ export async function readSeries(
       .execute();
     const { rows: buckets } = await sql<{ metric: string; attributes: Record<string, string>; i: string; n: string }>`
       select p.metric, p.attributes, b.i, sum(b.n) as n
-        from observability_metric_points p
+        from ops.metric_points p
         cross join lateral unnest(p.buckets) with ordinality as b(n, i)
        where p.metric in (${sql.join([...window.metrics])})
          and p.period_start >= ${window.from} and p.period_start < ${window.to}
@@ -242,11 +239,10 @@ export async function readSeries(
 export async function rollUpMetricStore(db: Db, now: Date): Promise<{ rolledUp: number; deleted: number }> {
   const minutesBefore = new Date(Math.floor((now.getTime() - METRIC_STORE.MINUTES_KEPT_MS) / HOUR_MS) * HOUR_MS);
   const hoursBefore = new Date(now.getTime() - METRIC_STORE.HOURS_KEPT_MS);
-  return withPlatform(db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
+  return platform(db, async (q) => {
     const { rows: moved } = await sql<{ moved: string }>`
       with old as (
-        delete from observability_metric_points
+        delete from ops.metric_points
          where span_seconds = 60 and period_start < ${minutesBefore}
         returning period_start, metric, attributes, value, sum, buckets
       ),
@@ -268,7 +264,7 @@ export async function rollUpMetricStore(db: Db, now: Date): Promise<{ rolledUp: 
          group by 1, 2, 3
       ),
       inserted as (
-        insert into observability_metric_points (period_start, span_seconds, metric, attributes, value, sum, buckets)
+        insert into ops.metric_points (period_start, span_seconds, metric, attributes, value, sum, buckets)
         select t.hour, 3600, t.metric, t.attributes, t.value, t.sum, a.buckets
           from totals t
           left join bucket_arrays a on a.hour = t.hour and a.metric = t.metric and a.attributes = t.attributes
@@ -276,7 +272,7 @@ export async function rollUpMetricStore(db: Db, now: Date): Promise<{ rolledUp: 
       )
       select (select count(*) from old)::text as moved`.execute(q);
     const deleted = await q
-      .deleteFrom('observability_metric_points')
+      .deleteFrom('ops.metric_points')
       .where('span_seconds', '=', 3600)
       .where('period_start', '<', hoursBefore)
       .executeTakeFirst();

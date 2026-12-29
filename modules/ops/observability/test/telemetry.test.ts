@@ -7,11 +7,10 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { LATENCY_BOUNDARIES_MS, METRICS } from '@devresponse/voice-contracts';
 import { countMetric, createLogger, recordDuration, withSpan } from '@devresponse/voice-core';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import { readSeries, startTelemetry, type Telemetry } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 
 const database = useTestDatabase();
 const silent = createLogger({ write: () => {} });
@@ -21,9 +20,7 @@ let running: Telemetry[] = [];
 afterEach(async () => {
   for (const telemetry of running) await telemetry.stop();
   running = [];
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx).deleteFrom('observability_metric_points').execute(),
-  );
+  await platform(database.db, (q) => q.deleteFrom('ops.metric_points').execute());
 });
 
 function start(options: Partial<Parameters<typeof startTelemetry>[0]> = {}): Telemetry {
@@ -41,13 +38,8 @@ function start(options: Partial<Parameters<typeof startTelemetry>[0]> = {}): Tel
 }
 
 async function stored() {
-  return withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .selectFrom('observability_metric_points')
-      .selectAll()
-      .orderBy('metric')
-      .orderBy('value')
-      .execute(),
+  return platform(database.db, (q) =>
+    q.selectFrom('ops.metric_points').selectAll().orderBy('metric').orderBy('value').execute(),
   );
 }
 

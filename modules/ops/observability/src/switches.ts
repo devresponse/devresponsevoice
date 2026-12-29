@@ -9,9 +9,10 @@
 //   database that never archived reports nothing; the switch then goes stale and pages, unless this
 //   environment lists it in OBSERVABILITY_SWITCHES_OFF.
 
-import { platformDb, reportDeadMansSwitch, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { reportDeadMansSwitch, type VoiceDatabase } from '@devresponse/voice-db';
 import type { QueueMetrics } from '@devresponse/voice-jobs';
 import { type Kysely, sql } from 'kysely';
+import { platform } from './tables.ts';
 
 /** The job queue's age in milliseconds, or null when nothing has been measured yet (Q36). */
 export function jobQueueAgeMs(queues: readonly QueueMetrics[]): number | null {
@@ -25,10 +26,10 @@ export function jobQueueAgeMs(queues: readonly QueueMetrics[]): number | null {
 
 /** The age of the last archived WAL segment by the database's clock, or null when it never archived. */
 export async function walArchiveAgeMs(db: Kysely<VoiceDatabase>): Promise<number | null> {
-  const rows = await withPlatform(db, async (tx) => {
+  const rows = await platform(db, async (q) => {
     const { rows: found } = await sql<{ age_ms: string | null }>`
       select floor(extract(epoch from clock_timestamp() - last_archived_time) * 1000)::bigint as age_ms
-        from pg_stat_archiver`.execute(platformDb(tx));
+        from pg_stat_archiver`.execute(q);
     return found;
   });
   const age = rows[0]?.age_ms;

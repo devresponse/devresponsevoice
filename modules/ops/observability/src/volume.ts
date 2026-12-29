@@ -72,7 +72,7 @@ export function volumeDigestLine(reports: readonly VolumeReport[]): string {
 /** The database volume at 80% of its size or more. Pages. */
 export const volumeRule: AlertRule = {
   name: 'database_volume',
-  source: `volume_reports (packages/db readVolumeReports): the newest report of ${DATABASE_VOLUME.volume}`,
+  source: `ops.volume_reports (packages/db readVolumeReports): the newest report of ${DATABASE_VOLUME.volume}`,
   delivery: 'page',
   runbook: VOLUME_RUNBOOK,
   evaluate(context) {

@@ -120,7 +120,7 @@ export async function fastBurnCondition(context: EvaluationContext, slo: SloSpec
 /** A fast burn of any SLO of 13.4. Pages. One alert per SLO. */
 export const fastBurnRule: AlertRule = {
   name: 'slo_fast_burn',
-  source: 'observability_metric_points: each SLO of the contracts over 1 h and 5 min, and 6 h and 30 min',
+  source: 'ops.metric_points: each SLO of the contracts over 1 h and 5 min, and 6 h and 30 min',
   delivery: 'page',
   runbook: BURN_RUNBOOK,
   async evaluate(context) {

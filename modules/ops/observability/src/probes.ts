@@ -26,9 +26,9 @@ import {
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
 import { type Logger, newPrefixedId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
-import type { ObservabilityTables } from './tables.ts';
+import { platform } from './tables.ts';
 
 const SECOND_MS = 1_000;
 
@@ -91,7 +91,7 @@ export interface ProbeDeps {
   signal?: AbortSignal;
 }
 
-/** One probe call's result, as `observability_probes` keeps it and `/v1/ops/probes` shows it. */
+/** One probe call's result, as `ops.probes` keeps it and `/v1/ops/probes` shows it. */
 export interface ProbeResult {
   id: string;
   placedAt: Date;
@@ -187,30 +187,35 @@ const defaultSleep = (ms: number, signal?: AbortSignal) =>
     });
   });
 
-/** Reads the single inbound call matching the probe, and its turns, as the test organization. */
+/**
+ * Reads the single inbound call matching the probe, and its turns, as the test organization: a read
+ * of the calls module's own tables, so it runs as that module (inModule 'calls'), in a transaction of
+ * its own. Nothing else of this package reads another module's tables.
+ */
 async function readRecords(deps: ProbeDeps, target: ProbeTarget, placedAt: Date, until: Date) {
-  return withOrg(deps.db, target.orgId, async (tx) => {
-    const q = orgDb(tx);
-    const calls = await q
-      .selectFrom('calls')
-      .select(['id', 'engine', 'ended_at'])
-      .where('direction', '=', 'inbound')
-      .where('from_number', '=', target.from)
-      .where('to_number', '=', target.to)
-      .where('started_at', '>=', new Date(placedAt.getTime() - PROBE_SCRIPT.CLOCK_SKEW_MS))
-      .where('started_at', '<=', until)
-      .limit(2)
-      .execute();
-    if (calls.length !== 1 || calls[0] === undefined) return { call: null, turns: [] as Turn[] };
-    const call = calls[0];
-    const turns = await q
-      .selectFrom('call_turns')
-      .select(['seq', 'speaker', 'text', 'at_ms'])
-      .where('call_id', '=', call.id)
-      .orderBy('seq')
-      .execute();
-    return { call: { id: call.id, engine: call.engine, ended_at: call.ended_at }, turns };
-  });
+  return withOrg(deps.db, target.orgId, (tx) =>
+    inModule(tx, 'calls', async (q) => {
+      const calls = await q
+        .selectFrom('calls.calls')
+        .select(['id', 'engine', 'ended_at'])
+        .where('direction', '=', 'inbound')
+        .where('from_number', '=', target.from)
+        .where('to_number', '=', target.to)
+        .where('started_at', '>=', new Date(placedAt.getTime() - PROBE_SCRIPT.CLOCK_SKEW_MS))
+        .where('started_at', '<=', until)
+        .limit(2)
+        .execute();
+      if (calls.length !== 1 || calls[0] === undefined) return { call: null, turns: [] as Turn[] };
+      const call = calls[0];
+      const turns = await q
+        .selectFrom('calls.turns')
+        .select(['seq', 'speaker', 'text', 'at_ms'])
+        .where('call_id', '=', call.id)
+        .orderBy('seq')
+        .execute();
+      return { call: { id: call.id, engine: call.engine, ended_at: call.ended_at }, turns };
+    }),
+  );
 }
 
 /**
@@ -296,9 +301,9 @@ export async function runProbe(deps: ProbeDeps, target: ProbeTarget): Promise<Pr
   result.failure = failure;
   result.ok = failure === null;
   await recordSamples(deps, result, carrierFailure);
-  await withPlatform(deps.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .insertInto('observability_probes')
+  await platform(deps.db, (q) =>
+    q
+      .insertInto('ops.probes')
       .values({
         id: result.id,
         placed_at: result.placedAt,
@@ -338,9 +343,9 @@ async function recordSamples(deps: ProbeDeps, result: ProbeResult, carrierFailur
 
 /** The probe calls placed since `since`, newest first (`GET /v1/ops/probes`; the rules). */
 export async function readProbes(db: Kysely<VoiceDatabase>, since: Date): Promise<ProbeResult[]> {
-  const rows = await withPlatform(db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .selectFrom('observability_probes')
+  const rows = await platform(db, (q) =>
+    q
+      .selectFrom('ops.probes')
       .selectAll()
       .where('placed_at', '>=', since)
       .orderBy('placed_at', 'desc')

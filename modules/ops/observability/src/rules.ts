@@ -122,7 +122,7 @@ export function switchCondition(
 /** A dead man's switch fired: every switch of 13.4 but those the environment leaves out. Pages. */
 export const deadMansSwitchRule: AlertRule = {
   name: 'dead_mans_switch',
-  source: "dead_mans_switches (packages/db readDeadMansSwitches) against the contracts' DEAD_MANS_SWITCHES",
+  source: "ops.dead_mans_switches (packages/db readDeadMansSwitches) against the contracts' DEAD_MANS_SWITCHES",
   delivery: 'page',
   runbook: SWITCHES_RUNBOOK,
   evaluate(context) {
@@ -143,7 +143,7 @@ export const PROBE_RUNBOOK = 'docs/runbooks/probe-failed.md';
  */
 export const probeRule: AlertRule = {
   name: 'probe_failed',
-  source: 'observability_probes: the probe calls of the last 24 hours, by engine and carrier',
+  source: 'ops.probes: the probe calls of the last 24 hours, by engine and carrier',
   delivery: 'page',
   runbook: PROBE_RUNBOOK,
   evaluate(context) {

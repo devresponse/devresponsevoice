@@ -5,19 +5,13 @@
 //
 // It runs on a timer, not as a pg-boss job: pg-boss's queue age is one of the switches it watches,
 // and a page must not wait in the queue it reports on. One copy at a time holds the lease row
-// (`observability_evaluator`) and renews it each run; when it stops or dies, another copy takes over
+// (`ops.alert_evaluator`) and renews it each run; when it stops or dies, another copy takes over
 // once the lease lapses. Pages go out directly, through the `email` dependency with failover, so the
 // fallback mailer carries them when the first is down.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import type { DeadMansSwitchName } from '@devresponse/voice-contracts';
-import {
-  platformDb,
-  readDeadMansSwitches,
-  readVolumeReports,
-  type VoiceDatabase,
-  withPlatform,
-} from '@devresponse/voice-db';
+import { readDeadMansSwitches, readVolumeReports, type VoiceDatabase } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { applyConditions, markPageSent, owedPages, pageMail } from './alerts.ts';
 import { env, type ObservabilityEnvValues } from './env.ts';
@@ -25,7 +19,7 @@ import { readProbes } from './probes.ts';
 import { type AlertRule, type EvaluationContext, PAGE_RULES } from './rules.ts';
 import { readSeries, type StoredSeries } from './store.ts';
 import { type OwnSwitchReports, reportOwnSwitches } from './switches.ts';
-import type { ObservabilityTables } from './tables.ts';
+import { platform } from './tables.ts';
 
 export const EVALUATOR = {
   /** How often it runs (13.4: the switches report every minute). */
@@ -136,15 +130,15 @@ export function createEvaluator(options: EvaluatorOptions): Evaluator {
 
   const acquire = async (now: Date): Promise<Date | null> => {
     const expires = new Date(now.getTime() + EVALUATOR.LEASE_MS);
-    const rows = await withPlatform(db, async (tx) => {
+    const rows = await platform(db, async (q) => {
       const { rows: found } = await sql<{ first_run_at: Date }>`
-        insert into observability_evaluator (id, holder, lease_expires_at, first_run_at, last_run_at)
+        insert into ops.alert_evaluator as e (id, holder, lease_expires_at, first_run_at, last_run_at)
         values (1, ${copyId}, ${expires}, ${now}, ${now})
         on conflict (id) do update
           set holder = excluded.holder, lease_expires_at = excluded.lease_expires_at, last_run_at = excluded.last_run_at
-          where observability_evaluator.holder = excluded.holder
-             or observability_evaluator.lease_expires_at <= excluded.last_run_at
-        returning first_run_at`.execute(platformDb<ObservabilityTables>(tx));
+          where e.holder = excluded.holder
+             or e.lease_expires_at <= excluded.last_run_at
+        returning first_run_at`.execute(q);
       return found;
     });
     return rows[0]?.first_run_at ?? null;
@@ -237,9 +231,9 @@ export function createEvaluator(options: EvaluatorOptions): Evaluator {
     async stop() {
       // Give the lease up, so another copy takes over at its next run rather than after LEASE_MS.
       try {
-        await withPlatform(db, (tx) =>
-          platformDb<ObservabilityTables>(tx)
-            .updateTable('observability_evaluator')
+        await platform(db, (q) =>
+          q
+            .updateTable('ops.alert_evaluator')
             .set({ lease_expires_at: services.now() })
             .where('holder', '=', copyId)
             .execute(),

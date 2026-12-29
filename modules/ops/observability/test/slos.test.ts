@@ -10,11 +10,11 @@ import {
   SLOS,
 } from '@devresponse/voice-contracts';
 import { countMetric, createLogger, recordDuration } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import { currentSlos, monthStart, routes, type SloReport, startTelemetry, type Telemetry } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 
 const database = useTestDatabase();
 const silent = createLogger({ write: () => {} });
@@ -23,9 +23,7 @@ let telemetry: Telemetry | null = null;
 afterEach(async () => {
   await telemetry?.stop();
   telemetry = null;
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx).deleteFrom('observability_metric_points').execute(),
-  );
+  await platform(database.db, (q) => q.deleteFrom('ops.metric_points').execute());
 });
 
 async function record(work: () => void): Promise<void> {
@@ -147,9 +145,9 @@ describe('the SLOs from the metric store', () => {
     const now = new Date();
     const start = monthStart(now);
     expect(start.toISOString()).toMatch(/^\d{4}-\d{2}-01T00:00:00\.000Z$/);
-    await withPlatform(database.db, (tx) =>
-      platformDb<ObservabilityTables>(tx)
-        .insertInto('observability_metric_points')
+    await platform(database.db, (q) =>
+      q
+        .insertInto('ops.metric_points')
         .values([
           {
             period_start: new Date(start.getTime() - 3_600_000),

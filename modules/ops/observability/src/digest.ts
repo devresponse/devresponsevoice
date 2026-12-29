@@ -6,7 +6,7 @@
 //   - the database volume's share of its size, or why it can't page;
 //   - each SLO this month, and slow burns (1x over 3 days and 6 hours);
 //   - probe calls placed and failed, by failure;
-//   - failed API checks, and rate limits (429s) on any account, from `vendor_health`;
+//   - failed API checks, and rate limits (429s) on any account, from `ops.vendor_health`;
 //   - vendor events: breakers opened, automatic switches, credentials refused (log lines);
 //   - jobs that failed for good and are still kept (pg-boss), by queue;
 //   - knowledge documents that failed, by error code (the parser's kills and limits included);
@@ -18,7 +18,7 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { type DeadMansSwitchName, type Mail, SLOS } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, readVolumeReports, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, readVolumeReports, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { BURN_ALERTS, type BurnReading, burnSummary, readBurn } from './burn.ts';
 import type { ObservabilityEnvValues } from './env.ts';
@@ -28,6 +28,7 @@ import { OBSERVABILITY_METRICS } from './metrics.ts';
 import { probeTarget } from './probe-settings.ts';
 import { readProbes } from './probes.ts';
 import { currentSlos, type SloReport } from './slos.ts';
+import { platform } from './tables.ts';
 import { volumeDigestLine } from './volume.ts';
 
 const HOUR_MS = 3_600_000;
@@ -89,7 +90,7 @@ function add(counts: Map<string, DigestCount>, labels: string[], count: number) 
 }
 
 async function vendorHealth(db: Kysely<VoiceDatabase>, from: Date, to: Date) {
-  return withPlatform(db, async (tx) => {
+  return platform(db, async (q) => {
     const { rows } = await sql<{
       dependency: string;
       adapter: string;
@@ -99,28 +100,31 @@ async function vendorHealth(db: Kysely<VoiceDatabase>, from: Date, to: Date) {
       n: string;
     }>`
       select dependency, adapter, account_kind, failure_kind, probe, count(*) as n
-        from vendor_health
+        from ops.vendor_health
        where at >= ${from} and at < ${to} and not ok
-       group by dependency, adapter, account_kind, failure_kind, probe`.execute(platformDb(tx));
+       group by dependency, adapter, account_kind, failure_kind, probe`.execute(q);
     return rows.map((row) => ({ ...row, n: Number(row.n) }));
   });
 }
 
-/** Failed knowledge documents, by error code, across every organization (one transaction each). */
+/**
+ * Failed knowledge documents, by error code, across every organization: a read of the knowledge
+ * module's own table, so it runs as that module's platform role (inModule 'knowledge' in a platform
+ * transaction), which sees every organization's documents.
+ */
 async function failedDocuments(db: Kysely<VoiceDatabase>, from: Date, to: Date): Promise<Map<string, DigestCount>> {
   const counts = new Map<string, DigestCount>();
-  const orgs = await withPlatform(db, (tx) => platformDb(tx).selectFrom('orgs').select('id').orderBy('id').execute());
-  for (const { id } of orgs) {
-    const rows = await withOrg(db, id, async (tx) => {
+  const rows = await withPlatform(db, (tx) =>
+    inModule(tx, 'knowledge', async (q) => {
       const { rows: found } = await sql<{ code: string | null; n: string }>`
         select error->>'code' as code, count(*) as n
-          from kb_docs
+          from knowledge.docs
          where status = 'failed' and updated_at >= ${from} and updated_at < ${to}
-         group by 1`.execute(orgDb(tx));
+         group by 1`.execute(q);
       return found;
-    });
-    for (const row of rows) add(counts, [row.code ?? 'unknown'], Number(row.n));
-  }
+    }),
+  );
+  for (const row of rows) add(counts, [row.code ?? 'unknown'], Number(row.n));
   return counts;
 }
 

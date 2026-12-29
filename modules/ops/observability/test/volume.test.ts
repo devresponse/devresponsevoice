@@ -2,7 +2,7 @@
 // evaluator, with reports saved by packages/db's reportVolume, and the digest's line about it.
 
 import { DATABASE_VOLUME, DEAD_MANS_SWITCH_NAMES } from '@devresponse/voice-contracts';
-import { platformDb, reportVolume, withPlatform } from '@devresponse/voice-db';
+import { reportVolume } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -14,7 +14,7 @@ import {
   RESOLVE_AFTER_MS,
   VOLUME_RUNBOOK,
 } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 import { fakeWorld, PAGE_TO, settings, testClock } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -28,11 +28,10 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    await sql`delete from volume_reports`.execute(q);
-    await q.deleteFrom('observability_alerts').execute();
-    await q.deleteFrom('observability_evaluator').execute();
+  await platform(database.db, async (q) => {
+    await sql`delete from ops.volume_reports`.execute(q);
+    await q.deleteFrom('ops.alerts').execute();
+    await q.deleteFrom('ops.alert_evaluator').execute();
   });
 });
 
@@ -41,8 +40,8 @@ async function report(share: number, size: number | null = SIZE, volume: string 
 }
 
 async function reportedAgo(ms: number) {
-  await withPlatform(database.db, (tx) =>
-    sql`update volume_reports set reported_at = now() - ${`${ms} milliseconds`}::interval`.execute(platformDb(tx)),
+  await platform(database.db, (q) =>
+    sql`update ops.volume_reports set reported_at = now() - ${`${ms} milliseconds`}::interval`.execute(q),
   );
 }
 

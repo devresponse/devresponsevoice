@@ -11,7 +11,6 @@
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { SYNTHETIC_PROBES } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { runApiChecks } from './api-checks.ts';
@@ -20,7 +19,7 @@ import { env } from './env.ts';
 import { probeTarget } from './probe-settings.ts';
 import { runProbe } from './probes.ts';
 import { rollUpMetricStore } from './store.ts';
-import type { ObservabilityTables } from './tables.ts';
+import { platform } from './tables.ts';
 
 /** Probe results are kept this long (GET /v1/ops/probes shows 24 hours; the digest a day). */
 export const PROBES_KEPT_MS = 30 * 24 * 3_600_000;
@@ -42,9 +41,9 @@ export const rollUpJob = defineJob({
     const found = jobServices(job);
     const now = found.now();
     const done = await rollUpMetricStore(job.db, now);
-    const probes = await withPlatform(job.db, (tx) =>
-      platformDb<ObservabilityTables>(tx)
-        .deleteFrom('observability_probes')
+    const probes = await platform(job.db, (q) =>
+      q
+        .deleteFrom('ops.probes')
         .where('placed_at', '<', new Date(now.getTime() - PROBES_KEPT_MS))
         .executeTakeFirst(),
     );

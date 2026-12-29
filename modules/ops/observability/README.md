@@ -14,8 +14,8 @@
 | `src/log-lines.ts` | The log lines watched by message (`PAGED_LOG_LINES`, `DIGEST_LOG_LINES`), which the log tap always counts |
 | `src/volume.ts` | The database volume's page at 80% and the digest's line about it |
 | `src/signals.ts` | The safety net taking calls, and the operator log lines that page (`PAGED_LOG_LINES`) |
-| `src/alerts.ts` | Alert states (`observability_alerts`), the pages owed and their mail |
-| `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls` and `call_turns` rows, recorded as health samples and in `observability_probes`; `readProbes` |
+| `src/alerts.ts` | Alert states (`ops.alerts`), the pages owed and their mail |
+| `src/probes.ts` | `runProbe`: one probe call on the active carrier to the test organization, checked against Voice's `calls.calls` and `calls.turns` rows (read as the calls module), recorded as health samples and in `ops.probes`; `readProbes` |
 | `src/api-checks.ts` | `runApiChecks`: `check()` on every Ready and Live adapter, recorded as health samples |
 | `src/switches.ts` | The two switches W1-OPS reports: `job_queue` from `jobs.metrics()`, `wal_archive` from `pg_stat_archiver` |
 | `src/log-tap.ts` | `createLogTap`: a logger `write` that counts warning and error lines by message (`voice.log.lines`) |
@@ -23,7 +23,7 @@
 | `src/routes.ts` | `GET /v1/ops/slos`, `GET /v1/ops/probes` |
 | `src/jobs.ts` | `observability.roll_up` (hourly), `observability.api_checks` (every minute), `observability.probe_call` (every 5 minutes), `observability.digest` (daily, 12:00 UTC) |
 | `src/env.ts` | The settings (all optional) |
-| `migrations/` | `observability_metric_points`, `observability_evaluator` (the lease), `observability_alerts` and `observability_probes`, all platform tables |
+| `src/tables.ts` | `ops.metric_points`, `ops.alert_evaluator` (the lease), `ops.alerts` and `ops.probes`, all platform tables (db/migrations/20261229000900_ops_baseline.sql), and `scoped`/`platform`, which run each query as the ops module |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## What the server wires
@@ -58,7 +58,7 @@ The OTLP names are the SDK's standard ones, which it reads itself: changing the 
 
 ## The metric store
 
-Each edge and runner copy exports every minute, with delta temporality, into `observability_metric_points`: a row per metric and attribute set, a counter as its sum and a histogram as its count per bucket on the catalog's boundaries (`LATENCY_BOUNDARIES_MS`). Rows are only inserted, so copies writing the same minute never lose each other's counts. `observability.roll_up` folds minutes older than 4 days into hours and deletes hours older than 13 months. `/v1/ops/slos` and the burn-rate rules read only this store (docs/briefs QUESTIONS.md Q30).
+Each edge and runner copy exports every minute, with delta temporality, into `ops.metric_points`: a row per metric and attribute set, a counter as its sum and a histogram as its count per bucket on the catalog's boundaries (`LATENCY_BOUNDARIES_MS`). Rows are only inserted, so copies writing the same minute never lose each other's counts. `observability.roll_up` folds minutes older than 4 days into hours and deletes hours older than 13 months. `/v1/ops/slos` and the burn-rate rules read only this store (docs/briefs QUESTIONS.md Q30).
 
 ## The evaluator and the pages
 
@@ -66,7 +66,7 @@ Each edge and runner copy exports every minute, with delta temporality, into `ob
 
 ## Probe calls and API checks
 
-13.4 "Detection". Every minute, `observability.api_checks` runs `check()` on every adapter some dependency binds at Ready or Live, the voice engines and carriers with the platform's default credential, and records each outcome as a health sample with `probe: true` on the platform account; Coded adapters aren't checked. Every 5 minutes, `observability.probe_call` places a real call from the test number to the test organization on the active carrier, with a script of about 30 seconds (greeting pause, "What is the probe passphrase?", answer pause, goodbye). Once the carrier reports it over, the probe reads the test organization's `calls` and `call_turns` rows and checks that the call reached Voice, the agent spoke first, its answer holds the passphrase (only the knowledge search tool can give it), and Voice recorded the end. A probe the carrier didn't place or nobody answered records a failed `carrier` sample; one that failed a check after that records a failed `voice.inbound` sample on its engine; a pass records passing samples on both. Three failed in a row open the platform account's breaker (7.3); two failed in a row page (`probe_failed`). Each probe is kept 30 days in `observability_probes` (QUESTIONS.md Q7, Q8; docs/briefs QUESTIONS.md Q32, Q33).
+13.4 "Detection". Every minute, `observability.api_checks` runs `check()` on every adapter some dependency binds at Ready or Live, the voice engines and carriers with the platform's default credential, and records each outcome as a health sample with `probe: true` on the platform account; Coded adapters aren't checked. Every 5 minutes, `observability.probe_call` places a real call from the test number to the test organization on the active carrier, with a script of about 30 seconds (greeting pause, "What is the probe passphrase?", answer pause, goodbye). Once the carrier reports it over, the probe reads the test organization's `calls.calls` and `calls.turns` rows (read as the calls module) and checks that the call reached Voice, the agent spoke first, its answer holds the passphrase (only the knowledge search tool can give it), and Voice recorded the end. A probe the carrier didn't place or nobody answered records a failed `carrier` sample; one that failed a check after that records a failed `voice.inbound` sample on its engine; a pass records passing samples on both. Three failed in a row open the platform account's breaker (7.3); two failed in a row page (`probe_failed`). Each probe is kept 30 days in `ops.probes` (QUESTIONS.md Q7, Q8; docs/briefs QUESTIONS.md Q32, Q33).
 
 Probes of the Ready fallback engines, hourly in 13.4, wait for one to exist (phase 3).
 
@@ -90,7 +90,7 @@ Each resolves after its condition has been false for 5 minutes in a row (QUESTIO
 
 ## The daily digest
 
-Everything that doesn't page goes to the daily digest (13.4), mailed at 12:00 UTC through `withFailover('email', …)` to `OBSERVABILITY_DIGEST_EMAILS`, one mail a day (its idempotency key is the date). Over the last 24 hours: the database volume's share of its size, or why it can't page (no size, no report, a stale one); each SLO this month and slow burns (1x over 3 days and 6 hours); probe calls placed and failed, by failure; failed API checks and rate limits from `vendor_health`; vendor events from their log lines (breakers opened, automatic switches, credentials refused, calls the safety net took for limits); jobs failed for good and still kept, by queue; knowledge documents failed, by error code, across organizations; every other warning and error line, by level and message (a paged one marked `(paged)`); and what is off for lack of a setting. A section that can't be read is listed under "Off" and the rest still go out (QUESTIONS.md Q10).
+Everything that doesn't page goes to the daily digest (13.4), mailed at 12:00 UTC through `withFailover('email', …)` to `OBSERVABILITY_DIGEST_EMAILS`, one mail a day (its idempotency key is the date). Over the last 24 hours: the database volume's share of its size, or why it can't page (no size, no report, a stale one); each SLO this month and slow burns (1x over 3 days and 6 hours); probe calls placed and failed, by failure; failed API checks and rate limits from `ops.vendor_health`; vendor events from their log lines (breakers opened, automatic switches, credentials refused, calls the safety net took for limits); jobs failed for good and still kept, by queue; knowledge documents failed, by error code, across organizations (`knowledge.docs`, read as the knowledge module's platform role); every other warning and error line, by level and message (a paged one marked `(paged)`); and what is off for lack of a setting. A section that can't be read is listed under "Off" and the rest still go out (QUESTIONS.md Q10).
 
 ## GET /v1/ops/slos
 

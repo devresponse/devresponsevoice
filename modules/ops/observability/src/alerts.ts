@@ -1,14 +1,14 @@
-// Alert states (`observability_alerts`) and the pages they owe (design 13.4 "Paging and response";
+// Alert states (`ops.alerts`) and the pages they owe (design 13.4 "Paging and response";
 // docs/briefs QUESTIONS.md Q31). An alert fires when its condition turns true and resolves once the
 // condition has been false for RESOLVE_AFTER_MS in a row. A page goes out when it fires and when it
 // resolves, under a subject that stays the same for one alert, so a paging tool can group them. A page
 // that couldn't be sent is owed until it is.
 
 import type { Mail } from '@devresponse/voice-contracts';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
+import type { VoiceDatabase } from '@devresponse/voice-db';
+import type { Kysely, Transaction } from 'kysely';
 import { type AlertCondition, type AlertRule, RESOLVE_AFTER_MS } from './rules.ts';
-import type { ObservabilityTables } from './tables.ts';
+import { type ObservabilityDatabase, platform } from './tables.ts';
 
 type Db = Kysely<VoiceDatabase>;
 
@@ -23,7 +23,7 @@ export interface OwedPage {
   resolvedAt: Date | null;
 }
 
-/** An alert as `observability_alerts` holds it. */
+/** An alert as `ops.alerts` holds it. */
 export interface AlertState {
   key: string;
   rule: string;
@@ -46,9 +46,8 @@ export async function applyConditions(
   conditions: readonly AlertCondition[],
   now: Date,
 ): Promise<string[]> {
-  return withPlatform(db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    const rows = await q.selectFrom('observability_alerts').selectAll().where('rule', '=', rule.name).execute();
+  return platform(db, async (q) => {
+    const rows = await q.selectFrom('ops.alerts').selectAll().where('rule', '=', rule.name).execute();
     const byKey = new Map(rows.map((row) => [row.key, row]));
     const seen = new Set<string>();
     const firing: string[] = [];
@@ -60,7 +59,7 @@ export async function applyConditions(
         firing.push(condition.key);
         if (row === undefined) {
           await q
-            .insertInto('observability_alerts')
+            .insertInto('ops.alerts')
             .values({
               key: condition.key,
               rule: rule.name,
@@ -72,7 +71,7 @@ export async function applyConditions(
             .execute();
         } else if (!row.firing) {
           await q
-            .updateTable('observability_alerts')
+            .updateTable('ops.alerts')
             .set({
               firing: true,
               fired_at: now,
@@ -88,7 +87,7 @@ export async function applyConditions(
         } else {
           // Still firing: keep when it fired; the summary says how it stands now.
           await q
-            .updateTable('observability_alerts')
+            .updateTable('ops.alerts')
             .set({ false_since: null, summary: condition.summary, runbook })
             .where('key', '=', condition.key)
             .execute();
@@ -106,29 +105,25 @@ export async function applyConditions(
 
 /** A firing alert whose condition is false: starts or continues the quiet period, and resolves it after. */
 async function settle(
-  q: ReturnType<typeof platformDb<ObservabilityTables>>,
+  q: Transaction<ObservabilityDatabase>,
   key: string,
   falseSince: Date | null,
   now: Date,
 ): Promise<void> {
   if (falseSince === null) {
-    await q.updateTable('observability_alerts').set({ false_since: now }).where('key', '=', key).execute();
+    await q.updateTable('ops.alerts').set({ false_since: now }).where('key', '=', key).execute();
     return;
   }
   if (now.getTime() - falseSince.getTime() >= RESOLVE_AFTER_MS) {
-    await q
-      .updateTable('observability_alerts')
-      .set({ firing: false, resolved_at: now })
-      .where('key', '=', key)
-      .execute();
+    await q.updateTable('ops.alerts').set({ firing: false, resolved_at: now }).where('key', '=', key).execute();
   }
 }
 
 /** The pages owed, oldest first: each fired page before its resolved page. */
 export async function owedPages(db: Db): Promise<OwedPage[]> {
-  const rows = await withPlatform(db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .selectFrom('observability_alerts')
+  const rows = await platform(db, (q) =>
+    q
+      .selectFrom('ops.alerts')
       .selectAll()
       .where((eb) =>
         eb.or([
@@ -158,9 +153,9 @@ export async function owedPages(db: Db): Promise<OwedPage[]> {
 
 /** Records that a page went out. */
 export async function markPageSent(db: Db, page: OwedPage, at: Date): Promise<void> {
-  await withPlatform(db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .updateTable('observability_alerts')
+  await platform(db, (q) =>
+    q
+      .updateTable('ops.alerts')
       .set(page.kind === 'fired' ? { fired_page_sent_at: at } : { resolved_page_sent_at: at })
       .where('key', '=', page.key)
       .where('fired_at', '=', page.firedAt)
@@ -170,13 +165,8 @@ export async function markPageSent(db: Db, page: OwedPage, at: Date): Promise<vo
 
 /** Every alert's state, firing first (the digest and tests). */
 export async function readAlerts(db: Db): Promise<AlertState[]> {
-  const rows = await withPlatform(db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .selectFrom('observability_alerts')
-      .selectAll()
-      .orderBy('firing', 'desc')
-      .orderBy('key')
-      .execute(),
+  const rows = await platform(db, (q) =>
+    q.selectFrom('ops.alerts').selectAll().orderBy('firing', 'desc').orderBy('key').execute(),
   );
   return rows.map((row) => ({
     key: row.key,
