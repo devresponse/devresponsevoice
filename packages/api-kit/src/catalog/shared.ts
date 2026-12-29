@@ -42,6 +42,12 @@ export const Stamps = {
   updated_at: Timestamp,
 };
 
+/** Who a conversation or a thread is with, for a list (`person_name`). */
+export const PersonName = z.string().nullable().meta({
+  description:
+    "The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none.",
+});
+
 /**
  * A signed URL to one stored file, the answer to `Accept: application/json` on the routes that
  * otherwise redirect to it (10.4 "Files": a call's recording, a voicemail's recording, a knowledge

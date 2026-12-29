@@ -3,6 +3,7 @@
 // complaints to (/hooks/email/{routeToken}, catalog calls.ts).
 
 import {
+  answerSignedUrl,
   assertIfMatch,
   createRouter,
   decodeCursor,
@@ -11,13 +12,23 @@ import {
   encodeCursor,
   etagOf,
   services,
+  signedUrlExpiry,
 } from '@devresponse/voice-api-kit';
-import { DomainError } from '@devresponse/voice-contracts';
+import { DomainError, storesThatMayHold, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { takeInbound } from './inbound.ts';
 import { createMailbox, deleteMailbox, getMailbox, listMailboxes, mailboxJson, updateMailbox } from './mailboxes.ts';
 import { emailRuntime } from './runtime.ts';
-import { listMessages, listThreads, messageJson, messageText, type Position, threadJson } from './threads.ts';
+import {
+  getAttachment,
+  getMessage,
+  listMessages,
+  listThreads,
+  messageJson,
+  messageText,
+  type Position,
+  threadJson,
+} from './threads.ts';
 
 export const routes = createRouter();
 
@@ -132,6 +143,28 @@ routes.openapi(email.listEmailThreadMessages, async (c) => {
     { items: page.items.map((one) => messageJson(one.row, one.attachments)), next_cursor: cursorOf(page.next) },
     200,
   );
+});
+
+routes.openapi(email.getEmailMessage, async (c) => {
+  const { id } = c.req.valid('param');
+  const one = await withOrg(services(c).db, c.get('orgId'), (tx) => getMessage(tx, id));
+  c.header('cache-control', 'no-store');
+  return c.json(messageJson(one.row, one.attachments), 200);
+});
+
+routes.openapi(email.getEmailAttachmentFile, async (c) => {
+  const { id, attachment_id } = c.req.valid('param');
+  const s = services(c);
+  const file = await withOrg(s.db, c.get('orgId'), (tx) => getAttachment(tx, id, attachment_id));
+  for (const { adapter } of storesThatMayHold(s.adapters)) {
+    if ((await adapter.head(file.storage_key)) !== null) {
+      const ttl = UPLOAD_LIMITS.SIGNED_GET_TTL_SECONDS;
+      const expiresAt = signedUrlExpiry(s.now(), ttl);
+      return answerSignedUrl(c, await adapter.signGet(file.storage_key, ttl, file.file_name), expiresAt);
+    }
+  }
+  s.logger.warn('an email attachment is in no store', { attachment: file.id });
+  throw new DomainError('not_found', 'This file is no longer kept.');
 });
 
 routes.openapi(email.getEmailMessageBody, async (c) => {

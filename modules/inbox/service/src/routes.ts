@@ -6,12 +6,13 @@ import {
   assertIfMatch,
   createRouter,
   decodeCursor,
+  domain,
   encodeCursor,
   etagOf,
   inbox,
   services,
 } from '@devresponse/voice-api-kit';
-import { DomainError, type KitCaller } from '@devresponse/voice-contracts';
+import { DomainError, type KitCaller, PeopleLookupError } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import {
   addLabel,
@@ -209,6 +210,21 @@ routes.openapi(inbox.removeInboxConversationLabel, async (c) => {
   const { id, label_id } = c.req.valid('param');
   await withOrg(services(c).db, c.get('orgId'), (tx) => removeLabel(tx, id, label_id));
   return c.body(null, 204);
+});
+
+// Teammates ------------------------------------------------------------------------------------------
+
+routes.openapi(inbox.listInboxTeammates, async (c) => {
+  const s = services(c);
+  try {
+    const people = await domain(s, 'people').list(c.get('orgId'), 'call_readers');
+    c.header('cache-control', 'no-store');
+    return c.json({ items: people.map(({ userId, name, email }) => ({ id: userId, name, email })) }, 200);
+  } catch (error) {
+    if (!(error instanceof PeopleLookupError)) throw error;
+    s.logger.warn('the inbox could not read the teammates', { error: error.message });
+    throw new DomainError('unavailable', "The list of teammates can't be read right now. Try again in a minute.");
+  }
 });
 
 // Labels ---------------------------------------------------------------------------------------------

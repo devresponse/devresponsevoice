@@ -2,6 +2,8 @@
 // conversation with its items, status, snooze and assignee with their events, notes, read state,
 // labels, saved views, replies, and another organization's conversations staying out of reach.
 
+import type { OrgId } from '@devresponse/voice-contracts';
+import { FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { caller, type TestApi, testApi } from './api-harness.ts';
@@ -9,6 +11,8 @@ import {
   addAgent,
   addCall,
   addCallback,
+  addContact,
+  asModule,
   chatMessage,
   clearAll,
   clock,
@@ -25,6 +29,7 @@ import {
 } from './helpers.ts';
 
 const database = useTestDatabase();
+const people = new FakePeopleDirectory({ now: () => clock.now() });
 let api: TestApi;
 
 beforeAll(async () => {
@@ -32,7 +37,9 @@ beforeAll(async () => {
   await database.seedOrg(ORG_A);
   await database.seedOrg(ORG_B);
   await addAgent(database, ORG_A, 'agt_1');
-  api = testApi(servicesFor(database), {
+  const services = servicesFor(database);
+  services.domains.people = people;
+  api = testApi(services, {
     manager: caller(['voice.calls.manage', 'voice.calls.read'], ORG_A, 'usr_ann'),
     colleague: caller(['voice.calls.manage', 'voice.calls.read'], ORG_A, 'usr_bob'),
     reader: caller(['voice.calls.read'], ORG_A, 'usr_rae'),
@@ -50,6 +57,13 @@ beforeEach(async () => {
 const phone = (i = 0) => `+1416888${String(n * 10 + i).padStart(4, '0')}`;
 const mail = (i = 0) => `bo${n}_${i}@example.test`;
 const id = (prefix: string, i = 0) => `${prefix}_${n}_${i}`;
+
+/** The conversation the one event makes: its ID. */
+async function conversationOf(module: 'sms' | 'email', event: Parameters<typeof deliver>[3]): Promise<string> {
+  const before = new Set((await conversations(database)).map((c) => c.id));
+  await deliver(database, module, ORG_A, event);
+  return (await conversations(database)).find((c) => !before.has(c.id))?.id as string;
+}
 
 /** An SMS conversation from a number: its ID. */
 async function smsConversation(i = 0, at = clock.now(), text = 'Hello'): Promise<string> {
@@ -261,6 +275,83 @@ describe('PATCH /v1/inbox/conversations/{id}', () => {
   });
 });
 
+describe('person_name', () => {
+  const nameOf = async (cid: string, who = 'reader') => {
+    const listed = await api.call('GET', '/v1/inbox/conversations', who);
+    const found = listed.body.items.find((one: { id: string }) => one.id === cid);
+    expect((await api.call('GET', `/v1/inbox/conversations/${cid}`, who)).body.person_name).toBe(found.person_name);
+    return found.person_name;
+  };
+
+  it("is the contact's name, for someone who may only read calls", async () => {
+    const contact = id('con');
+    await addContact(database, ORG_A, contact, [{ kind: 'phone', value: phone() }]);
+    const cid = await conversationOf(
+      'sms',
+      smsMessage({ id: id('m'), thread: id('t'), from: phone(), at: clock.now() }),
+    );
+    expect(await nameOf(cid)).toBeNull();
+    await asModule(database, 'core', (trx) =>
+      trx.updateTable('core.contacts').set({ display_name: ' Ana Roy ' }).where('id', '=', contact).execute(),
+    );
+    expect(await nameOf(cid)).toBe('Ana Roy');
+  });
+
+  it('is else the name they gave themselves, and null for a bare number', async () => {
+    const written = await conversationOf(
+      'email',
+      emailMessage({ id: id('e'), thread: id('et'), from: mail(), at: clock.now() }),
+    );
+    expect(await nameOf(written)).toBe('Ana');
+    expect(await nameOf(await smsConversation())).toBeNull();
+  });
+
+  it('leaves the ETag of a read conversation good for a change', async () => {
+    const cid = await conversationOf(
+      'email',
+      emailMessage({ id: id('e'), thread: id('et'), from: mail(), at: clock.now() }),
+    );
+    const read = await api.call('GET', `/v1/inbox/conversations/${cid}`, 'manager');
+    const changed = await api.call(
+      'PATCH',
+      `/v1/inbox/conversations/${cid}`,
+      'manager',
+      { assignee_id: 'usr_bob' },
+      { 'if-match': read.etag ?? '' },
+    );
+    expect(changed.status).toBe(200);
+    expect(changed.body).toMatchObject({ assignee_id: 'usr_bob', person_name: 'Ana' });
+  });
+});
+
+describe('GET /v1/inbox/teammates', () => {
+  it("names the organization's people who may read calls, and nobody else's", async () => {
+    people.setPeople(ORG_A as OrgId, 'owners', [{ userId: 'usr_boss', email: 'boss@a.test', name: 'Boss' }]);
+    people.setPeople(ORG_A as OrgId, 'call_readers', [
+      { userId: 'usr_ann', email: 'ann@a.test', name: 'Ann' },
+      { userId: 'usr_bob', email: 'bob@a.test', name: null },
+    ]);
+    people.setPeople(ORG_B as OrgId, 'call_readers', [{ userId: 'usr_oz', email: 'oz@b.test', name: 'Oz' }]);
+    expect((await api.call('GET', '/v1/inbox/teammates', 'reader')).body).toEqual({
+      items: [
+        { id: 'usr_ann', name: 'Ann', email: 'ann@a.test' },
+        { id: 'usr_bob', name: null, email: 'bob@a.test' },
+      ],
+    });
+    expect((await api.call('GET', '/v1/inbox/teammates', 'other')).body.items).toHaveLength(1);
+    expect((await api.call('GET', '/v1/inbox/teammates', 'nobody')).status).toBe(403);
+  });
+
+  it("answers 503 while the kit can't, rather than an empty team", async () => {
+    clock.advance(3_600_000);
+    people.setKitDown(true);
+    const refused = await api.call('GET', '/v1/inbox/teammates', 'reader');
+    people.setKitDown(false);
+    expect(refused.status).toBe(503);
+    expect(refused.body.code).toBe('unavailable');
+  });
+});
+
 describe('notes and read state', () => {
   it('adds a note as an item with its event, which neither previews nor needs answering', async () => {
     // A minute before the note: two items at one instant would order by their random IDs.
@@ -278,6 +369,16 @@ describe('notes and read state', () => {
       needs_action: true,
     });
     expect((await items(database)).map((i) => i.kind)).toEqual(['incoming', 'note']);
+  });
+
+  it('gives a note back whole, however long, and no other item a note text', async () => {
+    const cid = await smsConversation(0, minutes(-1), 'x'.repeat(400));
+    const body = `Long story:\n${'é'.repeat(5_000)} end`;
+    const note = await api.call('POST', `/v1/inbox/conversations/${cid}/notes`, 'manager', { body });
+    expect(note.body.note_text).toBe(body);
+    expect(Array.from(note.body.preview as string)).toHaveLength(280);
+    const read = await api.call('GET', `/v1/inbox/conversations/${cid}`, 'reader');
+    expect(read.body.items.map((one: { note_text: string | null }) => one.note_text)).toEqual([null, body]);
   });
 
   it('keeps read and starred per person', async () => {

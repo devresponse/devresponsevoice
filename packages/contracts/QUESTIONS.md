@@ -1953,6 +1953,14 @@ The prober learns what the agent did from Voice's own records of the call (the `
 - Two connectors, two audiences (`CONNECTOR_PATHS`). The organization connector never carries an operator key, so a super admin's everyday connection can't reach other organizations by mistake.
 - An organization isn't chosen on the approval page: the kit uses the only one the person can use Voice in, or answers `organization_required` with the list, and the tools then take the organization by name in each request. One connection then serves a person with several organizations.
 
+## Names of downloaded files
+
+### Q279. Under what name does a signed download save?
+
+**Design.** 10.9: downloads are served "always as attachments with the checked type". It gives no name, so a browser saves the file under the last part of its key, such as `ema_…` with no ending, which no program opens.
+
+**Reading (integrator, 29 December 2026).** `BlobStore.signGet` takes an optional `fileName`, and both stores put it in the signed `Content-Disposition` (`attachmentDisposition`), still always `attachment`. The name can come from a stranger, so folders, control characters and invisible characters that reorder what is shown are left out of it. The email module gives it for attachments. Recordings and documents keep their calls as they are.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

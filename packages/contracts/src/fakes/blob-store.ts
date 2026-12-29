@@ -2,7 +2,7 @@
 // signed uploads (10.9), capped reads for the parser (7.7) and verified deletion (7.7). Like every
 // vendor fake it is provisional until phase 0's recorded traffic replaces it (20.1 row 1).
 
-import { type BlobStore, BlobTooLargeError } from '../vendors/blob-store.ts';
+import { attachmentDisposition, type BlobStore, BlobTooLargeError } from '../vendors/blob-store.ts';
 import { VendorError, type VendorFailureKind } from '../vendors/errors.ts';
 
 type BlobMethod = Exclude<keyof BlobStore, 'id'>;
@@ -24,7 +24,7 @@ export type FakeSignedUploadResult =
 
 /** What a browser gets from a GET through a signed URL (10.9, downloads). */
 export type FakeSignedDownloadResult =
-  | { status: 200; body: Uint8Array; contentType: string; disposition: 'attachment' }
+  | { status: 200; body: Uint8Array; contentType: string; disposition: string }
   | { status: 403; reason: 'bad_signature' | 'expired' }
   | { status: 404; reason: 'not_found' };
 
@@ -35,6 +35,7 @@ const FAKE_STORAGE_EPOCH_MS = Date.UTC(2026, 0, 1);
 /** S3's and R2's limits: keys of 1 to 1,024 UTF-8 bytes, signed URLs valid for at most 7 days. */
 const MAX_KEY_BYTES = 1024;
 const MAX_TTL_SECONDS = 7 * 24 * 60 * 60;
+const FIXED_PARAMETER = { put: 'content-type', get: 'response-content-disposition' } as const;
 const DEFAULT_CONTENT_TYPE = 'application/octet-stream';
 /** `get` streams in pieces of this size, so readers see more than one chunk. */
 const CHUNK_BYTES = 64 * 1024;
@@ -147,11 +148,11 @@ export class FakeBlobStore implements BlobStore {
     return this.#signedUrl('put', key, contentType, ttlSeconds);
   }
 
-  async signGet(key: string, ttlSeconds: number): Promise<string> {
+  async signGet(key: string, ttlSeconds: number, fileName?: string): Promise<string> {
     this.#failures.throwIfPlanned(this.id, 'signGet');
     this.#checkKey(key);
     this.#checkTtl(ttlSeconds);
-    return this.#signedUrl('get', key, '', ttlSeconds);
+    return this.#signedUrl('get', key, attachmentDisposition(fileName), ttlSeconds);
   }
 
   async check(): Promise<void> {
@@ -167,7 +168,7 @@ export class FakeBlobStore implements BlobStore {
   async uploadThroughSignedUrl(url: string, body: Uint8Array, contentType: string): Promise<FakeSignedUploadResult> {
     const signed = this.#verify(url, 'put');
     if ('reason' in signed) return { status: 403, reason: signed.reason };
-    if (contentType !== signed.contentType) return { status: 403, reason: 'content_type_mismatch' };
+    if (contentType !== signed.fixed) return { status: 403, reason: 'content_type_mismatch' };
     this.#store(signed.key, body.slice(), contentType, null);
     return { status: 200 };
   }
@@ -178,7 +179,7 @@ export class FakeBlobStore implements BlobStore {
     if ('reason' in signed) return { status: 403, reason: signed.reason };
     const object = this.#objects.get(signed.key);
     if (object === undefined) return { status: 404, reason: 'not_found' };
-    return { status: 200, body: object.bytes.slice(), contentType: object.contentType, disposition: 'attachment' };
+    return { status: 200, body: object.bytes.slice(), contentType: object.contentType, disposition: signed.fixed };
   }
 
   /**
@@ -245,43 +246,40 @@ export class FakeBlobStore implements BlobStore {
     return [...this.#objects.keys()].filter((key) => key.startsWith(prefix)).sort(byUtf8);
   }
 
-  #signedUrl(op: 'put' | 'get', key: string, contentType: string, ttlSeconds: number): string {
+  /** `fixed` is what the signature fixes besides the key: a PUT's content type, a GET's disposition. */
+  #signedUrl(op: 'put' | 'get', key: string, fixed: string, ttlSeconds: number): string {
     const expires = Math.floor(this.#now().getTime() / 1000) + ttlSeconds;
     const url = new URL(`https://${this.id}.fake-storage.invalid/object`);
     url.searchParams.set('op', op);
     url.searchParams.set('key', key);
-    if (op === 'put') url.searchParams.set('content-type', contentType);
-    else url.searchParams.set('response-content-disposition', 'attachment');
+    url.searchParams.set(FIXED_PARAMETER[op], fixed);
     url.searchParams.set('expires', String(expires));
-    url.searchParams.set('signature', this.#signature(op, key, contentType, expires));
+    url.searchParams.set('signature', this.#signature(op, key, fixed, expires));
     return url.toString();
   }
 
-  #verify(
-    url: string,
-    op: 'put' | 'get',
-  ): { key: string; contentType: string } | { reason: 'bad_signature' | 'expired' } {
+  #verify(url: string, op: 'put' | 'get'): { key: string; fixed: string } | { reason: 'bad_signature' | 'expired' } {
     const parsed = new URL(url);
     const params = parsed.searchParams;
     const key = params.get('key');
     const signature = params.get('signature');
     const expires = Number(params.get('expires'));
-    const contentType = op === 'put' ? (params.get('content-type') ?? '') : '';
+    const fixed = params.get(FIXED_PARAMETER[op]) ?? '';
     if (
       parsed.host !== `${this.id}.fake-storage.invalid` ||
       params.get('op') !== op ||
       key === null ||
       !Number.isInteger(expires) ||
-      signature !== this.#signature(op, key, contentType, expires)
+      signature !== this.#signature(op, key, fixed, expires)
     ) {
       return { reason: 'bad_signature' };
     }
     if (this.#now().getTime() >= expires * 1000) return { reason: 'expired' };
-    return { key, contentType };
+    return { key, fixed };
   }
 
-  #signature(op: string, key: string, contentType: string, expires: number): string {
-    return hash32(['fake-storage', this.id, op, key, contentType, String(expires)].join('\n'))
+  #signature(op: string, key: string, fixed: string, expires: number): string {
+    return hash32(['fake-storage', this.id, op, key, fixed, String(expires)].join('\n'))
       .toString(16)
       .padStart(8, '0');
   }

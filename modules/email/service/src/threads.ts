@@ -3,12 +3,12 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
-import type { Selectable } from 'kysely';
+import { type Selectable, sql } from 'kysely';
 import { type EmailDb, scoped } from './scope.ts';
 import { getText } from './storage.ts';
 import { htmlToText } from './text.ts';
 
-export type ThreadRow = Selectable<EmailDb['email.threads']>;
+export type ThreadRow = Selectable<EmailDb['email.threads']> & { person_name: string | null };
 export type MessageRow = Selectable<EmailDb['email.messages']>;
 export type AttachmentRow = Selectable<EmailDb['email.attachments']>;
 
@@ -25,6 +25,7 @@ export function threadJson(row: ThreadRow) {
     counterpart: row.counterpart,
     subject: row.subject,
     contact_id: row.contact_id,
+    person_name: row.person_name,
     message_count: row.message_count,
     last_message_at: row.last_message_at.toISOString(),
     created_at: row.created_at.toISOString(),
@@ -68,6 +69,17 @@ export async function listThreads(
     let query = trx
       .selectFrom('email.threads')
       .selectAll()
+      // The contact's name, else the one the counterpart's latest mail with a name came under.
+      .select(
+        sql<string | null>`coalesce(
+          (select nullif(btrim(k.display_name), '') from core.contacts k
+            where k.org_id = email.threads.org_id and k.id = email.threads.contact_id),
+          (select btrim(m.from_name) from email.messages m
+            where m.org_id = email.threads.org_id and m.thread_id = email.threads.id
+              and m.direction = 'inbound' and btrim(m.from_name) <> ''
+            order by m.occurred_at desc, m.id desc limit 1)
+        )`.as('person_name'),
+      )
       .orderBy('last_message_at', 'desc')
       .orderBy('id', 'desc')
       .limit(options.limit + 1);
@@ -136,6 +148,39 @@ export async function listMessages(
       next: rows.length > options.limit && last !== undefined ? { at: last.occurred_at, id: last.id } : null,
     };
   });
+}
+
+/** One mail with its attachments; `not_found` for a mail the organization doesn't have. */
+export async function getMessage(
+  tx: OrgTransaction,
+  id: string,
+): Promise<{ row: MessageRow; attachments: AttachmentRow[] }> {
+  return scoped(tx, async (trx) => {
+    const row = await trx.selectFrom('email.messages').selectAll().where('id', '=', id).executeTakeFirst();
+    if (row === undefined) throw new DomainError('not_found', 'No email message with that ID.');
+    const attachments = await trx
+      .selectFrom('email.attachments')
+      .selectAll()
+      .where('message_id', '=', id)
+      .orderBy('created_at')
+      .orderBy('id')
+      .execute();
+    return { row, attachments };
+  });
+}
+
+/** An attachment of the mail `messageId`; `not_found` when the mail has no such file. */
+export async function getAttachment(tx: OrgTransaction, messageId: string, id: string): Promise<AttachmentRow> {
+  const row = await scoped(tx, (trx) =>
+    trx
+      .selectFrom('email.attachments')
+      .selectAll()
+      .where('id', '=', id)
+      .where('message_id', '=', messageId)
+      .executeTakeFirst(),
+  );
+  if (row === undefined) throw new DomainError('not_found', 'This email has no such attachment.');
+  return row;
 }
 
 /**

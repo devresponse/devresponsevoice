@@ -12,6 +12,7 @@ import { purgeOrgTexts, purgeTexts } from '../src/retention.ts';
 import {
   addContact,
   api,
+  asCore,
   asSms,
   clearSms,
   holdNumbers,
@@ -52,6 +53,9 @@ const other = (i: number) => `+1514555${String(200 + i).padStart(4, '0')}`;
 describe('GET /v1/sms/threads', () => {
   it("lists the organization's threads, the latest first, a page at a time", async () => {
     await addContact(database, ORG_A, `con_t${n}`, [other(1)]);
+    await asCore(database, ORG_A, (trx) =>
+      trx.updateTable('core.contacts').set({ display_name: 'Ana Roy' }).where('id', '=', `con_t${n}`).execute(),
+    );
     for (let i = 1; i <= 3; i += 1) {
       w.clock.advance(60_000);
       await w.receive({ to: NUMBER_A, from: other(i), body: `Hi ${i}` });
@@ -61,10 +65,15 @@ describe('GET /v1/sms/threads', () => {
     const first = await get(`${ORG_A}:read`, '/v1/sms/threads?limit=2');
     expect(first.status).toBe(200);
     expect(first.body.items.map((item: { other_number: string }) => item.other_number)).toEqual([other(3), other(2)]);
-    expect(first.body.items[0]).toMatchObject({ number: NUMBER_A, contact_id: null, opted_out_at: null });
+    expect(first.body.items[0]).toMatchObject({
+      number: NUMBER_A,
+      contact_id: null,
+      person_name: null,
+      opted_out_at: null,
+    });
     const second = await get(`${ORG_A}:read`, `/v1/sms/threads?limit=2&cursor=${first.body.next_cursor}`);
     expect(second.body.items.map((item: { other_number: string }) => item.other_number)).toEqual([other(1)]);
-    expect(second.body.items[0].contact_id).toBe(`con_t${n}`);
+    expect(second.body.items[0]).toMatchObject({ contact_id: `con_t${n}`, person_name: 'Ana Roy' });
     expect(second.body.next_cursor).toBeNull();
     const byContact = await get(`${ORG_A}:read`, `/v1/sms/threads?contact_id=con_t${n}`);
     expect(byContact.body.items).toHaveLength(1);

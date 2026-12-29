@@ -5,7 +5,7 @@
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, jsonResponse } from '../../route.ts';
-import { E164, Id, IdParams, Stamps, Timestamp } from '../shared.ts';
+import { E164, Id, IdParams, PersonName, Stamps, Timestamp } from '../shared.ts';
 
 const tags = ['Texts'];
 
@@ -16,6 +16,7 @@ export const SmsThreadSchema = z
     number: E164.nullable().meta({ description: 'That number; null once it is no longer on file.' }),
     other_number: E164.meta({ description: "The other person's number." }),
     contact_id: Id.nullable().meta({ description: 'The contact the other number belongs to, if any.' }),
+    person_name: PersonName,
     last_message_at: Timestamp,
     opted_out_at: Timestamp.nullable().meta({
       description: 'When the person replied STOP to this number; null while texts may go to them.',

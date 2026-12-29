@@ -12,7 +12,7 @@ Staff notices (the chat's and appointments' staff email, the voicemail email, cr
 | `src/inbound.ts` | The webhook `POST /hooks/email/{routeToken}`: mail in, bounces and complaints |
 | `src/mailboxes.ts` | Mailboxes: add, change, delete or disable; the mailbox a new mail goes from |
 | `src/threads.ts` | Threads and mails as the API shows them; a mail's text |
-| `src/routes.ts` | `/v1/email/mailboxes`, `/v1/email/threads`, `/v1/email/threads/{id}/messages`, `/v1/email/messages/{id}/body`, and the webhook |
+| `src/routes.ts` | `/v1/email/mailboxes`, `/v1/email/threads`, `/v1/email/threads/{id}/messages`, `/v1/email/messages/{id}` with `/body` and `/attachments/{attachment_id}/file` (a signed link valid 5 minutes, always a download, under the file's own name; nothing checks the file for malware), and the webhook |
 | `src/consumers.ts`, `src/contacts.ts` | `email_contacts` on `core.contact.*`, `email_inbox_replies` on `inbox.reply.requested.v1` |
 | `src/jobs.ts` | `email.send`, and `email.retention`, nightly at 04:17 UTC |
 | `src/events.ts` | The events in `email.outbox` |
