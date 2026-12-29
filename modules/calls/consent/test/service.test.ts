@@ -7,6 +7,7 @@ import { expectConcurrentTransactions } from '@devresponse/voice-contracts/suite
 import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { digestsOf } from '../src/keys.ts';
 import { clearConsent, consentDriver, ensureOrg, type Harness, harness, seedContact, seedScrub } from './helpers.ts';
 
@@ -75,6 +76,64 @@ describe('consent.changed', () => {
         { consent_id: record.id, contact_id: null, channel: 'sms', purpose: 'reminder', status: 'granted' },
       ],
     ]);
+  });
+
+  it('a STOP text delivered twice, one after the other or at once, is recorded once with one event (review 34)', async () => {
+    const stop = {
+      phone: JANE,
+      channel: 'sms',
+      purpose: 'any',
+      status: 'withdrawn',
+      source: { kind: 'message', ref: 'SM_stop_1' },
+      wording: 'STOP',
+    } as const;
+    const first = await asOrg(ORG_A, (tx) => h.consent.record(tx, stop));
+    const again = await asOrg(ORG_A, (tx) => h.consent.record(tx, stop));
+    expect(again.id).toBe(first.id);
+    // At once: the first delivery has recorded it and not committed yet when the second records it.
+    const second = { ...stop, source: { kind: 'message', ref: 'SM_stop_2' } } as const;
+    const driver = consentDriver(database, h);
+    let recorded: () => void = () => undefined;
+    const firstRecorded = new Promise<void>((resolve) => {
+      recorded = resolve;
+    });
+    let commit: () => void = () => undefined;
+    const mayCommit = new Promise<void>((resolve) => {
+      commit = resolve;
+    });
+    const one = driver.inTransaction(ORG_A, async (tx) => {
+      await h.consent.record(tx, second);
+      recorded();
+      await mayCommit;
+    });
+    await firstRecorded;
+    let twoDone = false;
+    const two = driver
+      .inTransaction(ORG_A, (tx) => h.consent.record(tx, second))
+      .finally(() => {
+        twoDone = true;
+      });
+    // Let the first commit once the second either finished or waits for a lock (never on a timer).
+    for (;;) {
+      if (twoDone) break;
+      const waiting = await withPlatform(database.db, (tx) =>
+        inModule(tx, 'calls', (trx) =>
+          sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(trx),
+        ),
+      );
+      if ((waiting.rows[0]?.n ?? 0) > 0) break;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    commit();
+    await Promise.all([one, two]);
+    const history = await asOrg(ORG_A, (tx) => h.consent.history(tx, JANE));
+    expect(history.map((r) => r.source.ref)).toEqual(['SM_stop_1', 'SM_stop_2']);
+    expect(h.events.forOrg(ORG_A).filter((event) => event.type === 'consent.changed')).toHaveLength(2);
+    // A call may say the same thing twice under one reference, and both are kept (grant, withdraw, grant).
+    const call = inbound('call_cons_twice', JANE);
+    await asOrg(ORG_A, (tx) => h.consent.recordFromCall(tx, call, STOP));
+    await asOrg(ORG_A, (tx) => h.consent.recordFromCall(tx, call, STOP));
+    expect((await asOrg(ORG_A, (tx) => h.consent.history(tx, JANE))).length).toBe(4);
   });
 
   it('a refusal sends nothing, and adding or removing a do-not-call entry sends nothing', async () => {

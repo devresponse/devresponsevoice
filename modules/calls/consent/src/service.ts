@@ -11,6 +11,8 @@
 // - "Stop calling me" (voice, `any`, withdrawn) puts the number on the do-not-call list in the same
 //   transaction, whichever method appends it and from whichever source (11.3; L-2).
 // - Every record appended sends `consent.changed` in the same transaction. A refusal sends nothing.
+// - A text message's choice is recorded once: the same message recorded again returns the first record
+//   and sends nothing (review item 34).
 // - The do-not-call list and the scrubs are kept by HMAC under `DO_NOT_CALL_HMAC_KEYS` (keys.ts):
 //   lookups try every key, and adding a number again moves it to the newest key (contracts Q162).
 
@@ -343,7 +345,32 @@ export class PostgresConsentService implements ConsentService {
    */
   async #append(tx: OrgTransaction, fields: Omit<ConsentRecord, 'id'>): Promise<ConsentRecord> {
     const record: ConsentRecord = { id: newId('consent'), ...fields };
-    return calls(tx, async () => {
+    return calls(tx, async (trx) => {
+      if (record.source.kind === 'message') {
+        // Review item 34: one text says one thing once. A carrier that sends its webhook again (or two
+        // deliveries at once) records it once: the same message's same choice returns the record
+        // already kept, with no second consent.changed or do-not-call refresh. Calls, the API and
+        // imports may repeat a choice under one reference later on (a grant, a withdrawal, a grant
+        // again on one call), so only messages are matched. The lock orders deliveries of one message.
+        const { source_module, source_id } = sourceColumns(record.source);
+        await sql`select pg_advisory_xact_lock(hashtextextended(${`consent:${tx.orgId}:${source_module}:${source_id}`}, 0))`.execute(
+          trx,
+        );
+        const kept = await trx
+          .selectFrom('core.consents')
+          .select(CONSENT_COLUMNS)
+          .where('org_id', '=', tx.orgId)
+          .where('source_module', '=', source_module)
+          .where('source_id', '=', source_id)
+          .where('address', '=', record.phone)
+          .where('channel', '=', record.channel)
+          .where('purpose', '=', record.purpose)
+          .where('status', '=', record.status)
+          .orderBy('seq', 'asc')
+          .limit(1)
+          .executeTakeFirst();
+        if (kept !== undefined) return recordOf(kept);
+      }
       await appendConsentRecord(tx, record);
       if (record.channel === 'voice' && record.purpose === 'any' && record.status === 'withdrawn') {
         await this.#putOnDoNotCall(tx, record.phone, record.source);
