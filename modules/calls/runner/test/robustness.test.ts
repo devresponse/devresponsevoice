@@ -11,7 +11,9 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { PostgresCallCommands } from '../src/commands.ts';
+import { jobs, orphanSweepJob } from '../src/jobs.ts';
 import { Limiter } from '../src/limiter.ts';
+import { handOverOrphans } from '../src/orphans.ts';
 import { readState } from '../src/state.ts';
 import { FINISH_ATTEMPTS, HANGUP_ATTEMPTS } from '../src/timing.ts';
 import { withTimeout } from '../src/util.ts';
@@ -462,5 +464,58 @@ describe("the operator's hang-up of a call no runner followed (review 11)", () =
     await step(runner, 10);
     expect(h.engine.callIsUp(engineCallId)).toBe(false);
     expect(await call(callId)).toMatchObject({ status: 'ended', outcome: 'failed', billed_seconds: 0 });
+  });
+});
+
+describe('the orphan sweep (review 16)', () => {
+  /** A call whose hand-over failed in call setup: no state row, its answer rolled back with it. */
+  async function orphan(minutesAgo: number): Promise<{ callId: string; engineCallId: string }> {
+    const placed = await h.inbound(ORG);
+    await asPlatform(database.db, async (db) => {
+      await db.deleteFrom('calls.state').where('call_id', '=', placed.callId).execute();
+      await sql`update calls.calls set status = 'ringing', answered_at = null,
+        started_at = now() - make_interval(mins => ${minutesAgo}) where id = ${placed.callId}`.execute(db);
+    });
+    return placed;
+  }
+
+  it('hands over live calls no runner follows, older than 2 minutes; the runner records the answer', async () => {
+    const old = await orphan(3);
+    const fresh = await orphan(0);
+    const ended = await orphan(3);
+    await asPlatform(database.db, (db) =>
+      db
+        .updateTable('calls.calls')
+        .set({ ended_at: new Date(), status: 'ended' })
+        .where('id', '=', ended.callId)
+        .execute(),
+    );
+    expect(await handOverOrphans(h.services)).toEqual([old.callId]);
+    expect(await handOverOrphans(h.services)).toEqual([]);
+    const runner = h.runner();
+    expect(await runner.sweep()).toBe(1);
+    expect(h.engine.call(old.engineCallId)?.followers).toBe(1);
+    const row = await call(old.callId);
+    expect(row.status).toBe('in_progress');
+    expect(row.answered_at?.getTime()).toBe(row.started_at.getTime());
+    expect(h.events.ofType('call.started').map((e) => e.data)).toEqual([
+      { call_id: old.callId, agent_id: `agt_${ORG}`, direction: 'inbound', task_id: null },
+    ]);
+    expect(fresh.callId).not.toBe(old.callId);
+  });
+
+  it('ends an orphan its engine no longer has as failed, unbilled', async () => {
+    const gone = await orphan(5);
+    h.engine.endCall(gone.engineCallId);
+    await handOverOrphans(h.services);
+    const runner = h.runner();
+    await runner.sweep();
+    expect(await call(gone.callId)).toMatchObject({ status: 'ended', outcome: 'failed', billed_seconds: 0 });
+    expect(runner.held).toEqual([]);
+  });
+
+  it('is a scheduled job of the runner package', () => {
+    expect(orphanSweepJob.schedules).toEqual([{ cron: '*/2 * * * *', tz: 'UTC', data: {} }]);
+    expect(jobs).toContain(orphanSweepJob);
   });
 });

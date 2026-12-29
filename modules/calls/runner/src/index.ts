@@ -12,6 +12,8 @@ export * from './finish.ts';
 export * from './handoff.ts';
 export * from './jobs.ts';
 export * from './leases.ts';
+export * from './limiter.ts';
+export * from './orphans.ts';
 export * from './runner.ts';
 export * from './state.ts';
 export type * from './tables.ts';

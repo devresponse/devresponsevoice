@@ -8,6 +8,8 @@
 //   (contracts Q12: 24 hours unless Yuri sets another).
 // - `calls.summary`: summarizes the turns with the `llm.jobs` model through failover, into
 //   `calls.summary`.
+// - `calls.orphan_sweep`: every 2 minutes, hands live calls no runner follows to the runners
+//   (orphans.ts; review item 16).
 
 import { domain, jobServices, type Services } from '@devresponse/voice-api-kit';
 import type { CredentialBinding, OrgTransaction, VoiceEngine } from '@devresponse/voice-contracts';
@@ -15,6 +17,7 @@ import { withOrg } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { checkAudioHead, extensionFor, withHead } from './audio.ts';
+import { handOverOrphans } from './orphans.ts';
 import { type Direction, scoped } from './tables.ts';
 import { errorName } from './util.ts';
 
@@ -48,7 +51,20 @@ export const summaryJob = defineJob({
   },
 });
 
-export const jobs = [recordingJob, summaryJob];
+/** Review item 16: hands live calls no runner follows to the runners (orphans.ts), every 2 minutes. */
+export const orphanSweepJob = defineJob({
+  name: 'calls.orphan_sweep',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '*/2 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const handed = await handOverOrphans(jobServices(job));
+    if (handed.length > 0) job.logger.warn('orphan sweep handed calls over', { calls: handed.length });
+  },
+});
+
+export const jobs = [recordingJob, summaryJob, orphanSweepJob];
 
 /** What `calls.recording` does in one run; `again` sends the next round. Exported for tests. */
 export async function storeRecording(

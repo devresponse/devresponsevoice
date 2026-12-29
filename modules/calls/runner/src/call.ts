@@ -80,6 +80,11 @@ interface CallInfo {
   taskId: string | null;
   startedAtMs: number;
   answeredAtMs: number | null;
+  /**
+   * Whether the record says the call was answered (`answered_at`). An inbound call handed over by call
+   * setup always is; one the orphan sweep handed over after setup's hand-over failed is not (orphans.ts).
+   */
+  answeredInRecord: boolean;
   orgName: string;
   greeting: string | null;
   language: string;
@@ -382,6 +387,11 @@ export class HeldCall {
     const engine = this.#engine;
     if (info === null || engine === null || this.#done) return;
     if (info.engineCallId === null) {
+      if (info.direction === 'inbound') {
+        // An inbound call the engine never took (an orphan, review item 16): nothing to follow.
+        await this.#neverSeen(info);
+        return;
+      }
       // An outbound call whose leg the dialer hasn't recorded yet: try again shortly.
       this.#refollowAt = this.#now() + this.#o.timings.refollowMs;
       return;
@@ -398,16 +408,51 @@ export class HeldCall {
       this.#session = session;
       this.#refollowAt = null;
       void session.closed.then((close) => this.#serial(() => this.#closed(session, close.reason)));
+      if (info.direction === 'inbound' && !info.answeredInRecord) await this.#recordAnswer(info);
     } catch (error) {
       if (isVendorError(error) && error.kind === 'not_found') {
         // The engine has no live call by that ID any more: it ended while nobody followed it.
         this.#log.info('the call is over at its engine');
-        await this.#finish(null);
+        if (info.direction === 'inbound' && !info.answeredInRecord) await this.#neverSeen(info);
+        else await this.#finish(null);
         return;
       }
       this.#log.warn('following the call failed; trying again', { error: errorName(error) });
       this.#refollowAt = this.#now() + this.#o.timings.refollowMs;
     }
+  }
+
+  /**
+   * An inbound orphan (orphans.ts) is live at its engine: call setup's answer, whose write was lost
+   * with the failed hand-over, is recorded now, from the call's start, with the `call.started` call
+   * setup would have raised.
+   */
+  async #recordAnswer(info: CallInfo): Promise<void> {
+    const at = new Date(info.startedAtMs);
+    await this.#write((tx) =>
+      scoped(tx, async (db) => {
+        await db
+          .updateTable('calls.calls')
+          .set({ status: 'in_progress', answered_at: at })
+          .where('id', '=', this.callId)
+          .where('answered_at', 'is', null)
+          .execute();
+        await domain(this.#o.services, 'events').emit(tx, {
+          type: 'call.started',
+          data: { call_id: this.callId, agent_id: info.agentId, direction: 'inbound', task_id: null },
+        });
+      }),
+    );
+    info.answeredInRecord = true;
+  }
+
+  /**
+   * An inbound orphan the engine has no live call for: nothing says it was ever answered or for how
+   * long, so its record ends `failed`, unbilled (never the minutes since it started).
+   */
+  async #neverSeen(info: CallInfo): Promise<void> {
+    info.answeredAtMs = null;
+    await this.#finish('failed');
   }
 
   async #closed(session: LiveSession, reason: 'ended' | 'detached' | 'lost'): Promise<void> {
@@ -1174,6 +1219,7 @@ async function loadCall(tx: OrgTransaction, callId: CallId): Promise<CallInfo | 
     startedAtMs: row.started_at.getTime(),
     // An inbound call is answered when it is handed over (briefs QUESTIONS.md Q21).
     answeredAtMs: row.answered_at?.getTime() ?? (direction === 'inbound' ? row.started_at.getTime() : null),
+    answeredInRecord: row.answered_at !== null,
     orgName: row.org_name,
     greeting: row.greeting,
     // QUESTIONS.md Q10: the agent's first language, as call setup starts it, else the organization's.

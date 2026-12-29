@@ -142,6 +142,8 @@ CREATE INDEX calls_org_unlinked_number
 CREATE UNIQUE INDEX calls_engine_call ON calls.calls (engine, engine_call_id) WHERE engine_call_id IS NOT NULL;
 CREATE INDEX calls_carrier_call ON calls.calls (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
 CREATE INDEX calls_org_task ON calls.calls (org_id, task_id) WHERE task_id IS NOT NULL;
+-- Live calls, oldest first, for the runner's orphan sweep (modules/calls/runner/src/orphans.ts).
+CREATE INDEX calls_live_started ON calls.calls (started_at) WHERE ended_at IS NULL;
 SELECT voice.track_updated_at('calls.calls');
 SELECT voice.track_version('calls.calls');
 SELECT voice.org_table('calls.calls');
