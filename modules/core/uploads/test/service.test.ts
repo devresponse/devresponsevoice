@@ -17,10 +17,9 @@ import {
   uploadServiceContract,
 } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import type { UploadTables } from '../src/tables.ts';
 import { CONTENT_TYPE_OF } from '../src/types.ts';
 import { allUploadRows, clearUploads, harness, type ManualClock } from './helpers.ts';
 
@@ -57,25 +56,27 @@ async function seedRow(
   const size = done && 'size' in seed ? seed.size : null;
   const declared = checkedType ?? (seed.kind === 'greeting' ? 'wav' : 'pdf');
   await withOrg(database.db, orgId, (tx) =>
-    orgDb<UploadTables>(tx)
-      .insertInto('uploads')
-      .values({
-        id,
-        org_id: orgId,
-        kind: seed.kind,
-        file_name: seed.fileName,
-        declared_type: CONTENT_TYPE_OF[declared],
-        declared_size_bytes: size ?? 1_000,
-        checked_type: checkedType,
-        size_bytes: size,
-        staging_key: uploadStagingKey(orgId, id),
-        final_key: done ? uploadFinalKey(orgId, id) : null,
-        storage_id: store.id,
-        status: seed.status,
-        created_at: createdAt,
-        expires_at: new Date(createdAt.getTime() + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS),
-      })
-      .execute(),
+    inModule(tx, 'core', (db) =>
+      db
+        .insertInto('core.uploads')
+        .values({
+          id,
+          org_id: orgId,
+          kind: seed.kind,
+          file_name: seed.fileName,
+          declared_type: CONTENT_TYPE_OF[declared],
+          declared_size_bytes: String(size ?? 1_000),
+          checked_type: checkedType,
+          size_bytes: size === null ? null : String(size),
+          staging_key: uploadStagingKey(orgId, id),
+          final_key: done ? uploadFinalKey(orgId, id) : null,
+          storage_id: store.id,
+          status: seed.status,
+          created_at: createdAt,
+          expires_at: new Date(createdAt.getTime() + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS),
+        })
+        .execute(),
+    ),
   );
   if (done) store.seed(uploadFinalKey(orgId, id), 'checked file', CONTENT_TYPE_OF[declared]);
   return id;
@@ -90,7 +91,9 @@ uploadServiceContract('Uploads on Postgres', {
       seedUpload: (orgId, seed) => seedRow(orgId, seed, h.clock, h.r2),
       setNow: (at) => h.clock.set(at),
       uploadRows: (orgId) =>
-        withOrg(database.db, orgId, (tx) => orgDb<UploadTables>(tx).selectFrom('uploads').selectAll().execute()),
+        withOrg(database.db, orgId, (tx) =>
+          inModule(tx, 'core', (db) => db.selectFrom('core.uploads').selectAll().execute()),
+        ),
       storedKeys: (prefix) => h.r2.keys().filter((key) => key.startsWith(prefix)),
     };
     return { subject: h.uploads, driver };
@@ -120,15 +123,14 @@ describe('Uploads: tenant isolation (AGENTS.md; 12)', () => {
     expect(refusal.code).toBe('not_found');
     expect(await asB((tx) => h.uploads.release(tx, attached, 'knowledge_document'))).toBe(false);
     expect(await asB((tx) => h.uploads.liveKeys(tx))).toEqual({ stagingKeys: [], folders: [] });
-    expect(await asB((tx) => orgDb<UploadTables>(tx).selectFrom('uploads').selectAll().execute())).toEqual([]);
+    expect(
+      await asB((tx) => inModule(tx, 'core', (db) => db.selectFrom('core.uploads').selectAll().execute())),
+    ).toEqual([]);
     // Row-level security refuses a row written for another organization.
     const wrongOrg = await asB((tx) =>
-      orgDb<UploadTables>(tx)
-        .updateTable('uploads')
-        .set({ status: 'attached' })
-        .where('id', '=', ready)
-        .returning('id')
-        .execute(),
+      inModule(tx, 'core', (db) =>
+        db.updateTable('core.uploads').set({ status: 'attached' }).where('id', '=', ready).returning('id').execute(),
+      ),
     );
     expect(wrongOrg).toEqual([]);
 

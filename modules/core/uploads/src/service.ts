@@ -44,15 +44,28 @@ import {
   uploadStagingKey,
 } from '@devresponse/voice-contracts';
 import { type Logger, newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql } from 'kysely';
+import {
+  type AllTables,
+  type AnyTransaction,
+  inModule,
+  type VoiceDatabase,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
+import { type Kysely, sql, type Transaction } from 'kysely';
 import { bytesShow, SNIFF_BYTES, sniff } from './sniff.ts';
-import type { UploadTables } from './tables.ts';
 import { bareContentType, CONTENT_TYPE_OF, declaredFileType, extensionAgrees, kindTakes, maxBytesOf } from './types.ts';
 
-type Db = UploadTables & VoiceDatabase;
+/**
+ * Runs `work` as the core module, which owns `core.uploads` (db/README.md, "Rules"). Other modules
+ * call the UploadService with their own transaction, often from inside their own `inModule`; the
+ * nested call runs as core and then gives the transaction back.
+ */
+function core<T>(tx: AnyTransaction, work: (db: Transaction<AllTables>) => Promise<T>): Promise<T> {
+  return inModule(tx, 'core', work);
+}
 
-/** An `uploads` row as the queries read it. */
+/** A `core.uploads` row as the queries read it. */
 interface Row {
   id: string;
   org_id: string;
@@ -161,18 +174,23 @@ export class Uploads implements UploadService {
   // The contracts' UploadService ------------------------------------------------------------------
 
   async get(tx: OrgTransaction, id: UploadId): Promise<UploadRecord | null> {
-    const row = await orgDb<Db>(tx).selectFrom('uploads').selectAll().where('id', '=', id).executeTakeFirst();
+    const row = await core(tx, (db) =>
+      db.selectFrom('core.uploads').selectAll().where('id', '=', id).executeTakeFirst(),
+    );
     return row === undefined ? null : toRecord(row);
   }
 
   async attach<K extends UploadKind>(tx: OrgTransaction, id: UploadId, kind: K): Promise<AttachedUpload<K>> {
     checkKind(kind);
-    const db = orgDb<Db>(tx);
+    return core(tx, (db) => this.#attach(db, id, kind));
+  }
+
+  async #attach<K extends UploadKind>(db: Transaction<AllTables>, id: UploadId, kind: K): Promise<AttachedUpload<K>> {
     // One conditional update: it waits for another attach of the row and re-reads it after that
     // commits, so exactly one succeeds. No statement fails on a refusal, so the caller's transaction
     // stays usable (contracts Q185, Q190).
     const updated = await db
-      .updateTable('uploads')
+      .updateTable('core.uploads')
       .set({ status: 'attached' })
       .where('id', '=', id)
       .where('kind', '=', kind)
@@ -181,7 +199,7 @@ export class Uploads implements UploadService {
       .returningAll()
       .executeTakeFirst();
     if (updated !== undefined) return toRecord(updated) as AttachedUpload<K>;
-    const row = await db.selectFrom('uploads').select(['kind', 'status']).where('id', '=', id).executeTakeFirst();
+    const row = await db.selectFrom('core.uploads').select(['kind', 'status']).where('id', '=', id).executeTakeFirst();
     if (row === undefined) {
       throw new DomainError('not_found', `No upload ${id}. Start a new upload with the file.`);
     }
@@ -202,22 +220,26 @@ export class Uploads implements UploadService {
 
   async release(tx: OrgTransaction, id: UploadId, kind: UploadKind): Promise<boolean> {
     checkKind(kind);
-    const deleted = await orgDb<Db>(tx)
-      .deleteFrom('uploads')
-      .where('id', '=', id)
-      .where('kind', '=', kind)
-      .where('status', '=', 'attached')
-      .returning('id')
-      .executeTakeFirst();
+    const deleted = await core(tx, (db) =>
+      db
+        .deleteFrom('core.uploads')
+        .where('id', '=', id)
+        .where('kind', '=', kind)
+        .where('status', '=', 'attached')
+        .returning('id')
+        .executeTakeFirst(),
+    );
     return deleted !== undefined;
   }
 
   async liveKeys(tx: OrgTransaction): Promise<UploadLiveKeys> {
-    const rows = await orgDb<Db>(tx)
-      .selectFrom('uploads')
-      .select(['id', 'org_id', 'status', 'staging_key'])
-      .where('status', 'in', ['pending', 'ready', 'attached'])
-      .execute();
+    const rows = await core(tx, (db) =>
+      db
+        .selectFrom('core.uploads')
+        .select(['id', 'org_id', 'status', 'staging_key'])
+        .where('status', 'in', ['pending', 'ready', 'attached'])
+        .execute(),
+    );
     const stagingKeys: string[] = [];
     const folders: string[] = [];
     for (const row of rows) {
@@ -268,23 +290,25 @@ export class Uploads implements UploadService {
     const now = this.#now();
     const stagingKey = uploadStagingKey(orgId, id);
     return withOrg(this.#db, orgId, async (tx) => {
-      const row = await orgDb<Db>(tx)
-        .insertInto('uploads')
-        .values({
-          id,
-          org_id: orgId,
-          kind: input.kind,
-          file_name: fileName,
-          declared_type: contentType,
-          declared_size_bytes: input.sizeBytes,
-          staging_key: stagingKey,
-          storage_id: store.id,
-          status: 'pending',
-          created_at: now,
-          expires_at: new Date(now.getTime() + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS),
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      const row = await core(tx, (db) =>
+        db
+          .insertInto('core.uploads')
+          .values({
+            id,
+            org_id: orgId,
+            kind: input.kind,
+            file_name: fileName,
+            declared_type: contentType,
+            declared_size_bytes: String(input.sizeBytes),
+            staging_key: stagingKey,
+            storage_id: store.id,
+            status: 'pending',
+            created_at: now,
+            expires_at: new Date(now.getTime() + UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS),
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      );
       const putUrl = await store.signPut(stagingKey, contentType, UPLOAD_LIMITS.SIGNED_PUT_TTL_SECONDS);
       this.#logger.info('upload started', { org_id: orgId, upload_id: id, kind: input.kind, storage: store.id });
       return {
@@ -305,55 +329,62 @@ export class Uploads implements UploadService {
    * lost answer succeeds; a rejected one is refused with conflict (QUESTIONS.md Q8).
    */
   async complete(orgId: OrgId, id: string, mayUse: (kind: UploadKind) => boolean): Promise<CompleteOutcome> {
-    return withOrg(this.#db, orgId, async (tx) => {
-      const db = orgDb<Db>(tx);
-      const row = await db.selectFrom('uploads').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
-      if (row === undefined) throw new DomainError('not_found', `No upload ${id}.`);
-      const kind = row.kind as UploadKind;
-      if (!mayUse(kind)) {
-        throw new DomainError('not_allowed', `Completing a ${kind} upload needs ${permissionHint(kind)}.`);
-      }
-      if (row.status === 'ready' || row.status === 'attached') return { outcome: 'ready', upload: toView(row) };
-      if (row.status === 'rejected') {
-        throw new DomainError('conflict', `Upload ${id} was refused. Start a new upload with the file.`);
-      }
-      if (this.#now().getTime() >= row.expires_at.getTime()) {
-        throw new DomainError('conflict', `Upload ${id} has expired. Start a new upload with the file.`);
-      }
-      const store = this.#store(row.storage_id);
-      const staged = await store.head(row.staging_key);
-      if (staged === null) {
-        throw new DomainError(
-          'conflict',
-          `No file has arrived for upload ${id}. Send it with the PUT URL, then complete the upload.`,
-        );
-      }
-      const declared = declaredFileType(row.declared_type);
-      if (declared === null) throw new Error(`upload ${id} has a declared type this build doesn't take`);
-      const limit = maxBytesOf(kind);
-      const early = staged.size <= 0 ? 'empty' : staged.size > limit ? 'too_large' : null;
-      if (early !== null) return this.#reject(tx, row, store, early, false);
+    return withOrg(this.#db, orgId, (tx) => core(tx, (db) => this.#complete(tx, db, orgId, id, mayUse)));
+  }
 
-      const finalKey = uploadFinalKey(orgId, row.id);
-      await store.copy(row.staging_key, finalKey, {
-        contentType: CONTENT_TYPE_OF[declared],
-        disposition: 'attachment',
-      });
-      const reason = await this.#checkCopy(store, finalKey, declared, limit);
-      if (reason !== null) return this.#reject(tx, row, store, reason, true);
-      const kept = await store.head(finalKey);
-      if (kept === null) throw new Error(`upload ${id}: the checked copy disappeared`);
-      await this.#deleteQuietly(store, row.staging_key, row);
-      const ready = await db
-        .updateTable('uploads')
-        .set({ status: 'ready', checked_type: declared, size_bytes: kept.size, final_key: finalKey })
-        .where('id', '=', row.id)
-        .where('status', '=', 'pending')
-        .returningAll()
-        .executeTakeFirstOrThrow();
-      this.#logger.info('upload ready', { org_id: orgId, upload_id: row.id, kind, type: declared, size: kept.size });
-      return { outcome: 'ready', upload: toView(ready) };
+  async #complete(
+    tx: OrgTransaction,
+    db: Transaction<AllTables>,
+    orgId: OrgId,
+    id: string,
+    mayUse: (kind: UploadKind) => boolean,
+  ): Promise<CompleteOutcome> {
+    const row = await db.selectFrom('core.uploads').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+    if (row === undefined) throw new DomainError('not_found', `No upload ${id}.`);
+    const kind = row.kind as UploadKind;
+    if (!mayUse(kind)) {
+      throw new DomainError('not_allowed', `Completing a ${kind} upload needs ${permissionHint(kind)}.`);
+    }
+    if (row.status === 'ready' || row.status === 'attached') return { outcome: 'ready', upload: toView(row) };
+    if (row.status === 'rejected') {
+      throw new DomainError('conflict', `Upload ${id} was refused. Start a new upload with the file.`);
+    }
+    if (this.#now().getTime() >= row.expires_at.getTime()) {
+      throw new DomainError('conflict', `Upload ${id} has expired. Start a new upload with the file.`);
+    }
+    const store = this.#store(row.storage_id);
+    const staged = await store.head(row.staging_key);
+    if (staged === null) {
+      throw new DomainError(
+        'conflict',
+        `No file has arrived for upload ${id}. Send it with the PUT URL, then complete the upload.`,
+      );
+    }
+    const declared = declaredFileType(row.declared_type);
+    if (declared === null) throw new Error(`upload ${id} has a declared type this build doesn't take`);
+    const limit = maxBytesOf(kind);
+    const early = staged.size <= 0 ? 'empty' : staged.size > limit ? 'too_large' : null;
+    if (early !== null) return this.#reject(tx, row, store, early, false);
+
+    const finalKey = uploadFinalKey(orgId, row.id);
+    await store.copy(row.staging_key, finalKey, {
+      contentType: CONTENT_TYPE_OF[declared],
+      disposition: 'attachment',
     });
+    const reason = await this.#checkCopy(store, finalKey, declared, limit);
+    if (reason !== null) return this.#reject(tx, row, store, reason, true);
+    const kept = await store.head(finalKey);
+    if (kept === null) throw new Error(`upload ${id}: the checked copy disappeared`);
+    await this.#deleteQuietly(store, row.staging_key, row);
+    const ready = await db
+      .updateTable('core.uploads')
+      .set({ status: 'ready', checked_type: declared, size_bytes: String(kept.size), final_key: finalKey })
+      .where('id', '=', row.id)
+      .where('status', '=', 'pending')
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    this.#logger.info('upload ready', { org_id: orgId, upload_id: row.id, kind, type: declared, size: kept.size });
+    return { outcome: 'ready', upload: toView(ready) };
   }
 
   /** The reason the kept copy fails the checks, or null when it passes: its real size, then its first bytes. */
@@ -383,13 +414,15 @@ export class Uploads implements UploadService {
     // rolls back and the upload stays pending, so the client can complete it again.
     if (copied) await store.delete(uploadFinalKey(row.org_id, row.id));
     await this.#deleteQuietly(store, row.staging_key, row);
-    const rejected = await orgDb<Db>(tx)
-      .updateTable('uploads')
-      .set({ status: 'rejected' })
-      .where('id', '=', row.id)
-      .where('status', '=', 'pending')
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const rejected = await core(tx, (db) =>
+      db
+        .updateTable('core.uploads')
+        .set({ status: 'rejected' })
+        .where('id', '=', row.id)
+        .where('status', '=', 'pending')
+        .returningAll()
+        .executeTakeFirstOrThrow(),
+    );
     this.#logger.info('upload rejected', { org_id: row.org_id, upload_id: row.id, kind: row.kind, reason });
     return { outcome: 'rejected', upload: toView(rejected), reason };
   }
@@ -433,16 +466,18 @@ export class Uploads implements UploadService {
       const gone = await withPlatform(this.#db, async (tx) => {
         // The outer condition is checked again after any row lock is released, so an attach that
         // commits first keeps its upload (contracts Q179).
-        const { rows } = await sql<Pick<Row, 'id' | 'org_id' | 'staging_key' | 'storage_id'>>`
-          DELETE FROM uploads
+        const { rows } = await core(tx, (db) =>
+          sql<Pick<Row, 'id' | 'org_id' | 'staging_key' | 'storage_id'>>`
+          DELETE FROM core.uploads
           WHERE id IN (
-            SELECT id FROM uploads
+            SELECT id FROM core.uploads
             WHERE status <> 'attached' AND expires_at <= ${now}
             ORDER BY expires_at
             LIMIT ${batch}
           )
           AND status <> 'attached' AND expires_at <= ${now}
-          RETURNING id, org_id, staging_key, storage_id`.execute(platformDb<Db>(tx));
+          RETURNING id, org_id, staging_key, storage_id`.execute(db),
+        );
         return rows;
       });
       for (const row of gone) {
@@ -474,10 +509,9 @@ export class Uploads implements UploadService {
   async purge(
     tx: OrgTransaction,
   ): Promise<{ deleted: number; objects: Array<{ storageId: string; stagingKey: string; folder: string }> }> {
-    const rows = await orgDb<Db>(tx)
-      .deleteFrom('uploads')
-      .returning(['id', 'org_id', 'staging_key', 'storage_id'])
-      .execute();
+    const rows = await core(tx, (db) =>
+      db.deleteFrom('core.uploads').returning(['id', 'org_id', 'staging_key', 'storage_id']).execute(),
+    );
     return {
       deleted: rows.length,
       objects: rows.map((row) => ({

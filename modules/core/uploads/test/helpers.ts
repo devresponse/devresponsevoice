@@ -5,11 +5,10 @@
 import type { Services } from '@devresponse/voice-api-kit';
 import { FakeAdapterLookup, FakeBlobStore, fakeBinding } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Kysely } from 'kysely';
 import { Uploads } from '../src/service.ts';
-import type { UploadTables } from '../src/tables.ts';
 
 /** A clock a test sets and moves by hand. */
 export class ManualClock {
@@ -82,12 +81,14 @@ export function servicesFor(database: TestDatabaseHandle, h: Harness): Services 
 
 /** Deletes every upload row, so each test starts with none (the test's own setup, as the platform). */
 export async function clearUploads(database: TestDatabaseHandle): Promise<void> {
-  await withPlatform(database.db, (tx) => platformDb<UploadTables>(tx).deleteFrom('uploads').execute());
+  await withPlatform(database.db, (tx) => inModule(tx, 'core', (db) => db.deleteFrom('core.uploads').execute()));
 }
 
 /** Every upload row of every organization, as stored. */
 export async function allUploadRows(database: TestDatabaseHandle) {
-  return withPlatform(database.db, (tx) => platformDb<UploadTables>(tx).selectFrom('uploads').selectAll().execute());
+  return withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', (db) => db.selectFrom('core.uploads').selectAll().execute()),
+  );
 }
 
 const utf8 = new TextEncoder();

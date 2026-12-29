@@ -32,27 +32,40 @@ GRANT SELECT ON core.orgs TO voice_core;
 GRANT UPDATE (timezone, locale) ON core.orgs TO voice_core;
 GRANT SELECT, INSERT, UPDATE, DELETE ON core.orgs TO voice_core_platform;
 
--- Uploads (greetings, knowledge documents, attachments sent through the API) ------------------------
+-- Uploads (greetings and knowledge documents sent through the signed upload API) -------------------
+-- One row per upload, from the signed PUT URL to its attachment (modules/core/uploads). Statuses:
+-- pending (URL signed), ready (checked and copied to final_key), rejected (refused at /complete),
+-- attached (taken by an agent's greeting or a knowledge document; never expires). A kind or a checked
+-- type added later extends its CHECK here.
 
 CREATE TABLE core.uploads (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES core.orgs (id),
-  kind text NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_]*$'),
-  file_name text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('knowledge_document', 'greeting')),
+  file_name text NOT NULL CHECK (length(btrim(file_name)) > 0),
   declared_type text NOT NULL,
-  declared_size_bytes bigint NOT NULL CHECK (declared_size_bytes >= 0),
-  checked_type text,
-  size_bytes bigint CHECK (size_bytes >= 0),
+  declared_size_bytes bigint NOT NULL CHECK (declared_size_bytes > 0),
+  checked_type text CHECK (checked_type IN ('pdf', 'docx', 'txt', 'md', 'wav', 'mp3')),
+  size_bytes bigint CHECK (size_bytes > 0),
   staging_key text NOT NULL,
   final_key text,
   storage_id text NOT NULL,
-  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'stored', 'rejected', 'expired', 'deleted')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'ready', 'rejected', 'attached')),
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, id)
+  UNIQUE (org_id, id),
+  -- The checked type, size and final key are set together, by /complete, on ready and attached uploads only.
+  CONSTRAINT uploads_checked_together CHECK (
+    (status IN ('ready', 'attached')) = (checked_type IS NOT NULL)
+    AND (checked_type IS NULL) = (size_bytes IS NULL)
+    AND (checked_type IS NULL) = (final_key IS NULL)
+  )
 );
-CREATE INDEX uploads_expiring ON core.uploads (expires_at) WHERE status = 'pending';
+-- The cleanup finds uploads that are not attached and whose 24 hours are up.
+CREATE INDEX uploads_expiring ON core.uploads (expires_at) WHERE status <> 'attached';
+-- liveKeys reads every live upload of one organization.
+CREATE INDEX uploads_org_status ON core.uploads (org_id, status);
 SELECT voice.track_updated_at('core.uploads');
 SELECT voice.org_table('core.uploads');
 
