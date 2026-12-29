@@ -10,7 +10,7 @@ The kit lists nobody with `voice.billing.manage` for the organization. The alert
 
 ## A billing alert email keeps failing
 
-`limits.email_alert` retries for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. Alerts not yet emailed stay in `billing_alerts` with `emailed_at` null, and `limits.email_alerts` sends them again every minute.
+`limits.email_alert` retries for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. Alerts not yet emailed stay in `billing.alerts` with `emailed_at` null, and `limits.email_alerts` sends them again every minute.
 
 ## An organization says calls go to its safety net
 
@@ -22,4 +22,4 @@ The cycle moves on only when `BillingLimits.rollCycle` runs for it: `limits.roll
 
 ## Locks
 
-Every write takes the organization's account row lock in the caller's transaction. A slow caller transaction holds the organization's other writes (other calls' clocks, reservations, counts) until it commits: look for long transactions in `pg_stat_activity` holding `billing_accounts` row locks.
+Every write takes the organization's account row lock in the caller's transaction. A slow caller transaction holds the organization's other writes (other calls' clocks, reservations, counts) until it commits: look for long transactions in `pg_stat_activity` holding `billing.accounts` row locks.

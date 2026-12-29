@@ -2,10 +2,9 @@
 // alerts never touch another's, and its rows can't be read or written as another organization.
 
 import type { BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
-import { orgDb } from '@devresponse/voice-db';
+import { inModule } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { LimitsTables } from '../src/tables.ts';
 import { clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -15,12 +14,12 @@ const ORG_B = 'org_isolation_b';
 const PLAN: BillingLimitsPlanSeed = { voiceMinutes: 10, textSegments: 5, transfers: 2, outbound: 'all', overage: null };
 
 const TABLES = [
-  'billing_accounts',
-  'billing_periods',
-  'billing_live_calls',
-  'billing_counted_calls',
-  'billing_text_counts',
-  'billing_alerts',
+  'billing.accounts',
+  'billing.periods',
+  'billing.live_calls',
+  'billing.counted_calls',
+  'billing.text_counts',
+  'billing.alerts',
 ] as const;
 
 let h: Harness;
@@ -97,7 +96,7 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
     // As B, none of A's rows are visible, in any of W1-LIM's tables.
     for (const table of TABLES) {
       const seen = await database.driver.inTransaction(ORG_B, (tx) =>
-        orgDb<LimitsTables>(tx).selectFrom(table).select('org_id').where('org_id', '=', ORG_A).execute(),
+        inModule(tx, 'billing', (trx) => trx.selectFrom(table).select('org_id').where('org_id', '=', ORG_A).execute()),
       );
       expect({ table, rows: seen.length }).toEqual({ table, rows: 0 });
     }
@@ -106,21 +105,21 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
     let refused = false;
     try {
       await database.driver.inTransaction(ORG_B, (tx) =>
-        orgDb<LimitsTables>(tx)
-          .insertInto('billing_live_calls')
-          .values({ org_id: ORG_A, call_id: 'call_iso_forged', direction: 'inbound', paid_by: 'deployment' })
-          .execute(),
+        inModule(tx, 'billing', (trx) =>
+          trx
+            .insertInto('billing.live_calls')
+            .values({ org_id: ORG_A, call_id: 'call_iso_forged', direction: 'inbound', paid_by: 'deployment' })
+            .execute(),
+        ),
       );
     } catch {
       refused = true;
     }
     expect(refused).toBe(true);
     const changed = await database.driver.inTransaction(ORG_B, (tx) =>
-      orgDb<LimitsTables>(tx)
-        .updateTable('billing_periods')
-        .set({ used_seconds: 0 })
-        .where('org_id', '=', ORG_A)
-        .executeTakeFirst(),
+      inModule(tx, 'billing', (trx) =>
+        trx.updateTable('billing.periods').set({ used_seconds: '0' }).where('org_id', '=', ORG_A).executeTakeFirst(),
+      ),
     );
     expect(Number(changed.numUpdatedRows)).toBe(0);
     const stillA = await database.driver.inTransaction(ORG_A, (tx) => h.limits.counters(tx));

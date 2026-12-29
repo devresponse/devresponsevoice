@@ -9,7 +9,17 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { emailAlert, pendingAlerts } from '../src/alerts.ts';
 import { emailAlertJob, emailAlertsJob, jobs } from '../src/jobs.ts';
-import { clearLimits, type Harness, harness, memoryLogger, seedAccount, servicesFor, silentLogger } from './helpers.ts';
+import { ALERT_RAISED_EVENT } from '../src/service.ts';
+import {
+  clearLimits,
+  type Harness,
+  harness,
+  memoryLogger,
+  outboxEvents,
+  seedAccount,
+  servicesFor,
+  silentLogger,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_alerts_a';
@@ -108,6 +118,27 @@ describe('Allowance and cap events (14.5; contracts Q35)', () => {
       ['billing.allowance_80', 'transfers'],
       ['billing.allowance_exhausted', 'transfers'],
     ]);
+  });
+
+  it('publishes the internal event (billing.alert.raised.v1) with the allowance kind, once per cycle and kind', async () => {
+    await seedAccount(database, ORG, seed());
+    await run((tx) =>
+      h.limits.countTextSegments(tx, { carrierMessageId: 'SM_alert_event', segments: 4, paidBy: 'deployment' }),
+    );
+    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 600 })));
+    await run((tx) => h.limits.countCall(tx, call({ billedSeconds: 60 })));
+    const events = await outboxEvents(database, ALERT_RAISED_EVENT);
+    expect(events.map((e) => [e.org_id, e.aggregate_type, e.payload.kind, e.payload.allowance])).toEqual([
+      [ORG, 'billing_alert', 'text_segments_80', 'text_segments'],
+      [ORG, 'billing_alert', 'voice_80', 'voice'],
+      [ORG, 'billing_alert', 'voice_100', 'voice'],
+    ]);
+    const first = events[0];
+    expect(first?.aggregate_id).toBe(first?.payload.alert_id as string);
+    expect(first?.payload).toMatchObject({
+      cycle_start: '2026-11-15T17:00:00.000Z',
+      data: { cycle: '2026-11-15', allowance: 'text_segments', used: 4, included: 5 },
+    });
   });
 
   it('own-key usage raises none (BL-7)', async () => {

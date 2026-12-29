@@ -9,11 +9,11 @@
 //   (design 20.5, 14.8; review defect 38; QUESTIONS.md Q13).
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { emailAlert, pendingAlerts } from './alerts.ts';
-import type { LimitsTables } from './tables.ts';
+import { scoped } from './tables.ts';
 
 export const emailAlertJob = defineJob({
   name: 'limits.email_alert',
@@ -65,14 +65,16 @@ export async function endedCycles(
   limit = ROLLS_PER_RUN,
 ): Promise<string[]> {
   const rows = await withPlatform(db, (tx) =>
-    platformDb<LimitsTables>(tx)
-      .selectFrom('billing_accounts')
-      .select('org_id')
-      .where('cycle_end', '<=', now)
-      .orderBy('cycle_end')
-      .orderBy('org_id')
-      .limit(limit)
-      .execute(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('billing.accounts')
+        .select('org_id')
+        .where('cycle_end', '<=', now)
+        .orderBy('cycle_end')
+        .orderBy('org_id')
+        .limit(limit)
+        .execute(),
+    ),
   );
   return rows.map((row) => row.org_id);
 }

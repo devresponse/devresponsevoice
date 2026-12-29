@@ -5,12 +5,11 @@
 
 import type { CountableCallUsage, Money, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import type { BillingLimitsAccountSeed, BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
-import { orgDb } from '@devresponse/voice-db';
+import { inModule } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { pricedOverage } from '../src/service.ts';
-import type { LimitsTables } from '../src/tables.ts';
-import { clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
+import { ALERT_RAISED_EVENT, pricedOverage } from '../src/service.ts';
+import { clearLimits, type Harness, harness, outboxEvents, seedAccount } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_rating_a';
@@ -402,10 +401,9 @@ describe('Billing rating (16): a plan change mid-cycle (14.5; contracts Q253)', 
     await seedAccount(database, ORG, seed({ state: 'managed', plan: { ...MANAGED, voiceMinutes: 100 } }));
     await countAll(ORG, [call({ billedSeconds: 1_900 })]);
     await run(ORG, async (tx) => {
-      await orgDb<LimitsTables>(tx)
-        .updateTable('billing_accounts')
-        .set({ state: 'free', managed_allowances: null, outbound: 'off' })
-        .execute();
+      await inModule(tx, 'billing', (trx) =>
+        trx.updateTable('billing.accounts').set({ state: 'free', managed_allowances: null, outbound: 'off' }).execute(),
+      );
     });
     // 1,900 s counted, more than Free's 30 minutes: nothing is left.
     expect(await run(ORG, (tx) => h.limits.checkInbound(tx, { paidBy: 'deployment' }))).toEqual({
@@ -492,6 +490,21 @@ describe('Billing rating (16): cap reached (BL-8; contracts Q130)', () => {
       cycle: '2026-11-15',
       cap: { amount_minor: 36, currency: 'CAD' },
       overage: { amount_minor: 36, currency: 'CAD' },
+    });
+  });
+
+  it('the cap alert publishes billing.alert.raised.v1 with kind cap_reached and no allowance', async () => {
+    await seedAccount(
+      database,
+      ORG,
+      seed({ plan: SMALL, cap: cad(36), used: { ...seed().used, allowanceSeconds: 600 } }),
+    );
+    await countAll(ORG, [call({ billedSeconds: 61 }), call({ billedSeconds: 59 }), call({ billedSeconds: 30 })]);
+    const raised = (await outboxEvents(database, ALERT_RAISED_EVENT)).filter((e) => e.payload.kind === 'cap_reached');
+    expect(raised.length).toBe(1);
+    expect(raised[0]?.payload).toMatchObject({
+      allowance: null,
+      data: { cap: { amount_minor: 36, currency: 'CAD' }, overage: { amount_minor: 36, currency: 'CAD' } },
     });
   });
 });
