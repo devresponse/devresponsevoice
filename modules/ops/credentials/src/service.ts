@@ -35,8 +35,8 @@ import {
   VendorSchema,
 } from '@devresponse/voice-contracts';
 import { type Logger, newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, type Selectable, sql } from 'kysely';
+import { type AnyTransaction, emit, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, type Selectable, sql, type Transaction } from 'kysely';
 import { type CredentialAlert, type QueueOwnerNotice, queueSafely, REASON_MAX, raiseAlert } from './alerts.ts';
 import {
   awaitsWebhookSecret,
@@ -48,11 +48,18 @@ import {
 } from './codec.ts';
 import { DEFAULT_VERSION, type DefaultCredentials, isDefaultId } from './defaults.ts';
 import { type AesKey, fieldLabel, importDataKey, newRowKey, open, seal, wrapContext } from './envelope.ts';
-import type { CredentialsTable, CredentialTables } from './tables.ts';
+import { type CredentialDatabase, type CredentialsTable, scoped } from './tables.ts';
 import { type CheckOutcome, checkCredential } from './validation.ts';
 
 /** The NOTIFY channel every process listens on (7.5 "Cache"). */
 export const CREDENTIALS_CHANGED_CHANNEL = 'credentials_changed';
+
+/**
+ * The ops module's internal event for every change of an organization's credential (ops.outbox):
+ * `change` is `saved` (a new version), `status` (checked or refused) or `removed`. It carries no
+ * secret and no public field.
+ */
+export const CREDENTIAL_UPDATED_EVENT = 'ops.credential.updated.v1';
 
 /** How many unwrapped data keys a process keeps. */
 const DATA_KEY_CACHE_MAX = 10_000;
@@ -160,6 +167,16 @@ export class OrgCredentials implements CredentialResolver {
     this.#onAlert = options.onAlert;
   }
 
+  /** Runs `work` as the ops module in a platform transaction of its own. */
+  #platform<T>(work: (db: Transaction<CredentialDatabase>) => Promise<T>): Promise<T> {
+    return withPlatform(this.#db, (tx) => scoped(tx, work));
+  }
+
+  /** Runs `work` as the ops module in a transaction of the organization's own. */
+  #org<T>(orgId: OrgId, work: (db: Transaction<CredentialDatabase>, tx: OrgTransaction) => Promise<T>): Promise<T> {
+    return withOrg(this.#db, orgId, (tx) => scoped(tx, (db) => work(db, tx)));
+  }
+
   // CredentialResolver ------------------------------------------------------------------------------
 
   async credentialFor<V extends Vendor>(
@@ -214,9 +231,9 @@ export class OrgCredentials implements CredentialResolver {
   async byRouteToken(vendor: Vendor, routeToken: string): Promise<Credential | null> {
     const fallback = this.#defaults[vendor];
     if (fallback !== undefined && fallback.routeToken === routeToken) return { ...fallback };
-    const row = await withPlatform(this.#db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const row = await this.#platform((db) =>
+      db
+        .selectFrom('ops.credentials')
         .selectAll()
         .where('route_token', '=', routeToken)
         .where('vendor', '=', vendor)
@@ -235,12 +252,8 @@ export class OrgCredentials implements CredentialResolver {
       return version === undefined || version === DEFAULT_VERSION ? { ...fallback } : null;
     }
     if (version !== undefined && (!Number.isInteger(version) || version < 1)) return null;
-    const row = await withPlatform(this.#db, (tx) => {
-      let query = platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
-        .selectAll()
-        .where('id', '=', id)
-        .where('removed_at', 'is', null);
+    const row = await this.#platform((db) => {
+      let query = db.selectFrom('ops.credentials').selectAll().where('id', '=', id).where('removed_at', 'is', null);
       query = version === undefined ? query.orderBy('version', 'desc').limit(1) : query.where('version', '=', version);
       return query.executeTakeFirst();
     });
@@ -273,10 +286,9 @@ export class OrgCredentials implements CredentialResolver {
    */
   async save(input: CredentialInput): Promise<SaveResult> {
     const values = rowValues(input);
-    const saved = await withOrg(this.#db, input.orgId, async (tx) => {
-      const db = orgDb<CredentialTables & VoiceDatabase>(tx);
+    const saved = await this.#org(input.orgId, async (db, tx) => {
       const previous = await db
-        .selectFrom('credentials')
+        .selectFrom('ops.credentials')
         .selectAll()
         .where('org_id', '=', input.orgId)
         .where('vendor', '=', input.vendor)
@@ -305,7 +317,7 @@ export class OrgCredentials implements CredentialResolver {
       const now = this.#now();
       if (previous !== undefined) {
         await db
-          .updateTable('credentials')
+          .updateTable('ops.credentials')
           .set({ superseded_at: now })
           .where('id', '=', previous.id)
           .where('version', '=', previous.version)
@@ -313,7 +325,7 @@ export class OrgCredentials implements CredentialResolver {
       }
       try {
         await db
-          .insertInto('credentials')
+          .insertInto('ops.credentials')
           .values({
             id,
             version,
@@ -336,7 +348,8 @@ export class OrgCredentials implements CredentialResolver {
         }
         throw error;
       }
-      await notifyChanged(tx, input.orgId);
+      await notifyChanged(db, input.orgId);
+      await credentialUpdated(tx, { id, version, vendor: input.vendor, status: 'unverified', change: 'saved' });
       return { id, version, key };
     });
     // Remembered only once committed: a save that failed after wrapping leaves no key behind (review item 5).
@@ -447,17 +460,27 @@ export class OrgCredentials implements CredentialResolver {
    * any more (Q73). The owners are emailed. Resolves to whether there was one.
    */
   async remove(orgId: OrgId, vendor: Vendor): Promise<boolean> {
-    const removed = await withOrg(this.#db, orgId, async (tx) => {
-      const rows = await orgDb<CredentialTables>(tx)
-        .updateTable('credentials')
+    const removed = await this.#org(orgId, async (db, tx) => {
+      const rows = await db
+        .updateTable('ops.credentials')
         .set({ removed_at: this.#now() })
         .where('org_id', '=', orgId)
         .where('vendor', '=', vendor)
         .where('removed_at', 'is', null)
-        .returning(['id', 'superseded_at'])
+        .returning(['id', 'version', 'status', 'superseded_at'])
         .execute();
-      if (rows.length > 0) await notifyChanged(tx, orgId);
-      return rows.find((row) => row.superseded_at === null)?.id ?? rows[0]?.id ?? null;
+      if (rows.length > 0) await notifyChanged(db, orgId);
+      const current = rows.find((row) => row.superseded_at === null) ?? rows[0];
+      if (current !== undefined) {
+        await credentialUpdated(tx, {
+          id: current.id,
+          version: current.version,
+          vendor,
+          status: CredentialStatusSchema.parse(current.status),
+          change: 'removed',
+        });
+      }
+      return current?.id ?? null;
     });
     this.#forget(orgId);
     if (removed === null) return false;
@@ -484,9 +507,9 @@ export class OrgCredentials implements CredentialResolver {
    * the default, and any other vendor where the organization has its own.
    */
   async list(orgId: OrgId): Promise<CredentialView[]> {
-    const rows = await withOrg(this.#db, orgId, (tx) =>
-      orgDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const rows = await this.#org(orgId, (db) =>
+      db
+        .selectFrom('ops.credentials')
         .selectAll()
         .where('superseded_at', 'is', null)
         .where('removed_at', 'is', null)
@@ -511,9 +534,9 @@ export class OrgCredentials implements CredentialResolver {
     items: OpsCredentialView[];
     next: string | null;
   }> {
-    const rows = await withPlatform(this.#db, (tx) => {
-      let query = platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const rows = await this.#platform((db) => {
+      let query = db
+        .selectFrom('ops.credentials')
         .select(['id', 'org_id', 'vendor', 'status', 'validated_at'])
         .where('superseded_at', 'is', null)
         .where('removed_at', 'is', null);
@@ -552,9 +575,9 @@ export class OrgCredentials implements CredentialResolver {
 
   /** The IDs of every current credential, for the daily re-check (jobs.ts). */
   async currentIds(): Promise<Array<{ id: CredentialId; orgId: OrgId }>> {
-    const rows = await withPlatform(this.#db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const rows = await this.#platform((db) =>
+      db
+        .selectFrom('ops.credentials')
         .select(['id', 'org_id'])
         .where('superseded_at', 'is', null)
         .where('removed_at', 'is', null)
@@ -589,9 +612,9 @@ export class OrgCredentials implements CredentialResolver {
     const now = this.#now().getTime();
     const cached = this.#current.get(key);
     if (cached !== undefined && cached.until > now) return cached.current;
-    const row = await withOrg(this.#db, orgId, (tx) =>
-      orgDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const row = await this.#org(orgId, (db) =>
+      db
+        .selectFrom('ops.credentials')
         .select(['id', 'version', 'status'])
         .where('org_id', '=', orgId)
         .where('vendor', '=', vendor)
@@ -612,9 +635,9 @@ export class OrgCredentials implements CredentialResolver {
 
   async #currentRow(id: CredentialId): Promise<Row | null> {
     if (isDefaultId(id)) return null;
-    const row = await withPlatform(this.#db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
+    const row = await this.#platform((db) =>
+      db
+        .selectFrom('ops.credentials')
         .selectAll()
         .where('id', '=', id)
         .where('superseded_at', 'is', null)
@@ -762,10 +785,9 @@ export class OrgCredentials implements CredentialResolver {
     checkedAt: Date | null,
     options: { event: boolean },
   ): Promise<CredentialStatus | null> {
-    const before = await withOrg(this.#db, orgId, async (tx) => {
-      const db = orgDb<CredentialTables>(tx);
+    const before = await this.#org(orgId, async (db, tx) => {
       const row = await db
-        .selectFrom('credentials')
+        .selectFrom('ops.credentials')
         .select(['status', 'vendor'])
         .where('id', '=', id)
         .where('version', '=', version)
@@ -775,7 +797,7 @@ export class OrgCredentials implements CredentialResolver {
         .executeTakeFirst();
       if (row === undefined) return null;
       await db
-        .updateTable('credentials')
+        .updateTable('ops.credentials')
         .set({ status, ...(checkedAt === null ? {} : { validated_at: checkedAt }) })
         .where('id', '=', id)
         .where('version', '=', version)
@@ -786,7 +808,10 @@ export class OrgCredentials implements CredentialResolver {
           data: { credential_id: id, vendor: VendorSchema.parse(row.vendor) },
         });
       }
-      if (status !== row.status) await notifyChanged(tx, orgId);
+      if (status !== row.status) {
+        await notifyChanged(db, orgId);
+        await credentialUpdated(tx, { id, version, vendor: VendorSchema.parse(row.vendor), status, change: 'status' });
+      }
       return CredentialStatusSchema.parse(row.status);
     });
     this.#forget(orgId);
@@ -829,8 +854,36 @@ export class OrgCredentials implements CredentialResolver {
 }
 
 /** Sends `NOTIFY credentials_changed` with the organization's ID, delivered when the transaction commits. */
-async function notifyChanged(tx: OrgTransaction, orgId: OrgId): Promise<void> {
-  await sql`select pg_notify(${CREDENTIALS_CHANGED_CHANNEL}, ${orgId})`.execute(orgDb(tx));
+async function notifyChanged(db: Transaction<CredentialDatabase>, orgId: OrgId): Promise<void> {
+  await sql`select pg_notify(${CREDENTIALS_CHANGED_CHANNEL}, ${orgId})`.execute(db);
+}
+
+/** Publishes CREDENTIAL_UPDATED_EVENT in the transaction of the change, as the ops module. */
+async function credentialUpdated(
+  tx: AnyTransaction,
+  change: {
+    id: CredentialId;
+    version: number;
+    vendor: Vendor;
+    status: CredentialStatus;
+    change: 'saved' | 'status' | 'removed';
+  },
+): Promise<void> {
+  await scoped(tx, () =>
+    emit(tx, {
+      type: CREDENTIAL_UPDATED_EVENT,
+      aggregateType: 'credential',
+      aggregateId: change.id,
+      aggregateVersion: change.version,
+      payload: {
+        credential_id: change.id,
+        version: change.version,
+        vendor: change.vendor,
+        status: change.status,
+        change: change.change,
+      },
+    }),
+  );
 }
 
 function defaultView(vendor: Vendor): CredentialView {

@@ -21,10 +21,10 @@ import {
   type Vendor,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { VENDOR_NAMES } from './codec.ts';
-import type { CredentialTables } from './tables.ts';
+import { scoped } from './tables.ts';
 
 /** An alert raised when a vendor refused an organization credential (7.5 "On failure"). */
 export interface CredentialAlert {
@@ -184,13 +184,15 @@ export async function notifyOwners(
   input: { orgId: OrgId; credentialId: CredentialId; notice: OwnerNotice; idempotencyKey: string },
 ): Promise<'sent' | 'no_owners' | 'throttled' | 'gone'> {
   const row = await withOrg(deps.db, input.orgId, (tx) =>
-    orgDb<CredentialTables>(tx)
-      .selectFrom('credentials')
-      .select(['vendor', 'quota_told_at', 'invalid_told_at', 'carrier_told_at', 'removed_at'])
-      .where('id', '=', input.credentialId)
-      .orderBy('version', 'desc')
-      .limit(1)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('ops.credentials')
+        .select(['vendor', 'quota_told_at', 'invalid_told_at', 'carrier_told_at', 'removed_at'])
+        .where('id', '=', input.credentialId)
+        .orderBy('version', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+    ),
   );
   if (row === undefined) return 'gone';
   const vendor = row.vendor as Vendor;
@@ -218,13 +220,15 @@ export async function notifyOwners(
   });
   if (isThrottled(notice)) {
     await withOrg(deps.db, input.orgId, (tx) =>
-      orgDb<CredentialTables>(tx)
-        .updateTable('credentials')
-        .set({ [THROTTLED_NOTICES[notice]]: deps.now() })
-        .where('id', '=', input.credentialId)
-        .where('superseded_at', 'is', null)
-        .where('removed_at', 'is', null)
-        .execute(),
+      scoped(tx, (db) =>
+        db
+          .updateTable('ops.credentials')
+          .set({ [THROTTLED_NOTICES[notice]]: deps.now() })
+          .where('id', '=', input.credentialId)
+          .where('superseded_at', 'is', null)
+          .where('removed_at', 'is', null)
+          .execute(),
+      ),
     );
   }
   return 'sent';

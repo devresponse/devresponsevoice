@@ -8,7 +8,7 @@ import {
   PeopleLookupError,
   VendorError,
 } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { notifyOwners } from '../src/alerts.ts';
@@ -16,7 +16,7 @@ import type { CredentialInput } from '../src/codec.ts';
 import { wrapContext } from '../src/envelope.ts';
 import { LocalKeyWrapper } from '../src/local-wrapper.ts';
 import { CredentialCheckUnansweredError } from '../src/service.ts';
-import type { CredentialTables } from '../src/tables.ts';
+import { scoped } from '../src/tables.ts';
 import {
   CountingWrapper,
   clearCredentials,
@@ -195,7 +195,7 @@ describe('storage at rest (7.5, 12)', () => {
     await h.service.save(input);
     await h.service.save(openAi(ORG_A, 2));
     const rows = await withPlatform(database.db, (tx) =>
-      platformDb<CredentialTables>(tx).selectFrom('credentials').selectAll().orderBy('version').execute(),
+      scoped(tx, (trx) => trx.selectFrom('ops.credentials').selectAll().orderBy('version').execute()),
     );
     expect(rows).toHaveLength(2);
     const text = (bytes: Uint8Array) => new TextDecoder('latin1').decode(bytes);
@@ -221,11 +221,7 @@ describe('storage at rest (7.5, 12)', () => {
     const h = harness(database);
     const { id } = await h.service.save(openAi(ORG_A, 1));
     const row = await withPlatform(database.db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('credentials')
-        .selectAll()
-        .where('id', '=', id)
-        .executeTakeFirstOrThrow(),
+      scoped(tx, (trx) => trx.selectFrom('ops.credentials').selectAll().where('id', '=', id).executeTakeFirstOrThrow()),
     );
     const wrapped = { keyId: row.key_ref, ciphertext: new Uint8Array(row.wrapped_data_key) };
     const own = wrapContext({ orgId: ORG_A, credentialId: id, version: 1, vendor: 'openai' });
@@ -365,6 +361,33 @@ describe('validation (7.5 Validation)', () => {
   });
 });
 
+describe('the internal event (ops.credential.updated.v1)', () => {
+  it('publishes each save, status change and removal, with no secret, in the transaction of the change', async () => {
+    const h = harness(database);
+    const { id } = await h.service.save(openAi(ORG_A, 1));
+    h.vendors.engines['gpt-live'].failNext('check', 'auth');
+    expect(await h.service.recheck(id)).toBe('invalid');
+    expect(await h.service.remove(ORG_A, 'openai')).toBe(true);
+    const events = await withPlatform(database.db, (tx) =>
+      scoped(tx, (trx) =>
+        trx
+          .selectFrom('ops.outbox')
+          .select(['type', 'org_id', 'aggregate_id', 'payload'])
+          .where('type', '=', 'ops.credential.updated.v1')
+          .orderBy('id')
+          .execute(),
+      ),
+    );
+    expect(events.map((event) => [event.org_id, event.aggregate_id, event.payload])).toEqual([
+      [ORG_A, id, { credential_id: id, version: 1, vendor: 'openai', status: 'unverified', change: 'saved' }],
+      [ORG_A, id, { credential_id: id, version: 1, vendor: 'openai', status: 'valid', change: 'status' }],
+      [ORG_A, id, { credential_id: id, version: 1, vendor: 'openai', status: 'invalid', change: 'status' }],
+      [ORG_A, id, { credential_id: id, version: 1, vendor: 'openai', status: 'invalid', change: 'removed' }],
+    ]);
+    expect(JSON.stringify(events)).not.toContain(openAi(ORG_A, 1).apiKey);
+  });
+});
+
 describe("the owners' emails (Q74, Q209, Q243)", () => {
   it('alerts on every quota failure but emails the owners at most once a day, and leaves the key valid (Q6, Q74)', async () => {
     const h = harness(database);
@@ -477,35 +500,35 @@ describe('tenant isolation (AGENTS.md; 12)', () => {
     const a = await h.service.save(openAi(ORG_A, 1));
     await h.service.save(openAi(ORG_B, 1));
     const seenByB = await withOrg(database.db, ORG_B, (tx) =>
-      orgDb<CredentialTables>(tx).selectFrom('credentials').select(['id', 'org_id']).execute(),
+      scoped(tx, (trx) => trx.selectFrom('ops.credentials').select(['id', 'org_id']).execute()),
     );
     expect(seenByB.map((row) => row.org_id)).toEqual([ORG_B]);
     const changed = await withOrg(database.db, ORG_B, (tx) =>
-      orgDb<CredentialTables>(tx)
-        .updateTable('credentials')
-        .set({ status: 'invalid' })
-        .where('id', '=', a.id)
-        .executeTakeFirst(),
+      scoped(tx, (trx) =>
+        trx.updateTable('ops.credentials').set({ status: 'invalid' }).where('id', '=', a.id).executeTakeFirst(),
+      ),
     );
     expect(Number(changed.numUpdatedRows)).toBe(0);
     expect(await h.service.status(a.id)).toBe('valid');
     await expect(
       withOrg(database.db, ORG_B, (tx) =>
-        orgDb<CredentialTables>(tx)
-          .insertInto('credentials')
-          .values({
-            id: 'cred_forged',
-            version: 1,
-            org_id: ORG_A,
-            vendor: 'openai',
-            public_fields: '{}',
-            secret_ciphertext: new Uint8Array([1]),
-            wrapped_data_key: new Uint8Array([1]),
-            key_ref: 'local:k1',
-            route_token: 'rt_forged',
-            status: 'valid',
-          })
-          .execute(),
+        scoped(tx, (trx) =>
+          trx
+            .insertInto('ops.credentials')
+            .values({
+              id: 'cred_forged',
+              version: 1,
+              org_id: ORG_A,
+              vendor: 'openai',
+              public_fields: '{}',
+              secret_ciphertext: new Uint8Array([1]),
+              wrapped_data_key: new Uint8Array([1]),
+              key_ref: 'local:k1',
+              route_token: 'rt_forged',
+              status: 'valid',
+            })
+            .execute(),
+        ),
       ),
     ).rejects.toThrow();
     expect((await h.service.list(ORG_B)).find((view) => view.vendor === 'openai')).toMatchObject({ source: 'org' });

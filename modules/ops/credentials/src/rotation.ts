@@ -26,9 +26,10 @@ import {
   VendorSchema,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { REASON_MAX } from './alerts.ts';
+import { scoped } from './tables.ts';
 
 /** What one rotation needs (`jobServices(job)` gives each). */
 export interface RotationDeps {
@@ -71,12 +72,15 @@ export type RotationOutcome =
 /** Rotates one trunk's termination password. Never throws: the outcome says what happened. */
 export async function rotateTermination(deps: RotationDeps, trunkId: TrunkId): Promise<RotationOutcome> {
   const logger = deps.logger.child({ component: 'termination-rotation', trunk_id: trunkId });
+  // core.trunks is readable by every module (db/README.md): read as the ops module.
   const trunk = await withPlatform(deps.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('trunks')
-      .select(['carrier', 'credential_id', 'name', 'termination_credential_ref', 'org_id'])
-      .where('id', '=', trunkId)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('core.trunks')
+        .select(['carrier', 'credential_id', 'name', 'termination_credential_ref', 'org_id'])
+        .where('id', '=', trunkId)
+        .executeTakeFirst(),
+    ),
   );
   if (trunk === undefined) {
     // The trunk was deleted but its passwords weren't: forget them (TerminationSecrets.remove).

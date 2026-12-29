@@ -22,7 +22,7 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle as TestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
@@ -30,7 +30,7 @@ import type { CredentialAlert, OwnerNotice } from '../src/alerts.ts';
 import { defaultCredentialsFromEnv } from '../src/defaults.ts';
 import { LocalKeyWrapper } from '../src/local-wrapper.ts';
 import { OrgCredentials } from '../src/service.ts';
-import type { CredentialTables } from '../src/tables.ts';
+import { scoped } from '../src/tables.ts';
 
 /** A made-up value, built at run time so no literal in this file looks like a key to the secret scan. */
 function madeUp(name: string): string {
@@ -224,7 +224,12 @@ export function harness(
 
 /** Deletes every credential row, so each test starts with none (as the platform: the test's own setup). */
 export async function clearCredentials(database: TestDatabase): Promise<void> {
-  await withPlatform(database.db, (tx) => platformDb<CredentialTables>(tx).deleteFrom('credentials').execute());
+  await withPlatform(database.db, (tx) =>
+    scoped(tx, async (trx) => {
+      await trx.deleteFrom('ops.credentials').execute();
+      await trx.deleteFrom('ops.outbox').execute();
+    }),
+  );
 }
 
 /**

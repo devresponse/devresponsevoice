@@ -3,10 +3,10 @@
 
 import { TerminationRotationBusyError, TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
 import { terminationSecretsContract } from '@devresponse/voice-contracts/suites';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { CredentialTables } from '../src/tables.ts';
+import { scoped } from '../src/tables.ts';
 import { TerminationStore, TerminationVersionError, terminationWrapContext } from '../src/termination.ts';
 import { CountingWrapper, ManualClock } from './helpers.ts';
 
@@ -15,9 +15,7 @@ const TRUNK = 'trunk_term_1';
 const TERMINATION_ROTATION_LEASE_MS = TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
 
 async function clearTermination(): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb<CredentialTables>(tx).deleteFrom('termination_credentials').execute(),
-  );
+  await withPlatform(database.db, (tx) => scoped(tx, (trx) => trx.deleteFrom('ops.termination_credentials').execute()));
 }
 
 function store(options: { leaseMs?: number; wrapper?: CountingWrapper; clock?: ManualClock } = {}) {
@@ -49,11 +47,13 @@ describe('termination passwords at rest (7.5, 12)', () => {
     const { subject, wrapper } = store();
     const issued = await subject.issue(TRUNK);
     const row = await withPlatform(database.db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('termination_credentials')
-        .selectAll()
-        .where('trunk_id', '=', TRUNK)
-        .executeTakeFirstOrThrow(),
+      scoped(tx, (trx) =>
+        trx
+          .selectFrom('ops.termination_credentials')
+          .selectAll()
+          .where('trunk_id', '=', TRUNK)
+          .executeTakeFirstOrThrow(),
+      ),
     );
     const stored = new TextDecoder('latin1').decode(row.password_ciphertext ?? new Uint8Array());
     expect(stored.includes(issued.password.reveal())).toBe(false);
@@ -80,12 +80,14 @@ describe('termination passwords at rest (7.5, 12)', () => {
     await subject.activate(TRUNK, (await subject.issue(TRUNK)).version);
     await subject.activate(TRUNK, (await subject.issue(TRUNK)).version);
     const rows = await withPlatform(database.db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('termination_credentials')
-        .select(['version', 'password_ciphertext', 'retired_at'])
-        .where('trunk_id', '=', TRUNK)
-        .orderBy('version')
-        .execute(),
+      scoped(tx, (trx) =>
+        trx
+          .selectFrom('ops.termination_credentials')
+          .select(['version', 'password_ciphertext', 'retired_at'])
+          .where('trunk_id', '=', TRUNK)
+          .orderBy('version')
+          .execute(),
+      ),
     );
     expect(rows.map((row) => [row.version, row.password_ciphertext === null, row.retired_at !== null])).toEqual([
       [1, true, true],
