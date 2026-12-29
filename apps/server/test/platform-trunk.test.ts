@@ -21,9 +21,10 @@ import {
   FakeVoiceEngine,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, withPlatform } from '@devresponse/voice-db';
+import { type AllTables, FakeNotifications, inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import type { Transaction } from 'kysely';
 import { PLATFORM_TRUNK_AFTER_SWITCH_MS, platformTrunkJob, platformTrunkSwitchEffect } from '../src/jobs.ts';
 import { keepPlatformTrunks, platformTrunkName } from '../src/platform-trunk.ts';
 
@@ -124,10 +125,13 @@ function setUp(): Setup {
   return { services, lookup, carrier, gptLive, ultravox, credentials, errors, missing, openai };
 }
 
+/** Runs `work` in a platform transaction as the core module, which owns core.trunks. */
+function core<T>(work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+  return withPlatform(database.db, (tx) => inModule(tx, 'core', work));
+}
+
 async function platformRows() {
-  return withPlatform(database.db, (tx) =>
-    platformDb(tx).selectFrom('trunks').selectAll().where('org_id', 'is', null).orderBy('id').execute(),
-  );
+  return core((trx) => trx.selectFrom('core.trunks').selectAll().where('org_id', 'is', null).orderBy('id').execute());
 }
 
 function ensures(carrier: FakeCarrier): number {
@@ -143,9 +147,7 @@ describe("the operator's trunk at each carrier (QUESTIONS.md Q12)", () => {
 
   beforeEach(async () => {
     await database.ready();
-    await withPlatform(database.db, async (tx) => {
-      await platformDb(tx).deleteFrom('trunks').execute();
-    });
+    await core((trx) => trx.deleteFrom('core.trunks').execute());
     h = setUp();
   });
 
@@ -237,15 +239,13 @@ describe("the operator's trunk at each carrier (QUESTIONS.md Q12)", () => {
       credential: h.credentials.defaultCredential('twilio') as Credential,
     });
     await operatorCarrier?.ensureTrunk({ name: NAME, disasterRecoveryUrl: safetyNet });
-    await withPlatform(database.db, async (tx) => {
-      await platformDb(tx).updateTable('trunks').set({ disaster_recovery_url: safetyNet }).execute();
-    });
+    await core((trx) => trx.updateTable('core.trunks').set({ disaster_recovery_url: safetyNet }).execute());
     // An organization's own trunk, which W1-API's chooseTrunk keeps.
     await database.seedOrg('org_trunk_owner');
     const orgOrigination = [{ uri: 'sip:proj_placeholder_org@sip.example.test;transport=tls', priority: 0 }];
-    await withPlatform(database.db, async (tx) => {
-      await platformDb(tx)
-        .insertInto('trunks')
+    await core(async (trx) => {
+      await trx
+        .insertInto('core.trunks')
         .values({
           id: 'trunk_org_owner',
           org_id: 'org_trunk_owner',
@@ -266,9 +266,7 @@ describe("the operator's trunk at each carrier (QUESTIONS.md Q12)", () => {
     expect(trunk?.origination).toHaveLength(2);
     expect(trunk?.disasterRecoveryUrl).toBe(safetyNet);
     expect(trunk?.termination).toBeNull();
-    const rows = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('trunks').selectAll().orderBy('id').execute(),
-    );
+    const rows = await core((trx) => trx.selectFrom('core.trunks').selectAll().orderBy('id').execute());
     const platform = rows.find((row) => row.org_id === null);
     const own = rows.find((row) => row.org_id === 'org_trunk_owner');
     expect(platform?.origination).toHaveLength(2);

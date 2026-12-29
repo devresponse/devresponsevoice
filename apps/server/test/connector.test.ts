@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto';
 import { jobs as chatJobs } from '@devresponse/voice-chat';
 import { createLogger } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -318,9 +318,11 @@ describe("an organization's connector", () => {
       done.add('createCallTask');
       // A callback the agent took on a call, held for the staff.
       await withOrg(database.db, ORG, (tx) =>
-        sql`INSERT INTO call_tasks (id, org_id, contact_id, phone, purpose, goal, not_before, status)
-            VALUES ('ct_connector_1', ${ORG}, ${ids.contact}, '+15145550130', 'callback', 'Call about a bill.', now(), 'held')`.execute(
-          orgDb(tx),
+        inModule(tx, 'calls', (trx) =>
+          sql`INSERT INTO calls.tasks (id, org_id, contact_id, phone, purpose, goal, not_before, status)
+              VALUES ('ct_connector_1', ${ORG}, ${ids.contact}, '+15145550130', 'callback', 'Call about a bill.', now(), 'held')`.execute(
+            trx,
+          ),
         ),
       );
       await run('list_scheduled_calls', 'getCallTask', { id: 'ct_connector_1' });
@@ -597,11 +599,13 @@ describe("an organization's connector", () => {
 /** A second mailer to switch to; the first bindings name only what is live. */
 async function twoMailers(): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .updateTable('vendor_bindings')
-      .set({ adapter_order: ['ses', 'second'], levels: JSON.stringify({ ses: 'live', second: 'coded' }) as never })
-      .where('dependency', '=', 'email')
-      .execute(),
+    inModule(tx, 'ops', (trx) =>
+      trx
+        .updateTable('ops.vendor_bindings')
+        .set({ adapter_order: ['ses', 'second'], levels: JSON.stringify({ ses: 'live', second: 'coded' }) as never })
+        .where('dependency', '=', 'email')
+        .execute(),
+    ),
   );
   for (const services of [stack.services, stack.runner]) {
     await (services.adapters as { refresh?: () => Promise<void> }).refresh?.();

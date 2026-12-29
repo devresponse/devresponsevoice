@@ -27,7 +27,7 @@ import {
   FakeVoiceEngine,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, findRepoRoot, type Logger } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { createLocalDocumentExtractor, createParserApp } from '@devresponse/voice-parser';
 import type { CodedAdaptersOptions } from '../src/adapters.ts';
@@ -412,52 +412,55 @@ export async function seedCall(
     ['agent', 'Thanks for calling. How can I help?'],
     ['caller', 'Can somebody call me back about my bill?'],
   ];
-  await withOrg(db, orgId, async (tx) => {
-    await orgDb(tx)
-      .insertInto('calls')
-      .values({
-        id,
-        org_id: orgId,
-        agent_id: agentId,
-        direction: 'inbound',
-        from_number: '+15145550122',
-        to_number: '+15145550111',
-        engine: 'gpt-live',
-        carrier: 'twilio',
-        status: options.live === true ? 'in_progress' : 'ended',
-        started_at: started,
-        answered_at: started,
-        ...(options.live === true
-          ? {}
-          : {
-              outcome: 'answered',
-              ended_at: new Date(started.getTime() + 90_000),
-              billed_seconds: 90,
-              recording_key: `recordings/${orgId}/${id}.mp3`,
-              summary: 'Asked for a call back about a bill.',
-            }),
-      })
-      .execute();
-    await orgDb(tx)
-      .insertInto('call_turns')
-      .values(
-        turns.map(([speaker, text], at) => ({ org_id: orgId, call_id: id, seq: at + 1, speaker, text, at_ms: at })),
-      )
-      .execute();
-    if (options.live === true) return;
-    await orgDb<VoiceDatabase & { messages: Record<string, unknown> }>(tx)
-      .insertInto('messages')
-      .values({
-        id: `msg_${id}`,
-        org_id: orgId,
-        call_id: id,
-        from_number: '+15145550122',
-        callback_number: '+15145550122',
-        body: 'Please call me back about my bill.',
-        callback: 'not_requested',
-      })
-      .execute();
-  });
+  await withOrg(db, orgId, (tx) =>
+    inModule(tx, 'calls', async (trx) => {
+      await trx
+        .insertInto('calls.calls')
+        .values({
+          id,
+          org_id: orgId,
+          agent_id: agentId,
+          direction: 'inbound',
+          from_number: '+15145550122',
+          to_number: '+15145550111',
+          engine: 'gpt-live',
+          carrier: 'twilio',
+          status: options.live === true ? 'in_progress' : 'ended',
+          started_at: started,
+          answered_at: started,
+          ...(options.live === true
+            ? {}
+            : {
+                outcome: 'answered',
+                ended_at: new Date(started.getTime() + 90_000),
+                billed_seconds: 90,
+                recording_key: `recordings/${orgId}/${id}.mp3`,
+                summary: 'Asked for a call back about a bill.',
+              }),
+        })
+        .execute();
+      await trx
+        .insertInto('calls.turns')
+        .values(
+          turns.map(([speaker, text], at) => ({ org_id: orgId, call_id: id, seq: at + 1, speaker, text, at_ms: at })),
+        )
+        .execute();
+      if (options.live === true) return;
+      // The message the caller left on the call (modules/calls/messages, calls.callback_requests).
+      await trx
+        .insertInto('calls.callback_requests')
+        .values({
+          id: `msg_${id}`,
+          org_id: orgId,
+          call_id: id,
+          from_number: '+15145550122',
+          callback_number: '+15145550122',
+          body: 'Please call me back about my bill.',
+          callback: 'not_requested',
+        })
+        .execute();
+    }),
+  );
 }
 
 /** A visitor's chat on a widget, as the website's window has it. Answers its ID. */
