@@ -89,6 +89,30 @@ const handoff = (
 ) => sql`INSERT INTO chat.handoff_requests (id, org_id, conversation_id, email, body, created_at)
   VALUES (${id('hof')}, ${ORG}, ${chatId}, 'visitor@example.com', 'Please call me.', ${at})`;
 
+const text = (at: string, status: string, purpose: string | null = null) =>
+  sql`INSERT INTO sms.messages (id, org_id, thread_id, direction, body, status, carrier, purpose, sent_by_kind, occurred_at)
+    VALUES (${id('sms')}, ${ORG}, 'smt_dash_1', ${status === 'received' ? 'inbound' : 'outbound'}, 'Hi', ${status}, 'twilio',
+      ${purpose}, ${purpose === null ? null : 'staff'}, ${at})`;
+
+const email = (at: string, status: string) => {
+  const mail = id('eml');
+  return sql`INSERT INTO email.messages (id, org_id, thread_id, mailbox_id, direction, message_id_header, from_address, status, occurred_at)
+    VALUES (${mail}, ${ORG}, 'emt_dash_1', 'mbx_dash_1', ${['received', 'spam'].includes(status) ? 'inbound' : 'outbound'},
+      ${`<${mail}@example.com>`}, 'ana@example.com', ${status}, ${at})`;
+};
+
+/** An inbox conversation from its items, `channel kind` each, oldest first; `!` marks one that asks for action. */
+const conversation = (name: string, status: string, ...items: string[]) => [
+  sql`INSERT INTO inbox.conversations (id, org_id, identity_key, status, snoozed_until)
+    VALUES (${name}, ${ORG}, ${`email:${name}@example.com`}, ${status}, ${status === 'snoozed' ? '2026-12-20T15:00:00Z' : null})`,
+  ...items.map((item, at) => {
+    const [channel, kind] = item.replace('!', '').split(' ');
+    const itemId = id('itm');
+    return sql`SELECT inbox.upsert_item(${itemId}, ${ORG}, ${name}, ${`2026-12-08T15:0${at}:00Z`}::timestamptz, ${channel}, ${kind},
+      'calls', ${itemId}, ${name}, 1, 'contact', p_needs_action => ${item.endsWith('!')})`;
+  }),
+];
+
 const appointment = (
   at: string,
   startsAt: string,
@@ -207,6 +231,44 @@ beforeAll(async () => {
     appointment('2026-12-04T15:00:00Z', '2026-12-10T15:00:00Z', 'confirmed', 'fct_dash_gone'),
     appointment('2026-11-27T15:00:00Z', '2026-12-10T15:00:00Z', 'booked', 'fct_dash_clean'),
   );
+  await run(
+    'core',
+    sql`INSERT INTO core.phone_numbers (id, org_id, e164, carrier, carrier_number_id, credential_id)
+      VALUES ('num_dash_a', ${ORG}, '+15145550111', 'twilio', 'PN_dash_a', 'deployment')`,
+  );
+  await run(
+    'sms',
+    sql`INSERT INTO sms.threads (id, org_id, phone_number_id, other_e164) VALUES ('smt_dash_1', ${ORG}, 'num_dash_a', '+15145550122')`,
+    text('2026-12-03T05:00:00Z', 'received'),
+    text('2026-12-08T15:00:00Z', 'received'),
+    text('2026-12-08T15:01:00Z', 'delivered', 'reply'),
+    text('2026-12-08T15:02:00Z', 'failed', 'reply'),
+    text('2026-12-08T15:03:00Z', 'delivered', 'verification'),
+    // The span before, and between the two spans.
+    text('2026-12-02T14:59:00Z', 'received'),
+    text('2026-12-02T15:01:00Z', 'received'),
+  );
+  await run(
+    'email',
+    sql`INSERT INTO email.mailboxes (id, org_id, address, route_token) VALUES ('mbx_dash_1', ${ORG}, 'hello@acme.example', 'route_dash_1_0123456789')`,
+    sql`INSERT INTO email.threads (id, org_id, mailbox_id, counterpart) VALUES ('emt_dash_1', ${ORG}, 'mbx_dash_1', 'ana@example.com')`,
+    email('2026-12-08T15:00:00Z', 'received'),
+    email('2026-12-08T15:01:00Z', 'spam'),
+    email('2026-12-08T15:02:00Z', 'sent'),
+    email('2026-12-08T15:03:00Z', 'delivered'),
+    email('2026-12-08T15:04:00Z', 'bounced'),
+    email('2026-12-01T15:00:00Z', 'received'),
+    email('2026-12-01T15:01:00Z', 'received'),
+  );
+  await run(
+    'inbox',
+    ...conversation('icv_dash_text', 'open', 'email outgoing', 'sms incoming'),
+    ...conversation('icv_dash_mail', 'open', 'sms incoming', 'email incoming'),
+    ...conversation('icv_dash_voicemail', 'open', 'sms incoming', 'sms outgoing', 'voicemail incoming!'),
+    ...conversation('icv_dash_answered', 'open', 'sms incoming', 'sms outgoing'),
+    ...conversation('icv_dash_snoozed', 'snoozed', 'sms incoming'),
+    ...conversation('icv_dash_done', 'done', 'email incoming'),
+  );
   api = testApi(database, clock, CALLERS, {});
 });
 
@@ -292,6 +354,18 @@ describe('/v1/dashboard', () => {
     expect(sum(busiest)).toBe(calls.answered + chats.total);
   });
 
+  it('counts texts and emails, without spam, codes and what never arrived', async () => {
+    const { texts, emails } = await read();
+    expect(texts).toEqual({ received: 2, previous_received: 1, sent: 1 });
+    expect(emails).toEqual({ received: 1, previous_received: 2, sent: 2 });
+  });
+
+  it('counts the open conversations that wait for the team, and which wait on a text or an email', async () => {
+    expect((await read()).inbox).toEqual({ needs_action_now: { total: 3, texts: 1, emails: 1 } });
+    // Whatever the period.
+    expect((await read('owner', '?days=1')).inbox.needs_action_now.total).toBe(3);
+  });
+
   it('counts appointments, messages and contacts of the period, and what waits now', async () => {
     const { appointments, messages, contacts } = await read();
     expect(appointments).toEqual({
@@ -329,8 +403,8 @@ describe('/v1/dashboard', () => {
   it('says what is set up and which documents failed', async () => {
     const { setup, documents } = await read();
     expect(setup).toEqual({
-      numbers: 0,
-      numbers_without_agent: 0,
+      numbers: 1,
+      numbers_without_agent: 1,
       chat_widgets: 1,
       chat_widgets_on: 1,
       chat_websites: 2,
@@ -350,6 +424,9 @@ describe('/v1/dashboard', () => {
       'chats',
       'days',
       'busiest',
+      'texts',
+      'emails',
+      'inbox',
       'appointments',
       'messages',
     ]);
@@ -359,10 +436,12 @@ describe('/v1/dashboard', () => {
   });
 
   it('shows an organization none of another, and no opening hours as unknown', async () => {
-    const { calls, chats, agents, contacts, documents, messages, appointments, setup } = await read('other');
+    const { calls, chats, agents, contacts, documents, messages, appointments, setup, texts, emails, inbox } =
+      await read('other');
     expect(calls).toMatchObject({ answered: 0, outside_hours: null, voicemails: 0 });
     expect(chats).toMatchObject({ total: 0, waiting_now: 0, pages: [], latest_unanswered: [] });
     expect([agents, contacts, documents.failed, messages.new_now.total]).toEqual([[], { total: 0, added: 0 }, 0, 0]);
+    expect([texts.received, emails.received, inbox.needs_action_now.total]).toEqual([0, 0, 0]);
     expect([appointments.to_approve_now, setup.chat_widgets, setup.faqs]).toEqual([0, 0, 0]);
   });
 });
