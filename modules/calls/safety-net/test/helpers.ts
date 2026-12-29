@@ -1,8 +1,8 @@
 // Shared test setup: the test database, the fake Twilio cloud, the contracts' fakes for credentials,
 // the carrier, the stores and messages, and the safety net's deps over them. One stand-in is not a
-// plain fake of the contracts: `DbMessageService` is the contracts' FakeMessageService that also stores
-// each voicemail's message as a `calls.callback_requests` row with the message's ID, as the calls
-// module's message service does, since the import names the voicemail on that row.
+// plain fake of the contracts: `DbMessageService` is the contracts' FakeMessageService that also marks
+// the import's `calls.voicemails` row imported (`imported_at`), as the calls module's message service
+// does when it turns that row into the message.
 
 import type {
   Credential,
@@ -53,16 +53,22 @@ export function twilioSeed(orgId: string, n: number) {
   };
 }
 
-/** FakeMessageService whose voicemail messages are also `calls.callback_requests` rows (module comment). */
+/** FakeMessageService that marks the voicemail row it turns into a message imported (module comment). */
 export class DbMessageService extends FakeMessageService {
   override async recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord> {
     const message = await super.recordVoicemail(tx, input);
-    await inModule(tx, 'calls', (trx) =>
-      trx
-        .insertInto('calls.callback_requests')
-        .values({ id: message.id, org_id: tx.orgId, from_number: input.from, body: message.body })
-        .execute(),
-    );
+    if (input.voicemailId !== undefined) {
+      const voicemailId = input.voicemailId;
+      await inModule(tx, 'calls', async (trx) => {
+        const marked = await trx
+          .updateTable('calls.voicemails')
+          .set({ imported_at: new Date() })
+          .where('id', '=', voicemailId)
+          .where('imported_at', 'is', null)
+          .executeTakeFirst();
+        if (Number(marked.numUpdatedRows) !== 1) throw new Error(`voicemail ${voicemailId} is already a message`);
+      });
+    }
     return message;
   }
 }

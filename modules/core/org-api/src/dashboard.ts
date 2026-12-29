@@ -6,8 +6,8 @@
 // modules (the days, the busiest times, the messages and the agents) are added up here. The agents'
 // last grouping and ordering runs as core, over the other modules' partial sums passed in as JSON, so
 // names sort by the database's collation as before the split (README.md "Other modules' tables").
-// What the tables were before the split: `messages` is calls.callback_requests (taken on a call; those
-// of a voicemail count with it), calls.voicemails and chat.handoff_requests; `org_facts` is
+// What the tables were before the split: `messages` is calls.callback_requests (taken on a call),
+// calls.voicemails (the safety net's, once imported) and chat.handoff_requests; `org_facts` is
 // knowledge.facts, but services, which are appointments.services; `kb_docs` is knowledge.docs and
 // `call_tasks` calls.tasks.
 
@@ -358,25 +358,22 @@ async function countMessages(rows: Rows, source: RawBuilder<unknown>, p: Period)
 }
 
 /**
- * The messages: callback requests taken on calls (those of a voicemail count with the voicemail) and
- * voicemails, as the calls module, and chat hand-offs, as the chat module.
+ * The messages: callback requests taken on calls and safety-net voicemails (each imported voicemail is
+ * a message of its own, never urgent and with no callback), as the calls module, and chat hand-offs,
+ * as the chat module.
  */
 async function messageTotals(as: As, p: Period) {
   const calls = as('calls');
   const taken = await countMessages(
     calls,
-    sql`(SELECT created_at, handled_at, urgent, callback <> 'none' AS wanted, false AS chat
-      FROM calls.callback_requests WHERE voicemail_id IS NULL)`,
+    sql`(SELECT created_at, handled_at, urgent, callback <> 'not_requested' AS wanted, false AS chat
+      FROM calls.callback_requests)`,
     p,
   );
   const voicemails = await countMessages(
     calls,
-    // A voicemail's urgency and callback are on the callback request taken from it, if any (the old
-    // message carried them itself).
-    sql`(SELECT v.created_at, v.handled_at, coalesce(r.urgent, false) AS urgent,
-        coalesce(r.callback <> 'none', false) AS wanted, false AS chat
-      FROM calls.voicemails v LEFT JOIN LATERAL (SELECT urgent, callback FROM calls.callback_requests r
-        WHERE r.org_id = v.org_id AND r.voicemail_id = v.id ORDER BY r.created_at, r.id LIMIT 1) r ON true)`,
+    sql`(SELECT created_at, handled_at, false AS urgent, false AS wanted, false AS chat
+      FROM calls.voicemails WHERE source = 'safety_net' AND imported_at IS NOT NULL)`,
     p,
   );
   const chats = await countMessages(
@@ -421,7 +418,7 @@ async function agentTotals(as: As, p: Period) {
         FROM calls.calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}
       UNION ALL SELECT c.agent_id, 0, 0, 0, 1, 0
         FROM calls.callback_requests m JOIN calls.calls c ON c.org_id = m.org_id AND c.id = m.call_id
-        WHERE m.voicemail_id IS NULL AND ${within(sql`m.created_at`, p)})
+        WHERE ${within(sql`m.created_at`, p)})
     SELECT agent_id, sum(calls)::int AS calls, sum(chats)::int AS chats, sum(seconds)::int AS seconds,
       sum(messages)::int AS messages, sum(handed_over)::int AS handed_over
     FROM work GROUP BY agent_id`);

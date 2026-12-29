@@ -8,12 +8,16 @@
 // the appointments module queues the call's staff email from the first (its consumer
 // appointments_call_messages).
 //
-// recordVoicemail stores a voicemail the safety net recorded (IN-10; contracts Q147, Q266) as a
-// `calls.voicemails` row with source `safety_net` and no call, emits calls.voicemail.received.v1 and
-// `message.created`, and queues the voicemail's own staff email, all in W1-SAFE's import transaction
-// (QUESTIONS.md Q19). The safety net records its carrier fields and recording on that row, by the ID
-// returned. recordChatMessage stores what a visitor of the text chat left for the team as the chat
-// module's hand-off (chat-handoffs.ts); the chat sends that staff email itself (contracts Q276).
+// recordVoicemail makes a voicemail the safety net recorded (IN-10; contracts Q147, Q266) a message:
+// the `calls.voicemails` row (source `safety_net`, no call) is the message, with the same ID. The
+// safety net stores that row first, with its carrier fields, and passes its ID (`voicemailId`):
+// recordVoicemail links the caller's contact, sets `imported_at`, emits `message.created` and queues
+// the voicemail's own staff email, all in W1-SAFE's import transaction (QUESTIONS.md Q19); the safety
+// net emits calls.voicemail.received.v1 itself. Without `voicemailId` it stores a new row, marked
+// imported, and emits calls.voicemail.received.v1 too.
+//
+// recordChatMessage stores what a visitor of the text chat left for the team as the chat module's
+// hand-off (chat-handoffs.ts); the chat sends that staff email itself (contracts Q276).
 // Every method runs as the calls module (db.ts).
 
 import {
@@ -37,7 +41,7 @@ import { sql } from 'kysely';
 import { insertChatHandoff, readChatHandoff } from './chat-handoffs.ts';
 import { callsDb, requireSameOrg, scoped } from './db.ts';
 import type { MessageDeps } from './deps.ts';
-import { callbackRow, handoffRow, type MessageRow, messageRecord, voicemailRow } from './rows.ts';
+import { callbackRow, handoffRow, type MessageRow, messageRecord, type VoicemailRow, voicemailRow } from './rows.ts';
 import { queueVoicemailEmail } from './voicemail-email.ts';
 
 /** What a failed callback is reported with, besides the error log line (QUESTIONS.md Q11). */
@@ -163,6 +167,7 @@ export class PostgresMessageService implements MessageService {
   }
 
   async #recordVoicemail(tx: OrgTransaction, input: VoicemailMessageInput): Promise<MessageRecord> {
+    if (input.voicemailId !== undefined) return this.#importVoicemail(tx, input.voicemailId);
     const now = this.#deps.now();
     // The ID carries the time the caller called, as `created_at` does, so the list stays in order.
     const id: MessageId = newId('message', Math.max(0, input.receivedAt.getTime()));
@@ -178,6 +183,7 @@ export class PostgresMessageService implements MessageService {
         from_number: input.from,
         duration_seconds: input.durationSeconds,
         received_at: input.receivedAt,
+        imported_at: now,
         created_at: input.receivedAt,
         updated_at: now,
       })
@@ -190,6 +196,7 @@ export class PostgresMessageService implements MessageService {
       aggregateVersion: Number(row.version),
       payload: {
         voicemail_id: id,
+        message_id: id,
         source: 'safety_net',
         call_id: null,
         contact_id: row.contact_id,
@@ -198,11 +205,48 @@ export class PostgresMessageService implements MessageService {
         received_at: row.received_at.toISOString(),
       },
     });
+    return this.#announceVoicemail(tx, row);
+  }
+
+  /**
+   * Turns the voicemail row the safety net stored into the message: links the caller's contact when
+   * the row has none, sets `imported_at`. The safety net emits its own calls.voicemail.received.v1,
+   * with its carrier fields and recording, so none is emitted here.
+   */
+  async #importVoicemail(tx: OrgTransaction, voicemailId: string): Promise<MessageRecord> {
+    const db = callsDb(tx);
+    const stored = await db
+      .selectFrom('calls.voicemails')
+      .selectAll()
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', voicemailId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (stored === undefined) throw new Error(`there is no voicemail ${voicemailId} to record as a message`);
+    if (stored.source !== 'safety_net') throw new Error(`voicemail ${voicemailId} is not the safety net's`);
+    if (stored.imported_at !== null) throw new Error(`voicemail ${voicemailId} is already a message`);
+    const contactId =
+      stored.contact_id ??
+      (stored.from_number === null
+        ? null
+        : ((await this.#deps.contacts().findByNumber(tx, stored.from_number as E164))?.id ?? null));
+    const row = await db
+      .updateTable('calls.voicemails')
+      .set({ contact_id: contactId, imported_at: this.#deps.now() })
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', voicemailId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    return this.#announceVoicemail(tx, row);
+  }
+
+  /** The public `message.created` and the voicemail's staff email, in the import's transaction. */
+  async #announceVoicemail(tx: OrgTransaction, row: VoicemailRow): Promise<MessageRecord> {
     await this.#deps.events().emit(tx, {
       type: 'message.created',
-      data: { message_id: id, call_id: null, urgent: false, callback_task_id: null },
+      data: { message_id: row.id, call_id: null, urgent: false, callback_task_id: null },
     });
-    await queueVoicemailEmail(this.#deps.jobs(), tx, id);
+    await queueVoicemailEmail(this.#deps.jobs(), tx, row.id);
     return messageRecord(voicemailRow(row));
   }
 
@@ -297,7 +341,8 @@ export async function findMessage(tx: OrgTransaction, id: string, lock = false):
     .selectAll()
     .where('org_id', '=', tx.orgId)
     .where('id', '=', id)
-    .where('source', '=', 'safety_net');
+    .where('source', '=', 'safety_net')
+    .where('imported_at', 'is not', null);
   if (lock) voicemail = voicemail.forUpdate();
   const recorded = await voicemail.executeTakeFirst();
   if (recorded !== undefined) return voicemailRow(recorded);

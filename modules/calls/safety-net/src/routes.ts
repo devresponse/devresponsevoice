@@ -7,12 +7,11 @@
 // route object, so its schema and scope stay as declared: reading messages, `voice.calls.read` or
 // `voice.calls.manage`, which staff acting for the organization may do too.
 //
-// The voicemail is found through the message, the calls module's callback request whose
-// `voicemail_id` names it (`calls.callback_requests` joined to `calls.voicemails`, source
-// `safety_net`), under `withOrg` as the calls module, so another organization's message answers 404
-// like one that never was. A message the agent took on a call has no voicemail, and the nightly purge
-// clears `recording_key` once the organization's recording retention has passed (src/purge.ts): both
-// answer 404. Both lookups go by primary key.
+// A safety-net voicemail is its own message, with the same ID (`calls.voicemails`, source
+// `safety_net`, once imported), read under `withOrg` as the calls module, so another organization's
+// message answers 404 like one that never was. A message the agent took on a call has no voicemail,
+// and the nightly purge clears `recording_key` once the organization's recording retention has
+// passed (src/purge.ts): both answer 404. The lookup goes by primary key.
 
 import { answerSignedUrl, calls, createRouter, services, signedUrlExpiry } from '@devresponse/voice-api-kit';
 import { DomainError, storesThatMayHold, UPLOAD_LIMITS } from '@devresponse/voice-contracts';
@@ -27,13 +26,11 @@ routes.openapi(calls.getMessageRecording, async (c) => {
   const voicemail = await withOrg(s.db, c.get('orgId'), (tx) =>
     inModule(tx, 'calls', (trx) =>
       trx
-        .selectFrom('calls.callback_requests as m')
-        .innerJoin('calls.voicemails as v', (join) =>
-          join.onRef('v.org_id', '=', 'm.org_id').onRef('v.id', '=', 'm.voicemail_id'),
-        )
-        .select(['v.id', 'v.recording_key'])
-        .where('m.id', '=', id)
-        .where('v.source', '=', SAFETY_NET_SOURCE)
+        .selectFrom('calls.voicemails')
+        .select(['id', 'recording_key'])
+        .where('id', '=', id)
+        .where('source', '=', SAFETY_NET_SOURCE)
+        .where('imported_at', 'is not', null)
         .executeTakeFirst(),
     ),
   );

@@ -58,6 +58,12 @@ export interface VoicemailMessageInput {
   receivedAt: Date;
   /** The recording's length in whole seconds, 0 or more; null when the carrier didn't give it. */
   durationSeconds: number | null;
+  /**
+   * The `calls.voicemails` row the safety net already stored for this voicemail (its carrier fields,
+   * found again by its carrier call). recordVoicemail turns that row into the message, with the row's
+   * ID as the message's, instead of storing a new row. Without it a new row is stored.
+   */
+  voicemailId?: string;
 }
 
 /** What a visitor of the text chat left for the team, as the chat gives it to recordChatMessage (21.1; Q276). */
@@ -132,9 +138,10 @@ export interface MessageService {
    * emits `message.created` (with `call_id` null) and sends the staff email for the voicemail (10.4
    * "Staff emails": "for each voicemail the safety net records"), both in this transaction.
    *
-   * Each call stores a new message. The import job (W1-SAFE) calls it once per voicemail, in the
-   * transaction that writes its own `safety_net_voicemails` row, whose unique key keeps a voicemail
-   * from being imported twice. Throws a TypeError for a `from` that isn't E.164 or a `receivedAt`
+   * Without `voicemailId`, each call stores a new message. The import job (W1-SAFE) stores its own
+   * voicemail row first, found again by its unique carrier call, and passes its ID as `voicemailId`:
+   * that row becomes the message (once; a second import of it throws), so a voicemail is never
+   * imported twice. Throws a TypeError for a `from` that isn't E.164 or a `receivedAt`
    * that isn't a valid time, and a RangeError for a `durationSeconds` that isn't a whole number of 0
    * or more: the import job's bugs, before anything is written. Refuses nothing else. Called by
    * W1-SAFE's import job.

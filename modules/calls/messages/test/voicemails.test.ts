@@ -4,13 +4,13 @@
 // email queued in the import's transaction, the database's check on a voicemail's source, and the
 // voicemail email job's run.
 
-import { type CallContext, type Mail, voicemailMessageBody } from '@devresponse/voice-contracts';
+import { type CallContext, type Mail, type MessageId, voicemailMessageBody } from '@devresponse/voice-contracts';
 import { FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import { inModule, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
-import { messageJson } from '../src/message-api.ts';
+import { listMessages, messageJson } from '../src/message-api.ts';
 import { callbackRow, voicemailRow } from '../src/rows.ts';
 import { sendVoicemailEmail, type VoicemailEmailDeps } from '../src/voicemail-email.ts';
 import { clearMessages, ensureOrg, type Harness, harness, memoryLogger, seedContact, startCall } from './helpers.ts';
@@ -72,6 +72,33 @@ async function outbox(aggregateId: string) {
         .execute(),
     ),
   );
+}
+
+/** The row the safety net stores before it imports a voicemail (W1-SAFE import.ts), not imported yet. */
+async function storeSafetyNetRow(id: string, carrierCallId: string): Promise<string> {
+  await withOrg(database.db, ORG, (tx) =>
+    inModule(tx, 'calls', (db) =>
+      db
+        .insertInto('calls.voicemails')
+        .values({
+          id,
+          org_id: ORG,
+          source: 'safety_net',
+          from_number: CALLER,
+          carrier: 'twilio',
+          carrier_call_id: carrierCallId,
+          duration_seconds: 42,
+          received_at: RECEIVED,
+          created_at: RECEIVED,
+        })
+        .execute(),
+    ),
+  );
+  return id;
+}
+
+async function list() {
+  return (await withOrg(database.db, ORG, (tx) => inModule(tx, 'calls', () => listMessages(tx, { limit: 50 })))).items;
 }
 
 beforeEach(async () => {
@@ -175,6 +202,61 @@ describe('recordVoicemail beyond the contract', () => {
     );
     expect(await callback(output.message_id)).toMatchObject({ call_id: null });
     expect(messageJson(callbackRow(await callback(output.message_id))).source).toBe('call');
+  });
+
+  it("turns the safety net's own row into the message, with its ID: contact linked, imported, message.created and the email, no second row and no calls.voicemail.received.v1 of its own", async () => {
+    const contact = await seedContact(database, ORG, { phone: CALLER, name: 'Jane Doe' });
+    const id = await storeSafetyNetRow('msg_vm_import', 'CA_import_1');
+    // Not a message until it is imported.
+    expect(await withOrg(database.db, ORG, (tx) => h.messages.get(tx, id as MessageId))).toBeNull();
+    expect((await list()).map((one) => one.id)).toEqual([]);
+
+    const message = await withOrg(database.db, ORG, (tx) =>
+      h.messages.recordVoicemail(tx, { from: CALLER, receivedAt: RECEIVED, durationSeconds: 42, voicemailId: id }),
+    );
+    expect(message).toMatchObject({ id, source: 'voicemail', from: CALLER, createdAt: RECEIVED });
+    const stored = await row(id);
+    expect(stored).toMatchObject({ contact_id: contact, carrier: 'twilio', carrier_call_id: 'CA_import_1' });
+    expect(stored.imported_at).toEqual(h.clock.now());
+    expect(h.events.forOrg(ORG).map((event) => [event.type, event.data])).toEqual([
+      ['message.created', { message_id: id, call_id: null, urgent: false, callback_task_id: null }],
+    ]);
+    expect(await outbox(id)).toEqual([]);
+    expect(h.sentJobs.map((job) => [job.name, job.data])).toEqual([
+      ['calls.voicemail_email', { orgId: ORG, messageId: id }],
+    ]);
+    const count = await withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', (db) =>
+        db
+          .selectFrom('calls.voicemails')
+          .select((eb) => eb.fn.countAll<string>().as('n'))
+          .executeTakeFirstOrThrow(),
+      ),
+    );
+    expect(Number(count.n)).toBe(1);
+    expect((await list()).map((one) => [one.id, one.source])).toEqual([[id, 'voicemail']]);
+  });
+
+  it("refuses to import a row twice, a row that is not there, and one that is not the safety net's, writing nothing", async () => {
+    const id = await storeSafetyNetRow('msg_vm_twice', 'CA_twice_1');
+    const importIt = (voicemailId: string) =>
+      withOrg(database.db, ORG, (tx) =>
+        h.messages.recordVoicemail(tx, { from: CALLER, receivedAt: RECEIVED, durationSeconds: 1, voicemailId }),
+      );
+    await importIt(id);
+    await expect(importIt(id)).rejects.toThrow(/already a message/);
+    await expect(importIt('msg_vm_none')).rejects.toThrow(/no voicemail/);
+    await withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', (db) =>
+        db
+          .insertInto('calls.voicemails')
+          .values({ id: 'msg_vm_agent', org_id: ORG, source: 'agent', received_at: RECEIVED })
+          .execute(),
+      ),
+    );
+    await expect(importIt('msg_vm_agent')).rejects.toThrow(/not the safety net/);
+    expect(h.events.forOrg(ORG)).toHaveLength(1);
+    expect((await list()).map((one) => one.id)).toEqual([id]);
   });
 
   it('the database refuses a voicemail from a source it does not know', async () => {

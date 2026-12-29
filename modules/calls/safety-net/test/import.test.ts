@@ -56,7 +56,6 @@ beforeAll(async () => {
 beforeEach(async () => {
   await withPlatform(database.db, (tx) =>
     inModule(tx, 'calls', async (trx) => {
-      await trx.deleteFrom('calls.callback_requests').execute();
       await trx.deleteFrom('calls.voicemails').execute();
       await trx.deleteFrom('calls.calls').execute();
       await trx.deleteFrom('calls.outbox').execute();
@@ -119,26 +118,22 @@ function voicemail(to: string, opts: { from?: string | null; seconds?: number; a
   return { callSid, recordingSid };
 }
 
-/** The organization's safety-net voicemails, each with the ID of the message (callback request) naming it. */
+/**
+ * The organization's safety-net voicemails, each with the ID of the message it became: its own ID once
+ * imported (`imported_at` set), null before.
+ */
 async function rows(orgId: string) {
-  return withOrg(database.db, orgId, (tx) =>
+  const found = await withOrg(database.db, orgId, (tx) =>
     inModule(tx, 'calls', (trx) =>
       trx
-        .selectFrom('calls.voicemails as v')
-        .selectAll('v')
-        .select((eb) =>
-          eb
-            .selectFrom('calls.callback_requests as m')
-            .select('m.id')
-            .whereRef('m.voicemail_id', '=', 'v.id')
-            .limit(1)
-            .as('message_id'),
-        )
-        .where('v.source', '=', 'safety_net')
-        .orderBy('v.received_at')
+        .selectFrom('calls.voicemails')
+        .selectAll()
+        .where('source', '=', 'safety_net')
+        .orderBy('received_at')
         .execute(),
     ),
   );
+  return found.map((row) => ({ ...row, message_id: row.imported_at === null ? null : row.id }));
 }
 
 /** The organization's `calls.voicemail.received.v1` events in the calls outbox, oldest first. */
@@ -210,7 +205,7 @@ describe('the import', () => {
     expect(events[0]?.payload).toEqual({
       voicemail_id: row?.id,
       source: 'safety_net',
-      callback_request_id: row?.message_id,
+      message_id: row?.id,
       phone_number_id: 'num_a',
       contact_id: null,
       from_number: CALLER,

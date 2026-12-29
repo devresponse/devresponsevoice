@@ -39,21 +39,21 @@ function caller(permissions: VoicePermission[], orgId: OrgId, now: Date): KitCal
 }
 
 /**
- * A voicemail the import made: its `calls.voicemails` row, the message (`calls.callback_requests` row)
- * naming it and, when a store is named, the recording there.
+ * A voicemail the import made: its `calls.voicemails` row, imported, which is the message (same ID),
+ * and, when a store is named, the recording there.
  */
 async function voicemail(
   orgId: string,
   n: number,
-  opts: { key?: string | null; store?: 'r2' | 's3' | null } = {},
+  opts: { key?: string | null; store?: 'r2' | 's3' | null; imported?: boolean } = {},
 ): Promise<{ messageId: string; key: string | null }> {
-  const key = opts.key === undefined ? `orgs/${orgId}/voicemails/vm_play_${n}/recording.mp3` : opts.key;
+  const key = opts.key === undefined ? `orgs/${orgId}/voicemails/msg_play_${n}/recording.mp3` : opts.key;
   await withPlatform(database.db, (tx) =>
-    inModule(tx, 'calls', async (trx) => {
-      await trx
+    inModule(tx, 'calls', (trx) =>
+      trx
         .insertInto('calls.voicemails')
         .values({
-          id: `vm_play_${n}`,
+          id: `msg_play_${n}`,
           org_id: orgId,
           source: 'safety_net',
           from_number: '+15145550191',
@@ -62,19 +62,10 @@ async function voicemail(
           recording_key: key,
           duration_seconds: 12,
           received_at: w.clock.now(),
+          imported_at: opts.imported === false ? null : w.clock.now(),
         })
-        .execute();
-      await trx
-        .insertInto('calls.callback_requests')
-        .values({
-          id: `msg_play_${n}`,
-          org_id: orgId,
-          voicemail_id: `vm_play_${n}`,
-          from_number: '+15145550191',
-          body: 'Voicemail, 12 seconds.',
-        })
-        .execute();
-    }),
+        .execute(),
+    ),
   );
   const store = opts.store === undefined ? 'r2' : opts.store;
   if (key !== null && store !== null) w.stores[store].seed(key, AUDIO, 'audio/mpeg');
@@ -90,8 +81,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   await withPlatform(database.db, (tx) =>
     inModule(tx, 'calls', async (trx) => {
-      await trx.deleteFrom('calls.callback_requests').where('id', 'like', 'msg_play_%').execute();
-      await trx.deleteFrom('calls.voicemails').where('id', 'like', 'vm_play_%').execute();
+      await trx.deleteFrom('calls.voicemails').where('id', 'like', 'msg_play_%').execute();
     }),
   );
   w = world(database);
@@ -188,7 +178,10 @@ describe('GET /v1/messages/{id}/recording', () => {
     const lost = await voicemail(A, 4, { store: null });
     expect((await call(`/v1/messages/${lost.messageId}/recording`, 'reader')).status).toBe(404);
     const warned = w.log.lines.filter((line) => line.msg === 'a voicemail names a recording that is in no store');
-    expect(warned.map((line) => [line.level, line.voicemail])).toEqual([['warn', 'vm_play_4']]);
+    expect(warned.map((line) => [line.level, line.voicemail])).toEqual([['warn', 'msg_play_4']]);
+    // A voicemail still being imported is no message yet.
+    const importing = await voicemail(A, 7, { imported: false });
+    expect((await call(`/v1/messages/${importing.messageId}/recording`, 'reader')).status).toBe(404);
   });
 
   it("answers 404 for another organization's voicemail (12; AGENTS.md)", async () => {

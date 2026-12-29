@@ -4,7 +4,7 @@
 //
 // The list is three tables', merged in one order (created_at, then ID, both descending): the calls
 // module's messages taken on calls (`calls.callback_requests`) and safety-net voicemails
-// (`calls.voicemails`, source `safety_net`), and the chat module's hand-offs, read through
+// (`calls.voicemails`, source `safety_net`, once imported: each row is one message), and the chat module's hand-offs, read through
 // chat-handoffs.ts. Each is read up to the page's size past the cursor, so the merge is exact.
 // Marking one handled emits its table's event: calls.callback.handled.v1, calls.voicemail.handled.v1,
 // or (as the chat module) chat.handoff.handled.v1. Every function runs as the calls module (db.ts).
@@ -144,7 +144,9 @@ async function readVoicemails(
     .selectAll()
     .select(POSITION.as('position'))
     .where('org_id', '=', tx.orgId)
-    .where('source', '=', 'safety_net');
+    .where('source', '=', 'safety_net')
+    // A row the safety net is still importing isn't a message yet.
+    .where('imported_at', 'is not', null);
   if (query.handled === false) select = select.where('handled_at', 'is', null);
   if (query.handled === true) select = select.where('handled_at', 'is not', null);
   const after = query.after;

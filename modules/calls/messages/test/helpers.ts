@@ -636,7 +636,7 @@ export async function startConversation(database: TestDatabaseHandle, orgId: Org
   await withPlatform(database.db, (tx) =>
     inModule(tx, 'chat', async (db) => {
       await sql`insert into chat.widgets (id, org_id, public_key, name, websites, color, texts, answer_level)
-        values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '{}', 'instant')
+        values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '[]', 'instant')
         on conflict do nothing`.execute(db);
       await sql`insert into chat.conversations (id, org_id, widget_id, session_hash, session_expires_at, language, last_message_at)
         values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(

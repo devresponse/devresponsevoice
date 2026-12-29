@@ -7,7 +7,6 @@ export interface CallsCallbackRequestsTable {
   id: string;
   org_id: string;
   call_id: string | null;
-  voicemail_id: string | null;
   contact_id: string | null;
   from_number: string | null;
   name: string | null;
@@ -288,6 +287,7 @@ export interface CallsVoicemailsTable {
   duration_seconds: number | null;
   transcript: string | null;
   received_at: Date;
+  imported_at: Date | null;
   handled_at: Date | null;
   version: Generated<string>;
   created_at: Generated<Date>;

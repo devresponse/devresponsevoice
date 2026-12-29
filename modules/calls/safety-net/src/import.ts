@@ -3,20 +3,19 @@
 // Sync list:
 // - each recording item becomes a voicemail, in steps that can each be repeated after a crash: find the
 //   organization by the dialled number; insert or find the `calls.voicemails` row (source
-//   `safety_net`) by its unique (carrier, carrier_call_id); store the recording at
-//   `orgs/{org}/voicemails/{vm}/recording.mp3` in the active store; in one transaction as the calls
-//   module that locks the row, if no message names it yet, call MessageService.recordVoicemail, name
-//   the voicemail on that message (`calls.callback_requests.voicemail_id`), set `recording_key` and
-//   emit `calls.voicemail.received.v1`; after that commit, delete the recording and the item at
-//   Twilio. recordVoicemail stores a new message each time it is called (contracts Q266), so it is
-//   called only there, once per row: a message that names the voicemail is what marks it imported.
+//   `safety_net`) by its unique (carrier, carrier_call_id), with a message ID, since the row becomes
+//   the message; store the recording at `orgs/{org}/voicemails/{vm}/recording.mp3` in the active
+//   store; in one transaction as the calls module that locks the row, if it isn't imported yet
+//   (`imported_at` null), call MessageService.recordVoicemail with the row's ID, which makes the row
+//   the message and sets `imported_at`, set `recording_key` and emit `calls.voicemail.received.v1`;
+//   after that commit, delete the recording and the item at Twilio.
 // - new call items are counted: one error line per organization for the calls the safety net took
 //   (13.4 pages a person), and a warning line for the calls call setup passed on because of the
 //   organization's limits (IN-7), which aren't an outage (briefs Q27). Never a caller's number.
 // - call items older than RECONCILE_AFTER_MS are checked for a recording that never got its item (a
 //   failed status callback, which Twilio doesn't repeat), imported if found, then deleted.
 
-import { E164Schema, METRICS, type MessageService, type OrgTransaction } from '@devresponse/voice-contracts';
+import { type E164, E164Schema, METRICS, type MessageService, type OrgTransaction } from '@devresponse/voice-contracts';
 import { countMetric, newId } from '@devresponse/voice-core';
 import { type AllTables, emit, inModule, withOrg } from '@devresponse/voice-db';
 import type { Transaction } from 'kysely';
@@ -59,8 +58,8 @@ function asOrgCalls<T>(
 export interface VoicemailReceivedPayload {
   voicemail_id: string;
   source: typeof SAFETY_NET_SOURCE;
-  /** The message (callback request) the voicemail became. */
-  callback_request_id: string;
+  /** The message the voicemail became: the voicemail itself, so the same ID. */
+  message_id: string;
   phone_number_id: string | null;
   contact_id: string | null;
   /** The caller's number, for the inbox's identity; null when withheld. */
@@ -119,7 +118,9 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
     await trx
       .insertInto('calls.voicemails')
       .values({
-        id: newId('voicemail'),
+        // The row becomes the message (recordVoicemail): its ID is one, carrying the time the caller
+        // called, as recordVoicemail's own do, so the list of messages stays in order.
+        id: newId('message', Math.max(0, v.receivedAt.getTime())),
         org_id: v.orgId,
         source: SAFETY_NET_SOURCE,
         phone_number_id: v.phoneNumberId,
@@ -137,6 +138,7 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
         carrier_call_id: v.carrierCallId,
         duration_seconds: v.durationSeconds,
         received_at: v.receivedAt,
+        created_at: v.receivedAt,
       })
       .onConflict((oc) =>
         oc.columns(['carrier', 'carrier_call_id']).where('carrier_call_id', 'is not', null).doNothing(),
@@ -144,11 +146,11 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
       .execute();
     const found = await trx
       .selectFrom('calls.voicemails')
-      .select(['id', 'contact_id', 'from_number', 'received_at', 'duration_seconds'])
+      .select(['id', 'from_number', 'received_at', 'duration_seconds', 'imported_at'])
       .where('carrier', '=', CARRIER)
       .where('carrier_call_id', '=', v.carrierCallId)
       .executeTakeFirst();
-    return found === undefined ? undefined : { ...found, imported: (await messageOf(trx, found.id)) !== null };
+    return found === undefined ? undefined : { ...found, imported: found.imported_at !== null };
   });
   // Under row-level security a row of another organization can't be seen: never import across.
   if (row === undefined) throw new Error(`voicemail ${v.carrierCallId} is held by another organization`);
@@ -163,31 +165,33 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
     }
     const messages: MessageService = deps.messages();
     await asOrgCalls(deps, v.orgId, async (trx, tx) => {
-      await trx
+      const locked = await trx
         .selectFrom('calls.voicemails')
-        .select('id')
+        .select('imported_at')
         .where('id', '=', row.id)
         .forUpdate()
         .executeTakeFirstOrThrow();
-      if ((await messageOf(trx, row.id)) !== null) return;
+      if (locked.imported_at !== null) return;
       const message = await messages.recordVoicemail(tx, {
-        from: row.from_number,
+        from: row.from_number as E164 | null,
         receivedAt: row.received_at,
         durationSeconds: row.duration_seconds,
+        voicemailId: row.id,
       });
-      await nameVoicemailOnMessage(trx, message.id, row.id);
-      const { version } = await trx
+      const updated = await trx
         .updateTable('calls.voicemails')
         .set({ recording_key: audio === null ? null : key })
         .where('id', '=', row.id)
-        .returning('version')
+        .returning(['version', 'contact_id'])
         .executeTakeFirstOrThrow();
+      const contactId = updated.contact_id;
       const payload: VoicemailReceivedPayload = {
         voicemail_id: row.id,
         source: SAFETY_NET_SOURCE,
-        callback_request_id: message.id,
+        message_id: message.id,
         phone_number_id: v.phoneNumberId,
-        contact_id: row.contact_id,
+        // recordVoicemail links the caller's contact when the row had none.
+        contact_id: contactId,
         from_number: row.from_number,
         received_at: row.received_at.toISOString(),
         duration_seconds: row.duration_seconds,
@@ -197,7 +201,7 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
         type: 'calls.voicemail.received.v1',
         aggregateType: 'voicemail',
         aggregateId: row.id,
-        aggregateVersion: version,
+        aggregateVersion: Number(updated.version),
         occurredAt: row.received_at,
         payload: payload as unknown as Record<string, unknown>,
       });
@@ -205,38 +209,6 @@ export async function importVoicemail(deps: SafetyNetDeps, twilio: TwilioAccount
   }
   await twilio.deleteRecording(v.recordingSid);
   return row.id;
-}
-
-/** The message (callback request) that names the voicemail, or null before it is imported. */
-async function messageOf(trx: Transaction<AllTables>, voicemailId: string): Promise<string | null> {
-  const found = await trx
-    .selectFrom('calls.callback_requests')
-    .select('id')
-    .where('voicemail_id', '=', voicemailId)
-    .limit(1)
-    .executeTakeFirst();
-  return found?.id ?? null;
-}
-
-/**
- * Names the voicemail on the message recordVoicemail stored: the calls module's callback request with
- * the message's ID. Throws when there is no such request, which rolls the message back: an import that
- * couldn't mark its voicemail would store a second message the next minute.
- */
-async function nameVoicemailOnMessage(
-  trx: Transaction<AllTables>,
-  messageId: string,
-  voicemailId: string,
-): Promise<void> {
-  const named = await trx
-    .updateTable('calls.callback_requests')
-    .set({ voicemail_id: voicemailId })
-    .where('id', '=', messageId)
-    .where((eb) => eb.or([eb('voicemail_id', 'is', null), eb('voicemail_id', '=', voicemailId)]))
-    .executeTakeFirst();
-  if (Number(named.numUpdatedRows) !== 1) {
-    throw new Error(`recordVoicemail answered message ${messageId}, which is no callback request of the organization`);
-  }
 }
 
 export interface AccountImport {
@@ -431,6 +403,7 @@ async function reconcile(
   return reconciled;
 }
 
+/** Whether the call's voicemail is a message already; a row whose import broke off is tried again. */
 async function imported(deps: SafetyNetDeps, callSid: string): Promise<boolean> {
   const row = await asCalls(deps, (trx) =>
     trx
@@ -438,6 +411,7 @@ async function imported(deps: SafetyNetDeps, callSid: string): Promise<boolean> 
       .select('id')
       .where('carrier', '=', CARRIER)
       .where('carrier_call_id', '=', callSid)
+      .where('imported_at', 'is not', null)
       .executeTakeFirst(),
   );
   return row !== undefined;

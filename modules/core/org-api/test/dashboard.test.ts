@@ -72,22 +72,22 @@ const line = (
 /** A message taken on a call (calls.callback_requests): the old `messages` row with source `call`. */
 function message(at: string, more: { callback?: string; urgent?: boolean; handled?: boolean } = {}) {
   return sql`INSERT INTO calls.callback_requests (id, org_id, call_id, body, callback, urgent, handled_at, created_at)
-    VALUES (${id('mes')}, ${ORG}, 'call_dash_1', 'Please call me.', ${more.callback ?? 'none'}, ${more.urgent ?? false},
+    VALUES (${id('mes')}, ${ORG}, 'call_dash_1', 'Please call me.', ${more.callback ?? 'not_requested'}, ${more.urgent ?? false},
       ${more.handled ? at : null}, ${at})`;
 }
 
-/** A voicemail (calls.voicemails): the old `messages` row with source `voicemail`. */
+/** A safety-net voicemail, imported (calls.voicemails): the old `messages` row with source `voicemail`. */
 const voicemail = (
   at: string,
-) => sql`INSERT INTO calls.voicemails (id, org_id, source, from_number, received_at, created_at)
-  VALUES (${id('vm')}, ${ORG}, 'agent', '+15145550122', ${at}, ${at})`;
+) => sql`INSERT INTO calls.voicemails (id, org_id, source, from_number, received_at, imported_at, created_at)
+  VALUES (${id('mes')}, ${ORG}, 'safety_net', '+15145550122', ${at}, ${at}, ${at})`;
 
 /** A chat hand-off (chat.handoff_requests): the old `messages` row with source `chat`. */
 const handoff = (
   at: string,
   chatId: string,
-) => sql`INSERT INTO chat.handoff_requests (id, org_id, conversation_id, body, created_at)
-  VALUES (${id('hof')}, ${ORG}, ${chatId}, 'Please call me.', ${at})`;
+) => sql`INSERT INTO chat.handoff_requests (id, org_id, conversation_id, email, body, created_at)
+  VALUES (${id('hof')}, ${ORG}, ${chatId}, 'visitor@example.com', 'Please call me.', ${at})`;
 
 const appointment = (
   at: string,
@@ -175,18 +175,16 @@ beforeAll(async () => {
     call('2026-12-02T15:01:00Z'),
     call('2026-11-26T04:59:00Z'),
     // A callback that could not be placed was still asked for.
-    message('2026-12-08T15:00:00Z', { urgent: true, callback: 'failed' }),
+    message('2026-12-08T15:00:00Z', { urgent: true, callback: 'not_arranged' }),
     message('2026-12-08T15:00:00Z', { handled: true }),
+    // A voicemail is one message: the row is the message.
     voicemail('2026-12-08T15:00:00Z'),
-    // The request taken from that voicemail counts with it, not as a message of its own.
-    sql`INSERT INTO calls.callback_requests (id, org_id, voicemail_id, body, created_at)
-      SELECT ${id('mes')}, ${ORG}, id, 'Call me back.', created_at FROM calls.voicemails`,
     message('2026-11-28T15:00:00Z'),
   );
   await run(
     'chat',
     sql`INSERT INTO chat.widgets (id, org_id, public_key, agent_id, name, websites, color, texts, answer_level)
-      VALUES ('wgt_dash_a', ${ORG}, 'pk_dash_a', NULL, 'Website', '{https://a.example,https://b.example}', '#224466', '{}', 'ai')`,
+      VALUES ('wgt_dash_a', ${ORG}, 'pk_dash_a', NULL, 'Website', '{https://a.example,https://b.example}', '#224466', '[]', 'ai')`,
     chat('cht_dash_1', '2026-12-08T20:00:00Z', { page: 'https://a.example/book?utm=1#top', name: 'Jane' }),
     line('cht_dash_1', 1, 'agent', 'Hello'),
     line('cht_dash_1', 2, 'visitor', 'Can I pay in instalments?'),

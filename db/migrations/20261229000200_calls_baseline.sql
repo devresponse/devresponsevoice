@@ -245,6 +245,9 @@ CREATE TABLE calls.voicemails (
   duration_seconds integer CHECK (duration_seconds >= 0),
   transcript text,
   received_at timestamptz NOT NULL,
+  -- When a safety-net voicemail became a message (MessageService.recordVoicemail): the row is the
+  -- message listed by GET /v1/messages, with the same ID. Null while the import is under way.
+  imported_at timestamptz,
   handled_at timestamptz,
   version bigint NOT NULL DEFAULT 1,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -252,12 +255,12 @@ CREATE TABLE calls.voicemails (
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
-  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id),
-  -- The safety net's import finds a voicemail again by its carrier call (it is imported once).
-  CONSTRAINT voicemails_safety_net_carrier_call CHECK (
-    source <> 'safety_net' OR (carrier IS NOT NULL AND carrier_call_id IS NOT NULL)
-  )
+  FOREIGN KEY (org_id, phone_number_id) REFERENCES core.phone_numbers (org_id, id) ON DELETE SET NULL (phone_number_id)
+  -- No CHECK that a safety-net voicemail has its carrier call: recordVoicemail without a voicemailId
+  -- (the MessageService contract suite, a carrier that gives none) stores one with no carrier. The
+  -- import job always sets both, and the unique index below finds its row again by them.
 );
+-- The safety net's import finds a voicemail again by its carrier call, so it is imported once.
 CREATE UNIQUE INDEX voicemails_carrier_call ON calls.voicemails (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
 CREATE INDEX voicemails_org_received ON calls.voicemails (org_id, received_at DESC, id DESC);
 -- The nightly purge of recordings past the organization's retention.
@@ -272,7 +275,6 @@ CREATE TABLE calls.callback_requests (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES core.orgs (id),
   call_id text,
-  voicemail_id text,
   contact_id text,
   from_number text CHECK (from_number ~ '^\+[1-9][0-9]{1,14}$'),
   name text,
@@ -293,7 +295,6 @@ CREATE TABLE calls.callback_requests (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE SET NULL (call_id),
-  FOREIGN KEY (org_id, voicemail_id) REFERENCES calls.voicemails (org_id, id) ON DELETE SET NULL (voicemail_id),
   FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
   -- A closed task is purged with the organization's retention, or erased with its contact; the request
   -- (the message) stays and loses its task. So a task means a callback was arranged, but a purged
