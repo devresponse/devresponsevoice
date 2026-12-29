@@ -48,6 +48,8 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   'chat.channels': 'chat',
   'chat.conversations': 'chat',
   'chat.usage': 'chat',
+  'email.mailboxes': 'email',
+  'email.threads': 'email',
   dashboard: 'core',
   usage: 'billing',
   'billing.plans': 'billing',
