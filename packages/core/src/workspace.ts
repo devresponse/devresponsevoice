@@ -59,14 +59,22 @@ export function findRepoRoot(from: string = dirname(fileURLToPath(import.meta.ur
 
 function expandGlob(root: string, glob: string): string[] {
   if (!glob.includes('*')) return isDirectory(join(root, glob)) ? [glob] : [];
-  if (!glob.endsWith('/*') || glob.slice(0, -2).includes('*')) {
-    throw new Error(`unsupported workspaces pattern "${glob}": only "dir" and "dir/*" are supported`);
+  const parts = glob.split('/');
+  const fixed = parts.findIndex((part) => part === '*');
+  if (fixed < 1 || parts.slice(fixed).some((part) => part !== '*') || parts.slice(0, fixed).some((p) => p.includes('*'))) {
+    throw new Error(`unsupported workspaces pattern "${glob}": only "dir", "dir/*" and "dir/*/*" are supported`);
   }
-  const parent = glob.slice(0, -2);
-  if (!isDirectory(join(root, parent))) return [];
-  return readdirSync(join(root, parent), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules')
-    .map((entry) => `${parent}/${entry.name}`);
+  let dirs = [parts.slice(0, fixed).join('/')];
+  for (let depth = fixed; depth < parts.length; depth++) {
+    dirs = dirs.flatMap((parent) =>
+      isDirectory(join(root, parent))
+        ? readdirSync(join(root, parent), { withFileTypes: true })
+            .filter((entry) => entry.isDirectory() && entry.name !== 'node_modules')
+            .map((entry) => `${parent}/${entry.name}`)
+        : [],
+    );
+  }
+  return dirs;
 }
 
 /** Every workspace package under `root`, sorted by path. */
