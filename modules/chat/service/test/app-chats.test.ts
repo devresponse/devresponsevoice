@@ -353,6 +353,18 @@ describe('the team in a messaging app', () => {
     expect(h.model.requests[0]?.request.turns.at(-1)?.text).toBe('Until when are you open?');
   });
 
+  it("sends a staff reply on a Telegram chat, queued in the reply's own transaction", async () => {
+    await connect();
+    await say('Hello');
+    const { id } = await open();
+    // Queued inside the chat module by the route itself (review item 5: it was a 500).
+    const reply = await h.as(ORG_A, 'POST', `/v1/chat/conversations/${id}/messages`, { text: 'Hi Ana, Sam here.' });
+    expect(reply).toMatchObject({ status: 201, body: { sender: 'staff', delivery: 'waiting' } });
+    expect(h.jobs.map((job) => job.name)).toEqual(['chat.app']);
+    expect(await work()).toEqual(['Hi Ana, Sam here.']);
+    expect((await open()).messages.at(-1)).toMatchObject({ sender: 'staff', delivery: 'sent' });
+  });
+
   it('confirms an appointment there too', async () => {
     await connect();
     expect((await say('I want to book an appointment')).at(-1)).toBe(WORDS.en.teamForAppointment);

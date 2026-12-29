@@ -155,6 +155,12 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     adapters: lookup,
     jobs: {
       send: async (job, data, options) => {
+        // As packages/jobs does (runner.ts `inTransaction`): a send in a transaction runs inside the
+        // sending module's inModule, or the real runner refuses it and the transaction rolls back.
+        const tx = options?.tx;
+        if (tx !== undefined && currentModule(tx) === null) {
+          throw new Error(`jobs.send(${job.name}) in a transaction outside any module's inModule`);
+        }
         const startAfter = options?.startAfter;
         jobs.push({ name: job.name, data, startAfter: startAfter instanceof Date ? startAfter : undefined });
         return null;

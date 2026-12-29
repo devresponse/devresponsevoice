@@ -10,6 +10,7 @@ import { WORDS } from '../src/texts.ts';
 import {
   addContact,
   clearChats,
+  eventsOf,
   type Harness,
   harness,
   infoOf,
@@ -17,6 +18,7 @@ import {
   ORG_A,
   ORG_B,
   rows,
+  runInput,
   textOf,
 } from './helpers.ts';
 
@@ -226,6 +228,25 @@ describe('the team answers', () => {
     expect(back.body).toMatchObject({ answering: 'agent', waiting_since: null });
     expect(await email()).toBe('answered');
     expect(textOf(await h.say(session, 'Do you sell gift cards?'))).not.toBe('');
+  });
+
+  it("keeps a visitor's message written while the team answers, and queues the waiting email in it", async () => {
+    const session = await h.start((await h.widget()).key);
+    await h.say(session, 'Do you sell gift cards?');
+    expect((await h.as(ORG_A, 'POST', path(session, '/messages'), { text: 'Yes, from $25.' })).status).toBe(201);
+    h.clock.advance(60_000);
+    // Queued in the request's transaction, inside the chat module (review item 4: it was a 500).
+    const res = await h.request('POST', '/chat/v1/messages', {
+      token: session.session_token,
+      body: runInput(session.conversation_id, 'Can I buy one online?', 'm_while_staff'),
+    });
+    expect(res.status).toBe(200);
+    expect(eventsOf(await res.text()).map((event) => event.type)).toEqual(['RUN_STARTED', 'RUN_FINISHED']);
+    expect((await read(session)).items.at(-1)).toMatchObject({ sender: 'visitor', text: 'Can I buy one online?' });
+    expect(h.jobs.filter((job) => job.name === 'chat.staff_email').at(-1)?.data).toMatchObject({
+      why: 'waiting',
+      at: h.clock.now().toISOString(),
+    });
   });
 
   it('lets the assistant answer again a day after the team last wrote', async () => {
