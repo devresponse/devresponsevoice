@@ -1383,6 +1383,43 @@ export type paths = {
         patch: operations["patchEmailMailbox"];
         trace?: never;
     };
+    "/v1/email/messages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One mail with its attachments */
+        get: operations["getEmailMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/email/messages/{id}/attachments/{attachment_id}/file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * An attached file: a redirect to a signed URL valid 5 minutes, as an attachment
+         * @description Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`. The file is as the sender sent it: nothing has checked it for malware. Answers 404 once retention deleted it.
+         */
+        get: operations["getEmailAttachmentFile"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/email/messages/{id}/body": {
         parameters: {
             query?: never;
@@ -1665,6 +1702,26 @@ export type paths = {
         head?: never;
         /** Rename, recolor or move a label */
         patch: operations["patchInboxLabel"];
+        trace?: never;
+    };
+    "/v1/inbox/teammates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The people a conversation can be assigned to
+         * @description The organization's active members who may read calls, and so the inbox, as the kit names them now or did in the last 10 minutes. Answers 503 while the kit can't be reached.
+         */
+        get: operations["listInboxTeammates"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/inbox/views": {
@@ -4551,6 +4608,8 @@ export type components = {
             last_message_at: string;
             mailbox_id: string;
             message_count: number;
+            /** @description The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none. */
+            person_name: string | null;
             subject: string | null;
             /** Format: date-time */
             updated_at: string;
@@ -4621,6 +4680,7 @@ export type components = {
         /** @enum {string} */
         InboxChannel: "call" | "voicemail" | "chat" | "telegram" | "whatsapp" | "sms" | "email" | "note" | "system";
         InboxConversation: {
+            /** @description A kit user ID; `GET /v1/inbox/teammates` names them. */
             assignee_id: string | null;
             channels: components["schemas"]["InboxChannel"][];
             /** @description The contact, once one is known. */
@@ -4640,6 +4700,8 @@ export type components = {
             last_item_at: string | null;
             /** @description A voicemail, a message or a chat request nobody handled yet, or a message the team has not answered. */
             needs_action: boolean;
+            /** @description The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none. */
+            person_name: string | null;
             /** @description The latest item's first 280 characters. */
             preview: string | null;
             /** Format: date-time */
@@ -4656,6 +4718,7 @@ export type components = {
             updated_at: string;
         };
         InboxConversationDetail: {
+            /** @description A kit user ID; `GET /v1/inbox/teammates` names them. */
             assignee_id: string | null;
             channels: components["schemas"]["InboxChannel"][];
             /** @description The contact, once one is known. */
@@ -4679,6 +4742,8 @@ export type components = {
             needs_action: boolean;
             /** @description Pass as `cursor` for the items before these; null when there are none. */
             older_items_cursor: string | null;
+            /** @description The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none. */
+            person_name: string | null;
             /** @description The latest item's first 280 characters. */
             preview: string | null;
             /** Format: date-time */
@@ -4739,8 +4804,11 @@ export type components = {
             /** @enum {string} */
             kind: "incoming" | "outgoing" | "note" | "activity";
             needs_action: boolean;
+            /** @description A note's whole text; null for every other item, whose text its own module keeps. */
+            note_text: string | null;
             /** Format: date-time */
             occurred_at: string;
+            /** @description The first 280 characters. */
             preview: string | null;
             /** @description The record's ID in that module, such as a call's or a message's. */
             source_id: string;
@@ -4835,6 +4903,16 @@ export type components = {
          * @enum {string}
          */
         InboxStatus: "open" | "snoozed" | "done" | "spam" | "trash";
+        InboxTeammate: {
+            email: string;
+            /** @description The person's kit user ID, as `assignee_id` and a note's `author_id` hold it. */
+            id: string;
+            /** @description Null when they have set none. */
+            name: string | null;
+        };
+        InboxTeammates: {
+            items: components["schemas"]["InboxTeammate"][];
+        };
         InboxView: {
             /** Format: date-time */
             created_at: string;
@@ -5571,6 +5649,8 @@ export type components = {
             opted_out_at: string | null;
             /** @description The other person's number. */
             other_number: string;
+            /** @description The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none. */
+            person_name: string | null;
             /** @description The organization's number the texts went to and from. */
             phone_number_id: string;
             /** Format: date-time */
@@ -13639,6 +13719,156 @@ export interface operations {
             };
         };
     };
+    getEmailMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The mail. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailMessage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getEmailAttachmentFile: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                attachment_id: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The signed URL, when asked with `Accept: application/json`. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
+            /** @description Redirect to the file. */
+            302: {
+                headers: {
+                    /** @description A signed URL, valid for a few minutes, served as an attachment. */
+                    location: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getEmailMessageBody: {
         parameters: {
             query?: never;
@@ -15387,6 +15617,74 @@ export interface operations {
             };
             /** @description If-Match names a version that is no longer current. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listInboxTeammates: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The teammates, all of them. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxTeammates"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

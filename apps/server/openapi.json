@@ -6603,6 +6603,13 @@
             "maxLength": 128,
             "description": "The contact the counterpart is, when one is known."
           },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none."
+          },
           "message_count": {
             "type": "integer",
             "minimum": 0
@@ -6626,6 +6633,7 @@
           "counterpart",
           "subject",
           "contact_id",
+          "person_name",
           "message_count",
           "last_message_at",
           "created_at",
@@ -6884,6 +6892,13 @@
             ],
             "description": "Before a contact is known, who it is with: `phone:+15145550100`, `email:ana@example.com`, `chat:<chat conversation id>`, `telegram:<account>` or `whatsapp:<account>`. Null when there's a contact."
           },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none."
+          },
           "status": {
             "$ref": "#/components/schemas/InboxStatus"
           },
@@ -6891,7 +6906,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "A kit user ID; `GET /v1/inbox/teammates` names them."
           },
           "snoozed_until": {
             "type": [
@@ -6981,6 +6997,7 @@
           "id",
           "contact_id",
           "identity",
+          "person_name",
           "status",
           "assignee_id",
           "snoozed_until",
@@ -7058,6 +7075,13 @@
             ],
             "description": "Before a contact is known, who it is with: `phone:+15145550100`, `email:ana@example.com`, `chat:<chat conversation id>`, `telegram:<account>` or `whatsapp:<account>`. Null when there's a contact."
           },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none."
+          },
           "status": {
             "$ref": "#/components/schemas/InboxStatus"
           },
@@ -7065,7 +7089,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "A kit user ID; `GET /v1/inbox/teammates` names them."
           },
           "snoozed_until": {
             "type": [
@@ -7169,6 +7194,7 @@
           "id",
           "contact_id",
           "identity",
+          "person_name",
           "status",
           "assignee_id",
           "snoozed_until",
@@ -7261,7 +7287,15 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The first 280 characters."
+          },
+          "note_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A note's whole text; null for every other item, whose text its own module keeps."
           },
           "body_ref": {
             "type": [
@@ -7312,6 +7346,7 @@
           "author_name",
           "subject",
           "preview",
+          "note_text",
           "body_ref",
           "attachments",
           "delivery",
@@ -7475,6 +7510,44 @@
           }
         },
         "additionalProperties": false
+      },
+      "InboxTeammates": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InboxTeammate"
+            }
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "InboxTeammate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The person's kit user ID, as `assignee_id` and a note's `author_id` hold it."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null when they have set none."
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email"
+        ]
       },
       "InboxLabelPage": {
         "type": "object",
@@ -8998,6 +9071,13 @@
             "maxLength": 128,
             "description": "The contact the other number belongs to, if any."
           },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The person's name: their contact's, else the one they gave themselves, on their latest message, which nobody checked. Null when there is none."
+          },
           "last_message_at": {
             "type": "string",
             "format": "date-time"
@@ -9025,6 +9105,7 @@
           "number",
           "other_number",
           "contact_id",
+          "person_name",
           "last_message_at",
           "opted_out_at",
           "created_at",
@@ -26767,6 +26848,266 @@
         }
       }
     },
+    "/v1/email/messages/{id}": {
+      "get": {
+        "operationId": "getEmailMessage",
+        "tags": [
+          "Email"
+        ],
+        "summary": "One mail with its attachments",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "email.threads",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The mail.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/email/messages/{id}/attachments/{attachment_id}/file": {
+      "get": {
+        "operationId": "getEmailAttachmentFile",
+        "tags": [
+          "Email"
+        ],
+        "summary": "An attached file: a redirect to a signed URL valid 5 minutes, as an attachment",
+        "description": "Answers a 302 to a signed URL valid 5 minutes; storage serves the file as an attachment. Asked with `Accept: application/json`, it answers 200 with the URL and its expiry instead (`SignedUrl`), for a client that cannot follow the redirect with its token, such as a page that plays the file in an `<audio>` element. Both answers carry `Cache-Control: no-store`. The file is as the sender sent it: nothing has checked it for malware. Answers 404 once retention deleted it.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "email.threads",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "attachment_id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The signed URL, when asked with `Accept: application/json`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedUrl"
+                }
+              }
+            }
+          },
+          "302": {
+            "description": "Redirect to the file.",
+            "headers": {
+              "location": {
+                "schema": {
+                  "type": "string",
+                  "description": "A signed URL, valid for a few minutes, served as an attachment."
+                },
+                "required": true,
+                "description": "A signed URL, valid for a few minutes, served as an attachment."
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/email/messages/{id}/body": {
       "get": {
         "operationId": "getEmailMessageBody",
@@ -28147,6 +28488,115 @@
         "responses": {
           "204": {
             "description": "Taken off."
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/inbox/teammates": {
+      "get": {
+        "operationId": "listInboxTeammates",
+        "tags": [
+          "Inbox"
+        ],
+        "summary": "The people a conversation can be assigned to",
+        "description": "The organization's active members who may read calls, and so the inbox, as the kit names them now or did in the last 10 minutes. Answers 503 while the kit can't be reached.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "inbox",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.calls.read",
+              "voice.calls.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The teammates, all of them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxTeammates"
+                }
+              }
+            }
           },
           "401": {
             "description": "No token, or an invalid or expired one.",
