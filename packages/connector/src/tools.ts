@@ -217,7 +217,46 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     actions: ['listCampaigns', 'getCampaignResults'],
     defaults: [{ action: 'listCampaigns' }],
   },
+  {
+    name: 'read_inbox',
+    title: 'Read the inbox, texts and email',
+    description:
+      "Reads the unified inbox: conversations from calls, voicemail, chats, texts and email (filter by status, assignee, channel, label, contact or needs_action), one conversation with its items, and the labels. Every text and email is in the inbox; getEmailMessageBody reads an email's full text. Without steps it lists the open conversations.",
+    kind: 'read',
+    actions: [
+      'listInboxConversations',
+      'getInboxConversation',
+      'listInboxLabels',
+      'getEmailMessageBody',
+    ],
+    defaults: [{ action: 'listInboxConversations' }],
+    outsideWords: true,
+  },
   // Changing
+  {
+    name: 'work_inbox',
+    title: 'Sort the inbox',
+    description:
+      'Marks an inbox conversation done, open, spam or trash, snoozes it, assigns it, adds a note for the team, marks it read, or adds and removes labels. Also creates and renames labels. Marking a conversation done marks its waiting messages handled.',
+    kind: 'write',
+    actions: [
+      'patchInboxConversation',
+      'createInboxNote',
+      'markInboxConversationRead',
+      'addInboxConversationLabel',
+      'removeInboxConversationLabel',
+      'createInboxLabel',
+      'patchInboxLabel',
+    ],
+  },
+  {
+    name: 'reply_in_inbox',
+    title: 'Reply to a conversation in the inbox',
+    description:
+      "Sends the contact a reply from the team on the conversation's own channel: a text, an email or a chat message. The contact gets it and it can't be taken back, so it asks for confirmation.",
+    kind: 'write',
+    actions: ['createInboxReply'],
+  },
   {
     name: 'update_calls_and_messages',
     title: 'Mark messages and archive calls',
@@ -354,7 +393,7 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     name: 'delete_record',
     title: 'Delete something for good',
     description:
-      'Deletes one thing for good: an appointment, staff member, contact, service, document, agent, call, chat, webhook, vendor key or phone number. It always shows what would be deleted first and asks for confirmation.',
+      'Deletes one thing for good: an appointment, staff member, contact, service, document, agent, call, chat, webhook, vendor key, phone number or inbox label. It always shows what would be deleted first and asks for confirmation.',
     kind: 'delete',
     actions: [
       'deleteAppointment',
@@ -373,6 +412,7 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
       'deleteWebhook',
       'releaseNumber',
       'deleteCredential',
+      'deleteInboxLabel',
     ],
   },
 ];
@@ -511,6 +551,19 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   getOpenApiDocument: "the API's own description, which the tools are made from",
   streamEvents: 'a stream that stays open, which a tool call can not; the lists show the same',
   streamOpsEvents: 'a stream that stays open, which a tool call can not; the lists show the same',
+  listEmailMailboxes: "email mailboxes are set up in the Voice UI (/app/voice/email): a mailbox's inbound address holds a secret token",
+  getEmailMailbox: 'set up in the Voice UI (/app/voice/email), because the inbound address holds a secret token',
+  createEmailMailbox: 'set up in the Voice UI (/app/voice/email), because the inbound address holds a secret token',
+  patchEmailMailbox: 'set up in the Voice UI (/app/voice/email)',
+  deleteEmailMailbox: 'set up in the Voice UI (/app/voice/email)',
+  listInboxViews: "saved views keep the Voice UI's inbox lists; read_inbox takes the same filters directly",
+  createInboxView: "saved views keep the Voice UI's inbox lists (/app/voice/inbox)",
+  patchInboxView: "saved views keep the Voice UI's inbox lists (/app/voice/inbox)",
+  deleteInboxView: "saved views keep the Voice UI's inbox lists (/app/voice/inbox)",
+  listSmsThreads: 'every text thread is an inbox conversation, which read_inbox lists',
+  listSmsThreadMessages: 'every text is an item of its inbox conversation, which read_inbox reads',
+  listEmailThreads: 'every email thread is an inbox conversation, which read_inbox lists',
+  listEmailThreadMessages: 'every email is an item of its inbox conversation, which read_inbox reads',
 };
 
 /** Operations besides every DELETE that show a preview and run only when confirmed. */
@@ -529,4 +582,5 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'testOutboundRoute',
   'startDrill',
   'applyCatalog',
+  'createInboxReply',
 ]);

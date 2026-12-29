@@ -275,7 +275,10 @@ describe('the Railway project', () => {
 });
 
 describe("the kit's email", () => {
-  const isEmail = (name: string) => /^(EMAIL_|RESEND_|MAILGUN_)/.test(name);
+  // The kit's mail settings. The email module's own settings (EMAIL_INBOUND_SECRET, EMAIL_SENDING_DOMAINS)
+  // share the prefix but are Voice's, declared by modules/email/service and never read by the kit.
+  const VOICE_EMAIL = new Set(['EMAIL_INBOUND_SECRET', 'EMAIL_SENDING_DOMAINS']);
+  const isEmail = (name: string) => /^(EMAIL_|RESEND_|MAILGUN_)/.test(name) && !VOICE_EMAIL.has(name);
 
   it('is off without a provider: no service has an email variable, which the kit would refuse empty', async () => {
     for (const [name, node] of await definition()) {
