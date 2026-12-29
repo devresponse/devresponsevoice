@@ -8,25 +8,25 @@
 
 The message names each problem:
 
-- **changed after it was applied.** A merged migration was edited. Restore the file as it was on `main` and put the change in a new migration with the current time.
+- **changed after it was applied.** A migration was edited after this database applied it. While the module baselines are a first build they are edited in place (db/README.md): on a development or test database, build it again (`DROP DATABASE … WITH (FORCE)`, `CREATE DATABASE …`, then migrate). Once a database holds data that must be kept, restore the file as it was on `main` and put the change in a new migration with the current time.
 - **was applied but its file is gone.** A merged migration was deleted or renamed. Restore it.
 - **sorts before …, which is already applied.** Two branches merged in an order that puts an older time after a newer one. Rename the unapplied file with a time after the latest applied one, in a pull request; it hasn't run anywhere, so renaming it is safe.
 
-Never edit `voice_migrations` by hand to get past this.
+Never edit `voice.migrations` by hand to get past this.
 
 ## A migration failed
 
 `<file> failed: <reason>`. A transactional file is rolled back whole and isn't recorded, so fix it in a pull request and run the runner again. A `-- voice:no-transaction` file may have applied some statements: check what exists before running again, and write such files so each statement can run twice (`IF NOT EXISTS`, `CONCURRENTLY`).
 
-## "permission denied to set role voice_app" (or `voice_none`)
+## "permission denied to set role voice_<module>" (or `voice_none`)
 
-The user in `DATABASE_URL` can't switch to the service roles. The first migration grants `voice_app`, `voice_platform` and `voice_none` to the user that runs it, unless that user is a superuser. Run the migrations as the user the service logs in as, or `GRANT voice_app, voice_platform, voice_none TO <user>` as a superuser.
+The user in `DATABASE_URL` can't switch to the service roles. The migrations grant `voice_none` and each module's `voice_<module>` and `voice_<module>_platform` to the user that runs them, unless that user is a superuser. Run the migrations as the user the service logs in as, or grant those roles to it as a superuser (db/README.md, "Building").
 
 ## "permission denied for table …" from a query
 
-The query ran on the bare pool, outside `withOrg` and `withPlatform`. Every pooled connection starts as `voice_none`, which may read nothing, on purpose: put the query in the right transaction. The migration runner uses its own connection and isn't affected.
+The query ran outside a module: on the bare pool, or in `withOrg` or `withPlatform` without `inModule`. Every pooled connection and transaction starts as `voice_none`, which may read nothing, on purpose: put the query in `inModule(tx, '<module>', …)` of the module that owns the table. "permission denied for schema …" means the module ran a query on another module's schema, which only `core` allows: call that module's service, or consume its events. The migration runner uses its own connection and isn't affected.
 
-In `withOrg` the same error on `orgs` means an update touched a column only the operator may change (`name`, the suspension, the kit's status); on `deletions` it means a `DELETE`, which only `withPlatform` may do.
+In an organization's transaction the same error on `core.orgs` means an update touched a column only the operator may change (`name`, the suspension, the kit's status); on `core.deletions` it means a `DELETE`, which only the platform role may do.
 
 ## "new row violates row-level security policy"
 
@@ -34,7 +34,7 @@ A write in `withOrg` named another organization's `org_id`. It is the caller's b
 
 ## A query returns no rows that should be there
 
-Check which transaction it runs in. Outside `withOrg`, or in another organization's, `voice_app` sees nothing; a `DELETE` or `UPDATE` there reports 0 rows rather than an error (design 7.7 step 3: compare with a count taken first).
+Check which transaction and module it runs in. Outside `withOrg`, or in another organization's, `voice_<module>` sees nothing; a `DELETE` or `UPDATE` there reports 0 rows rather than an error (design 7.7 step 3: compare with a count taken first).
 
 ## Test databases left behind
 
