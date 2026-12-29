@@ -1,10 +1,20 @@
 // Call events an engine sends by webhook (10.1; contracts Q260): handed to the runner in the call's
 // organization, once per event ID, and never to another organization's call.
 
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { AGENT_A, CALLER, NUMBER_A, newSetup, ORG_A, ORG_B, type Setup, seedOrgs } from './harness.ts';
+import {
+  AGENT_A,
+  asCalls,
+  CALLER,
+  clearCalls,
+  NUMBER_A,
+  newSetup,
+  ORG_A,
+  ORG_B,
+  type Setup,
+  seedOrgs,
+} from './harness.ts';
 
 const database = useTestDatabase();
 const CALL = 'call_events_1';
@@ -17,10 +27,10 @@ beforeAll(async () => {
 let setup: Setup;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
-  await withOrg(database.db, ORG_A, (tx) =>
-    orgDb(tx)
-      .insertInto('calls')
+  await clearCalls(database);
+  await asCalls(database.db, ORG_A, (db) =>
+    db
+      .insertInto('calls.calls')
       .values({
         id: CALL,
         org_id: ORG_A,

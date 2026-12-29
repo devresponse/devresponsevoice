@@ -24,10 +24,11 @@ import {
   SIP_REJECT_STATUS,
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { boundEngine, type EngineHook, recordSetupDuration, rejectCall, skipSetupDuration } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
 import { callTokenClaims, outboundInstructions, outboundTools, sessionPlan } from './plan.ts';
+import { agentFields, scoped } from './tables.ts';
 import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
 
 const DEPENDENCY = 'voice.outbound';
@@ -38,15 +39,17 @@ export async function acceptBridge(ctx: EngineHook, call: IncomingCall, taskId: 
   const credential = hook.credential;
 
   const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('calls')
-      .select(['id', 'org_id', 'agent_id', 'engine', 'engine_call_id', 'route', 'credential_id', 'started_at'])
-      .where('task_id', '=', taskId)
-      .where('direction', '=', 'outbound')
-      .where('ended_at', 'is', null)
-      .orderBy('started_at', 'desc')
-      .limit(1)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('calls.calls')
+        .select(['id', 'org_id', 'agent_id', 'engine', 'engine_call_id', 'route', 'credential_id', 'started_at'])
+        .where('task_id', '=', taskId)
+        .where('direction', '=', 'outbound')
+        .where('ended_at', 'is', null)
+        .orderBy('started_at', 'desc')
+        .limit(1)
+        .executeTakeFirst(),
+    ),
   );
   const route = row?.route == null ? null : s.adapters.adapter('outbound.routes', row.route);
   const waits =
@@ -73,24 +76,28 @@ export async function acceptBridge(ctx: EngineHook, call: IncomingCall, taskId: 
     built = await withOrg(s.db, row.org_id, async (tx: OrgTransaction): Promise<Built> => {
       const task = await tasks.get(tx, taskId);
       if (task === null || task.status !== 'in_progress') return { notServed: true };
-      const db = orgDb(tx);
-      const claimed = await db
-        .updateTable('calls')
-        .set({ engine_call_id: call.engineCallId })
-        .where('id', '=', row.id)
-        .where('engine_call_id', 'is', null)
-        .executeTakeFirst();
-      if (claimed.numUpdatedRows === 0n) return { notServed: true };
-      const org = await db
-        .selectFrom('orgs')
-        .select(['name', 'timezone', 'locale'])
-        .where('id', '=', tx.orgId)
-        .executeTakeFirstOrThrow();
-      const agent = await db
-        .selectFrom('agents')
-        .select(['voices', 'languages', 'extra_instructions', 'transfer_targets'])
-        .where('id', '=', row.agent_id)
-        .executeTakeFirstOrThrow();
+      const read = await scoped(tx, async (db) => {
+        const claimed = await db
+          .updateTable('calls.calls')
+          .set({ engine_call_id: call.engineCallId })
+          .where('id', '=', row.id)
+          .where('engine_call_id', 'is', null)
+          .executeTakeFirst();
+        if (claimed.numUpdatedRows === 0n) return null;
+        const org = await db
+          .selectFrom('core.orgs')
+          .select(['name', 'timezone', 'locale'])
+          .where('id', '=', tx.orgId)
+          .executeTakeFirstOrThrow();
+        const agent = await db
+          .selectFrom('core.agents')
+          .select(['voices', 'languages', 'extra_instructions', 'transfer_targets'])
+          .where('id', '=', row.agent_id)
+          .executeTakeFirstOrThrow();
+        return { org, agent: agentFields(agent) };
+      });
+      if (read === null) return { notServed: true };
+      const { org, agent } = read;
       const contact = await domain(s, 'contacts').get(tx, task.contactId);
       const effect = await domain(s, 'limits').effect(tx);
       const language = contact?.locale ?? agent.languages[0] ?? org.locale;

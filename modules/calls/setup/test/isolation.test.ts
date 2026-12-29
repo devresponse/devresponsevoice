@@ -2,12 +2,12 @@
 // of the organization its number names, and an organization's own credential can't start a call on
 // another organization's number.
 
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
   CALLER,
   callsOf,
+  clearCalls,
   NUMBER_A,
   NUMBER_B,
   newSetup,
@@ -27,7 +27,7 @@ beforeAll(async () => {
 let setup: Setup;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
+  await clearCalls(database);
   setup = newSetup(database);
 });
 

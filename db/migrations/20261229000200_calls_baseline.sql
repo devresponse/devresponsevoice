@@ -127,7 +127,7 @@ CREATE INDEX calls_org_started ON calls.calls (org_id, started_at DESC, id DESC)
 CREATE INDEX calls_org_unarchived_started ON calls.calls (org_id, started_at DESC, id DESC) WHERE archived_at IS NULL;
 CREATE INDEX calls_org_contact ON calls.calls (org_id, contact_id, started_at DESC) WHERE contact_id IS NOT NULL;
 -- The other party's number of a call no contact has yet, for linking a contact added later
--- (calls consumer of core.contact.*.v1, modules/calls/setup/src/consumers.ts).
+-- (calls consumer of core.contact.*.v1, modules/calls/runner/src/consumers.ts).
 CREATE INDEX calls_org_unlinked_number
   ON calls.calls (org_id, (CASE direction WHEN 'inbound' THEN from_number ELSE to_number END))
   WHERE contact_id IS NULL;

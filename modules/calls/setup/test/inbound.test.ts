@@ -3,13 +3,15 @@
 // with its plan, call row, token, events and hand-over.
 
 import { CALL_TOKEN_LIMITS, type CallTask, inboundNotice, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
   AGENT_A,
+  asCore,
+  asPlatform,
   CALLER,
   callsOf,
+  clearCalls,
   EDGE,
   NUMBER_A,
   NUMBER_B,
@@ -31,10 +33,10 @@ beforeAll(async () => {
 let setup: Setup;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
-  await withOrg(database.db, ORG_A, (tx) =>
-    orgDb(tx)
-      .updateTable('agents')
+  await clearCalls(database);
+  await asCore(database.db, ORG_A, (db) =>
+    db
+      .updateTable('core.agents')
       .set({
         deleted_at: null,
         voices: JSON.stringify({ 'gpt-live': 'marin' }),
@@ -145,9 +147,9 @@ describe('an inbound call that is answered', () => {
   });
 
   it("adds the organization's own instructions, and one line about the caller's open tasks", async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.agents')
         .set({ extra_instructions: 'Never book on Sundays.' })
         .where('id', '=', AGENT_A)
         .execute(),
@@ -158,15 +160,15 @@ describe('an inbound call that is answered', () => {
     const instructions = setup.engine.call(engineCallId)?.plan?.instructions ?? '';
     expect(instructions).toContain('Never book on Sundays.');
     expect(instructions).toContain('1 open outbound call task(s) for this caller');
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('agents').set({ extra_instructions: null }).where('id', '=', AGENT_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.agents').set({ extra_instructions: null }).where('id', '=', AGENT_A).execute(),
     );
   });
 
   it('offers transferCall only when the agent has a transfer target', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.agents')
         .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550130' }]) })
         .where('id', '=', AGENT_A)
         .execute(),
@@ -176,17 +178,37 @@ describe('an inbound call that is answered', () => {
   });
 
   it('uses the default greeting when the agent has none', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('agents').set({ greeting: null }).where('id', '=', AGENT_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.agents').set({ greeting: null }).where('id', '=', AGENT_A).execute(),
     );
     const { engineCallId } = await ring();
     expect(setup.engine.call(engineCallId)?.plan?.greeting.text).toBe('How can I help you today?');
   });
 
   it("signs the recorded greeting's clip for an engine that plays clips, and speaks the text without one", async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('agents').set({ greeting_upload_id: 'upl_greeting_1' }).where('id', '=', AGENT_A).execute(),
-    );
+    await asCore(database.db, ORG_A, async (db) => {
+      await db
+        .insertInto('core.uploads')
+        .values({
+          id: 'upl_greeting_1',
+          org_id: ORG_A,
+          kind: 'greeting',
+          file_name: 'greeting.wav',
+          declared_type: 'audio/wav',
+          declared_size_bytes: '3',
+          staging_key: 'staging/upl_greeting_1',
+          storage_id: 'r2',
+          status: 'stored',
+          expires_at: new Date('2027-01-01T00:00:00Z'),
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await db
+        .updateTable('core.agents')
+        .set({ greeting_upload_id: 'upl_greeting_1' })
+        .where('id', '=', AGENT_A)
+        .execute();
+    });
     const without = await ring();
     expect(setup.engine.call(without.engineCallId)?.plan?.greeting.fixtureUrl).toBeNull();
 
@@ -214,9 +236,9 @@ describe('an inbound call that is answered', () => {
       from: CALLER,
       to: NUMBER_A,
     });
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.agents')
         .set({ voices: JSON.stringify({ 'gpt-live': 'marin', ultravox: 'Mark' }) })
         .where('id', '=', AGENT_A)
         .execute(),
@@ -250,44 +272,71 @@ describe('an inbound call that is refused', () => {
     expect(await allCalls()).toEqual([]);
   });
 
+  it('rejects a released number, or one held for texts only, with 404', async () => {
+    const number = (fields: { released_at?: Date | null; capabilities?: string[] }) =>
+      asCore(database.db, ORG_A, (db) =>
+        db.updateTable('core.phone_numbers').set(fields).where('e164', '=', NUMBER_A).execute(),
+      );
+    await number({ released_at: new Date() });
+    try {
+      const released = await ring();
+      expect(setup.engine.call(released.engineCallId)?.rejectedWith).toBe(404);
+    } finally {
+      await number({ released_at: null });
+    }
+    await number({ capabilities: ['sms'] });
+    try {
+      const textsOnly = await ring();
+      expect(setup.engine.call(textsOnly.engineCallId)?.rejectedWith).toBe(404);
+    } finally {
+      await number({ capabilities: ['voice'] });
+    }
+    expect(await allCalls()).toEqual([]);
+  });
+
   it('rejects a number with no agent, or whose agent or organization was deleted, with 404', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('agents').set({ deleted_at: new Date() }).where('id', '=', AGENT_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.agents').set({ deleted_at: new Date() }).where('id', '=', AGENT_A).execute(),
     );
     const deletedAgent = await ring();
     expect(setup.engine.call(deletedAgent.engineCallId)?.rejectedWith).toBe(404);
 
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('phone_numbers').set({ agent_id: null }).where('e164', '=', NUMBER_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.phone_numbers').set({ agent_id: null }).where('e164', '=', NUMBER_A).execute(),
     );
     const noAgent = await ring();
     expect(setup.engine.call(noAgent.engineCallId)?.rejectedWith).toBe(404);
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('phone_numbers').set({ agent_id: AGENT_A }).where('e164', '=', NUMBER_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.phone_numbers').set({ agent_id: AGENT_A }).where('e164', '=', NUMBER_A).execute(),
     );
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('agents').set({ deleted_at: null }).where('id', '=', AGENT_A).execute(),
+    await asCore(database.db, ORG_A, (db) =>
+      db.updateTable('core.agents').set({ deleted_at: null }).where('id', '=', AGENT_A).execute(),
     );
 
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ kit_status: 'deleted' }).where('id', '=', ORG_A).execute(),
+    await asPlatform(
+      database.db,
+      (db) => db.updateTable('core.orgs').set({ kit_status: 'deleted' }).where('id', '=', ORG_A).execute(),
+      'core',
     );
     const deletedOrg = await ring();
     expect(setup.engine.call(deletedOrg.engineCallId)?.rejectedWith).toBe(404);
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ kit_status: 'active' }).where('id', '=', ORG_A).execute(),
+    await asPlatform(
+      database.db,
+      (db) => db.updateTable('core.orgs').set({ kit_status: 'active' }).where('id', '=', ORG_A).execute(),
+      'core',
     );
     expect(await allCalls()).toEqual([]);
   });
 
-  it("links the call to the caller's contact, and an earlier call once they are on file", async () => {
+  it("links the call to the caller's contact once they are on file", async () => {
+    // An earlier call is linked afterwards by the runner's consumer of core.contact.created.v1
+    // (modules/calls/runner/test/consumers.test.ts).
     const contacts = async () => (await callsOf(database, ORG_A)).map((row) => row.contact_id);
     await ring();
     expect(await contacts()).toEqual([null]);
     await seedCaller(database, setup, ORG_A);
-    expect(await contacts()).toEqual([`con_${ORG_A}`]);
     await ring();
-    expect(await contacts()).toEqual([`con_${ORG_A}`, `con_${ORG_A}`]);
+    expect(await contacts()).toEqual([null, `con_${ORG_A}`]);
   });
 
   it('rejects a blocked caller with 603, and leaves an ended row with call.ended', async () => {
@@ -347,9 +396,9 @@ describe('an inbound call that is refused', () => {
   });
 
   it('ends the row and passes the call on when the plan cannot be built (no voice for the engine)', async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.agents')
         .set({ voices: JSON.stringify({}) })
         .where('id', '=', AGENT_A)
         .execute(),

@@ -4,10 +4,20 @@
 
 import { METRICS } from '@devresponse/voice-contracts';
 import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { AGENT_A, CALLER, NUMBER_A, newSetup, ORG_A, type Setup, seedCaller, seedOrgs } from './harness.ts';
+import {
+  AGENT_A,
+  asCore,
+  CALLER,
+  clearCalls,
+  NUMBER_A,
+  newSetup,
+  ORG_A,
+  type Setup,
+  seedCaller,
+  seedOrgs,
+} from './harness.ts';
 
 const database = useTestDatabase();
 
@@ -19,10 +29,10 @@ let setup: Setup;
 let recorder: MetricsRecorder;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
-  await withOrg(database.db, ORG_A, (tx) =>
-    orgDb(tx)
-      .updateTable('agents')
+  await clearCalls(database);
+  await asCore(database.db, ORG_A, (db) =>
+    db
+      .updateTable('core.agents')
       .set({ voices: JSON.stringify({ 'gpt-live': 'marin' }) })
       .where('id', '=', AGENT_A)
       .execute(),
@@ -74,9 +84,9 @@ describe('call setup duration', () => {
   it('records failed when the engine refuses the answer, the plan cannot be built, or the reject fails', async () => {
     setup.engine.failNext('answer', 'unavailable');
     await ring();
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.agents')
         .set({ voices: JSON.stringify({}) })
         .where('id', '=', AGENT_A)
         .execute(),
