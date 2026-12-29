@@ -17,7 +17,7 @@ callerVerificationContract('PostgresCallerVerification', {
   create: async () => {
     await database.ready();
     await clearMessages(database);
-    const h = harness();
+    const h = harness({ db: database.db });
     const verification = new PostgresCallerVerification({
       deps: h.deps,
       numberGuard: referenceNumberGuard,

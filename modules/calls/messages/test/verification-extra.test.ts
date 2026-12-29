@@ -5,7 +5,7 @@
 // hashes; a call's records go with the call. Which carrier and account a code goes through, its
 // status URL and its masked copy are the sms module's (modules/sms/service/test/send.test.ts).
 
-import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
+import { CALLER_VERIFICATION, type CallContext, type OrgTransaction } from '@devresponse/voice-contracts';
 import { referenceNumberGuard } from '@devresponse/voice-contracts/fakes';
 import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
@@ -56,7 +56,7 @@ async function refusalOf(work: Promise<unknown>): Promise<string | null> {
 beforeEach(async () => {
   await database.ready();
   await clearMessages(database);
-  h = harness();
+  h = harness({ db: database.db });
   verification = new PostgresCallerVerification({
     deps: h.deps,
     numberGuard: referenceNumberGuard,
@@ -100,13 +100,40 @@ describe('texting a code', () => {
     });
   }
 
-  it('answers unavailable, using no attempt and storing nothing, when the carrier fails the send', async () => {
+  it('answers unavailable, using no attempt, when the carrier fails the send; the text counts toward the cap (review 35)', async () => {
     h.texting.sendFailures.set(ORG, 'carrier_error');
     const ctx = await call();
     expect(await refusalOf(inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' })))).toBe('unavailable');
-    await expectNothingSpent(ctx);
+    const state = await inOrg((tx) => verification.state(tx, ctx.callId));
+    expect(state.attemptsLeft).toBe(3);
+    expect(state.pending).toBeNull();
+    // A carrier that fails (or times out) may still have delivered: the try counts.
+    expect(await codesTexted()).toBe(1);
+  });
+
+  it('counts a code toward the cap even when the transaction that texted it rolls back (review 35)', async () => {
+    for (let i = 0; i < CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT; i++) {
+      const ctx = await call();
+      const outcome = await inOrg(async (tx) => {
+        expect((await verification.verify(tx, ctx, { method: 'text_code' })).status).toBe('code_sent');
+        throw new Error('the tool call failed after the text went out');
+      }).catch((error: Error) => error.message);
+      expect(outcome).toBe('the tool call failed after the text went out');
+    }
+    expect(h.texting.outbox).toHaveLength(CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT);
+    expect(await codesTexted()).toBe(CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT);
+    const ctx = await call();
+    expect(await refusalOf(inOrg((tx) => verification.verify(tx, ctx, { method: 'text_code' })))).toBe('unavailable');
+    expect(h.texting.outbox).toHaveLength(CALLER_VERIFICATION.TEXT_CODES_PER_CONTACT);
   });
 });
+
+async function codesTexted(): Promise<number> {
+  const rows = await inOrg((tx) =>
+    inModule(tx, 'calls', (db) => db.selectFrom('calls.verification_codes').select('contact_id').execute()),
+  );
+  return rows.length;
+}
 
 async function expectNothingSpent(ctx: CallContext): Promise<void> {
   const state = await inOrg((tx) => verification.state(tx, ctx.callId));

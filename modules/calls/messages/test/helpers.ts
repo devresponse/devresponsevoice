@@ -36,9 +36,10 @@ import type {
   MessageServiceDriver,
 } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
-import { inModule, transactionOf, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, transactionOf, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import { sql } from 'kysely';
+import { type Kysely, sql } from 'kysely';
+import { postgresCodeCap } from '../src/code-cap.ts';
 import { scoped } from '../src/db.ts';
 import type { MessageDeps } from '../src/deps.ts';
 import { PostgresMessageService } from '../src/messages.ts';
@@ -341,7 +342,11 @@ export interface Harness {
   callbackFailures: Array<{ orgId: OrgId; error: unknown }>;
 }
 
-export function harness(options: { logger?: Logger } = {}): Harness {
+/**
+ * The services' dependencies, with fakes for every other module. `db` is where the per-contact cap
+ * on texted codes commits on its own (code-cap.ts); tests that text codes pass it.
+ */
+export function harness(options: { logger?: Logger; db?: Kysely<VoiceDatabase> } = {}): Harness {
   const clock = new ManualClock();
   const contacts = new DbContacts();
   const events = new FakeEventSink({ now: clock.now });
@@ -372,6 +377,10 @@ export function harness(options: { logger?: Logger } = {}): Harness {
     events: () => events,
     consent: () => texting,
     sms: () => texting,
+    codeCap: () => {
+      if (options.db === undefined) throw new Error('harness({ db }) for a test that texts codes');
+      return postgresCodeCap(options.db);
+    },
     jobs: () => ({
       send: async (definition, data, sendOptions) => {
         sentJobs.push({

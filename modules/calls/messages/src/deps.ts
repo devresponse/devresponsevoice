@@ -16,6 +16,7 @@ import type {
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import type { JobSender } from '@devresponse/voice-jobs';
+import { postgresCodeCap, type VerificationCodeCap } from './code-cap.ts';
 
 export interface MessageDeps {
   /** The clock (`Services.now`). */
@@ -36,6 +37,8 @@ export interface MessageDeps {
    * text itself, through the carrier and account that hold that number, with its segments counted.
    */
   sms(): Pick<SmsService, 'canSend' | 'send'>;
+  /** Where each texted code counts toward the per-contact cap, committed before the send (code-cap.ts). */
+  codeCap(): VerificationCodeCap;
   /** The jobs (`Services.jobs`): the voicemail email is queued in recordVoicemail's transaction. */
   jobs(): { send: JobSender };
 }
@@ -51,6 +54,7 @@ export function depsFromServices(services: Services): MessageDeps {
     events: () => domain(services, 'events'),
     consent: () => domain(services, 'consent'),
     sms: () => domain(services, 'sms'),
+    codeCap: () => postgresCodeCap(services.db),
     jobs: () => services.jobs,
   };
 }
