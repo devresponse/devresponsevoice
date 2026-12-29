@@ -20,7 +20,14 @@ import { newId } from '@devresponse/voice-core';
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, type Selectable, sql } from 'kysely';
 import { contactFor } from './contacts.ts';
-import { CHAT_EVENTS, DELETED_COLUMNS, emitConversation, emitDeleted, emitMessages } from './events.ts';
+import {
+  CHAT_EVENTS,
+  DELETED_COLUMNS,
+  emitConversation,
+  emitDeleted,
+  emitHandoffsDeleted,
+  emitMessages,
+} from './events.ts';
 import { type ChatTrx, scoped } from './scope.ts';
 import type { ChatConversationsTable, ChatMessagesTable, WidgetTexts } from './tables.ts';
 import type { LiveWidget, WidgetRow } from './widgets.ts';
@@ -476,10 +483,19 @@ export async function getConversation(tx: OrgTransaction, id: string, now: Date)
 
 /**
  * Erases a conversation for good; its messages go with it, and so does what the visitor left for the
- * team (chat.handoff_requests). Emits `chat.conversation.deleted.v1`.
+ * team (chat.handoff_requests). Emits `chat.handoff.deleted.v1` for each hand-off, then
+ * `chat.conversation.deleted.v1`.
  */
 export async function eraseConversation(tx: OrgTransaction, id: string): Promise<void> {
   await scoped(tx, async (trx) => {
+    const found = await trx
+      .selectFrom('chat.conversations')
+      .select('id')
+      .where('id', '=', id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (found === undefined) throw notFound();
+    await emitHandoffsDeleted(tx, trx, [id]);
     const gone = await trx
       .deleteFrom('chat.conversations')
       .where('id', '=', id)
