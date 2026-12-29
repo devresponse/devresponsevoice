@@ -12,7 +12,7 @@
 import type { AnyTransaction } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { CHAT_EVENTS, emailNorm, emitConversation, identitiesOf, type VisitorFields } from './events.ts';
-import type { ChatTrx } from './scope.ts';
+import { type ChatTrx, scoped } from './scope.ts';
 
 /** Merges followed at most: a longer chain is a loop or a bug, and the link stays where it got. */
 const MERGE_HOPS = 10;
@@ -78,11 +78,19 @@ export function contactPayload(payload: Record<string, unknown>): ContactEventPa
  * also each one its foreign key unlinked (ON DELETE SET NULL) before the event came. Answers how many
  * this changed. Inside the chat module, in the event's organization's transaction.
  */
-export async function relinkConversations(
+export function relinkConversations(
+  tx: AnyTransaction,
+  event: ContactEventPayload,
+  options: { deleted?: boolean } = {},
+): Promise<number> {
+  return scoped(tx, (trx) => relinkConversationsIn(tx, trx, event, options));
+}
+
+async function relinkConversationsIn(
   tx: AnyTransaction,
   trx: ChatTrx,
   event: ContactEventPayload,
-  options: { deleted?: boolean } = {},
+  options: { deleted?: boolean },
 ): Promise<number> {
   const contacts = [event.contact_id, ...(event.merged_into_id ? [event.merged_into_id] : [])];
   const phones = event.identities.filter((one) => one.kind === 'phone').map((one) => one.value_norm);
@@ -122,4 +130,33 @@ export async function relinkConversations(
     changed += 1;
   }
   return changed;
+}
+
+/**
+ * Recomputes one conversation's link from core as it is now, after the conversation's own change
+ * committed (consumer chat_conversation_links, on chat.conversation.started.v1 and .updated.v1).
+ *
+ * A conversation's transaction reads core.contact_identities while it writes the visitor's details.
+ * A contact core adds meanwhile commits first, and core's event can be applied before the
+ * conversation commits; that run can't see the conversation, and the conversation saw no contact,
+ * so neither links them (review item 26). The conversation's own event is applied after it
+ * committed: if core's change committed before this run reads core, this run links it; if after, core's
+ * event is applied later still and finds the conversation. Emits chat.conversation.updated.v1 when the
+ * link changes, whose second run then changes nothing. Answers whether it changed.
+ */
+export function relinkConversation(tx: AnyTransaction, id: string): Promise<boolean> {
+  return scoped(tx, async (trx) => {
+    const row = await trx
+      .selectFrom('chat.conversations')
+      .select(['id', 'channel', 'channel_conversation', 'visitor_phone', 'visitor_email', 'contact_id'])
+      .where('id', '=', id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (row === undefined) return false;
+    const contact = await contactFor(trx, row);
+    if (contact === row.contact_id) return false;
+    await trx.updateTable('chat.conversations').set({ contact_id: contact }).where('id', '=', id).execute();
+    await emitConversation(tx, trx, CHAT_EVENTS.conversationUpdated, id);
+    return true;
+  });
 }

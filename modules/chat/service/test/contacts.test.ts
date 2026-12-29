@@ -4,10 +4,16 @@
 
 import { createLogger } from '@devresponse/voice-core';
 import { emit, inModule, withOrg } from '@devresponse/voice-db';
-import { useTestDatabase } from '@devresponse/voice-db/testing';
+import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { CONTACT_EVENTS, chatContactsConsumer, consumers } from '../src/consumers.ts';
+import {
+  CONTACT_EVENTS,
+  CONVERSATION_LINK_EVENTS,
+  chatContactsConsumer,
+  chatConversationLinksConsumer,
+  consumers,
+} from '../src/consumers.ts';
 import { contactPayload } from '../src/contacts.ts';
 import { CHAT_EVENTS } from '../src/events.ts';
 import {
@@ -47,7 +53,7 @@ function jobContext(): JobContext<unknown> {
     signal: new AbortController().signal,
     logger: createLogger({ write: () => {} }),
     db: database.db,
-    send: async () => null,
+    send: sendNothing(),
     services: undefined,
   };
 }
@@ -84,6 +90,18 @@ async function publish(
     job: jobContext(),
     failures: new Map(),
     modules: ['core'],
+  });
+  expect(result.held).toEqual([]);
+}
+
+/** Runs the relay over chat's own outbox, with chat's consumers. */
+async function relayChat(): Promise<void> {
+  const result = await relayOnce({
+    db: database.db,
+    consumers,
+    job: jobContext(),
+    failures: new Map(),
+    modules: ['chat'],
   });
   expect(result.held).toEqual([]);
 }
@@ -229,6 +247,48 @@ describe('the chat_contacts consumer', () => {
     await addContact(database, ORG_A, `con_tg${n}`, identities);
     await publish('core.contact.created.v1', ORG_A, `con_tg${n}`, identities);
     expect(await linkedContact(database, conversation.id)).toBe(`con_tg${n}`);
+  });
+
+  it("links a conversation whose details were written while core added the contact, on the conversation's own event", async () => {
+    expect(chatConversationLinksConsumer).toMatchObject({ consumer: 'chat_conversation_links', module: 'chat' });
+    expect([...chatConversationLinksConsumer.patterns]).toEqual([...CONVERSATION_LINK_EVENTS]);
+    const session = await h.start((await h.widget()).key);
+    // The request's transaction stops right before it commits, after it read core and found no contact.
+    let reached!: () => void;
+    let release!: () => void;
+    const atCommit = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const send = h.services.jobs.send;
+    h.services.jobs.send = async (job, data, options) => {
+      reached();
+      await held;
+      return send(job, data, options);
+    };
+    const asked = h.request('POST', '/chat/v1/requests', {
+      token: session.session_token,
+      body: { id: `q_race${n}`, kind: 'message', name: 'Ana', text: 'Call me', phone: phone(8) },
+    });
+    await atCommit;
+    // Meanwhile core adds the contact, and its event is applied before the conversation commits.
+    const identities: TestIdentity[] = [{ kind: 'phone', value: phone(8) }];
+    await addContact(database, ORG_A, `con_race${n}`, identities);
+    await publish('core.contact.created.v1', ORG_A, `con_race${n}`, identities);
+    release();
+    expect((await asked).status).toBe(201);
+    // Neither side saw the other (review item 26).
+    expect(await linkedContact(database, session.conversation_id)).toBeNull();
+    // The conversation's own event, applied once it committed, links it, and says so.
+    await relayChat();
+    expect(await linkedContact(database, session.conversation_id)).toBe(`con_race${n}`);
+    expect((await updates(session.conversation_id)).at(-1)).toBe(`con_race${n}`);
+    // That event's own run changes nothing more.
+    const emitted = (await updates(session.conversation_id)).length;
+    await relayChat();
+    expect(await updates(session.conversation_id)).toHaveLength(emitted);
   });
 
   it('links a new conversation at once to the contact core already has', async () => {

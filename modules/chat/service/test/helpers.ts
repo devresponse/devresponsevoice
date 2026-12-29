@@ -36,7 +36,7 @@ import {
   inModule,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import { assertInModule, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Selectable, Transaction } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { type ChatRuntime, setChatRuntime } from '../src/runtime.ts';
@@ -157,10 +157,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
       send: async (job, data, options) => {
         // As packages/jobs does (runner.ts `inTransaction`): a send in a transaction runs inside the
         // sending module's inModule, or the real runner refuses it and the transaction rolls back.
-        const tx = options?.tx;
-        if (tx !== undefined && currentModule(tx) === null) {
-          throw new Error(`jobs.send(${job.name}) in a transaction outside any module's inModule`);
-        }
+        assertInModule(options?.tx, `jobs.send(${job.name})`);
         const startAfter = options?.startAfter;
         jobs.push({ name: job.name, data, startAfter: startAfter instanceof Date ? startAfter : undefined });
         return null;
