@@ -1,6 +1,6 @@
 # modules/calls/setup
 
-`@devresponse/voice-calls-setup` (W1-SETUP, design 6.2, 6.3, 9.1, 9.2, 10.1): call setup, on the edge. It serves the webhooks of design 10.1 with the API kit's own route objects (`openAiHook`, `ultravoxHook`, `elevenLabsHook`, and the carriers' `twilioHook` and `telnyxHook`). It owns no table: it reads `phone_numbers`, `agents` and `orgs`, and writes `calls`, F2's shared tables.
+`@devresponse/voice-calls-setup` (W1-SETUP, design 6.2, 6.3, 9.1, 9.2, 10.1): call setup, on the edge. It serves the webhooks of design 10.1 with the API kit's own route objects (`openAiHook`, `ultravoxHook`, `elevenLabsHook`, and the carriers' `twilioHook` and `telnyxHook`). It runs as the calls module: it reads `core.phone_numbers`, `core.agents`, `core.orgs` and `core.contact_identities`, and writes `calls.calls`. A call names the contact of its caller's number when it is written; the runner's consumer of `core.contact.*.v1` keeps the link right afterwards.
 
 ## What a webhook does
 

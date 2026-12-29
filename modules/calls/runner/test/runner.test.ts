@@ -4,14 +4,14 @@
 // finish (IN-8), fencing (9.3) and drain mode.
 
 import { CALL_TIMING, type CallContext, inboundNotice } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { PostgresCallCommands } from '../src/commands.ts';
 import { greetingNudge } from '../src/texts.ts';
 import { type Harness, harness } from './harness.ts';
-import { CALLER, clearCalls } from './helpers.ts';
+import { asOrg, asPlatform, CALLER, clearCalls, updateAgent } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_run_a';
@@ -33,15 +33,15 @@ async function step(runner: ReturnType<Harness['runner']>, ms: number): Promise<
 }
 
 async function call(callId: string) {
-  return withOrg(database.db, ORG, (tx) =>
-    orgDb(tx).selectFrom('calls').selectAll().where('id', '=', callId).executeTakeFirstOrThrow(),
+  return asOrg(database.db, ORG, (db) =>
+    db.selectFrom('calls.calls').selectAll().where('id', '=', callId).executeTakeFirstOrThrow(),
   );
 }
 
 async function turns(callId: string) {
-  return withOrg(database.db, ORG, (tx) =>
-    orgDb(tx)
-      .selectFrom('call_turns')
+  return asOrg(database.db, ORG, (db) =>
+    db
+      .selectFrom('calls.turns')
       .select(['seq', 'speaker', 'text', 'at_ms'])
       .where('call_id', '=', callId)
       .orderBy('seq')
@@ -50,13 +50,30 @@ async function turns(callId: string) {
 }
 
 async function commands(callId: string) {
-  return withOrg(database.db, ORG, (tx) =>
-    orgDb(tx)
-      .selectFrom('call_commands')
+  return asOrg(database.db, ORG, (db) =>
+    db
+      .selectFrom('calls.commands')
       .select(['id', 'kind', 'status'])
       .where('call_id', '=', callId)
       .orderBy('created_at')
       .execute(),
+  );
+}
+
+/** The call's rows in billing.usage, read as the billing module. */
+async function usageOf(callId: string) {
+  return asOrg(
+    database.db,
+    ORG,
+    (db) =>
+      db
+        .selectFrom('billing.usage')
+        .select(['kind', 'quantity', 'paid_by', 'vendor', 'source_module'])
+        .where('source_module', '=', 'calls')
+        .where('source_id', '=', callId)
+        .orderBy('kind')
+        .execute(),
+    'billing',
   );
 }
 
@@ -80,12 +97,8 @@ describe('following a call', () => {
     expect(await runner.sweep()).toBe(1);
     expect(runner.held).toEqual([callId]);
     expect(h.engine.call(engineCallId)?.followers).toBe(1);
-    const state = await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .selectFrom('call_state')
-        .select(['holder', 'epoch'])
-        .where('call_id', '=', callId)
-        .executeTakeFirstOrThrow(),
+    const state = await asPlatform(database.db, (db) =>
+      db.selectFrom('calls.state').select(['holder', 'epoch']).where('call_id', '=', callId).executeTakeFirstOrThrow(),
     );
     expect(state.holder).toBe(runner.holder);
     expect(Number(state.epoch)).toBe(1);
@@ -190,8 +203,8 @@ describe('hang-ups (IN-6) and the finish (IN-8)', () => {
     ]);
     expect(h.sent.map((job) => job.name).sort()).toEqual(['calls.recording', 'calls.summary']);
     expect(runner.held).toEqual([]);
-    const left = await withPlatform(database.db, (tx) =>
-      platformDb(tx).selectFrom('call_state').select('call_id').where('call_id', '=', callId).execute(),
+    const left = await asPlatform(database.db, (db) =>
+      db.selectFrom('calls.state').select('call_id').where('call_id', '=', callId).execute(),
     );
     expect(left).toEqual([]);
   });
@@ -258,13 +271,9 @@ describe('commands (9.1 "Transfer"; IN-4)', () => {
 
   it('transfers to the target, fails it with call.transfer_failed and an offer of a message, then connects the next', async () => {
     const { callId, engineCallId } = await h.inbound(ORG);
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
-        .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]) })
-        .where('id', '=', `agt_${ORG}`)
-        .execute(),
-    );
+    await updateAgent(database.db, ORG, `agt_${ORG}`, {
+      transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]),
+    });
     const runner = h.runner();
     await runner.sweep();
     const commandsSvc = new PostgresCallCommands({ limits: () => h.limits });
@@ -285,31 +294,28 @@ describe('commands (9.1 "Transfer"; IN-4)', () => {
     h.engine.endCall(engineCallId);
     await step(runner, 10);
     expect((await commands(callId)).map((c) => c.status)).toEqual(['failed', 'done']);
-    expect(await call(callId)).toMatchObject({ status: 'ended', outcome: 'transferred' });
-    const usage = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('usage').select(['kind', 'quantity']).where('call_id', '=', callId).execute(),
-    );
-    expect(usage.map((u) => [u.kind, Number(u.quantity)])).toEqual([['transfers', 1]]);
+    const ended = await call(callId);
+    expect(ended).toMatchObject({ status: 'ended', outcome: 'transferred' });
+    // One usage row per kind for the call: the transfer that connected, and its billed seconds.
+    const usage = await usageOf(callId);
+    expect(usage.map((u) => [u.kind, Number(u.quantity)])).toEqual([
+      ['transfers', 1],
+      ['voice_in_seconds', ended.billed_seconds],
+    ]);
   });
 
   it('a copy that takes the call over right after a transfer went running counts its answer, or times it out', async () => {
     const commandsSvc = new PostgresCallCommands({ limits: () => h.limits });
     const expire = (callId: string) =>
-      withPlatform(database.db, (tx) =>
-        sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
-          platformDb(tx),
-        ),
+      asPlatform(database.db, (db) =>
+        sql`update calls.state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(db),
       );
 
     // Answered after the takeover: the new holder counts it once.
     const answered = await h.inbound(ORG);
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
-        .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]) })
-        .where('id', '=', `agt_${ORG}`)
-        .execute(),
-    );
+    await updateAgent(database.db, ORG, `agt_${ORG}`, {
+      transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]),
+    });
     const first = h.runner();
     await first.sweep();
     await withOrg(database.db, ORG, (tx) =>
@@ -350,17 +356,15 @@ describe('commands (9.1 "Transfer"; IN-4)', () => {
   });
   it('adopts a transfer left running with nothing in call_state, and times it out', async () => {
     const { callId, engineCallId } = await h.inbound(ORG);
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .updateTable('agents')
-        .set({ transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]) })
-        .where('id', '=', `agt_${ORG}`)
-        .execute(),
-    );
+    await updateAgent(database.db, ORG, `agt_${ORG}`, {
+      transfer_targets: JSON.stringify([{ name: 'Front desk', e164: '+15145550110' }]),
+    });
     const commandsSvc = new PostgresCallCommands({ limits: () => h.limits });
     await withOrg(database.db, ORG, async (tx) => {
       await commandsSvc.transferCall(tx, ctx(callId), { target: 'Front desk' });
-      await orgDb(tx).updateTable('call_commands').set({ status: 'running' }).where('call_id', '=', callId).execute();
+      await inModule(tx, 'calls', (db) =>
+        db.updateTable('calls.commands').set({ status: 'running' }).where('call_id', '=', callId).execute(),
+      );
     });
     const runner = h.runner();
     await runner.sweep();
@@ -416,26 +420,22 @@ describe('the keypad PIN (IN-5)', () => {
 });
 
 describe('the running clock (14.5 "During a call")', () => {
-  it('records each usage reading and its seconds, paid by the deployment', async () => {
+  it("runs the clock on each usage reading, and writes the call's seconds once at the finish, paid by the deployment", async () => {
     const { callId, engineCallId } = await h.inbound(ORG);
     const runner = h.runner();
     await runner.sweep();
     h.engine.emit(engineCallId, { type: 'usage', billedSeconds: 30 });
     h.engine.emit(engineCallId, { type: 'usage', billedSeconds: 45 });
     await step(runner, 10);
-    const usage = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .selectFrom('usage')
-        .select(['kind', 'quantity', 'paid_by', 'vendor'])
-        .where('call_id', '=', callId)
-        .orderBy('id')
-        .execute(),
-    );
-    expect(usage.map((u) => [u.kind, Number(u.quantity), u.paid_by, u.vendor])).toEqual([
-      ['voice_in_seconds', 30, 'deployment', 'gpt-live'],
-      ['voice_in_seconds', 15, 'deployment', 'gpt-live'],
-    ]);
     expect(h.limits.callsInProgress(ORG)).toHaveLength(1);
+    expect(await usageOf(callId)).toEqual([]);
+    h.engine.endCall(engineCallId);
+    await step(runner, 10);
+    expect(await call(callId)).toMatchObject({ status: 'ended', billed_seconds: 45 });
+    const usage = await usageOf(callId);
+    expect(usage.map((u) => [u.kind, Number(u.quantity), u.paid_by, u.vendor, u.source_module])).toEqual([
+      ['voice_in_seconds', 45, 'deployment', 'gpt-live', 'calls'],
+    ]);
   });
 
   it('warns once when no minutes are left and hangs up within 60 s, keeping the first deadline', async () => {
@@ -467,10 +467,8 @@ describe('leases (9.3)', () => {
     await first.sweep();
     h.engine.emit(engineCallId, { type: 'said', who: 'caller', text: 'First words.', final: true });
     await step(first, 10);
-    await withPlatform(database.db, (tx) =>
-      sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
-        platformDb(tx),
-      ),
+    await asPlatform(database.db, (db) =>
+      sql`update calls.state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(db),
     );
     const second = h.runner();
     expect(await second.sweep()).toBe(1);
@@ -496,10 +494,8 @@ describe('leases (9.3)', () => {
     await step(first, 10);
     await first.renew(); // call_state is saved with the deltas buffered, not written
     await first.stop();
-    await withPlatform(database.db, (tx) =>
-      sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
-        platformDb(tx),
-      ),
+    await asPlatform(database.db, (db) =>
+      sql`update calls.state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(db),
     );
     const second = h.runner();
     expect(await second.sweep()).toBe(1);

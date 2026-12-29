@@ -4,12 +4,12 @@
 
 import { INBOUND_CALLER_LEFT_WITHIN_MS, METRICS } from '@devresponse/voice-contracts';
 import { type MetricsRecorder, recordMetrics } from '@devresponse/voice-core/testing';
-import { platformDb, readDeadMansSwitches, withPlatform } from '@devresponse/voice-db';
+import { readDeadMansSwitches } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { type Harness, harness } from './harness.ts';
-import { clearCalls } from './helpers.ts';
+import { asPlatform, clearCalls } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_run_metrics';
@@ -83,10 +83,8 @@ describe('voice.inbound.calls and voice.call.first_agent_audio', () => {
     h.engine.emit(engineCallId, { type: 'audio-level', who: 'agent', rms: 0.3 });
     await step(first, 10);
     await first.stop();
-    await withPlatform(database.db, (tx) =>
-      sql`update call_state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(
-        platformDb(tx),
-      ),
+    await asPlatform(database.db, (db) =>
+      sql`update calls.state set lease_until = now() - interval '1 second' where call_id = ${callId}`.execute(db),
     );
     const second = h.runner();
     expect(await second.sweep()).toBe(1);

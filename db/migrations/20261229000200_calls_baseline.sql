@@ -123,7 +123,14 @@ CREATE TABLE calls.calls (
   CONSTRAINT calls_credential_with_version CHECK ((credential_id IS NULL) = (credential_version IS NULL))
 );
 CREATE INDEX calls_org_started ON calls.calls (org_id, started_at DESC, id DESC);
+-- The default list hides archived calls.
+CREATE INDEX calls_org_unarchived_started ON calls.calls (org_id, started_at DESC, id DESC) WHERE archived_at IS NULL;
 CREATE INDEX calls_org_contact ON calls.calls (org_id, contact_id, started_at DESC) WHERE contact_id IS NOT NULL;
+-- The other party's number of a call no contact has yet, for linking a contact added later
+-- (calls consumer of core.contact.*.v1, modules/calls/runner/src/consumers.ts).
+CREATE INDEX calls_org_unlinked_number
+  ON calls.calls (org_id, (CASE direction WHEN 'inbound' THEN from_number ELSE to_number END))
+  WHERE contact_id IS NULL;
 CREATE UNIQUE INDEX calls_engine_call ON calls.calls (engine, engine_call_id) WHERE engine_call_id IS NOT NULL;
 CREATE INDEX calls_carrier_call ON calls.calls (carrier, carrier_call_id) WHERE carrier_call_id IS NOT NULL;
 CREATE INDEX calls_org_task ON calls.calls (org_id, task_id) WHERE task_id IS NOT NULL;
@@ -189,30 +196,35 @@ CREATE TABLE calls.commands (
   call_id text NOT NULL,
   kind text NOT NULL CHECK (kind ~ '^[a-z][a-z0-9_]*$'),
   payload jsonb NOT NULL DEFAULT '{}',
-  status text NOT NULL DEFAULT 'pending' CHECK (status ~ '^[a-z][a-z0-9_]*$'),
+  -- The contracts' CallCommandStatus: queued until the runner starts it, running while a transfer
+  -- waits for its outcome, then done or failed.
+  status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed')),
   handled_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
 );
-CREATE INDEX commands_pending ON calls.commands (call_id, created_at) WHERE status = 'pending';
+CREATE INDEX commands_open ON calls.commands (call_id, created_at) WHERE status IN ('queued', 'running');
 SELECT voice.track_updated_at('calls.commands');
 SELECT voice.org_table('calls.commands');
 
--- What the voice engine reported, in order, for replay and debugging.
+-- Call events an engine sent by webhook, for the runner that follows the call: once per provider event
+-- ID within the call, in the order received. Call setup writes them; the runner reads them past its
+-- cursor (calls.state.state) and deletes them when it finishes the call, so the caller's words they
+-- carry stay only in calls.turns, under its retention. seq is numbered per call by the writer, under
+-- the call's row lock, so it grows in commit order and the runner's cursor never skips one.
 CREATE TABLE calls.engine_events (
   org_id text NOT NULL,
   call_id text NOT NULL,
   event_id text NOT NULL,
-  seq bigint NOT NULL,
-  event jsonb NOT NULL,
+  seq bigint NOT NULL CHECK (seq >= 1),
+  event jsonb NOT NULL CHECK (jsonb_typeof(event) = 'object'),
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (call_id, event_id),
   UNIQUE (call_id, seq),
   FOREIGN KEY (org_id, call_id) REFERENCES calls.calls (org_id, id) ON DELETE CASCADE
 );
-SELECT voice.org_table('calls.engine_events', true);
-SELECT voice.platform_may_purge('calls.engine_events');
+SELECT voice.org_table('calls.engine_events');
 
 -- Voicemails, from the agent or from the carrier's safety net when Voice can't answer.
 CREATE TABLE calls.voicemails (

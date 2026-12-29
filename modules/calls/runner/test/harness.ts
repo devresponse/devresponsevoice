@@ -28,12 +28,25 @@ import {
   telephonyFakeDefaultResolver,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, newId } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, withOrg } from '@devresponse/voice-db';
+import { currentModule, FakeNotifications, isOpenTransaction, withOrg } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { PostgresCallHandoff } from '../src/handoff.ts';
 import { CallRunner, type CallRunnerOptions } from '../src/runner.ts';
 import type { RunnerTimings } from '../src/timing.ts';
-import { CALLER, ensureOrg, insertCall, ORG_NUMBER } from './helpers.ts';
+import { CALLER, ensureOrg, insertCall, ORG_NUMBER, updateAgent } from './helpers.ts';
+
+/**
+ * FakeEventSink that also checks what the real sink needs (modules/webhooks/service/src/sink.ts): an
+ * event is emitted inside the calls module's inModule, so it lands in calls.outbox.
+ */
+export class CallsEventSink extends FakeEventSink {
+  override emit: FakeEventSink['emit'] = (tx, event) => {
+    if (isOpenTransaction(tx) && currentModule(tx as never) !== 'calls') {
+      return Promise.reject(new TypeError(`${event.type} emitted outside inModule(tx, 'calls')`));
+    }
+    return super.emit(tx, event);
+  };
+}
 
 /** A clock the test sets and moves by hand. */
 export class ManualClock {
@@ -57,7 +70,7 @@ export interface Harness {
   now: () => Date;
   clock: ManualClock | null;
   engine: FakeVoiceEngine;
-  events: FakeEventSink;
+  events: CallsEventSink;
   limits: FakeBillingLimits;
   dialer: FakeDialerProgress;
   book: FakeAppointmentBook;
@@ -99,7 +112,7 @@ export function harness(database: TestDatabaseHandle, options: { realTime?: bool
       'llm.jobs': { 'fake-llm': () => model },
     },
   });
-  const events = new FakeEventSink({ now });
+  const events = new CallsEventSink({ now });
   const limits = new FakeBillingLimits({ now });
   const dialer = new FakeDialerProgress();
   const book = new FakeAppointmentBook();
@@ -168,15 +181,10 @@ export function harness(database: TestDatabaseHandle, options: { realTime?: bool
       if (!answer.ok) throw new Error('the fake engine did not answer');
       await withOrg(database.db, orgId, async (tx) => {
         await insertCall(tx, callId, { engineCallId, answeredAt: now() });
-        if (more.greeting !== undefined) {
-          await orgDb(tx)
-            .updateTable('agents')
-            .set({ greeting: more.greeting })
-            .where('id', '=', `agt_${orgId}`)
-            .execute();
-        }
         await handoff.handOff(tx, callId);
       });
+      if (more.greeting !== undefined)
+        await updateAgent(database.db, orgId, `agt_${orgId}`, { greeting: more.greeting });
       return { callId, engineCallId };
     },
   };

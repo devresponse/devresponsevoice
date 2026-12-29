@@ -1,7 +1,7 @@
 // An inbound call (9.1 steps 3 to 5; IN-1, IN-7, IN-10; briefs QUESTIONS.md Q19 to Q21).
 //
-// 1. The dialled number names the organization: a platform read of `phone_numbers` by `e164`, the
-//    only read outside the organization. A number not served (none, no agent, a deleted agent or
+// 1. The dialled number names the organization: a platform read of `core.phone_numbers` by `e164`
+//    (a number still held, with voice among its capabilities), the only read outside the organization. A number not served (none, no agent, a deleted agent or
 //    organization), or a webhook through another organization's own credential: 404, and no row.
 // 2. In the organization's transaction, in order: a blocked caller (603), then the limits (503 when
 //    out of minutes or suspended). Each refusal leaves an ended row and raises `call.ended` (Q20).
@@ -29,11 +29,13 @@ import {
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
+import { sql } from 'kysely';
 import { boundEngine, type EngineHook, recordSetupDuration, rejectCall, skipSetupDuration } from './engine.ts';
 import { errorFields, isUniqueViolation } from './errors.ts';
 import { greetingClipUrl } from './greeting.ts';
 import { callTokenClaims, inboundInstructions, inboundTools, sessionPlan } from './plan.ts';
+import { agentFields, contactIdForNumber, scoped } from './tables.ts';
 import { EMPTY_OK, publicOrigin, recordHealth } from './webhook.ts';
 
 const DEPENDENCY = 'voice.inbound';
@@ -70,11 +72,15 @@ export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promis
 
   const to = call.to;
   const number = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('phone_numbers')
-      .select(['id', 'org_id', 'agent_id'])
-      .where('e164', '=', to)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('core.phone_numbers')
+        .select(['id', 'org_id', 'agent_id'])
+        .where('e164', '=', to)
+        .where('released_at', 'is', null)
+        .where(sql<boolean>`'voice' = any(capabilities)`)
+        .executeTakeFirst(),
+    ),
   );
   if (number === undefined || number.agent_id === null) return notServed();
   // An organization's own credential starts calls only on its own numbers; the operator's default on
@@ -170,15 +176,17 @@ export async function acceptInbound(ctx: EngineHook, call: IncomingCall): Promis
   const { callId, orgId } = decision;
   try {
     await withOrg(s.db, orgId, async (tx) => {
-      await orgDb(tx)
-        .updateTable('calls')
-        .set({ status: 'in_progress', answered_at: s.now() })
-        .where('id', '=', callId)
-        .where('status', '=', 'ringing')
-        .execute();
-      await domain(s, 'events').emit(tx, {
-        type: 'call.started',
-        data: { call_id: callId, agent_id: decision.agentId, direction: 'inbound', task_id: null },
+      await scoped(tx, async (db) => {
+        await db
+          .updateTable('calls.calls')
+          .set({ status: 'in_progress', answered_at: s.now() })
+          .where('id', '=', callId)
+          .where('status', '=', 'ringing')
+          .execute();
+        await domain(s, 'events').emit(tx, {
+          type: 'call.started',
+          data: { call_id: callId, agent_id: decision.agentId, direction: 'inbound', task_id: null },
+        });
       });
       await domain(s, 'handoff').handOff(tx, callId);
     });
@@ -204,27 +212,33 @@ async function decide(
   agentId: string,
 ): Promise<Decision> {
   const { services: s, hook } = ctx;
-  const db = orgDb(tx);
-  const org = await db
-    .selectFrom('orgs')
-    .select(['name', 'timezone', 'locale', 'kit_status'])
-    .where('id', '=', tx.orgId)
-    .executeTakeFirst();
-  const agent = await db
-    .selectFrom('agents')
-    .select(['id', 'voices', 'languages', 'greeting', 'greeting_upload_id', 'extra_instructions', 'transfer_targets'])
-    .where('id', '=', agentId)
-    .where('deleted_at', 'is', null)
-    .executeTakeFirst();
+  const from = E164Schema.safeParse(call.from).success ? call.from : null;
+  const read = await scoped(tx, async (db) => {
+    const org = await db
+      .selectFrom('core.orgs')
+      .select(['name', 'timezone', 'locale', 'kit_status'])
+      .where('id', '=', tx.orgId)
+      .executeTakeFirst();
+    const agent = await db
+      .selectFrom('core.agents')
+      .select(['id', 'voices', 'languages', 'greeting', 'greeting_upload_id', 'extra_instructions', 'transfer_targets'])
+      .where('id', '=', agentId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst();
+    // The call names its contact from the caller ID (core's identities), which can be forged: it says
+    // whose conversation this looks like, never that the caller proved who they are.
+    const contactId = from === null ? null : await contactIdForNumber(db, from);
+    return { org, agent: agent === undefined ? undefined : agentFields(agent), contactId };
+  });
+  const { org, agent } = read;
   if (org === undefined || org.kit_status === 'deleted' || agent === undefined) return { kind: 'not_served' };
 
   const now = s.now();
-  const from = E164Schema.safeParse(call.from).success ? call.from : null;
   const contact = from === null ? null : await domain(s, 'contacts').findByNumber(tx, from);
   const row = {
     org_id: tx.orgId,
     agent_id: agentId,
-    contact_id: contact?.id ?? null,
+    contact_id: read.contactId,
     direction: 'inbound' as const,
     from_number: from,
     to_number: to,
@@ -237,13 +251,15 @@ async function decide(
   };
   const refuse = async (status: 503 | 603, outcome: 'blocked' | InboundLimitReason): Promise<Decision> => {
     const id = newId('call');
-    await db
-      .insertInto('calls')
-      .values({ ...row, id, status: 'ended', outcome, ended_at: now, billed_seconds: 0 })
-      .execute();
-    await domain(s, 'events').emit(tx, {
-      type: 'call.ended',
-      data: { call_id: id, agent_id: agentId, direction: 'inbound', task_id: null, outcome, billed_seconds: 0 },
+    await scoped(tx, async (db) => {
+      await db
+        .insertInto('calls.calls')
+        .values({ ...row, id, status: 'ended', outcome, ended_at: now, billed_seconds: 0 })
+        .execute();
+      await domain(s, 'events').emit(tx, {
+        type: 'call.ended',
+        data: { call_id: id, agent_id: agentId, direction: 'inbound', task_id: null, outcome, billed_seconds: 0 },
+      });
     });
     s.logger.info('call_setup.refused', { call_id: id, outcome, sip_status: status });
     return { kind: 'refused', status };
@@ -261,10 +277,12 @@ async function decide(
   const openTasks = from !== null && tasks !== undefined ? await tasks.listOpenForNumber(tx, from) : [];
 
   const callId = newId('call');
-  await db
-    .insertInto('calls')
-    .values({ ...row, id: callId, status: 'ringing' })
-    .execute();
+  await scoped(tx, (db) =>
+    db
+      .insertInto('calls.calls')
+      .values({ ...row, id: callId, status: 'ringing' })
+      .execute(),
+  );
 
   const language = agent.languages[0] ?? org.locale;
   return {
@@ -304,26 +322,28 @@ async function failCall(
 ): Promise<WebhookResponse> {
   const { services: s } = ctx;
   try {
-    await withOrg(s.db, orgId, async (tx) => {
-      const ended = await orgDb(tx)
-        .updateTable('calls')
-        .set({ status: 'failed', outcome: 'engine_failed', ended_at: s.now() })
-        .where('id', '=', callId)
-        .where('ended_at', 'is', null)
-        .executeTakeFirst();
-      if (ended.numUpdatedRows === 0n) return;
-      await domain(s, 'events').emit(tx, {
-        type: 'call.ended',
-        data: {
-          call_id: callId,
-          agent_id: agentId,
-          direction: 'inbound',
-          task_id: null,
-          outcome: 'engine_failed',
-          billed_seconds: 0,
-        },
-      });
-    });
+    await withOrg(s.db, orgId, (tx) =>
+      scoped(tx, async (db) => {
+        const ended = await db
+          .updateTable('calls.calls')
+          .set({ status: 'failed', outcome: 'engine_failed', ended_at: s.now() })
+          .where('id', '=', callId)
+          .where('ended_at', 'is', null)
+          .executeTakeFirst();
+        if (ended.numUpdatedRows === 0n) return;
+        await domain(s, 'events').emit(tx, {
+          type: 'call.ended',
+          data: {
+            call_id: callId,
+            agent_id: agentId,
+            direction: 'inbound',
+            task_id: null,
+            outcome: 'engine_failed',
+            billed_seconds: 0,
+          },
+        });
+      }),
+    );
   } catch (error) {
     s.logger.error('call_setup.end_failed', { call_id: callId, ...errorFields(error) });
   }

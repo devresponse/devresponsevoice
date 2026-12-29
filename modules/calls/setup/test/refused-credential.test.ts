@@ -2,10 +2,9 @@
 // Q15): the credential turns `invalid` at once and one alert goes to its owners and the operator; a
 // quota refusal alerts and keeps the status; the operator's own credential is never reported.
 
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { CALLER, NUMBER_A, NUMBER_B, newSetup, ORG_A, type Setup, seedOrgs } from './harness.ts';
+import { CALLER, clearCalls, NUMBER_A, NUMBER_B, newSetup, ORG_A, type Setup, seedOrgs } from './harness.ts';
 
 const database = useTestDatabase();
 
@@ -16,7 +15,7 @@ beforeAll(async () => {
 let setup: Setup;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
+  await clearCalls(database);
   setup = newSetup(database);
 });
 

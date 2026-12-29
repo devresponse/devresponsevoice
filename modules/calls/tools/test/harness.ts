@@ -40,7 +40,7 @@ import {
   fakeOrgTransaction,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { FakeNotifications, inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { Kysely } from 'kysely';
 import { createToolDispatcher, orgTransactions } from '../src/dispatcher.ts';
@@ -362,47 +362,86 @@ async function seedOrg(
   const transferTarget = `${label} front desk`;
   fakes.calls.setTransferTargets(orgId, agentId, [{ name: transferTarget, number: numbers.desk }]);
 
-  // The calls, in the database, as call setup and the dialer write them.
+  // The calls, in the database, as call setup and the dialer write them: the agent and the callee's
+  // contact as the core module, the tasks and calls as the calls module.
   const call = (id: string) => `call_tools_${server}_${key}_${id}`;
   await withOrg(db, orgId, async (dbTx) => {
-    await orgDb(dbTx)
-      .insertInto('agents')
-      .values({ id: agentId, org_id: orgId, name: `${label} desk` })
-      .execute();
-    const inbound = {
-      org_id: orgId,
-      agent_id: agentId,
-      direction: 'inbound' as const,
-      to_number: numbers.org,
-      status: 'in_progress',
-    };
-    const outbound = {
-      org_id: orgId,
-      agent_id: agentId,
-      direction: 'outbound' as const,
-      from_number: numbers.org,
-      to_number: numbers.callee,
-      engine: ENGINE_WITH_KEYPAD,
-      status: 'in_progress',
-    };
-    await orgDb(dbTx)
-      .insertInto('calls')
-      .values([
-        { ...inbound, id: call('in'), from_number: numbers.caller, engine: ENGINE_WITH_KEYPAD },
-        { ...inbound, id: call('withheld'), from_number: null, engine: ENGINE_WITHOUT_KEYPAD },
-        {
-          ...inbound,
-          id: call('ended'),
-          from_number: numbers.caller,
-          engine: ENGINE_WITH_KEYPAD,
-          status: 'ended',
-          ended_at: NOW,
-        },
-        { ...outbound, id: call('out'), task_id: created.task.id },
-        { ...outbound, id: call('plain'), task_id: plain.task.id },
-      ])
-      .execute();
+    await inModule(dbTx, 'core', async (core) => {
+      await core
+        .insertInto('core.agents')
+        .values({ id: agentId, org_id: orgId, name: `${label} desk` })
+        .execute();
+      await core
+        .insertInto('core.contacts')
+        .values({ id: calleeContact, org_id: orgId, display_name: `${label} Callee` })
+        .execute();
+    });
   });
+  // Each server's FakeTaskService counts its task IDs from task_1, and calls.tasks keys a task by its
+  // ID alone, so an earlier server's tasks in this file's database, and the calls made for them, go
+  // first. Each describe starts its own server once the one before has finished with its own.
+  const taskIds = [created.task.id, plain.task.id];
+  await withPlatform(db, (tx) =>
+    inModule(tx, 'calls', async (trx) => {
+      await trx.deleteFrom('calls.calls').where('task_id', 'in', taskIds).execute();
+      await trx.deleteFrom('calls.tasks').where('id', 'in', taskIds).execute();
+    }),
+  );
+  await withOrg(db, orgId, (dbTx) =>
+    inModule(dbTx, 'calls', async (trx) => {
+      const task = (id: CallTaskId, goal: string, allowTransfer: boolean) => ({
+        id,
+        org_id: orgId,
+        contact_id: calleeContact,
+        phone: numbers.callee,
+        purpose: 'reschedule',
+        goal,
+        not_before: NOW,
+        allow_transfer: allowTransfer,
+        status: 'in_progress',
+      });
+      await trx
+        .insertInto('calls.tasks')
+        .values([
+          task(created.task.id, 'Move the appointment', true),
+          task(plain.task.id, 'Move the appointment, without transfers', false),
+        ])
+        .execute();
+      const inbound = {
+        org_id: orgId,
+        agent_id: agentId,
+        direction: 'inbound' as const,
+        to_number: numbers.org,
+        status: 'in_progress',
+      };
+      const outbound = {
+        org_id: orgId,
+        agent_id: agentId,
+        direction: 'outbound' as const,
+        from_number: numbers.org,
+        to_number: numbers.callee,
+        engine: ENGINE_WITH_KEYPAD,
+        status: 'in_progress',
+      };
+      await trx
+        .insertInto('calls.calls')
+        .values([
+          { ...inbound, id: call('in'), from_number: numbers.caller, engine: ENGINE_WITH_KEYPAD },
+          { ...inbound, id: call('withheld'), from_number: null, engine: ENGINE_WITHOUT_KEYPAD },
+          {
+            ...inbound,
+            id: call('ended'),
+            from_number: numbers.caller,
+            engine: ENGINE_WITH_KEYPAD,
+            status: 'ended',
+            ended_at: NOW,
+          },
+          { ...outbound, id: call('out'), task_id: created.task.id },
+          { ...outbound, id: call('plain'), task_id: plain.task.id },
+        ])
+        .execute();
+    }),
+  );
 
   return {
     orgId,

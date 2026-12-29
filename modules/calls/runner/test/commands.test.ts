@@ -14,10 +14,10 @@ import type {
 import { CallCommandPayloadSchema } from '@devresponse/voice-contracts';
 import { FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { callCommandsContract } from '@devresponse/voice-contracts/suites';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { PostgresCallCommands } from '../src/commands.ts';
-import { clearCalls, ensureAgent, ensureOrg, startCall } from './helpers.ts';
+import { asOrg, clearCalls, ensureAgent, ensureOrg, startCall } from './helpers.ts';
 
 const database = useTestDatabase();
 
@@ -46,17 +46,19 @@ callCommandsContract('PostgresCallCommands', {
           await ensureOrg(database, orgId);
           await withOrg(database.db, orgId, async (tx) => {
             await ensureAgent(tx, agentId);
-            await orgDb(tx)
-              .updateTable('agents')
-              .set({ transfer_targets: JSON.stringify(targets.map((t) => ({ name: t.name, e164: t.number }))) })
-              .where('id', '=', agentId)
-              .execute();
+            await inModule(tx, 'core', (db) =>
+              db
+                .updateTable('core.agents')
+                .set({ transfer_targets: JSON.stringify(targets.map((t) => ({ name: t.name, e164: t.number }))) })
+                .where('id', '=', agentId)
+                .execute(),
+            );
           });
         },
         commands: (orgId, callId) =>
-          withOrg(database.db, orgId, async (tx) => {
-            const rows = await orgDb(tx)
-              .selectFrom('call_commands')
+          asOrg(database.db, orgId, async (db) => {
+            const rows = await db
+              .selectFrom('calls.commands')
               .selectAll()
               .where('call_id', '=', callId)
               .orderBy('created_at')
@@ -73,9 +75,9 @@ callCommandsContract('PostgresCallCommands', {
             );
           }),
         async settle(orgId, commandId, status) {
-          await withOrg(database.db, orgId, (tx) =>
-            orgDb(tx)
-              .updateTable('call_commands')
+          await asOrg(database.db, orgId, (db) =>
+            db
+              .updateTable('calls.commands')
               .set({ status, handled_at: new Date() })
               .where('id', '=', commandId)
               .execute(),

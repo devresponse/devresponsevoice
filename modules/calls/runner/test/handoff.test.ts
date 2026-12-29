@@ -4,13 +4,12 @@
 
 import type { OrgId, VoiceEvent } from '@devresponse/voice-contracts';
 import { type CallHandoffDriver, callHandoffContract } from '@devresponse/voice-contracts/suites';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { PostgresCallHandoff } from '../src/handoff.ts';
-import { runnerOrgDb, runnerPlatformDb } from '../src/tables.ts';
-import { callId, clearCalls, ensureOrg, insertCall } from './helpers.ts';
+import { asOrg, asPlatform, callId, clearCalls, ensureOrg, insertCall } from './helpers.ts';
 
 const database = useTestDatabase();
 
@@ -23,9 +22,9 @@ function driver(): CallHandoffDriver {
       return id;
     },
     waiting: () =>
-      withPlatform(database.db, async (tx) => {
-        const rows = await platformDb(tx)
-          .selectFrom('call_state')
+      asPlatform(database.db, async (db) => {
+        const rows = await db
+          .selectFrom('calls.state')
           .select(['org_id', 'call_id'])
           .where('holder', 'is', null)
           .where(sql<boolean>`epoch = 0`)
@@ -33,9 +32,9 @@ function driver(): CallHandoffDriver {
         return rows.map((row) => ({ orgId: row.org_id, callId: row.call_id }));
       }),
     delivered: (orgId: OrgId, call: string) =>
-      withPlatform(database.db, async (tx) => {
-        const rows = await runnerPlatformDb(tx)
-          .selectFrom('call_engine_events')
+      asPlatform(database.db, async (db) => {
+        const rows = await db
+          .selectFrom('calls.engine_events')
           .select('event')
           .where('org_id', '=', orgId)
           .where('call_id', '=', call)
@@ -79,14 +78,39 @@ describe('PostgresCallHandoff on its database', () => {
     const id = callId();
     await withOrg(database.db, 'org_a', async (tx) => {
       await insertCall(tx, id);
-      await runnerOrgDb(tx)
-        .updateTable('calls')
-        .set({ ended_at: new Date(), status: 'ended' })
-        .where('id', '=', id)
-        .execute();
+      await inModule(tx, 'calls', (db) =>
+        db.updateTable('calls.calls').set({ ended_at: new Date(), status: 'ended' }).where('id', '=', id).execute(),
+      );
       await handoff.handOff(tx, id);
     });
     expect(await driver().waiting()).toEqual([]);
+  });
+
+  it("numbers each call's events in delivery order, from 1, skipping repeats", async () => {
+    const first = callId();
+    const second = callId();
+    const event = (id: string): VoiceEvent => ({ ...said, id });
+    await withOrg(database.db, 'org_a', async (tx) => {
+      await insertCall(tx, first);
+      await insertCall(tx, second);
+      await handoff.deliverEvents(tx, first, [event('e1'), event('e2')]);
+      await handoff.deliverEvents(tx, second, [event('e1')]);
+    });
+    await withOrg(database.db, 'org_a', (tx) => handoff.deliverEvents(tx, first, [event('e2'), event('e3')]));
+    const rows = await asOrg(database.db, 'org_a', (db) =>
+      db
+        .selectFrom('calls.engine_events')
+        .select(['call_id', 'event_id', 'seq'])
+        .orderBy('call_id')
+        .orderBy('seq')
+        .execute(),
+    );
+    expect(rows.filter((row) => row.call_id === first).map((row) => [row.event_id, row.seq])).toEqual([
+      ['e1', '1'],
+      ['e2', '2'],
+      ['e3', '3'],
+    ]);
+    expect(rows.filter((row) => row.call_id === second).map((row) => [row.event_id, row.seq])).toEqual([['e1', '1']]);
   });
 
   it('one organization can\'t read or write another\'s webhook events (AGENTS.md "Tenant isolation")', async () => {
@@ -95,23 +119,21 @@ describe('PostgresCallHandoff on its database', () => {
       await insertCall(tx, id);
       await handoff.deliverEvents(tx, id, [said]);
     });
-    const seen = await withOrg(database.db, 'org_b', (tx) =>
-      runnerOrgDb(tx).selectFrom('call_engine_events').select('event_id').execute(),
+    const seen = await asOrg(database.db, 'org_b', (db) =>
+      db.selectFrom('calls.engine_events').select('event_id').execute(),
     );
     expect(seen).toEqual([]);
-    const written = await withOrg(database.db, 'org_b', (tx) =>
-      runnerOrgDb(tx)
-        .insertInto('call_engine_events')
-        .values({ org_id: 'org_a', call_id: id, event_id: 'evt_x', event: JSON.stringify(said) })
+    const written = await asOrg(database.db, 'org_b', (db) =>
+      db
+        .insertInto('calls.engine_events')
+        .values({ org_id: 'org_a', call_id: id, event_id: 'evt_x', seq: '99', event: JSON.stringify(said) })
         .execute(),
     ).then(
       () => 'written',
       () => 'refused',
     );
     expect(written).toBe('refused');
-    const states = await withOrg(database.db, 'org_b', (tx) =>
-      runnerOrgDb(tx).selectFrom('call_state').select('call_id').execute(),
-    );
+    const states = await asOrg(database.db, 'org_b', (db) => db.selectFrom('calls.state').select('call_id').execute());
     expect(states).toEqual([]);
   });
 });

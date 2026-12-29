@@ -2,13 +2,15 @@
 // `X-DR-Task`, and call setup answers with the outbound plan only for a task whose leg waits for it.
 
 import type { CallTask, OrgTransaction } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
   AGENT_A,
+  asCalls,
   CALLER,
   callsOf,
+  clearCalls,
+  ensureTask,
   NUMBER_A,
   newSetup,
   ORG_A,
@@ -37,10 +39,11 @@ function stubTasks(): void {
 }
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
-  await withOrg(database.db, ORG_A, (tx) =>
-    orgDb(tx)
-      .insertInto('calls')
+  await clearCalls(database);
+  await ensureTask(database, ORG_A, TASK);
+  await asCalls(database.db, ORG_A, (db) =>
+    db
+      .insertInto('calls.calls')
       .values({
         id: CALL,
         org_id: ORG_A,
@@ -146,14 +149,14 @@ describe('an Out-B bridge', () => {
     const second = await bridge();
     expect(setup.engine.call(second.engineCallId)?.rejectedWith).toBe(404);
 
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('calls').set({ engine_call_id: null, route: 'A-oa-tw' }).where('id', '=', CALL).execute(),
+    await asCalls(database.db, ORG_A, (db) =>
+      db.updateTable('calls.calls').set({ engine_call_id: null, route: 'A-oa-tw' }).where('id', '=', CALL).execute(),
     );
     const engineDials = await bridge();
     expect(setup.engine.call(engineDials.engineCallId)?.rejectedWith).toBe(404);
 
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('calls').set({ route: OUT_B_ROUTE, ended_at: new Date() }).where('id', '=', CALL).execute(),
+    await asCalls(database.db, ORG_A, (db) =>
+      db.updateTable('calls.calls').set({ route: OUT_B_ROUTE, ended_at: new Date() }).where('id', '=', CALL).execute(),
     );
     const ended = await bridge();
     expect(setup.engine.call(ended.engineCallId)?.rejectedWith).toBe(404);
@@ -197,8 +200,8 @@ describe('an Out-B bridge', () => {
       apiKey: ['k', 'a'].join('-'),
       webhookSecret: ['w', 'a', 'secret'].join('-'),
     });
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx).updateTable('calls').set({ credential_id: own.id }).where('id', '=', CALL).execute(),
+    await asCalls(database.db, ORG_A, (db) =>
+      db.updateTable('calls.calls').set({ credential_id: own.id }).where('id', '=', CALL).execute(),
     );
     setup.engine.refuseCredential(own);
     const { res } = await bridge({ routeToken: own.routeToken });

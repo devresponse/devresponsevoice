@@ -24,11 +24,12 @@ import {
   type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import { recordDuration } from '@devresponse/voice-core';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { acceptBridge } from './bridge.ts';
 import { errorFields } from './errors.ts';
 import { acceptInbound } from './inbound.ts';
+import { scoped } from './tables.ts';
 import { EMPTY_OK, rawRequest, recordHealth, toResponse } from './webhook.ts';
 
 /** What one engine webhook works with. */
@@ -94,12 +95,14 @@ async function incoming(ctx: EngineHook, call: IncomingCall): Promise<WebhookRes
   // The same engine call again (a retried webhook) answers as the first did, an empty 200, and writes
   // nothing more: the first already accepted or rejected it through the vendor (QUESTIONS.md Q1).
   const known = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('calls')
-      .select(['id'])
-      .where('engine', '=', call.engine)
-      .where('engine_call_id', '=', call.engineCallId)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('calls.calls')
+        .select(['id'])
+        .where('engine', '=', call.engine)
+        .where('engine_call_id', '=', call.engineCallId)
+        .executeTakeFirst(),
+    ),
   );
   if (known !== undefined) {
     s.logger.info('call_setup.retry', { call_id: known.id, adapter: call.engine, event_id: ctx.hook.eventId });
@@ -168,12 +171,14 @@ export function boundEngine(ctx: EngineHook, dependency: 'voice.inbound' | 'voic
 async function deliverEvents(ctx: EngineHook, engineCallId: string, events: readonly VoiceEvent[]): Promise<void> {
   const { services: s, hook } = ctx;
   const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('calls')
-      .select(['id', 'org_id', 'credential_id'])
-      .where('engine', '=', ctx.engine.id)
-      .where('engine_call_id', '=', engineCallId)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('calls.calls')
+        .select(['id', 'org_id', 'credential_id'])
+        .where('engine', '=', ctx.engine.id)
+        .where('engine_call_id', '=', engineCallId)
+        .executeTakeFirst(),
+    ),
   );
   const ours =
     row !== undefined &&

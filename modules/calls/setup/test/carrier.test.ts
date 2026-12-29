@@ -4,11 +4,26 @@
 
 import type { WebhookResponse } from '@devresponse/voice-contracts';
 import type { FakeCarrier } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { isOptOut, legProgressOf } from '../src/carrier.ts';
-import { AGENT_A, CALLER, EDGE, NUMBER_A, NUMBER_B, newSetup, ORG_A, ORG_B, type Setup, seedOrgs } from './harness.ts';
+import {
+  AGENT_A,
+  asCalls,
+  asCore,
+  CALLER,
+  clearCalls,
+  EDGE,
+  ensureTask,
+  NUMBER_A,
+  NUMBER_B,
+  newSetup,
+  ORG_A,
+  ORG_B,
+  type Setup,
+  seedOrgs,
+} from './harness.ts';
 
 const database = useTestDatabase();
 const CALL = 'call_carrier_1';
@@ -21,10 +36,11 @@ beforeAll(async () => {
 let setup: Setup;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').execute());
-  await withOrg(database.db, ORG_A, async (tx) => {
-    await orgDb(tx)
-      .insertInto('calls')
+  await clearCalls(database);
+  await ensureTask(database, ORG_A, 'task_carrier_1');
+  await asCalls(database.db, ORG_A, async (db) => {
+    await db
+      .insertInto('calls.calls')
       .values({
         id: CALL,
         org_id: ORG_A,
@@ -41,8 +57,8 @@ beforeEach(async () => {
         status: 'ringing',
       })
       .execute();
-    await orgDb(tx)
-      .insertInto('call_attempt_legs')
+    await db
+      .insertInto('calls.legs')
       .values({
         id: 'leg_carrier_1',
         org_id: ORG_A,
@@ -260,9 +276,9 @@ describe('carrier webhooks: text statuses', () => {
   });
 
   it("counts nothing when the status's account doesn't hold the number", async () => {
-    await withOrg(database.db, ORG_A, (tx) =>
-      orgDb(tx)
-        .updateTable('phone_numbers')
+    await asCore(database.db, ORG_A, (db) =>
+      db
+        .updateTable('core.phone_numbers')
         .set({ credential_id: 'cred_elsewhere' })
         .where('e164', '=', NUMBER_A)
         .execute(),
@@ -277,9 +293,9 @@ describe('carrier webhooks: text statuses', () => {
       await setup.send(await setup.carrier.signedTextStatus({ messageId: sent.id, status: 'delivered' }));
       expect((await countersOf(ORG_A)).textSegments).toBe(0);
     } finally {
-      await withOrg(database.db, ORG_A, (tx) =>
-        orgDb(tx)
-          .updateTable('phone_numbers')
+      await asCore(database.db, ORG_A, (db) =>
+        db
+          .updateTable('core.phone_numbers')
           .set({ credential_id: 'env:twilio' })
           .where('e164', '=', NUMBER_A)
           .execute(),

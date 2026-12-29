@@ -31,9 +31,19 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  currentModule,
+  FakeNotifications,
+  inModule,
+  isOpenTransaction,
+  type ModuleName,
+  type VoiceDatabase,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Kysely } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { usePublicOrigin } from '../src/webhook.ts';
 
@@ -46,6 +56,83 @@ export const NUMBER_B = '+15145550102';
 export const CALLER = '+15145550120';
 export const EDGE = 'https://edge.example.test';
 export const OUT_B_ROUTE = 'B-tw-oa';
+
+type Db = Kysely<unknown> | Kysely<AllTables>;
+type Work<T> = (db: Transaction<AllTables>) => Promise<T>;
+
+/** Runs `work` as `module` in one transaction of the organization: a test's own reads and writes. */
+export function asOrg<T>(db: Db, orgId: OrgId, work: Work<T>, module: ModuleName = 'calls'): Promise<T> {
+  return withOrg(db, orgId, (tx) => inModule(tx, module, work));
+}
+
+/** As asOrg, as the calls module. */
+export function asCalls<T>(db: Db, orgId: OrgId, work: Work<T>): Promise<T> {
+  return asOrg(db, orgId, work, 'calls');
+}
+
+/** As asOrg, as the core module (agents, numbers, contacts). */
+export function asCore<T>(db: Db, orgId: OrgId, work: Work<T>): Promise<T> {
+  return asOrg(db, orgId, work, 'core');
+}
+
+/** Runs `work` as `module`'s platform role in one platform transaction. */
+export function asPlatform<T>(db: Db, work: Work<T>, module: ModuleName = 'calls'): Promise<T> {
+  return withPlatform(db, (tx) => inModule(tx, module, work));
+}
+
+/** Deletes every call and outbound task, for a fresh test. */
+export async function clearCalls(database: TestDatabaseHandle): Promise<void> {
+  await database.ready();
+  await asPlatform(database.db, async (db) => {
+    await db.deleteFrom('calls.calls').execute();
+    await db.deleteFrom('calls.tasks').execute();
+  });
+}
+
+/** The outbound task a test call belongs to (calls.calls.task_id), for the contact `contactId`. */
+export async function ensureTask(
+  database: TestDatabaseHandle,
+  orgId: OrgId,
+  taskId: string,
+  contactId = `con_task_${orgId}`,
+): Promise<void> {
+  await asCore(database.db, orgId, (db) =>
+    db
+      .insertInto('core.contacts')
+      .values({ id: contactId, org_id: orgId, display_name: 'Jamie' })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute(),
+  );
+  await asCalls(database.db, orgId, (db) =>
+    db
+      .insertInto('calls.tasks')
+      .values({
+        id: taskId,
+        org_id: orgId,
+        contact_id: contactId,
+        phone: CALLER,
+        purpose: 'callback',
+        goal: 'Call back about the message left this morning.',
+        not_before: new Date('2026-12-01T00:00:00Z'),
+        status: 'in_progress',
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute(),
+  );
+}
+
+/**
+ * FakeEventSink that also checks what the real sink needs (modules/webhooks/service/src/sink.ts): an
+ * event is emitted inside the calls module's inModule, so it lands in calls.outbox.
+ */
+export class CallsEventSink extends FakeEventSink {
+  override emit: FakeEventSink['emit'] = (tx, event) => {
+    if (isOpenTransaction(tx) && currentModule(tx as never) !== 'calls') {
+      return Promise.reject(new TypeError(`${event.type} emitted outside inModule(tx, 'calls')`));
+    }
+    return super.emit(tx, event);
+  };
+}
 
 /** A clock a test moves by hand. */
 export class ManualClock {
@@ -85,7 +172,9 @@ export class DatabaseHandoff implements CallHandoff {
   }
 
   async #learn(tx: OrgTransaction, callId: string): Promise<void> {
-    const row = await orgDb(tx).selectFrom('calls').select('id').where('id', '=', callId).executeTakeFirst();
+    const row = await inModule(tx, 'calls', (db) =>
+      db.selectFrom('calls.calls').select('id').where('id', '=', callId).executeTakeFirst(),
+    );
     if (row !== undefined) this.fake.addCall(tx.orgId, callId);
   }
 }
@@ -109,7 +198,7 @@ export interface Setup {
   contacts: FakeContactService;
   knowledge: FakeKnowledgeService;
   tasks: FakeTaskService;
-  events: FakeEventSink;
+  events: CallsEventSink;
   handoff: DatabaseHandoff;
   storage: FakeBlobStore;
   /** The operator's carrier (`twilio`), bound as the lookup binds it. */
@@ -168,7 +257,7 @@ export function newSetup(
   knowledge.setHours(ORG_A, WEEKDAY_HOURS);
   knowledge.setHours(ORG_B, WEEKDAY_HOURS);
   const tasks = new FakeTaskService({ callbackDelaySeconds: 0, now: clock.now });
-  const events = new FakeEventSink({ now: clock.now });
+  const events = new CallsEventSink({ now: clock.now });
   const handoff = new DatabaseHandoff();
   const dialer = new FakeDialerProgress();
   const consent = new FakeConsentService({ now: clock.now });
@@ -249,9 +338,9 @@ export async function seedOrgs(database: TestDatabaseHandle): Promise<void> {
     [ORG_A, AGENT_A, NUMBER_A],
     [ORG_B, AGENT_B, NUMBER_B],
   ] as const) {
-    await withOrg(database.db, orgId, async (tx) => {
-      await orgDb(tx)
-        .insertInto('agents')
+    await asCore(database.db, orgId, async (db) => {
+      await db
+        .insertInto('core.agents')
         .values({
           id: agentId,
           org_id: orgId,
@@ -261,8 +350,8 @@ export async function seedOrgs(database: TestDatabaseHandle): Promise<void> {
           greeting: 'Thanks for calling.',
         })
         .execute();
-      await orgDb(tx)
-        .insertInto('phone_numbers')
+      await db
+        .insertInto('core.phone_numbers')
         .values({
           id: `num_${orgId}`,
           org_id: orgId,
@@ -287,18 +376,32 @@ export async function seedCaller(
   const id = `con_${orgId}`;
   const blockedAt = options.blocked === true ? new Date('2026-12-01T00:00:00Z') : null;
   setup.contacts.seedContact(orgId, { id, phone: CALLER, name: 'Sam', blockedAt });
-  await withOrg(database.db, orgId, (tx) =>
-    orgDb(tx)
-      .insertInto('contacts')
-      .values({ id, org_id: orgId, e164: CALLER, name: 'Sam' })
+  await asCore(database.db, orgId, async (db) => {
+    await db
+      .insertInto('core.contacts')
+      .values({ id, org_id: orgId, display_name: 'Sam', blocked_at: blockedAt })
       .onConflict((oc) => oc.column('id').doNothing())
-      .execute(),
-  );
+      .execute();
+    await db
+      .insertInto('core.contact_identities')
+      .values({
+        id: `ci_${id}`,
+        org_id: orgId,
+        contact_id: id,
+        kind: 'phone',
+        value: CALLER,
+        value_norm: CALLER,
+        is_primary: true,
+        source_module: 'core',
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute();
+  });
 }
 
 /** The call rows of an organization, oldest first. */
 export async function callsOf(database: TestDatabaseHandle, orgId: OrgId) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb(tx).selectFrom('calls').selectAll().orderBy('created_at').orderBy('id').execute(),
+  return asCalls(database.db, orgId, (db) =>
+    db.selectFrom('calls.calls').selectAll().orderBy('created_at').orderBy('id').execute(),
   );
 }

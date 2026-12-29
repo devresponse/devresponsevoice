@@ -2,13 +2,12 @@
 // before it is stored, retried while the engine prepares it until the give-up bound (contracts Q12),
 // and the summary through `llm.jobs`.
 
-import { orgDb, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { checkAudioHead, withHead } from '../src/audio.ts';
 import { RECORDING_GIVE_UP_MS, storeRecording, summarizeCall } from '../src/jobs.ts';
 import { type Harness, harness } from './harness.ts';
-import { clearCalls } from './helpers.ts';
+import { asOrg, clearCalls } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_jobs_a';
@@ -23,12 +22,8 @@ beforeEach(async () => {
 async function ended(): Promise<{ callId: string; engineCallId: string }> {
   const placed = await h.inbound(ORG);
   h.engine.endCall(placed.engineCallId);
-  await withOrg(database.db, ORG, (tx) =>
-    orgDb(tx)
-      .updateTable('calls')
-      .set({ ended_at: h.now(), status: 'ended' })
-      .where('id', '=', placed.callId)
-      .execute(),
+  await asOrg(database.db, ORG, (db) =>
+    db.updateTable('calls.calls').set({ ended_at: h.now(), status: 'ended' }).where('id', '=', placed.callId).execute(),
   );
   return placed;
 }
@@ -40,8 +35,8 @@ describe('calls.recording', () => {
     expect(await storeRecording(h.services, { orgId: ORG, callId, round: 0 }, async (d) => void again.push(d))).toBe(
       'stored',
     );
-    const row = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('calls').select('recording_key').where('id', '=', callId).executeTakeFirstOrThrow(),
+    const row = await asOrg(database.db, ORG, (db) =>
+      db.selectFrom('calls.calls').select('recording_key').where('id', '=', callId).executeTakeFirstOrThrow(),
     );
     expect(row.recording_key).toBe(`orgs/${ORG}/calls/${callId}/recording.wav`);
     expect(await h.store.head(row.recording_key ?? '')).toMatchObject({ contentType: 'audio/wav' });
@@ -67,9 +62,9 @@ describe('calls.recording', () => {
       h.engine.endCall(placed.engineCallId, {
         recording: { bytes: new TextEncoder().encode('not audio at all'), contentType: 'audio/wav' },
       });
-      await withOrg(database.db, ORG, (tx) =>
-        orgDb(tx)
-          .updateTable('calls')
+      await asOrg(database.db, ORG, (db) =>
+        db
+          .updateTable('calls.calls')
           .set({ ended_at: h.now(), status: 'ended' })
           .where('id', '=', placed.callId)
           .execute(),
@@ -98,9 +93,9 @@ describe('calls.recording', () => {
 describe('calls.summary', () => {
   it('summarizes the turns with the llm.jobs model, once', async () => {
     const { callId } = await ended();
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .insertInto('call_turns')
+    await asOrg(database.db, ORG, (db) =>
+      db
+        .insertInto('calls.turns')
         .values([
           { org_id: ORG, call_id: callId, seq: 0, speaker: 'agent', text: 'How can I help?', at_ms: 0 },
           { org_id: ORG, call_id: callId, seq: 1, speaker: 'caller', text: 'I want to book a cleaning.', at_ms: 2_000 },
@@ -110,8 +105,8 @@ describe('calls.summary', () => {
     h.model.reply('The caller asked to book a cleaning.');
     expect(await summarizeCall(h.services, { orgId: ORG, callId })).toBe('written');
     expect(await summarizeCall(h.services, { orgId: ORG, callId })).toBe('skipped');
-    const row = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('calls').select('summary').where('id', '=', callId).executeTakeFirstOrThrow(),
+    const row = await asOrg(database.db, ORG, (db) =>
+      db.selectFrom('calls.calls').select('summary').where('id', '=', callId).executeTakeFirstOrThrow(),
     );
     expect(row.summary).toBe('The caller asked to book a cleaning.');
     expect(h.model.requests.at(0)?.prompt).toContain('Caller: I want to book a cleaning.');

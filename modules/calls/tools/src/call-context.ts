@@ -13,7 +13,7 @@
 import { type ApiEnv, ApiProblem, callToken, services } from '@devresponse/voice-api-kit';
 import type { AdapterLookup, CallContext, CallTokenClaims, E164, ToolName } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import type { Kysely } from 'kysely';
 
@@ -23,7 +23,7 @@ const WWW_AUTHENTICATE = 'Bearer realm="devresponse-voice-tools", error="invalid
 /** What a tool request needs of the call row. */
 interface CallRow {
   agent_id: string;
-  direction: 'inbound' | 'outbound';
+  direction: string;
   task_id: string | null;
   from_number: string | null;
   to_number: string;
@@ -38,7 +38,7 @@ export type RevokedReason = 'call_not_found' | 'call_ended' | 'claims_do_not_mat
 export type CallContextResult = { ok: true; ctx: CallContext } | { ok: false; reason: RevokedReason };
 
 /**
- * Reads the token's call as the token's organization, in a transaction of its own, and builds the
+ * Reads the token's call (calls.calls, as the calls module) as the token's organization, in a transaction of its own, and builds the
  * CallContext. Row-level security hides another organization's call, so a token can never reach one.
  */
 export async function readCallContext(
@@ -47,11 +47,13 @@ export async function readCallContext(
   claims: CallTokenClaims,
 ): Promise<CallContextResult> {
   const row: CallRow | undefined = await withOrg(db, claims.org, (tx) =>
-    orgDb(tx)
-      .selectFrom('calls')
-      .select(['agent_id', 'direction', 'task_id', 'from_number', 'to_number', 'engine', 'ended_at'])
-      .where('id', '=', claims.call)
-      .executeTakeFirst(),
+    inModule(tx, 'calls', (trx) =>
+      trx
+        .selectFrom('calls.calls')
+        .select(['agent_id', 'direction', 'task_id', 'from_number', 'to_number', 'engine', 'ended_at'])
+        .where('id', '=', claims.call)
+        .executeTakeFirst(),
+    ),
   );
   if (row === undefined) return { ok: false, reason: 'call_not_found' };
   if (row.ended_at !== null) return { ok: false, reason: 'call_ended' };

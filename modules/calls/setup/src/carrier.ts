@@ -16,9 +16,10 @@ import {
   type LegProgress,
   type VerifiedHook,
 } from '@devresponse/voice-contracts';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { paidByOf } from './inbound.ts';
+import { scoped } from './tables.ts';
 import { rawRequest, toResponse } from './webhook.ts';
 
 /**
@@ -112,24 +113,25 @@ async function callStatus(
     s.logger.warn('call_setup.status_without_call', { adapter: carrier, event_id: hook.eventId });
     return;
   }
-  const call = await withPlatform(s.db, async (tx) => {
-    const db = platformDb(tx);
-    const row = await db
-      .selectFrom('calls')
-      .select(['id', 'org_id'])
-      .where('id', '=', callId)
-      .where('direction', '=', 'outbound')
-      .executeTakeFirst();
-    if (row === undefined) return null;
-    const leg = await db
-      .selectFrom('call_attempt_legs')
-      .select('id')
-      .where('org_id', '=', row.org_id)
-      .where('call_id', '=', row.id)
-      .where('credential_id', '=', hook.credential.id)
-      .executeTakeFirst();
-    return leg === undefined ? null : row;
-  });
+  const call = await withPlatform(s.db, (tx) =>
+    scoped(tx, async (db) => {
+      const row = await db
+        .selectFrom('calls.calls')
+        .select(['id', 'org_id'])
+        .where('id', '=', callId)
+        .where('direction', '=', 'outbound')
+        .executeTakeFirst();
+      if (row === undefined) return null;
+      const leg = await db
+        .selectFrom('calls.legs')
+        .select('id')
+        .where('org_id', '=', row.org_id)
+        .where('call_id', '=', row.id)
+        .where('credential_id', '=', hook.credential.id)
+        .executeTakeFirst();
+      return leg === undefined ? null : row;
+    }),
+  );
   if (call === null) {
     s.logger.warn('call_setup.status_not_ours', { adapter: carrier, event_id: hook.eventId });
     return;
@@ -158,11 +160,13 @@ async function callStatus(
  */
 async function numberOrg(s: Services, e164: string, hook: VerifiedHook): Promise<string | null> {
   const number = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('phone_numbers')
-      .select(['org_id', 'credential_id'])
-      .where('e164', '=', e164)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('core.phone_numbers')
+        .select(['org_id', 'credential_id'])
+        .where('e164', '=', e164)
+        .executeTakeFirst(),
+    ),
   );
   return number !== undefined && number.credential_id === hook.credential.id ? number.org_id : null;
 }

@@ -15,7 +15,6 @@ export * from './leases.ts';
 export * from './runner.ts';
 export * from './state.ts';
 export type * from './tables.ts';
-export { runnerOrgDb, runnerPlatformDb } from './tables.ts';
 export * from './texts.ts';
 export * from './timing.ts';
 export * from './util.ts';
