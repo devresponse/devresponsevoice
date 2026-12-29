@@ -17,9 +17,9 @@
 // longer has its number. It runs as the calls module in the event's organization: row-level security
 // keeps it to that organization's calls.
 
-import type { AllTables, VoiceEvent } from '@devresponse/voice-db';
+import type { ModuleTransaction, VoiceEvent } from '@devresponse/voice-db';
 import { defineConsumer } from '@devresponse/voice-jobs';
-import { sql, type Transaction } from 'kysely';
+import { sql } from 'kysely';
 import { z } from 'zod';
 
 /** The other party's number of a call, as the index calls_org_unlinked_number has it. */
@@ -33,7 +33,7 @@ const ContactEventPayload = z.object({
 
 /** The contact's phone numbers among `claimed` that core still gives it, or none when it is gone or merged away. */
 async function currentPhones(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'calls'>,
   contactId: string,
   claimed: readonly string[],
 ): Promise<string[]> {
@@ -55,7 +55,7 @@ async function currentPhones(
 
 /** Links the calls from `phones` that have no contact to `contactId`. Resolves to the number linked. */
 async function linkUnlinked(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'calls'>,
   contactId: string,
   phones: readonly string[],
 ): Promise<number> {
@@ -70,7 +70,7 @@ async function linkUnlinked(
 }
 
 /** Applies one core.contact.*.v1 event to calls.calls.contact_id. */
-export async function applyContactEvent(trx: Transaction<AllTables>, event: VoiceEvent): Promise<void> {
+export async function applyContactEvent(trx: ModuleTransaction<'calls'>, event: VoiceEvent): Promise<void> {
   const payload = ContactEventPayload.parse(event.payload);
   const contactId = payload.contact_id;
   const claimed = payload.identities.filter((identity) => identity.kind === 'phone').map((i) => i.value_norm);

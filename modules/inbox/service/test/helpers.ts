@@ -6,11 +6,11 @@ import type { Services } from '@devresponse/voice-api-kit';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import {
-  type AllTables,
   emit,
   FakeNotifications,
   inModule,
   type ModuleName,
+  type ModuleTransaction,
   type VoiceDatabase,
   withOrg,
   withPlatform,
@@ -18,7 +18,7 @@ import {
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type ConsumerDefinition, type JobContext, relayOnce } from '@devresponse/voice-jobs';
 import { expect } from '@devresponse/voice-testing';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 import { consumers as inboxConsumers } from '../src/consumers.ts';
 
 export const ORG_A = 'org_a';
@@ -134,7 +134,7 @@ export async function deliver(
 export function asModule<T>(
   database: Pick<TestDatabaseHandle, 'db'>,
   module: ModuleName,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<ModuleName>) => Promise<T>,
 ): Promise<T> {
   return withPlatform(database.db, (tx) => inModule(tx, module, work));
 }

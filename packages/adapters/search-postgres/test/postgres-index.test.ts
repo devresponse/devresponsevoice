@@ -6,10 +6,10 @@
 
 import type { IndexedChunk, IndexSpace, OrgTransaction } from '@devresponse/voice-contracts';
 import { type SearchIndexDriver, searchIndexContract } from '@devresponse/voice-contracts/suites';
-import { inModule, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type ModuleTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { type Kysely, sql } from 'kysely';
+import { sql } from 'kysely';
 import { createPostgresSearchIndex, vectorText } from '../src/index.ts';
 
 const database = useTestDatabase();
@@ -21,7 +21,7 @@ type Removal = { chunkIds: string[] } | { docId: string };
 async function writeChunks(space: IndexSpace, chunks: IndexedChunk[]): Promise<void> {
   await withOrg(database.db, space.orgId, async (tx) => {
     if (chunks.some((chunk) => chunk.kind === 'document')) await seedUpload(tx, space.orgId);
-    await inModule<void, unknown>(tx, 'knowledge', (db) => writeRows(db, space, chunks));
+    await inModule(tx, 'knowledge', (db) => writeRows(db, space, chunks));
   });
 }
 
@@ -40,7 +40,7 @@ async function seedUpload(tx: OrgTransaction, orgId: string): Promise<void> {
   );
 }
 
-async function writeRows(db: Kysely<unknown>, space: IndexSpace, chunks: IndexedChunk[]): Promise<void> {
+async function writeRows(db: ModuleTransaction<'knowledge'>, space: IndexSpace, chunks: IndexedChunk[]): Promise<void> {
   for (const chunk of chunks) {
     if (chunk.kind === 'document') {
       await sql`INSERT INTO knowledge.docs (id, org_id, upload_id, type, status)
@@ -65,12 +65,10 @@ async function writeRows(db: Kysely<unknown>, space: IndexSpace, chunks: Indexed
 
 /** Takes chunks out of the space's generation, then deletes chunks no generation holds any more. */
 async function removeChunks(space: IndexSpace, by: Removal | null): Promise<void> {
-  await withOrg(database.db, space.orgId, (tx) =>
-    inModule<void, unknown>(tx, 'knowledge', (db) => removeRows(db, space, by)),
-  );
+  await withOrg(database.db, space.orgId, (tx) => inModule(tx, 'knowledge', (db) => removeRows(db, space, by)));
 }
 
-async function removeRows(db: Kysely<unknown>, space: IndexSpace, by: Removal | null): Promise<void> {
+async function removeRows(db: ModuleTransaction<'knowledge'>, space: IndexSpace, by: Removal | null): Promise<void> {
   if (by === null) {
     await sql`DELETE FROM knowledge.vectors WHERE generation = ${space.generation}`.execute(db);
   } else if ('chunkIds' in by) {

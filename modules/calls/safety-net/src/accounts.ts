@@ -4,8 +4,8 @@
 // (`env:twilio`) and each organization's own.
 
 import type { TwilioCredential } from '@devresponse/voice-contracts';
-import { type AllTables, inModule, type PlatformTransaction, withPlatform } from '@devresponse/voice-db';
-import type { Selectable, Transaction, Updateable } from 'kysely';
+import { inModule, type ModuleTransaction, type PlatformTransaction, withPlatform } from '@devresponse/voice-db';
+import type { Selectable, Updateable } from 'kysely';
 import type { SafetyNetDeps } from './deps.ts';
 import { FUNCTION_PATH, functionHash, functionSource, SYNC_NAMES } from './function.ts';
 import type { SafetyNetAccountsTable } from './tables.ts';
@@ -40,7 +40,7 @@ export type AccountRow = Selectable<SafetyNetAccountsTable>;
  */
 export function asCalls<T>(
   deps: Pick<SafetyNetDeps, 'db'>,
-  work: (trx: Transaction<AllTables>, tx: PlatformTransaction) => Promise<T>,
+  work: (trx: ModuleTransaction<'calls'>, tx: PlatformTransaction) => Promise<T>,
 ): Promise<T> {
   return withPlatform(deps.db, (tx) => inModule(tx, 'calls', (trx) => work(trx, tx)));
 }

@@ -3,14 +3,13 @@
 // Every query runs inside `scoped`, as the ops module (db/README.md, "Rules").
 
 import {
-  type AllTables,
   type AnyTransaction,
   inModule,
+  type ModuleTransaction,
   type OpsFailoverBreakersTable,
   type OpsVendorBindingsTable,
   type OpsVendorHealthTable,
 } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
 
 export type FailoverBreakersTable = OpsFailoverBreakersTable;
 export type VendorBindingsTable = OpsVendorBindingsTable;
@@ -23,6 +22,6 @@ export interface FailoverTables {
 }
 
 /** Runs `work` as the ops module in `tx` (inModule), the only way this package reaches its tables. */
-export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<AllTables>) => Promise<T>): Promise<T> {
+export function scoped<T>(tx: AnyTransaction, work: (db: ModuleTransaction<'ops'>) => Promise<T>): Promise<T> {
   return inModule(tx, 'ops', work);
 }

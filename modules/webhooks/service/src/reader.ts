@@ -19,8 +19,8 @@ import {
   isEventType,
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
-import { type AllTables, inModule, type PlatformTransaction } from '@devresponse/voice-db';
-import { sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type PlatformTransaction } from '@devresponse/voice-db';
+import { sql } from 'kysely';
 
 /** A place in the (xid, id) order: rows strictly after it are still to read. Decimal strings. */
 export interface StreamPosition {
@@ -48,7 +48,7 @@ function asDigits(value: string, what: string): string {
 }
 
 /** The first position of a stream opened now: everything already below the horizon is behind it. */
-export async function horizonPosition(trx: Transaction<AllTables>): Promise<StreamPosition> {
+export async function horizonPosition(trx: ModuleTransaction<'webhooks'>): Promise<StreamPosition> {
   const { rows } = await sql<{ xmin: string }>`select pg_snapshot_xmin(pg_current_snapshot())::text as xmin`.execute(
     trx,
   );
@@ -62,7 +62,10 @@ export async function horizonPosition(trx: Transaction<AllTables>): Promise<Stre
  * valid event ID, or is above every ID this scope can see, resumes from now, like no Last-Event-ID:
  * a floor above every row would keep the stream silent.
  */
-export async function resumePosition(trx: Transaction<AllTables>, lastEventId: EventId): Promise<StreamPosition> {
+export async function resumePosition(
+  trx: ModuleTransaction<'webhooks'>,
+  lastEventId: EventId,
+): Promise<StreamPosition> {
   const parsed = EventIdSchema.safeParse(lastEventId);
   if (!parsed.success) return horizonPosition(trx);
   const id = parsed.data;
@@ -114,7 +117,7 @@ export interface ReadOptions {
  * build doesn't know comes back with a null envelope, so the cursor still moves past it.
  */
 export async function readAfter(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'webhooks'>,
   position: StreamPosition,
   options: ReadOptions,
 ): Promise<ReadEvent[]> {
@@ -168,7 +171,7 @@ export async function readAfter(
 /** Runs `work` as the webhooks module in either handle's transaction (its RLS scope stays the handle's). */
 export function asWebhooks<T>(
   tx: OrgTransaction | PlatformTransaction,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'webhooks'>) => Promise<T>,
 ): Promise<T> {
   return inModule(tx, 'webhooks', work);
 }

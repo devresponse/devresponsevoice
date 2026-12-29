@@ -10,5 +10,5 @@ export type ChatTrx = Transaction<ChatDb>;
 
 /** Runs `work` as the chat module in `tx`. Calls nest, so a helper may call another that enters chat too. */
 export function scoped<T>(tx: AnyTransaction, work: (trx: ChatTrx) => Promise<T>): Promise<T> {
-  return inModule<T, ChatDb>(tx, 'chat', work);
+  return inModule(tx, 'chat', work);
 }

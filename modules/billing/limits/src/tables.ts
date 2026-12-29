@@ -4,7 +4,7 @@
 // default). Every query runs inside `scoped`, as the billing module (db/README.md, "Rules"); the
 // organization's own row is read from core.orgs, which every module may read.
 
-import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
+import { type AnyTransaction, inModule, type ModuleTables } from '@devresponse/voice-db';
 import type { ColumnType, Generated, Transaction } from 'kysely';
 
 type BigInt = ColumnType<string, number | string, number | string>;
@@ -129,9 +129,9 @@ export interface LimitsTables {
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */
-export type LimitsDatabase = Omit<AllTables, keyof LimitsTables> & LimitsTables;
+export type LimitsDatabase = Omit<ModuleTables<'billing'>, keyof LimitsTables> & LimitsTables;
 
 /** Runs `work` as the billing module in `tx` (inModule), the only way this package reaches its tables. */
 export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<LimitsDatabase>) => Promise<T>): Promise<T> {
-  return inModule<T, LimitsDatabase>(tx, 'billing', work);
+  return inModule(tx, 'billing', work);
 }

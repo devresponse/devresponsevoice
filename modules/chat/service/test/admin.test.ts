@@ -2,18 +2,7 @@ import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { purgeChats } from '../src/jobs.ts';
-import {
-  asCore,
-  clearChats,
-  type Db,
-  type Harness,
-  harness,
-  OPERATOR,
-  ORG_A,
-  ORG_B,
-  rows,
-  silentLogger,
-} from './helpers.ts';
+import { asCore, clearChats, type Harness, harness, OPERATOR, ORG_A, ORG_B, rows, silentLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 let h: Harness;
@@ -148,7 +137,7 @@ describe('isolation and retention', () => {
     const tables = ['chat.widgets', 'chat.conversations', 'chat.messages', 'chat.usage', 'chat.org_settings'] as const;
     const count = (orgId: string) =>
       withOrg(database.db, orgId, (tx) =>
-        inModule<boolean[], Db>(tx, 'chat', async (trx) => {
+        inModule(tx, 'chat', async (trx) => {
           const found: boolean[] = [];
           for (const table of tables) {
             const rows = await trx
@@ -165,17 +154,17 @@ describe('isolation and retention', () => {
     for (const write of [
       () =>
         withOrg(database.db, ORG_A, (tx) =>
-          inModule<unknown, Db>(tx, 'chat', (trx) => trx.updateTable('chat.usage').set({ ai_replies: 0 }).execute()),
+          inModule(tx, 'chat', (trx) => trx.updateTable('chat.usage').set({ ai_replies: 0 }).execute()),
         ),
       () =>
         withOrg(database.db, ORG_A, (tx) =>
-          inModule<unknown, Db>(tx, 'chat', (trx) =>
+          inModule(tx, 'chat', (trx) =>
             trx.insertInto('chat.org_settings').values({ org_id: ORG_A, monthly_ai_replies: 1 }).execute(),
           ),
         ),
       () =>
         withOrg(database.db, ORG_A, (tx) =>
-          inModule<unknown, Db>(tx, 'chat', (trx) => trx.selectFrom('chat.platform_settings').selectAll().execute()),
+          inModule(tx, 'chat', (trx) => trx.selectFrom('chat.platform_settings').selectAll().execute()),
         ),
     ]) {
       await expect(write()).rejects.toThrow('permission denied');

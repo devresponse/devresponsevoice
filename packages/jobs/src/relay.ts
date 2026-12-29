@@ -15,7 +15,7 @@
 // who listens to what.
 
 import type { OrgTransaction } from '@devresponse/voice-contracts';
-import type { AllTables } from '@devresponse/voice-db';
+import type { ModuleTransaction } from '@devresponse/voice-db';
 import {
   consumeEvent,
   inModule,
@@ -29,7 +29,7 @@ import {
   type VoiceEvent,
   withPlatform,
 } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { z } from 'zod';
 import { defineJob, type JobContext, type JobDefinition } from './definition.ts';
 
@@ -50,22 +50,30 @@ export interface ConsumerContext {
   job: JobContext<unknown>;
 }
 
-export interface ConsumerSpec {
+export interface ConsumerSpec<M extends ModuleName = ModuleName> {
   /** Unique across the build, `<module>_<what>`, such as `inbox_calls`. */
   consumer: string;
   /** The consuming module: `handle` runs as it (inModule), and its consumed_events records the event. */
-  module: ModuleName;
+  module: M;
   /** Event types it takes: `calls.call.ended.v1`, or with `*` for one segment, `calls.call.*.v1`. */
   patterns: readonly string[];
-  /** Applies one event. Throw to have the relay try it again on a later run. */
-  handle(trx: Transaction<AllTables>, event: VoiceEvent, context: ConsumerContext): Promise<void>;
+  /** Applies one event, on the consuming module's tables. Throw to have the relay try it again on a later run. */
+  handle(trx: ModuleTransaction<M>, event: VoiceEvent, context: ConsumerContext): Promise<void>;
 }
 
 const CONSUMER = Symbol('voice.consumer');
 
-export interface ConsumerDefinition extends Readonly<ConsumerSpec> {
+export interface ConsumerDefinition extends Readonly<Omit<ConsumerSpec, 'handle'>> {
   readonly [CONSUMER]: true;
   readonly matchers: readonly RegExp[];
+  /** Runs `handle` as the consuming module (inModule) in the event's transaction `tx`. */
+  run(tx: OrgTransaction | PlatformTransaction, event: VoiceEvent, context: Omit<ConsumerContext, 'tx'>): Promise<void>;
+}
+
+/** A consumer as defineConsumer returns it: `handle` keeps its module's table types. */
+export interface ModuleConsumerDefinition<M extends ModuleName> extends ConsumerDefinition {
+  readonly module: M;
+  readonly handle: ConsumerSpec<M>['handle'];
 }
 
 function matcherOf(pattern: string): RegExp {
@@ -77,7 +85,7 @@ function matcherOf(pattern: string): RegExp {
   );
 }
 
-export function defineConsumer(spec: ConsumerSpec): ConsumerDefinition {
+export function defineConsumer<M extends ModuleName>(spec: ConsumerSpec<M>): ModuleConsumerDefinition<M> {
   if (!CONSUMER_NAME.test(spec.consumer)) throw new TypeError(`consumer ${JSON.stringify(spec.consumer)}: bad name`);
   if (!isModuleName(spec.module)) throw new TypeError(`consumer ${spec.consumer}: not a module: ${spec.module}`);
   if (spec.patterns.length === 0) throw new TypeError(`consumer ${spec.consumer}: no patterns`);
@@ -92,6 +100,8 @@ export function defineConsumer(spec: ConsumerSpec): ConsumerDefinition {
     ...spec,
     patterns: Object.freeze([...spec.patterns]),
     matchers: Object.freeze(spec.patterns.map(matcherOf)),
+    run: (tx: OrgTransaction | PlatformTransaction, event: VoiceEvent, context: Omit<ConsumerContext, 'tx'>) =>
+      inModule(tx, spec.module, (trx) => spec.handle(trx, event, { ...context, tx })),
     [CONSUMER]: true as const,
   });
 }
@@ -229,7 +239,7 @@ export async function relayOnce(options: RelayOptions): Promise<RelayResult> {
         const key = `${event.id} ${consumer.consumer}`;
         try {
           const fresh = await consumeEvent(options.db, consumer.module, consumer.consumer, event, (tx, e) =>
-            inModule(tx, consumer.module, (trx) => consumer.handle(trx, e, { tx, job: options.job })),
+            consumer.run(tx, e, { job: options.job }),
           );
           if (fresh) result.applied += 1;
           options.failures.delete(key);

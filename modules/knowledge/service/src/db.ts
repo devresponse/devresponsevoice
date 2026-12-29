@@ -32,7 +32,7 @@ export type KnowledgeTx = Transaction<KnowledgeDatabase>;
 
 /** Runs `work` as the knowledge module inside `tx`, nested in whatever module runs now. */
 export function scoped<T>(tx: AnyTransaction, work: (db: KnowledgeTx) => Promise<T>): Promise<T> {
-  return inModule<T, KnowledgeDatabase>(tx, MODULE, work);
+  return inModule(tx, MODULE, work);
 }
 
 /** One transaction as the organization, run as the knowledge module throughout. */

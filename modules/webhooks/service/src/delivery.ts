@@ -9,8 +9,8 @@
 
 import type { KeyWrapper, OrgId } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { type AllTables, inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 import { openSecret } from './secrets.ts';
 import { webhookHeaders } from './signing.ts';
 import { checkWebhookUrl, defaultLookup, type HostLookup } from './url-guard.ts';
@@ -96,7 +96,7 @@ export const KEY_OUTAGE_RETRY_MS = 60_000;
 function inScope<T>(
   db: Kysely<VoiceDatabase>,
   orgId: OrgId | null,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'webhooks'>) => Promise<T>,
 ): Promise<T> {
   return orgId === null
     ? withPlatform(db, (tx) => inModule(tx, 'webhooks', work))

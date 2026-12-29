@@ -4,9 +4,16 @@
 
 import type { AgentId, CallContext, CallId, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type AllTables, inModule, type ModuleName, withOrg, withPlatform } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  inModule,
+  type ModuleName,
+  type ModuleTransaction,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 
 /** Numbers in the range reserved for fiction (555-0100 to 555-0199), never real ones (AGENTS.md). */
 export const CALLER = '+15145550101';
@@ -18,7 +25,7 @@ type Db = Kysely<unknown> | Kysely<AllTables>;
 export function asOrg<T>(
   db: Db,
   orgId: OrgId,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<ModuleName>) => Promise<T>,
   module: ModuleName = 'calls',
 ): Promise<T> {
   return withOrg(db, orgId, (tx) => inModule(tx, module, work));
@@ -27,7 +34,7 @@ export function asOrg<T>(
 /** Runs `work` as `module` (calls by default) in one platform transaction. */
 export function asPlatform<T>(
   db: Db,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<ModuleName>) => Promise<T>,
   module: ModuleName = 'calls',
 ): Promise<T> {
   return withPlatform(db, (tx) => inModule(tx, module, work));

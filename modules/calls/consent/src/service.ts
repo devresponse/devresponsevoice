@@ -44,8 +44,8 @@ import {
   type RecordPreferenceOutput,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type AllTables, inModule } from '@devresponse/voice-db';
-import { type RawBuilder, type SqlBool, sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction } from '@devresponse/voice-db';
+import { type RawBuilder, type SqlBool, sql } from 'kysely';
 import type { ConsentDeps } from './deps.ts';
 import { checkDoNotCallKeys, type DoNotCallKey, digestsOf, type NumberDigest } from './keys.ts';
 import { sourceColumns, sourceOf } from './tables.ts';
@@ -402,7 +402,7 @@ export class PostgresConsentService implements ConsentService {
 }
 
 /** Runs `work` as the calls module, the module this package belongs to. */
-function calls<T>(tx: OrgTransaction, work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+function calls<T>(tx: OrgTransaction, work: (trx: ModuleTransaction<'calls'>) => Promise<T>): Promise<T> {
   return inModule(tx, 'calls', work);
 }
 

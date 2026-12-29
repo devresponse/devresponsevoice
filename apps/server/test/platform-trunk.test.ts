@@ -21,10 +21,9 @@ import {
   FakeVoiceEngine,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { type AllTables, FakeNotifications, inModule, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, inModule, type ModuleTransaction, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { Transaction } from 'kysely';
 import { PLATFORM_TRUNK_AFTER_SWITCH_MS, platformTrunkJob, platformTrunkSwitchEffect } from '../src/jobs.ts';
 import { keepPlatformTrunks, platformTrunkName } from '../src/platform-trunk.ts';
 
@@ -126,7 +125,7 @@ function setUp(): Setup {
 }
 
 /** Runs `work` in a platform transaction as the core module, which owns core.trunks. */
-function core<T>(work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+function core<T>(work: (trx: ModuleTransaction<'core'>) => Promise<T>): Promise<T> {
   return withPlatform(database.db, (tx) => inModule(tx, 'core', work));
 }
 

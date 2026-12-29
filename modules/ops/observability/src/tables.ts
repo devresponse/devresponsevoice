@@ -3,7 +3,7 @@
 // an organization's data (docs/briefs/W1-OPS.md, "Your tables"). Every query runs inside `scoped` or
 // `platform`, as the ops module (db/README.md, "Rules").
 
-import { type AllTables, type AnyTransaction, inModule, withPlatform } from '@devresponse/voice-db';
+import { type AllTables, type AnyTransaction, inModule, type ModuleTables, withPlatform } from '@devresponse/voice-db';
 import type { ColumnType, Kysely, Transaction } from 'kysely';
 
 /** bigint and double precision columns come back from `pg` as strings or numbers; write numbers. */
@@ -64,14 +64,14 @@ export interface ObservabilityTables {
 }
 
 /** Every table, with this package's own typed as above. */
-export type ObservabilityDatabase = Omit<AllTables, keyof ObservabilityTables> & ObservabilityTables;
+export type ObservabilityDatabase = Omit<ModuleTables<'ops'>, keyof ObservabilityTables> & ObservabilityTables;
 
 /** Runs `work` as the ops module in `tx` (inModule). */
 export function scoped<T>(
   tx: AnyTransaction,
   work: (db: Transaction<ObservabilityDatabase>) => Promise<T>,
 ): Promise<T> {
-  return inModule<T, ObservabilityDatabase>(tx, 'ops', work);
+  return inModule(tx, 'ops', work);
 }
 
 /** Runs `work` as the ops module in a platform transaction of its own. */

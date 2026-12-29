@@ -24,14 +24,14 @@ import {
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import {
-  type AllTables,
   currentModule,
   emit as emitToOutbox,
   inModule,
   isOpenTransaction,
+  type ModuleTransaction,
   type PlatformTransaction,
 } from '@devresponse/voice-db';
-import { sql, type Transaction } from 'kysely';
+import { sql } from 'kysely';
 
 /** The channel of the wake-up notification (10.9 "Wake-up"). Its payload is empty: nobody depends on it. */
 export const EVENTS_NOTIFY_CHANNEL = 'events';
@@ -44,10 +44,10 @@ export interface EventSinkOptions {
    * Sends the wake-up notification in `trx`. Default: `pg_notify('events', '')`. Tests wrap it to
    * count notifications; it runs at most once per transaction.
    */
-  notify?: (trx: Transaction<AllTables>) => Promise<void>;
+  notify?: (trx: ModuleTransaction<'webhooks'>) => Promise<void>;
 }
 
-async function pgNotify(trx: Transaction<AllTables>): Promise<void> {
+async function pgNotify(trx: ModuleTransaction<'webhooks'>): Promise<void> {
   await sql`select pg_notify(${EVENTS_NOTIFY_CHANNEL}, '')`.execute(trx);
 }
 
@@ -167,7 +167,7 @@ export function aggregateOf(
  * endpoints; operator events go only to the operator's, whose org_id is null (contracts Q31).
  */
 async function queueDeliveries(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'webhooks'>,
   orgId: string | null,
   envelope: EventEnvelope,
 ): Promise<void> {

@@ -18,9 +18,8 @@ import { Secret } from '@devresponse/voice-contracts';
 import { FakeAppointmentBook, FakeCallerVerification, FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { ConsentServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
-import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type ModuleTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Transaction } from 'kysely';
 import type { ConsentDeps } from '../src/deps.ts';
 import { type DoNotCallKey, digestsOf } from '../src/keys.ts';
 import { PostgresConsentService } from '../src/service.ts';
@@ -64,7 +63,7 @@ export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber'> 
 }
 
 async function contactWhere(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'core'>,
   orgId: OrgId,
   where: { id?: string; phone?: string },
 ): Promise<ContactRecord | null> {

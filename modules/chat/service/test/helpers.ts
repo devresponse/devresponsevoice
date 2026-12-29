@@ -28,16 +28,16 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import {
-  type AllTables,
   type AnyTransaction,
   type ChatOutboxTable,
   currentModule,
   FakeNotifications,
   inModule,
+  type ModuleTransaction,
   withPlatform,
 } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Selectable, Transaction } from 'kysely';
+import type { Selectable } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { type ChatRuntime, setChatRuntime } from '../src/runtime.ts';
 import { type ChatTrx, scoped } from '../src/scope.ts';
@@ -327,7 +327,7 @@ export function asChat<T>(database: Pick<TestDatabaseHandle, 'db'>, work: (trx: 
 /** Runs `work` as the core module, as the platform: a test's own core rows (orgs, agents, contacts). */
 export function asCore<T>(
   database: Pick<TestDatabaseHandle, 'db'>,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'core'>) => Promise<T>,
 ): Promise<T> {
   return withPlatform(database.db, (tx) => inModule(tx, 'core', work));
 }

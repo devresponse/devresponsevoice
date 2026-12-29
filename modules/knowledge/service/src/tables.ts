@@ -4,7 +4,7 @@
 // `KnowledgeDatabase`, which is every table of the database with these in place of the generated
 // knowledge tables; the code reads `core.*` too, and touches no other module's tables.
 
-import type { AllTables } from '@devresponse/voice-db';
+import type { ModuleTables } from '@devresponse/voice-db';
 import type { ColumnType, Generated, GeneratedAlways } from 'kysely';
 
 /** A jsonb column: read as `T`, written as JSON text. */
@@ -152,4 +152,4 @@ export interface KnowledgeTables {
 }
 
 /** Every table, with the knowledge module's own typed as above. */
-export type KnowledgeDatabase = Omit<AllTables, keyof KnowledgeTables> & KnowledgeTables;
+export type KnowledgeDatabase = Omit<ModuleTables<'knowledge'>, keyof KnowledgeTables> & KnowledgeTables;

@@ -12,10 +12,16 @@ import {
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { type AllTables, emit, FakeNotifications, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
+import {
+  emit,
+  FakeNotifications,
+  inModule,
+  type ModuleTransaction,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type JobContext, relayOnce } from '@devresponse/voice-jobs';
-import type { Transaction } from 'kysely';
 import { consumers } from '../src/consumers.ts';
 import { routes } from '../src/routes.ts';
 import { type EmailRuntime, setEmailRuntime } from '../src/runtime.ts';
@@ -237,7 +243,7 @@ export function asEmail<T>(database: Pick<TestDatabaseHandle, 'db'>, work: (trx:
 /** Runs `work` as the core module, as the platform. */
 export function asCore<T>(
   database: Pick<TestDatabaseHandle, 'db'>,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'core'>) => Promise<T>,
 ): Promise<T> {
   return withPlatform(database.db, (tx) => inModule(tx, 'core', work));
 }

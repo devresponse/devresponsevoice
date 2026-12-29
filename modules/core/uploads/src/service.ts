@@ -45,14 +45,14 @@ import {
 } from '@devresponse/voice-contracts';
 import { type Logger, newId } from '@devresponse/voice-core';
 import {
-  type AllTables,
   type AnyTransaction,
   inModule,
+  type ModuleTransaction,
   type VoiceDatabase,
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { bytesShow, SNIFF_BYTES, sniff } from './sniff.ts';
 import { bareContentType, CONTENT_TYPE_OF, declaredFileType, extensionAgrees, kindTakes, maxBytesOf } from './types.ts';
 
@@ -61,7 +61,7 @@ import { bareContentType, CONTENT_TYPE_OF, declaredFileType, extensionAgrees, ki
  * call the UploadService with their own transaction, often from inside their own `inModule`; the
  * nested call runs as core and then gives the transaction back.
  */
-function core<T>(tx: AnyTransaction, work: (db: Transaction<AllTables>) => Promise<T>): Promise<T> {
+function core<T>(tx: AnyTransaction, work: (db: ModuleTransaction<'core'>) => Promise<T>): Promise<T> {
   return inModule(tx, 'core', work);
 }
 
@@ -185,7 +185,11 @@ export class Uploads implements UploadService {
     return core(tx, (db) => this.#attach(db, id, kind));
   }
 
-  async #attach<K extends UploadKind>(db: Transaction<AllTables>, id: UploadId, kind: K): Promise<AttachedUpload<K>> {
+  async #attach<K extends UploadKind>(
+    db: ModuleTransaction<'core'>,
+    id: UploadId,
+    kind: K,
+  ): Promise<AttachedUpload<K>> {
     // One conditional update: it waits for another attach of the row and re-reads it after that
     // commits, so exactly one succeeds. No statement fails on a refusal, so the caller's transaction
     // stays usable (contracts Q185, Q190).
@@ -334,7 +338,7 @@ export class Uploads implements UploadService {
 
   async #complete(
     tx: OrgTransaction,
-    db: Transaction<AllTables>,
+    db: ModuleTransaction<'core'>,
     orgId: OrgId,
     id: string,
     mayUse: (kind: UploadKind) => boolean,

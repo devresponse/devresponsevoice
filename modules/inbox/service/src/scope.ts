@@ -3,14 +3,13 @@
 // voice_inbox_platform in a platform one, so it reaches only the inbox schema and reads core.
 
 import { newPrefixedId } from '@devresponse/voice-core';
-import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { type AnyTransaction, inModule, type ModuleTransaction } from '@devresponse/voice-db';
 
-export type InboxTrx = Transaction<AllTables>;
+export type InboxTrx = ModuleTransaction<'inbox'>;
 
 /** Runs `work` as the inbox module in `tx`. Calls nest, so a helper may call another that enters inbox too. */
 export function scoped<T>(tx: AnyTransaction, work: (trx: InboxTrx) => Promise<T>): Promise<T> {
-  return inModule<T, AllTables>(tx, 'inbox', work);
+  return inModule(tx, 'inbox', work);
 }
 
 /** The inbox's own ID prefixes (core's ID_PREFIXES lists none of these). */

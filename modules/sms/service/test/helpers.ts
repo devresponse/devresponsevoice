@@ -24,15 +24,15 @@ import {
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import {
-  type AllTables,
   FakeNotifications,
   inModule,
+  type ModuleTransaction,
   type VoiceDatabase,
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 import type { SmsDeps } from '../src/deps.ts';
 import { routes } from '../src/routes.ts';
 import { type SmsTrx, scoped } from '../src/scope.ts';
@@ -275,7 +275,7 @@ export async function clearSms(database: TestDatabaseHandle): Promise<void> {
 export function asCore<T>(
   database: Pick<TestDatabaseHandle, 'db'>,
   orgId: string,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'core'>) => Promise<T>,
 ): Promise<T> {
   return withOrg(database.db, orgId, (tx) => inModule(tx, 'core', work));
 }

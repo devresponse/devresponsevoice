@@ -17,8 +17,7 @@
 
 import { type E164, E164Schema, METRICS, type MessageService, type OrgTransaction } from '@devresponse/voice-contracts';
 import { countMetric, newId } from '@devresponse/voice-core';
-import { type AllTables, emit, inModule, withOrg } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { emit, inModule, type ModuleTransaction, withOrg } from '@devresponse/voice-db';
 import { type AccountRow, accountClient, asCalls, CARRIER, saveAccountRow, twilioCredential } from './accounts.ts';
 import type { SafetyNetDeps } from './deps.ts';
 import { SYNC_NAMES } from './function.ts';
@@ -49,7 +48,7 @@ export const ALERTS = {
 function asOrgCalls<T>(
   deps: Pick<SafetyNetDeps, 'db'>,
   orgId: string,
-  work: (trx: Transaction<AllTables>, tx: OrgTransaction) => Promise<T>,
+  work: (trx: ModuleTransaction<'calls'>, tx: OrgTransaction) => Promise<T>,
 ): Promise<T> {
   return withOrg(deps.db, orgId, (tx) => inModule(tx, 'calls', (trx) => work(trx, tx)));
 }

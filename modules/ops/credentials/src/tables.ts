@@ -2,7 +2,7 @@
 // and ops.termination_credentials, typed by hand where a column holds JSON this package reads. Every
 // query runs inside `scoped`, as the ops module (db/README.md, "Rules").
 
-import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
+import { type AnyTransaction, inModule, type ModuleTables } from '@devresponse/voice-db';
 import type { ColumnType, Generated, Transaction } from 'kysely';
 
 export interface CredentialsTable {
@@ -48,9 +48,9 @@ export interface CredentialTables {
 }
 
 /** Every table, with this package's own typed as above. */
-export type CredentialDatabase = Omit<AllTables, keyof CredentialTables> & CredentialTables;
+export type CredentialDatabase = Omit<ModuleTables<'ops'>, keyof CredentialTables> & CredentialTables;
 
 /** Runs `work` as the ops module in `tx` (inModule), the only way this package reaches its tables. */
 export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<CredentialDatabase>) => Promise<T>): Promise<T> {
-  return inModule<T, CredentialDatabase>(tx, 'ops', work);
+  return inModule(tx, 'ops', work);
 }

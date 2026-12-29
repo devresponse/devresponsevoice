@@ -5,8 +5,14 @@
 // is that module's to offer (an event it emits again), not the inbox's to read.
 // The run is kept in inbox.rebuilds (platform table): `running`, then `done` with counts, or `failed`.
 
-import { type AllTables, inModule, inModulePlatform, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import {
+  inModule,
+  inModulePlatform,
+  type ModuleTransaction,
+  type VoiceDatabase,
+  withPlatform,
+} from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 import { inboxId } from './scope.ts';
 
 export interface RebuildCounts {
@@ -50,7 +56,7 @@ async function finishRun(
 
 /** One batch: refreshes the conversations after `after` and drops what is left empty. */
 async function rebuildBatch(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'inbox'>,
   orgId: string | null,
   after: { org: string; id: string } | null,
   counts: RebuildCounts,

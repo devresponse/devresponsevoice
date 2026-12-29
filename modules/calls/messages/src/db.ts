@@ -6,10 +6,9 @@
 // calls in chat-handoffs.ts.
 
 import type { CallContext, OrgTransaction } from '@devresponse/voice-contracts';
-import { type AllTables, currentModule, inModule, orgDb } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { currentModule, inModule, type ModuleTables, type ModuleTransaction, orgDb } from '@devresponse/voice-db';
 
-export type Db = Transaction<AllTables>;
+export type Db = ModuleTransaction<'calls'>;
 
 /** Runs `work` as the calls module in the organization's transaction. */
 export function scoped<T>(tx: OrgTransaction, work: (db: Db) => Promise<T>): Promise<T> {
@@ -22,7 +21,7 @@ export function callsDb(tx: OrgTransaction): Db {
   if (module !== 'calls') {
     throw new Error(`calls messages: a query ran as ${module ?? 'no module'}; run it inside scoped(tx, …)`);
   }
-  return orgDb<AllTables>(tx);
+  return orgDb<ModuleTables<'calls'>>(tx);
 }
 
 /** Refuses a call context of another organization than the transaction's: a caller's bug. */

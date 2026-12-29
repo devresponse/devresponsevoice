@@ -39,12 +39,13 @@ import {
   inModule,
   isOpenTransaction,
   type ModuleName,
+  type ModuleTransaction,
   type VoiceDatabase,
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { usePublicOrigin } from '../src/webhook.ts';
 
@@ -59,7 +60,7 @@ export const EDGE = 'https://edge.example.test';
 export const OUT_B_ROUTE = 'B-tw-oa';
 
 type Db = Kysely<unknown> | Kysely<AllTables>;
-type Work<T> = (db: Transaction<AllTables>) => Promise<T>;
+type Work<T> = (db: ModuleTransaction<ModuleName>) => Promise<T>;
 
 /** Runs `work` as `module` in one transaction of the organization: a test's own reads and writes. */
 export function asOrg<T>(db: Db, orgId: OrgId, work: Work<T>, module: ModuleName = 'calls'): Promise<T> {

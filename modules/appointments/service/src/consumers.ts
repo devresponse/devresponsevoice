@@ -8,9 +8,8 @@
 //   it asked staff for and the tool changes it made go (ON DELETE CASCADE).
 
 import type { CallId, OrgTransaction } from '@devresponse/voice-contracts';
-import type { AllTables, VoiceEvent } from '@devresponse/voice-db';
+import type { ModuleTransaction, VoiceEvent } from '@devresponse/voice-db';
 import { defineConsumer } from '@devresponse/voice-jobs';
-import type { Transaction } from 'kysely';
 import { queueStaffEmail } from './staff-emails.ts';
 
 /** The call an event of the calls module names: `call_id` in its payload, else the aggregate. */
@@ -34,7 +33,7 @@ export const callMessagesConsumer = defineConsumer({
 });
 
 /** Clears what a deleted call leaves in this module (consumer appointments_call_deleted). */
-export async function forgetCall(trx: Transaction<AllTables>, orgId: string, callId: CallId): Promise<void> {
+export async function forgetCall(trx: ModuleTransaction<'appointments'>, orgId: string, callId: CallId): Promise<void> {
   await trx
     .updateTable('appointments.appointments')
     .set({ source_module: null, source_id: null })

@@ -12,8 +12,8 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type AllTables, inModule, type PlatformTransaction } from '@devresponse/voice-db';
-import { sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type PlatformTransaction } from '@devresponse/voice-db';
+import { sql } from 'kysely';
 import { lastFour, newSigningSecret, sealSecret } from './secrets.ts';
 import type { WebhookDeliveriesTable, WebhookEndpointsTable } from './tables.ts';
 import { checkWebhookUrl, type HostLookup, WebhookUrlError } from './url-guard.ts';
@@ -109,7 +109,7 @@ async function checkedUrl(url: string, lookup: HostLookup | undefined): Promise<
 /** Runs `work` as the webhooks module, with the transaction's organization (null for the operator's). */
 function scoped<T>(
   tx: OrgTransaction | PlatformTransaction,
-  work: (trx: Transaction<AllTables>, orgId: string | null) => Promise<T>,
+  work: (trx: ModuleTransaction<'webhooks'>, orgId: string | null) => Promise<T>,
 ): Promise<T> {
   const orgId = (tx as { orgId?: unknown }).orgId;
   return inModule(tx, 'webhooks', (trx) => work(trx, typeof orgId === 'string' ? orgId : null));
@@ -131,7 +131,7 @@ export function createWebhookService(options: WebhookServiceOptions) {
   const { keyWrapper, lookup } = options;
 
   /** One endpoint of the scope; `forUpdate` locks it, so an If-Match check holds until the change commits. */
-  async function findEndpoint(trx: Transaction<AllTables>, orgId: string | null, id: string, forUpdate = false) {
+  async function findEndpoint(trx: ModuleTransaction<'webhooks'>, orgId: string | null, id: string, forUpdate = false) {
     let query = trx
       .selectFrom('webhooks.endpoints')
       .select([...ENDPOINT_COLUMNS])

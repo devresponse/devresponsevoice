@@ -2,10 +2,9 @@
 // calls.calls and reads core (organizations, agents, numbers, contact identities). Every query runs
 // inside `scoped`, as voice_calls, or voice_calls_platform in a platform transaction.
 
-import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { type AnyTransaction, inModule, type ModuleTransaction } from '@devresponse/voice-db';
 
-export type CallsTransaction = Transaction<AllTables>;
+export type CallsTransaction = ModuleTransaction<'calls'>;
 
 /** Runs `work` as the calls module inside `tx`. */
 export function scoped<T>(tx: AnyTransaction, work: (db: CallsTransaction) => Promise<T>): Promise<T> {

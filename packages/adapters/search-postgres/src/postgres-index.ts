@@ -22,8 +22,8 @@ import {
   VendorError,
   type VendorFailureKind,
 } from '@devresponse/voice-contracts';
-import { inModule, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 
 /** The adapter's ID in `ops.vendor_bindings` (7.1). */
 export const POSTGRES_SEARCH_INDEX_ID = 'postgres';
@@ -199,9 +199,9 @@ export class PostgresSearchIndex implements SearchIndex {
   }
 
   /** One read-only transaction as the organization; database failures become VendorErrors. */
-  async #run<T>(orgId: string, work: (tx: Transaction<unknown>) => Promise<T>): Promise<T> {
+  async #run<T>(orgId: string, work: (tx: ModuleTransaction<'knowledge'>) => Promise<T>): Promise<T> {
     try {
-      return await withOrg(this.#db, orgId, (tx) => inModule<T, unknown>(tx, KNOWLEDGE, work));
+      return await withOrg(this.#db, orgId, (tx) => inModule(tx, KNOWLEDGE, work));
     } catch (error) {
       throw vendorErrorOf(error);
     }

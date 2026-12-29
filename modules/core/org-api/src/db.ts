@@ -4,10 +4,9 @@
 // each through a small, clearly named function in a nested `inModule(tx, '<module>', …)` call, listed
 // in README.md ("Other modules' tables").
 
-import { type AllTables, type AnyTransaction, inModule, inModulePlatform } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { type AnyTransaction, inModule, inModulePlatform, type ModuleTransaction } from '@devresponse/voice-db';
 
-export type CoreDb = Transaction<AllTables>;
+export type CoreDb = ModuleTransaction<'core'>;
 
 /** Runs `work` as the core module in `tx` (voice_core, or voice_core_platform in a platform transaction). */
 export function core<T>(tx: AnyTransaction, work: (db: CoreDb) => Promise<T>): Promise<T> {

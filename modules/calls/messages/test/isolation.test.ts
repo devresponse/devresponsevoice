@@ -103,6 +103,7 @@ describe('tenant isolation of the calls messages tables (12)', () => {
     const attempt = withOrg(database.db, ORG_A, (tx) =>
       scoped(tx, (db) =>
         db
+          // @ts-expect-error: a module's transaction is typed with its own tables and core's (ModuleTables)
           .insertInto('appointments.services')
           .values({ id: 'svc_iso_direct', org_id: ORG_A, name: 'Direct' })
           .execute(),

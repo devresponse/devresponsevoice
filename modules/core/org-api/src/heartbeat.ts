@@ -6,11 +6,11 @@
 // `inModule(tx, 'ops', …)` (`opsInstances`; README.md "Other modules' tables").
 
 import type { Logger } from '@devresponse/voice-core';
-import { type AllTables, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely, Transaction } from 'kysely';
+import { inModule, type ModuleTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import type { Kysely } from 'kysely';
 
 /** Runs `work` on `ops.instances` as the ops module's platform role, in its own platform transaction. */
-function opsInstances<T>(db: Kysely<VoiceDatabase>, work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+function opsInstances<T>(db: Kysely<VoiceDatabase>, work: (trx: ModuleTransaction<'ops'>) => Promise<T>): Promise<T> {
   return withPlatform(db, (tx) => inModule(tx, 'ops', work));
 }
 

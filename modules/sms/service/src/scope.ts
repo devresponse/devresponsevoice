@@ -3,10 +3,9 @@
 // voice_sms_platform in a platform one, so it reaches only the sms schema and reads core. Other
 // modules' tables are reached only through cross-module.ts or the contracts' interfaces.
 
-import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
-import type { Transaction } from 'kysely';
+import { type AnyTransaction, inModule, type ModuleTransaction } from '@devresponse/voice-db';
 
-export type SmsTrx = Transaction<AllTables>;
+export type SmsTrx = ModuleTransaction<'sms'>;
 
 /** Runs `work` as the sms module in `tx`. Calls nest, so a helper may call another that enters sms too. */
 export function scoped<T>(tx: AnyTransaction, work: (trx: SmsTrx) => Promise<T>): Promise<T> {

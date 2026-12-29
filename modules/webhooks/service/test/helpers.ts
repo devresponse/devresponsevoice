@@ -13,17 +13,17 @@ import type {
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import {
-  type AllTables,
   FakeNotifications,
   inModule,
   isOpenTransaction,
   type ModuleName,
+  type ModuleTransaction,
   type PlatformTransaction,
   type VoiceDatabase,
   withOrg,
   withPlatform,
 } from '@devresponse/voice-db';
-import type { Kysely, Transaction } from 'kysely';
+import type { Kysely } from 'kysely';
 import { type EventsOverrides, overrideEvents } from '../src/context.ts';
 import { routes } from '../src/routes.ts';
 import { createEventSink, type EventSinkOptions } from '../src/sink.ts';
@@ -229,7 +229,7 @@ export function emittingSink(options?: EventSinkOptions, module: ModuleName = 'c
 /** Runs `work` as the webhooks module, as the platform: for a test's own reads and clean-ups. */
 export function asPlatformWebhooks<T>(
   db: Kysely<VoiceDatabase>,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'webhooks'>) => Promise<T>,
 ): Promise<T> {
   return withPlatform(db, (tx) => inModule(tx, 'webhooks', work));
 }
@@ -238,7 +238,7 @@ export function asPlatformWebhooks<T>(
 export function asOrgWebhooks<T>(
   db: Kysely<VoiceDatabase>,
   orgId: string,
-  work: (trx: Transaction<AllTables>) => Promise<T>,
+  work: (trx: ModuleTransaction<'webhooks'>) => Promise<T>,
 ): Promise<T> {
   return withOrg(db, orgId, (tx) => inModule(tx, 'webhooks', work));
 }

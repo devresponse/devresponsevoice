@@ -91,6 +91,7 @@ describe('isolation', () => {
     expect(
       await refused(
         withOrg(database.db, ORG_A, (tx) =>
+          // @ts-expect-error: a module's transaction is typed with its own tables and core's (ModuleTables)
           scoped(tx, (trx) => trx.selectFrom('calls.org_settings').selectAll().execute()),
         ),
       ),
@@ -98,6 +99,7 @@ describe('isolation', () => {
     expect(
       await refused(
         withOrg(database.db, ORG_A, (tx) =>
+          // @ts-expect-error: a module's transaction is typed with its own tables and core's (ModuleTables)
           scoped(tx, (trx) => trx.selectFrom('chat.conversations').selectAll().execute()),
         ),
       ),
@@ -113,6 +115,7 @@ describe('isolation', () => {
     expect(
       await refused(
         withOrg(database.db, ORG_A, (tx) =>
+          // @ts-expect-error: a module's transaction is typed with its own tables and core's (ModuleTables)
           inModule(tx, 'chat', (trx) => trx.selectFrom('sms.messages').selectAll().execute()),
         ),
       ),

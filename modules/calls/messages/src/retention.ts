@@ -15,18 +15,18 @@
 import { RETENTION_DEFAULTS } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import {
-  type AllTables,
   inModule,
+  type ModuleTransaction,
   type PlatformTransaction,
   platformDb,
   type VoiceDatabase,
   withPlatform,
 } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import { purgeChatHandoffs } from './chat-handoffs.ts';
 
 /** Runs `work` as the calls module's platform role. */
-function asCalls<T>(ptx: PlatformTransaction, work: (db: Transaction<AllTables>) => Promise<T>): Promise<T> {
+function asCalls<T>(ptx: PlatformTransaction, work: (db: ModuleTransaction<'calls'>) => Promise<T>): Promise<T> {
   return inModule(ptx, 'calls', work);
 }
 

@@ -440,6 +440,7 @@ describe('events', () => {
         withOrg(database.db, ORG_A, (tx) =>
           inModule(tx, 'sms', (trx) =>
             trx
+              // @ts-expect-error: a module's transaction is typed with its own tables and core's (ModuleTables)
               .insertInto('calls.outbox')
               .values({
                 org_id: ORG_A,

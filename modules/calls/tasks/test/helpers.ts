@@ -22,9 +22,8 @@ import type {
 import { FakeConsentService, FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import type { TaskServiceDriver } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
-import { type AllTables, inModule, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type ModuleTransaction, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
-import type { Transaction } from 'kysely';
 import type { TaskDeps, TaskMessage } from '../src/deps.ts';
 import { PostgresTaskService, type TaskMayCall } from '../src/service.ts';
 
@@ -65,7 +64,7 @@ export class DbContacts implements Pick<ContactService, 'get' | 'findOrCreate'> 
 
 /** A contact with the number as its primary phone identity, inside `inModule(tx, 'core')`. */
 export async function insertContact(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'core'>,
   orgId: OrgId,
   seed: { phone: E164; name: string | null },
 ): Promise<ContactId> {
@@ -88,7 +87,7 @@ export async function insertContact(
 }
 
 export async function findContact(
-  trx: Transaction<AllTables>,
+  trx: ModuleTransaction<'core'>,
   orgId: OrgId,
   where: { id?: string; phone?: string },
 ): Promise<ContactRecord | null> {

@@ -3,11 +3,11 @@
 // are built here so the consumers can be fed them directly.
 
 import type { OrgId } from '@devresponse/voice-contracts';
-import { type AllTables, inModule, type VoiceEvent, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql, type Transaction } from 'kysely';
+import { type AllTables, inModule, type ModuleTransaction, type VoiceEvent, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql } from 'kysely';
 
 /** Runs `work` as the core module in a platform transaction. */
-export function asCore<T>(db: Kysely<AllTables>, work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+export function asCore<T>(db: Kysely<AllTables>, work: (trx: ModuleTransaction<'core'>) => Promise<T>): Promise<T> {
   return withPlatform(db, (tx) => inModule(tx, 'core', work));
 }
 
