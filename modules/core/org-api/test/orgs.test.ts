@@ -7,6 +7,7 @@ import { FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { readOrg } from '../src/org-settings.ts';
 import { caller, OPERATOR, type TestApi, testApi } from './api-harness.ts';
 import { asPlatform, ManualClock } from './helpers.ts';
@@ -239,6 +240,48 @@ describe('/v1/ops/orgs', () => {
       { 'if-match': got.etag as string },
     );
     expect(stale.status).toBe(412);
+  });
+
+  it('If-Match compares against the organization as it is once a change in progress commits (review item 32)', async () => {
+    limits.seedAccount(ORG, {
+      state: 'managed',
+      plan: { voiceMinutes: 100, textSegments: 10, transfers: 5, phoneNumbers: 2, outbound: 'all', overage: null },
+    });
+    const got = await api.call('GET', `/v1/ops/orgs/${ORG}`, 'operator');
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Another change holds the organization's row: renamed, not yet committed.
+    const other = database.db.transaction().execute(async (trx) => {
+      await sql`set local role none`.execute(trx);
+      await sql`update core.orgs set name = 'Renamed' where id = ${ORG}`.execute(trx);
+      await gate;
+    });
+    const waiting = async () =>
+      database.db.transaction().execute(async (trx) => {
+        await sql`set local role none`.execute(trx);
+        const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
+          trx,
+        );
+        return rows[0]?.n ?? 0;
+      });
+    const ours = api.call(
+      'PATCH',
+      `/v1/ops/orgs/${ORG}`,
+      'operator',
+      { outbound_allowed: false },
+      { 'if-match': got.etag as string },
+    );
+    for (let i = 0; i < 200 && (await waiting()) === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(await waiting()).toBeGreaterThan(0);
+    release();
+    await other;
+    expect((await ours).status).toBe(412);
+    expect((await api.call('GET', `/v1/ops/orgs/${ORG}`, 'operator')).body).toMatchObject({
+      name: 'Renamed',
+      outbound_allowed: true,
+    });
   });
 
   it("shows an account that isn't managed without allowances, and refuses changing its terms with 409", async () => {
