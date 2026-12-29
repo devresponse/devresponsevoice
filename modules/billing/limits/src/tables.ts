@@ -47,6 +47,7 @@ export interface BillingAccountsTable {
   overage_allowed: Generated<boolean>;
   past_due_since: Date | null;
   paid_until: Date | null;
+  version: DefaultBigInt;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -80,6 +81,7 @@ export interface BillingLiveCallsTable {
   direction: string;
   paid_by: string;
   reserved_seconds: Generated<number>;
+  reserved_cycle_start: Date | null;
   connected_seconds: Generated<number>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
@@ -104,6 +106,7 @@ export interface BillingTextCountsTable {
   carrier_message_id: string;
   segments: number;
   paid_by: string;
+  cycle_start: Date;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }

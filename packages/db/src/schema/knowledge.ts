@@ -120,6 +120,13 @@ export interface KnowledgeOutboxTable {
   published_at: Date | null;
 }
 
+export interface KnowledgeServiceVersionsTable {
+  org_id: string;
+  service_id: string;
+  source_version: string;
+  applied_at: Generated<Date>;
+}
+
 export interface KnowledgeUnansweredQuestionsTable {
   id: string;
   org_id: string;
@@ -151,6 +158,7 @@ export interface KnowledgeTables {
   'knowledge.index_queue': KnowledgeIndexQueueTable;
   'knowledge.index_state': KnowledgeIndexStateTable;
   'knowledge.outbox': KnowledgeOutboxTable;
+  'knowledge.service_versions': KnowledgeServiceVersionsTable;
   'knowledge.unanswered_questions': KnowledgeUnansweredQuestionsTable;
   'knowledge.vectors': KnowledgeVectorsTable;
 }

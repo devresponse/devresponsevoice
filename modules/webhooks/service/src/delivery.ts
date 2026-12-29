@@ -9,11 +9,12 @@
 
 import type { KeyWrapper, OrgId } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql } from 'kysely';
+import { type AllTables, inModule, type ModuleTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, sql, type Transaction } from 'kysely';
+import { pinnedFetch, type WebhookFetch } from './pinned-fetch.ts';
 import { openSecret } from './secrets.ts';
 import { webhookHeaders } from './signing.ts';
-import { checkWebhookUrl, defaultLookup, type HostLookup } from './url-guard.ts';
+import { defaultLookup, type HostLookup, resolveWebhookTarget } from './url-guard.ts';
 
 /** One attempt may take this long, the response included; then it counts as failed (QUESTIONS.md Q7). */
 export const WEBHOOK_TIMEOUT_MS = 10_000;
@@ -73,8 +74,8 @@ export async function takeDueDeliveries(
 export interface DeliverOptions {
   db: Kysely<VoiceDatabase>;
   keyWrapper: KeyWrapper;
-  /** Default: the global fetch. */
-  fetch?: typeof fetch;
+  /** Default: pinnedFetch(), which connects only to the address the URL check approved. */
+  fetch?: WebhookFetch;
   lookup?: HostLookup;
   now?: () => Date;
   timeoutMs?: number;
@@ -88,6 +89,8 @@ export type AttemptOutcome =
   | { kind: 'skipped' }
   /** The key service couldn't open the secret: tried again soon, without counting an attempt. */
   | { kind: 'deferred'; nextAttemptAt: Date };
+
+const defaultFetch = pinnedFetch();
 
 /** How soon a delivery is tried again when the key service failed (QUESTIONS.md Q9). */
 export const KEY_OUTAGE_RETRY_MS = 60_000;
@@ -107,7 +110,7 @@ function inScope<T>(
 export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery): Promise<AttemptOutcome> {
   const logger = options.logger ?? createLogger();
   const now = options.now ?? (() => new Date());
-  const doFetch = options.fetch ?? fetch;
+  const doFetch = options.fetch ?? defaultFetch;
   const { deliveryId, orgId } = delivery;
 
   const found = await inScope(options.db, orgId, (trx) =>
@@ -158,20 +161,24 @@ export async function deliverOnce(options: DeliverOptions, delivery: DueDelivery
   let status: number | null = null;
   let delivered = false;
   try {
-    await checkWebhookUrl(found.url, options.lookup ?? defaultLookup);
+    const target = await resolveWebhookTarget(found.url, options.lookup ?? defaultLookup);
     const body = JSON.stringify(found.payload);
     const timestamp = Math.floor(now().getTime() / 1000);
-    const response = await doFetch(found.url, {
-      method: 'POST',
-      body,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
-      headers: {
-        'content-type': 'application/json',
-        'user-agent': 'DevResponse-Voice-Webhooks/1',
-        ...webhookHeaders(secret, String((found.payload as { id: unknown }).id), timestamp, body),
+    const response = await doFetch(
+      found.url,
+      {
+        method: 'POST',
+        body,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(options.timeoutMs ?? WEBHOOK_TIMEOUT_MS),
+        headers: {
+          'content-type': 'application/json',
+          'user-agent': 'DevResponse-Voice-Webhooks/1',
+          ...webhookHeaders(secret, String((found.payload as { id: unknown }).id), timestamp, body),
+        },
       },
-    });
+      { address: target.address, family: target.family },
+    );
     status = response.status;
     delivered = status >= 200 && status < 300;
     await response.body?.cancel().catch(() => {});

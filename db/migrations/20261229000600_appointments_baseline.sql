@@ -6,13 +6,17 @@
 -- plain reference, so a booking can come from any channel.
 --
 -- Events (appointments.outbox): appointments.appointment.booked.v1, appointments.appointment.updated.v1,
--- appointments.appointment.cancelled.v1, appointments.change.requested.v1, appointments.service.created.v1,
+-- appointments.appointment.cancelled.v1, appointments.appointment.deleted.v1 (payload {appointment_id}, for
+-- every delete, a cancelled appointment's too), appointments.change.requested.v1, appointments.service.created.v1,
 -- appointments.service.updated.v1, appointments.service.deleted.v1 (payload {service_id, service}, `service`
 -- as GET /v1/services/{id} answers it). The public events (appointment.created, appointment.changed,
 -- appointment.cancelled, appointment.change_requested) also reach this outbox as appointments.<type>.v1
 -- through the webhooks module's event sink; appointments.appointment.cancelled.v1 is that one.
 
 SELECT voice.create_module('appointments');
+
+-- The exclusion constraints below compare text with = in a GiST index.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
 
 -- The one service catalogue (GET /v1/services): what is offered, how long it takes, its price and how
 -- callers book it by phone (`book` at once, `request` for the team to confirm, `none` not by phone). A
@@ -85,7 +89,18 @@ CREATE TABLE appointments.appointments (
   FOREIGN KEY (org_id, service_id) REFERENCES appointments.services (org_id, id),
   FOREIGN KEY (org_id, staff_id) REFERENCES core.staff (org_id, id) ON DELETE SET NULL (staff_id),
   CHECK (starts_at < ends_at),
-  CONSTRAINT appointments_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL))
+  CONSTRAINT appointments_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL)),
+  -- A staff member is never in two live appointments at once (QUESTIONS.md Q9). The code checks
+  -- first, under the staff member's lock, and answers `conflict`; this is the backstop (23P01).
+  CONSTRAINT appointments_staff_no_overlap EXCLUDE USING gist (
+    org_id WITH =, staff_id WITH =, tstzrange(starts_at, ends_at) WITH &&
+  ) WHERE (staff_id IS NOT NULL AND status <> 'cancelled'),
+  -- Slots with nobody named are one resource of the organization (QUESTIONS.md Q9a): two live
+  -- bookings made on such slots never overlap. Appointments the team makes with nobody named
+  -- (slot_key null) are outside it: they may overlap (Q9), though a slot that overlaps one is taken.
+  CONSTRAINT appointments_unstaffed_slots_no_overlap EXCLUDE USING gist (
+    org_id WITH =, tstzrange(starts_at, ends_at) WITH &&
+  ) WHERE (staff_id IS NULL AND slot_key IS NOT NULL AND status <> 'cancelled')
 );
 CREATE UNIQUE INDEX appointments_slot_held ON appointments.appointments (org_id, slot_key)
   WHERE slot_key IS NOT NULL AND status <> 'cancelled';
@@ -116,7 +131,9 @@ CREATE INDEX change_requests_appointment ON appointments.change_requests (org_id
 CREATE INDEX change_requests_source ON appointments.change_requests (org_id, source_module, source_id);
 SELECT voice.org_table('appointments.change_requests');
 
--- Each change the agent made through a tool, keyed by its input, so a retried tool call changes once.
+-- Each change the agent made through a tool, keyed by its input, so a retried tool call changes once:
+-- a repeat of the same input on the same call is answered with `result` while the appointment still
+-- shows that change (appointments.ts). `version` is the row's version after the change, for the record.
 CREATE TABLE appointments.tool_changes (
   id bigint PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   org_id text NOT NULL,

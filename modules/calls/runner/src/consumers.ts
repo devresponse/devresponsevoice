@@ -7,8 +7,12 @@
 // - core.contact.created.v1 / core.contact.updated.v1: the contact's phone identities take the calls
 //   that have no contact yet from those numbers (inbound: the caller's; outbound: the callee's). A call
 //   that has a contact keeps it when that contact's number changes: the call was still theirs.
-// - core.contact.merged.v1: the merged contact's calls move to the contact it was merged into, which
-//   then also takes the unlinked calls of its numbers.
+// - core.contact.merged.v1: everything of this module the merged contact has moves to the contact it
+//   now is (merged_into_id followed to the end of its chain, since a later merge can come first): its
+//   calls, voicemails, callback requests, call tasks, texted verification codes (so the rate limit
+//   still counts them), the verifications on calls, and its PIN when the survivor has none (the
+//   survivor's own PIN wins otherwise). The survivor then also takes the unlinked calls of its numbers.
+//   When the survivor is gone, the calls lose their link as on a deletion.
 // - core.contact.deleted.v1: the contact's calls keep everything else, without the link.
 //
 // The payload is `{contact_id, identities: [{kind, value_norm}], merged_into_id?}`. Only identities
@@ -69,6 +73,72 @@ async function linkUnlinked(
   return Number(result.numUpdatedRows);
 }
 
+/**
+ * The contact `id` now is: its merged_into_id followed until a contact not merged itself. Null when a
+ * contact on the way is gone (or the chain doesn't end, which core's merges never leave).
+ */
+export async function survivorOf(trx: Transaction<AllTables>, id: string): Promise<string | null> {
+  let current = id;
+  for (let step = 0; step < 16; step += 1) {
+    const row = await trx
+      .selectFrom('core.contacts')
+      .select('merged_into_id')
+      .where('id', '=', current)
+      .executeTakeFirst();
+    if (row === undefined) return null;
+    if (row.merged_into_id === null) return current;
+    current = row.merged_into_id;
+  }
+  return null;
+}
+
+/** Moves what this module keeps for contact `from` to contact `to` (a merge; see the header). */
+async function moveContact(trx: Transaction<AllTables>, from: string, to: string): Promise<void> {
+  for (const table of [
+    'calls.calls',
+    'calls.voicemails',
+    'calls.callback_requests',
+    'calls.tasks',
+    'calls.verification_codes',
+  ] as const) {
+    await trx.updateTable(table).set({ contact_id: to }).where('contact_id', '=', from).execute();
+  }
+  await trx
+    .updateTable('calls.verifications')
+    .set({ pending_contact_id: to })
+    .where('pending_contact_id', '=', from)
+    .execute();
+  // A call where both were verified the same way keeps the survivor's row.
+  await trx
+    .updateTable('calls.verified_contacts as v')
+    .set({ contact_id: to })
+    .where('v.contact_id', '=', from)
+    .where(({ not, exists, selectFrom }) =>
+      not(
+        exists(
+          selectFrom('calls.verified_contacts as w')
+            .select('w.call_id')
+            .whereRef('w.org_id', '=', 'v.org_id')
+            .whereRef('w.call_id', '=', 'v.call_id')
+            .whereRef('w.method', '=', 'v.method')
+            .where('w.contact_id', '=', to),
+        ),
+      ),
+    )
+    .execute();
+  await trx.deleteFrom('calls.verified_contacts').where('contact_id', '=', from).execute();
+  const survivorPin = await trx
+    .selectFrom('calls.contact_pins')
+    .select('contact_id')
+    .where('contact_id', '=', to)
+    .executeTakeFirst();
+  if (survivorPin === undefined) {
+    await trx.updateTable('calls.contact_pins').set({ contact_id: to }).where('contact_id', '=', from).execute();
+  } else {
+    await trx.deleteFrom('calls.contact_pins').where('contact_id', '=', from).execute();
+  }
+}
+
 /** Applies one core.contact.*.v1 event to calls.calls.contact_id. */
 export async function applyContactEvent(trx: ModuleTransaction<'calls'>, event: VoiceEvent): Promise<void> {
   const payload = ContactEventPayload.parse(event.payload);
@@ -83,19 +153,13 @@ export async function applyContactEvent(trx: ModuleTransaction<'calls'>, event: 
       return;
     }
     case 'core.contact.merged.v1': {
-      const into = payload.merged_into_id;
-      if (into == null) return;
-      const survivor = await trx
-        .selectFrom('core.contacts')
-        .select('id')
-        .where('id', '=', into)
-        .where('merged_into_id', 'is', null)
-        .executeTakeFirst();
-      if (survivor === undefined) {
+      const into = await survivorOf(trx, payload.merged_into_id ?? contactId);
+      if (into === contactId) return;
+      if (into === null) {
         await trx.updateTable('calls.calls').set({ contact_id: null }).where('contact_id', '=', contactId).execute();
         return;
       }
-      await trx.updateTable('calls.calls').set({ contact_id: into }).where('contact_id', '=', contactId).execute();
+      await moveContact(trx, contactId, into);
       // The merged contact's numbers now belong to the survivor: it takes their unlinked calls too.
       await linkUnlinked(trx, into, await currentPhones(trx, into, []));
       return;

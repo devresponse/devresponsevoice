@@ -199,6 +199,7 @@ export interface CoreUploadsTable {
   final_key: string | null;
   storage_id: string;
   status: Generated<string>;
+  checking_until: Date | null;
   expires_at: Date;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;

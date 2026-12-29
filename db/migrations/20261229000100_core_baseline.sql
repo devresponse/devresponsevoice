@@ -51,11 +51,15 @@ CREATE TABLE core.uploads (
   final_key text,
   storage_id text NOT NULL,
   status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'ready', 'rejected', 'attached')),
+  -- While /complete checks the file outside a transaction, its lease: another complete waits for it,
+  -- and the cleanup leaves the upload alone until it ends (uploads service.ts).
+  checking_until timestamptz,
   expires_at timestamptz NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   -- The checked type, size and final key are set together, by /complete, on ready and attached uploads only.
+  CONSTRAINT uploads_checking_pending CHECK (checking_until IS NULL OR status = 'pending'),
   CONSTRAINT uploads_checked_together CHECK (
     (status IN ('ready', 'attached')) = (checked_type IS NOT NULL)
     AND (checked_type IS NULL) = (size_bytes IS NULL)

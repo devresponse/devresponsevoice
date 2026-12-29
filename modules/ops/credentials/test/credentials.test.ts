@@ -386,6 +386,34 @@ describe('the internal event (ops.credential.updated.v1)', () => {
     ]);
     expect(JSON.stringify(events)).not.toContain(openAi(ORG_A, 1).apiKey);
   });
+
+  it('gives each event of a credential its own, higher aggregate version, across its versions (review item 29)', async () => {
+    const h = harness(database);
+    const { id } = await h.service.save(openAi(ORG_A, 1));
+    await h.service.save(openAi(ORG_A, 2));
+    h.vendors.engines['gpt-live'].failNext('check', 'auth');
+    expect(await h.service.recheck(id)).toBe('invalid');
+    expect(await h.service.remove(ORG_A, 'openai')).toBe(true);
+    const events = await withPlatform(database.db, (tx) =>
+      scoped(tx, (trx) =>
+        trx
+          .selectFrom('ops.outbox')
+          .select(['aggregate_version', 'payload'])
+          .where('type', '=', 'ops.credential.updated.v1')
+          .where('aggregate_id', '=', id)
+          .orderBy('id')
+          .execute(),
+      ),
+    );
+    expect(events.map((e) => [(e.payload as { change: string }).change, Number(e.aggregate_version)])).toEqual([
+      ['saved', 1],
+      ['status', 2],
+      ['saved', 3],
+      ['status', 4],
+      ['status', 5],
+      ['removed', 6],
+    ]);
+  });
 });
 
 describe("the owners' emails (Q74, Q209, Q243)", () => {

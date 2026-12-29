@@ -133,8 +133,11 @@ SELECT voice.org_table('inbox.items');
 
 -- Creates the monthly partitions from from_month through months_ahead months after it. A daily job
 -- (inbox.partitions) calls it with the current month and 3, so the default partition stays empty.
--- Creating a partition needs the parent's owner, so it runs as its definer; only
--- voice_inbox_platform may call it.
+-- If rows for a month did land in items_default (the job didn't run for months), creating that
+-- month's partition would fail on them; they are moved out first, in the same transaction: the
+-- new month is built as a plain table, the rows go from the default partition into it, and it is
+-- attached. Creating a partition needs the parent's owner, so it runs as its definer; only
+-- voice_inbox_platform may call it. Every name is schema-qualified (search_path is pg_catalog).
 CREATE FUNCTION inbox.ensure_partitions(from_month date DEFAULT current_date, months_ahead integer DEFAULT 3)
   RETURNS integer
   LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog
@@ -142,19 +145,46 @@ CREATE FUNCTION inbox.ensure_partitions(from_month date DEFAULT current_date, mo
 DECLARE
   first_month date := date_trunc('month', from_month)::date;
   month_start date;
+  month_end date;
   part text;
+  cols text;
   created integer := 0;
 BEGIN
+  -- Every column but the generated ones, which INSERT can't name.
+  SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) INTO cols
+    FROM pg_attribute
+   WHERE attrelid = 'inbox.items'::regclass AND attnum > 0 AND NOT attisdropped AND attgenerated = '';
   FOR i IN 0 .. months_ahead LOOP
     month_start := (first_month + make_interval(months => i))::date;
+    month_end := (month_start + interval '1 month')::date;
     part := format('items_%s', to_char(month_start, 'YYYY_MM'));
-    IF to_regclass(format('inbox.%I', part)) IS NULL THEN
+    CONTINUE WHEN to_regclass(format('inbox.%I', part)) IS NOT NULL;
+    IF EXISTS (
+      SELECT 1 FROM inbox.items_default
+       WHERE occurred_at >= month_start::timestamptz AND occurred_at < month_end::timestamptz
+    ) THEN
+      -- Lock the parent first, so no insert routes a new row of this month to the default meanwhile.
+      LOCK TABLE inbox.items IN ACCESS EXCLUSIVE MODE;
+      EXECUTE format(
+        'CREATE TABLE inbox.%I (LIKE inbox.items INCLUDING DEFAULTS INCLUDING GENERATED INCLUDING CONSTRAINTS)',
+        part
+      );
+      EXECUTE format(
+        'WITH moved AS (DELETE FROM inbox.items_default WHERE occurred_at >= %L AND occurred_at < %L RETURNING %s)
+         INSERT INTO inbox.%I (%s) SELECT %s FROM moved',
+        month_start::timestamptz, month_end::timestamptz, cols, part, cols, cols
+      );
+      EXECUTE format(
+        'ALTER TABLE inbox.items ATTACH PARTITION inbox.%I FOR VALUES FROM (%L) TO (%L)',
+        part, month_start::timestamptz, month_end::timestamptz
+      );
+    ELSE
       EXECUTE format(
         'CREATE TABLE inbox.%I PARTITION OF inbox.items FOR VALUES FROM (%L) TO (%L)',
-        part, month_start::timestamptz, (month_start + interval '1 month')::timestamptz
+        part, month_start::timestamptz, month_end::timestamptz
       );
-      created := created + 1;
     END IF;
+    created := created + 1;
   END LOOP;
   RETURN created;
 END

@@ -115,7 +115,7 @@ function registerHours(routes: Router): void {
     const { db, now } = services(c);
     const store = new FactStore({ now });
     const json = await withKnowledge(db, c.get('orgId'), async (tx) => {
-      assertIfMatch(c, etagOf(await hoursJson(store, tx)));
+      assertIfMatch(c, etagOf(await hoursJson(store, tx, true)));
       await refusedAs422(['periods'], () =>
         store.putHours(
           tx,
@@ -141,8 +141,8 @@ function apiCloses(closes: string): string {
  * The weekly hours as `/v1/hours` shows them. An organization that never set them has none, last
  * changed when Voice was enabled for it (QUESTIONS.md Q4).
  */
-async function hoursJson(store: FactStore, tx: OrgTransaction) {
-  const hours = await store.hours(tx);
+async function hoursJson(store: FactStore, tx: OrgTransaction, lock = false) {
+  const hours = await store.hours(tx, lock);
   if (hours === null) {
     const { orgCreatedAt } = await store.timeZone(tx);
     return { periods: [], updated_at: orgCreatedAt.toISOString() };
@@ -260,7 +260,7 @@ function registerKind<K extends RoutedFactKind, Create, Json>(routes: Router, ap
     const { db, now, jobs } = services(c);
     const store = new FactStore({ now });
     const fact = await withKnowledge(db, c.get('orgId'), async (tx) => {
-      const current = await store.require(tx, api.kind, id);
+      const current = await store.require(tx, api.kind, id, true);
       assertIfMatch(c, etagOf(api.json(current)));
       const payload = await refusedAs422([], async () => api.patch(current.payload as PayloadOfKind<K>, body));
       const updated = await store.update(tx, api.kind, id, payload as never);
@@ -275,7 +275,7 @@ function registerKind<K extends RoutedFactKind, Create, Json>(routes: Router, ap
     const { db, now, jobs } = services(c);
     const store = new FactStore({ now });
     await withKnowledge(db, c.get('orgId'), async (tx) => {
-      assertIfMatch(c, etagOf(api.json(await store.require(tx, api.kind, id))));
+      assertIfMatch(c, etagOf(api.json(await store.require(tx, api.kind, id, true))));
       await store.delete(tx, api.kind, id);
       // Its chunk went with it (ON DELETE CASCADE); external indexes drop it through the outbox.
       if (api.kind === 'faq') await queueRemoval(jobs.send, tx, id);

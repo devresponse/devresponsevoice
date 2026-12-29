@@ -240,7 +240,8 @@ describe('PATCH /v1/inbox/conversations/{id}', () => {
 
 describe('notes and read state', () => {
   it('adds a note as an item with its event, which neither previews nor needs answering', async () => {
-    const cid = await smsConversation(0, clock.now(), 'Original');
+    // A minute before the note: two items at one instant would order by their random IDs.
+    const cid = await smsConversation(0, minutes(-1), 'Original');
     const note = await api.call('POST', `/v1/inbox/conversations/${cid}/notes`, 'manager', {
       body: 'Called her back, no answer',
     });

@@ -22,6 +22,7 @@ import {
   type ManagedTermsChanges,
   OPS_ORG_CHANGE_EXTRA_PERMISSIONS,
   type OrgId,
+  type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { type CoreOrgsTable, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Selectable } from 'kysely';
@@ -36,12 +37,13 @@ type Router = ReturnType<typeof createRouter>;
 type ServicesOf = Parameters<typeof domain>[0];
 
 /** An organization as `/v1/ops/orgs` shows it (OpsOrgSchema). */
-export async function opsOrgJson(s: ServicesOf, row: OrgRow) {
+export async function opsOrgJson(s: ServicesOf, row: OrgRow, inTx?: OrgTransaction) {
   const limits = domain(s, 'limits');
-  const { terms, effect } = await withOrg(s.db, row.id, async (tx) => ({
+  const read = async (tx: OrgTransaction) => ({
     terms: await limits.managedTerms(tx),
     effect: await limits.effect(tx),
-  }));
+  });
+  const { terms, effect } = inTx === undefined ? await withOrg(s.db, row.id, read) : await read(inTx);
   return {
     id: row.id,
     name: row.name,
@@ -178,8 +180,6 @@ export function registerOpsOrgRoutes(routes: Router): void {
     ) {
       throw new DomainError('not_allowed', 'Changing allowances also needs voice.billing.manage (14.9).');
     }
-    const row = await readOpsOrg(s, id);
-    assertIfMatch(c, etagOf(await opsOrgJson(s, row)));
     const changes: ManagedTermsChanges = {};
     if (body.outbound_allowed !== undefined) changes.outboundAllowed = body.outbound_allowed;
     if (body.allowances !== undefined) {
@@ -190,10 +190,17 @@ export function registerOpsOrgRoutes(routes: Router): void {
         phoneNumbers: body.allowances.phone_numbers,
       };
     }
-    if (Object.keys(changes).length > 0) {
+    await readOpsOrg(s, id);
+    // One transaction, with the organization's row locked before the If-Match comparison, so no other
+    // change of it slips in between the comparison and the write (review item 32).
+    await withOrg(s.db, id, async (tx) => {
+      const row = await core(tx, (db) =>
+        db.selectFrom('core.orgs').selectAll().where('id', '=', id).forUpdate().executeTakeFirstOrThrow(),
+      );
+      assertIfMatch(c, etagOf(await opsOrgJson(s, row, tx)));
       // W1-LIM refuses `conflict` for an account that isn't managed (contracts Q253).
-      await withOrg(s.db, id, (tx) => domain(s, 'limits').changeManagedTerms(tx, changes));
-    }
+      if (Object.keys(changes).length > 0) await domain(s, 'limits').changeManagedTerms(tx, changes);
+    });
     return c.json(await opsOrgJson(s, await readOpsOrg(s, id)), 200);
   });
 

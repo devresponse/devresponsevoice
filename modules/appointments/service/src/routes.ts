@@ -39,7 +39,6 @@ import { scoped } from './db.ts';
 import { depsFromServices } from './deps.ts';
 import { registerServiceRoutes } from './service-routes.ts';
 import {
-  type AvailabilityRuleBody,
   type CreatedPosition,
   createRule,
   isCreatedPosition,
@@ -191,7 +190,7 @@ routes.openapi(org.staff.list, async (c) => {
 
 // The catalog declares these bodies through one generic helper, so they are read as declared.
 routes.openapi(org.staff.create, async (c) => {
-  const { name } = c.req.valid('json') as { name: string };
+  const { name } = org.StaffCreateSchema.parse(c.req.valid('json'));
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
@@ -210,7 +209,7 @@ routes.openapi(org.staff.get, async (c) => {
 
 routes.openapi(org.staff.patch, async (c) => {
   const { id } = c.req.valid('param');
-  const body = c.req.valid('json') as { name?: string };
+  const body = org.StaffCreateSchema.partial().parse(c.req.valid('json'));
   const changed = await withOrg(services(c).db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {
       assertIfMatch(c, etagOf(await requireStaff(tx, id, true)));
@@ -243,7 +242,7 @@ routes.openapi(org.availabilityRules.list, async (c) => {
 });
 
 routes.openapi(org.availabilityRules.create, async (c) => {
-  const body = c.req.valid('json') as unknown as AvailabilityRuleBody;
+  const body = org.AvailabilityRuleCreateSchema.parse(c.req.valid('json'));
   const s = services(c);
   const created = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, () => createRule(tx, depsFromServices(s), body, s.now())),
@@ -259,7 +258,7 @@ routes.openapi(org.availabilityRules.get, async (c) => {
 
 routes.openapi(org.availabilityRules.patch, async (c) => {
   const { id } = c.req.valid('param');
-  const body = c.req.valid('json') as Partial<AvailabilityRuleBody>;
+  const body = org.AvailabilityRuleCreateSchema.partial().parse(c.req.valid('json'));
   const s = services(c);
   const changed = await withOrg(s.db, c.get('orgId'), (tx) =>
     scoped(tx, async () => {

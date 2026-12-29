@@ -14,21 +14,18 @@ import {
   org,
   services,
 } from '@devresponse/voice-api-kit';
-import { type MoneyJson, moneyFromJson, type OfferedService } from '@devresponse/voice-contracts';
+import { moneyFromJson, type OfferedService } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
+import type { z } from 'zod';
 import { scoped } from './db.ts';
 import { type ServiceFields, type ServicePosition, ServiceRefused, ServiceStore } from './services.ts';
 
 type Router = ReturnType<typeof createRouter>;
 
-interface ServiceBody {
-  name: string;
-  description?: string | null | undefined;
-  duration_minutes: number;
-  price?: MoneyJson | null | undefined;
-  price_note?: string | null | undefined;
-  booking: OfferedService['booking'];
-}
+// The catalog's fact routes type their bodies loosely (Record<string, unknown>); the route has
+// already validated the body against these schemas, so parsing again only gives it its type.
+type ServiceBody = z.infer<typeof org.ServiceCreateSchema>;
+const ServicePatchBody = org.ServiceCreateSchema.partial();
 
 const API_FIELDS: Record<string, string> = { durationMinutes: 'duration_minutes', priceNote: 'price_note' };
 
@@ -88,7 +85,7 @@ function patched(current: ServiceFields, body: Partial<ServiceBody>): ServiceFie
 
 export function registerServiceRoutes(routes: Router): void {
   routes.openapi(org.services.list, async (c) => {
-    const query = c.req.valid('query') as { cursor?: string; limit: number };
+    const query = c.req.valid('query');
     const { db, now } = services(c);
     const store = new ServiceStore({ now });
     const after = pageAfter(query.cursor);
@@ -96,30 +93,30 @@ export function registerServiceRoutes(routes: Router): void {
       scoped(tx, () => store.page(tx, { limit: query.limit, ...(after === undefined ? {} : { after }) })),
     );
     const next = page.next === null ? null : encodeCursor({ at: page.next.position, id: page.next.id });
-    return c.json({ items: page.items, next_cursor: next } as never, 200);
+    return c.json({ items: page.items, next_cursor: next }, 200);
   });
 
   routes.openapi(org.services.create, async (c) => {
-    const body = c.req.valid('json') as unknown as ServiceBody;
+    const body = org.ServiceCreateSchema.parse(c.req.valid('json'));
     const { db, now } = services(c);
     const store = new ServiceStore({ now });
     const service = await withOrg(db, c.get('orgId'), (tx) =>
       scoped(tx, () => refusedAs422(() => store.create(tx, created(body)))),
     );
-    return c.json(service as never, 201);
+    return c.json(service, 201);
   });
 
   routes.openapi(org.services.get, async (c) => {
-    const { id } = c.req.valid('param') as { id: string };
+    const { id } = c.req.valid('param');
     const { db, now } = services(c);
     const store = new ServiceStore({ now });
     const service = await withOrg(db, c.get('orgId'), (tx) => scoped(tx, () => store.require(tx, id)));
-    return c.json(service as never, 200);
+    return c.json(service, 200);
   });
 
   routes.openapi(org.services.patch, async (c) => {
-    const { id } = c.req.valid('param') as { id: string };
-    const body = c.req.valid('json') as unknown as Partial<ServiceBody>;
+    const { id } = c.req.valid('param');
+    const body = ServicePatchBody.parse(c.req.valid('json'));
     const { db, now } = services(c);
     const store = new ServiceStore({ now });
     const service = await withOrg(db, c.get('orgId'), (tx) =>
@@ -130,11 +127,11 @@ export function registerServiceRoutes(routes: Router): void {
         return refusedAs422(() => store.update(tx, id, patched(fields, body)));
       }),
     );
-    return c.json(service as never, 200);
+    return c.json(service, 200);
   });
 
   routes.openapi(org.services.delete, async (c) => {
-    const { id } = c.req.valid('param') as { id: string };
+    const { id } = c.req.valid('param');
     const { db, now } = services(c);
     const store = new ServiceStore({ now });
     await withOrg(db, c.get('orgId'), (tx) =>

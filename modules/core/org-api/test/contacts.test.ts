@@ -10,6 +10,7 @@ import { newId, newPrefixedId } from '@devresponse/voice-core';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { CONTACT_EVENTS, createContactService, normalEmail } from '../src/contacts.ts';
 import { routes } from '../src/routes.ts';
 import { asOrg, asPlatform, ManualClock, servicesFor, silentLogger } from './helpers.ts';
@@ -361,5 +362,132 @@ describe('contact events', () => {
       winner,
     ]);
     await expect(withOrg(database.db, ORG, (tx) => service.merge(tx, loser, winner))).rejects.toThrow();
+  });
+});
+
+describe('merged contacts (review item 27)', () => {
+  afterEach(clearContacts);
+  const service = createContactService({ now: () => NOW });
+  const add = async (phone: string, email?: string) =>
+    (await call('POST', '/v1/contacts', 'outbound', { phone, ...(email === undefined ? {} : { email }) })).body
+      .id as string;
+  const merge = (loser: string, winner: string) => withOrg(database.db, ORG, (tx) => service.merge(tx, loser, winner));
+
+  it('a merged ID is gone from the API (404 naming its survivor), and a patch gives it no identity back', async () => {
+    const winner = await add('+15145550101');
+    const loser = await add('+15145550102');
+    await merge(loser, winner);
+    for (const [method, path, body] of [
+      ['GET', `/v1/contacts/${loser}`, undefined],
+      ['PATCH', `/v1/contacts/${loser}`, { phone: '+15145550109' }],
+      ['DELETE', `/v1/contacts/${loser}`, undefined],
+      ['POST', `/v1/contacts/${loser}/block`, undefined],
+    ] as const) {
+      const answer = await call(method, path, 'outbound', body);
+      expect(answer.status).toBe(404);
+      expect(JSON.stringify(answer.body)).toContain(winner);
+    }
+    const identities = await asPlatform(database, 'core', (db) =>
+      db.selectFrom('core.contact_identities').select(['contact_id', 'value_norm']).orderBy('value_norm').execute(),
+    );
+    expect(identities).toEqual([
+      { contact_id: winner, value_norm: '+15145550101' },
+      { contact_id: winner, value_norm: '+15145550102' },
+    ]);
+    // Other modules holding the merged ID are given the survivor.
+    expect((await withOrg(database.db, ORG, (tx) => service.get(tx, loser)))?.id).toBe(winner);
+  });
+
+  it("re-points earlier merges at the new survivor, and a merge's loser can't be merged twice at once", async () => {
+    const a = await add('+15145550101');
+    const b = await add('+15145550102');
+    const c = await add('+15145550103');
+    await merge(a, b);
+    await merge(b, c);
+    const rows = await asPlatform(database, 'core', (db) =>
+      db.selectFrom('core.contacts').select(['id', 'merged_into_id']).orderBy('id').execute(),
+    );
+    expect(new Map(rows.map((row) => [row.id, row.merged_into_id]))).toEqual(
+      new Map([
+        [a, c],
+        [b, c],
+        [c, null],
+      ]),
+    );
+    // Two merges of the same pair, either way round, at once: one merges, the other is refused.
+    const x = await add('+15145550104');
+    const y = await add('+15145550105');
+    const outcomes = await Promise.all(
+      [merge(x, y), merge(y, x)].map((work) =>
+        work.then(
+          () => 'merged',
+          (error: { code?: string }) => error.code ?? String(error),
+        ),
+      ),
+    );
+    expect([...outcomes].sort()).toEqual(['conflict', 'merged']);
+  });
+
+  it("makes a number the merge brought the contact's phone without a 409", async () => {
+    const winner = await add('+15145550101');
+    const loser = await add('+15145550102');
+    await merge(loser, winner);
+    const patched = await call('PATCH', `/v1/contacts/${winner}`, 'outbound', { phone: '+15145550102' });
+    expect(patched.status).toBe(200);
+    expect(patched.body.phone).toBe('+15145550102');
+    const phones = await asPlatform(database, 'core', (db) =>
+      db
+        .selectFrom('core.contact_identities')
+        .select(['value_norm', 'is_primary'])
+        .where('contact_id', '=', winner)
+        .execute(),
+    );
+    expect(phones).toEqual([{ value_norm: '+15145550102', is_primary: true }]);
+  });
+
+  it('deleting a survivor deletes the contacts merged into it, with an event each', async () => {
+    const winner = await add('+15145550101');
+    const loser = await add('+15145550102');
+    await merge(loser, winner);
+    expect((await call('DELETE', `/v1/contacts/${winner}`, 'outbound')).status).toBe(204);
+    const deleted = (await contactEvents()).filter((e) => e.type === CONTACT_EVENTS.deleted);
+    expect(deleted.map((e) => e.aggregate_id).sort()).toEqual([winner, loser].sort());
+    expect(await asPlatform(database, 'core', (db) => db.selectFrom('core.contacts').select('id').execute())).toEqual(
+      [],
+    );
+  });
+});
+
+describe('If-Match under a concurrent change (review item 32)', () => {
+  afterEach(clearContacts);
+
+  it('compares against the row as it is once the other change commits', async () => {
+    const id = (await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).body.id as string;
+    const read = await call('GET', `/v1/contacts/${id}`, 'outbound');
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Another change holds the row: renamed, not yet committed.
+    const other = withOrg(database.db, ORG, async (tx) => {
+      await createContactService({ now: () => NOW }).update(tx, id, { name: 'Renamed' });
+      await gate;
+    });
+    const waitingFor = async () =>
+      database.db.transaction().execute(async (trx) => {
+        await sql`set local role none`.execute(trx);
+        const { rows } = await sql<{ n: number }>`select count(*)::int as n from pg_locks where not granted`.execute(
+          trx,
+        );
+        return rows[0]?.n ?? 0;
+      });
+    // Our If-Match change starts, and waits for the row.
+    const ours = call('PATCH', `/v1/contacts/${id}`, 'outbound', { name: 'Mine' }, { 'if-match': read.etag as string });
+    for (let i = 0; i < 200 && (await waitingFor()) === 0; i += 1) await new Promise((r) => setTimeout(r, 10));
+    expect(await waitingFor()).toBeGreaterThan(0);
+    release();
+    await other;
+    expect((await ours).status).toBe(412);
+    expect((await call('GET', `/v1/contacts/${id}`, 'outbound')).body.name).toBe('Renamed');
   });
 });

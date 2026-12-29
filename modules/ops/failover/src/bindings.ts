@@ -111,7 +111,7 @@ export async function switchBinding(
     reason: audit.reason,
   });
   await scoped(tx, async (db) => {
-    await db
+    const { version } = await db
       .updateTable('ops.vendor_bindings')
       .set({
         levels: JSON.stringify(next.levels),
@@ -121,7 +121,8 @@ export async function switchBinding(
         reason: audit.reason,
       })
       .where('dependency', '=', current.dependency)
-      .execute();
+      .returning('version')
+      .executeTakeFirstOrThrow();
     await events.emit(tx, {
       type: audit.event,
       data: { dependency: current.dependency, from_adapter: current.active, to_adapter: to, switched_by: audit.by },
@@ -130,8 +131,9 @@ export async function switchBinding(
       type: VENDOR_SWITCHED_EVENT,
       aggregateType: 'vendor_binding',
       aggregateId: current.dependency,
-      // The binding has no version column: its switch time orders its switches.
-      aggregateVersion: Math.max(1, audit.at.getTime()),
+      // The row's version after this switch, taken under its lock: the app's clock could go backwards
+      // between two instances (review item 29).
+      aggregateVersion: version,
       occurredAt: audit.at,
       payload: {
         dependency: current.dependency,

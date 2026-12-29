@@ -2,6 +2,7 @@
 // retries with backoff until 72 hours, no redirects, a time limit, the URL check before each attempt,
 // the dispatcher's lease, and the purges.
 
+import { type AddressInfo, createServer } from 'node:net';
 import { EVENT_DELIVERY, STANDARD_WEBHOOK_HEADERS } from '@devresponse/voice-contracts';
 import { FakeKeyWrapper } from '@devresponse/voice-contracts/fakes';
 import { EVENT_PAYLOAD_SAMPLES } from '@devresponse/voice-contracts/suites';
@@ -20,6 +21,7 @@ import {
 } from '../src/delivery.ts';
 import { deliverWebhook, jobs, purgeExpired } from '../src/jobs.ts';
 import { addOperatorWebhook } from '../src/operator.ts';
+import { type PinnedAddress, pinnedFetch, type WebhookFetch } from '../src/pinned-fetch.ts';
 import { newSigningSecret, SECRET_PREFIX } from '../src/secrets.ts';
 import { signWebhook, verifyWebhook } from '../src/signing.ts';
 import { checkWebhookUrl, isInternalAddress } from '../src/url-guard.ts';
@@ -48,18 +50,19 @@ interface Sent {
   init: RequestInit;
   body: string;
   headers: Headers;
+  target: PinnedAddress;
 }
 
 /** A fetch that records each request and answers with the statuses given, in turn. */
 function recordingFetch(statuses: Array<number | Error>, otherwise = 200) {
   const sent: Sent[] = [];
-  const fake = async (input: string | URL | Request, init: RequestInit = {}) => {
-    sent.push({ url: String(input), init, body: String(init.body), headers: new Headers(init.headers) });
+  const fake: WebhookFetch = async (input, init, target) => {
+    sent.push({ url: input, init, body: String(init.body), headers: new Headers(init.headers), target });
     const next = statuses.shift() ?? otherwise;
     if (next instanceof Error) throw next;
     return new Response(next === 204 ? null : 'ok', { status: next });
   };
-  return { sent, fetch: fake as typeof fetch };
+  return { sent, fetch: fake };
 }
 
 async function endpointFor(orgId: string, events?: string[]) {
@@ -80,7 +83,7 @@ async function deliveries() {
   );
 }
 
-function options(fetchImpl: typeof fetch, now: () => Date = () => new Date()): DeliverOptions {
+function options(fetchImpl: WebhookFetch, now: () => Date = () => new Date()): DeliverOptions {
   return { db: database.db, keyWrapper, fetch: fetchImpl, lookup: publicLookup, now };
 }
 
@@ -208,6 +211,22 @@ describe('delivery', () => {
     expect(receiver.sent).toHaveLength(0);
   });
 
+  it('connects to the address the check approved, so a second answer from DNS is never used', async () => {
+    await endpointFor(ORG_A);
+    await withOrg(database.db, ORG_A, (tx) =>
+      sink.emit(tx, { type: 'call.started', data: EVENT_PAYLOAD_SAMPLES['call.started'] }),
+    );
+    const [due] = await takeDueDeliveries(database.db);
+    // A rebinding host: public for the check, internal for anything that asks again.
+    const answers = [['93.184.215.14'], ['10.0.0.7']];
+    const lookup = async () => answers.shift() ?? ['10.0.0.7'];
+    const receiver = recordingFetch([200]);
+    expect((await deliverOnce({ ...options(receiver.fetch), lookup }, due as never)).kind).toBe('delivered');
+    expect(receiver.sent[0]?.url).toBe('https://hooks.example.com/voice');
+    expect(receiver.sent[0]?.target).toEqual({ address: '93.184.215.14', family: 4 });
+    expect(answers).toHaveLength(1);
+  });
+
   it('leases what it hands out, skips disabled endpoints and fails what is past its window', async () => {
     const on = await endpointFor(ORG_A);
     const off = await endpointFor(ORG_B);
@@ -281,6 +300,66 @@ describe('delivery', () => {
         sent.headers.get('webhook-signature') ?? '',
       ),
     ).toBe(true);
+  });
+});
+
+describe('the deliveries table', () => {
+  it("refuses a delivery of one organization to another organization's endpoint", async () => {
+    const { endpoint } = await endpointFor(ORG_B);
+    const insert = (orgId: string) =>
+      asPlatformWebhooks(database.db, (trx) =>
+        trx
+          .insertInto('webhooks.deliveries')
+          .values({
+            id: `whd_${orgId}`,
+            org_id: orgId,
+            endpoint_id: endpoint.id,
+            event_id: '1',
+            payload: JSON.stringify({ type: 'call.ended' }),
+            retry_until: new Date(Date.now() + 3_600_000),
+          })
+          .execute(),
+      );
+    await expect(insert(ORG_A)).rejects.toMatchObject({ code: '23503' });
+    await insert(ORG_B);
+    expect((await deliveries()).map((d) => d.org_id)).toEqual([ORG_B]);
+  });
+});
+
+describe('the pinned transport', () => {
+  it('connects to the given address, never DNS, and still names the host for TLS', async () => {
+    // A TCP server that records the TLS ClientHello and hangs up: the request reaches it although
+    // the name doesn't resolve, and the hello carries the name as SNI (so the certificate is checked
+    // against the name, not the address).
+    const hellos: Buffer[] = [];
+    const server = createServer((socket) => {
+      socket.once('data', (chunk) => {
+        hellos.push(chunk);
+        socket.destroy();
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const send = pinnedFetch();
+      await expect(
+        send(
+          `https://hooks.invalid:${port}/voice`,
+          { method: 'POST', body: '{}' },
+          { address: '127.0.0.1', family: 4 },
+        ),
+      ).rejects.toThrow();
+      expect(hellos).toHaveLength(1);
+      expect(hellos[0]?.includes(Buffer.from('hooks.invalid'))).toBe(true);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('refuses a URL that is not https', async () => {
+    await expect(
+      pinnedFetch()('http://hooks.example.com/', {}, { address: '93.184.215.14', family: 4 }),
+    ).rejects.toThrow(/https/);
   });
 });
 

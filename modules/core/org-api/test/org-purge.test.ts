@@ -342,6 +342,32 @@ describe('purging an organization (7.7)', () => {
     expect(await runningPurges(services())).toEqual([]);
   });
 
+  it('purges rows that point at others of their table: merged contacts over several batches, nested labels', async () => {
+    await asPlatform(database, 'core', async (db) => {
+      // The winner first and its loser last, with more than a batch between them, so one batch
+      // deletes the winner while the loser still points at it.
+      await db.insertInto('core.contacts').values({ id: 'con_purge_winner', org_id: ORG }).execute();
+      await sql`insert into core.contacts (id, org_id)
+                select 'con_purge_' || lpad(i::text, 5, '0'), ${ORG} from generate_series(1, 1000) i`.execute(db);
+      await db
+        .insertInto('core.contacts')
+        .values({ id: 'con_purge_loser', org_id: ORG, merged_into_id: 'con_purge_winner' })
+        .execute();
+    });
+    await asPlatform(database, 'inbox', async (db) => {
+      await db.insertInto('inbox.labels').values({ id: 'lbl_purge_parent', org_id: ORG, name: 'Parent' }).execute();
+      await db
+        .insertInto('inbox.labels')
+        .values({ id: 'lbl_purge_child', org_id: ORG, name: 'Child', parent_id: 'lbl_purge_parent' })
+        .execute();
+    });
+    const deletionId = await started();
+    expect(await purgeOrg(services(), { orgId: ORG, deletionId })).toBe('verified');
+    expect(await count('core.contacts', ORG)).toBe(0);
+    expect(await count('inbox.labels', ORG)).toBe(0);
+    expect(knowledge.afterPurgeCalls[0]?.deleted).toMatchObject({ core_contacts: 1002, inbox_labels: 2 });
+  });
+
   it('leaves a Coded store alone: it never held an object and has no settings to reach it with (contracts Q268)', async () => {
     await seedContent(ORG);
     const deletionId = await started();

@@ -13,7 +13,10 @@
 // was booked on through `slot_key`, which a partial unique index keeps to one live appointment: two
 // bookings of one slot at the same time end with one appointment and one `conflict` (Q137). Bookings
 // with a staff member also take a transaction lock on that staff member, so two bookings of slots
-// that overlap for one person are decided one after the other.
+// that overlap for one person are decided one after the other. Slots with nobody named are one
+// resource of the organization (QUESTIONS.md Q9a): they take the organization's lock for them, and a
+// live appointment with nobody named takes every such slot it overlaps. Exclusion constraints in the
+// baseline back both up; their 23P01 is a `conflict` too.
 
 import {
   type AppointmentChangeRequest,
@@ -85,7 +88,7 @@ export type AppointmentRow = {
   created_at: Date;
 };
 
-const APPOINTMENT_COLUMNS = [
+export const APPOINTMENT_COLUMNS = [
   'id',
   'contact_id',
   'service_id',
@@ -211,7 +214,7 @@ export class PostgresAppointmentService implements AppointmentService {
     const contact = await this.#deps.contacts().findOrCreate(tx, { phone, name: input.name.trim() });
     const status: AppointmentStatus = service.booking === 'book' && input.mode === 'book' ? 'booked' : 'requested';
     const id = newId('appointment', now.getTime());
-    const inserted = await db
+    const insert = db
       .insertInto('appointments.appointments')
       .values({
         id,
@@ -237,8 +240,8 @@ export class PostgresAppointmentService implements AppointmentService {
           .where('status', '<>', 'cancelled')
           .doNothing(),
       )
-      .returning(APPOINTMENT_COLUMNS)
-      .executeTakeFirst();
+      .returning(APPOINTMENT_COLUMNS);
+    const inserted = await asConflict(db, 'appointments_book', () => insert.executeTakeFirst());
     if (inserted === undefined) throw slotTaken();
     await this.#deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status } });
     await emitAppointment(tx, 'appointments.appointment.booked.v1', inserted as AppointmentRow);
@@ -338,14 +341,17 @@ export class PostgresAppointmentService implements AppointmentService {
     const inputKey = JSON.stringify([input.action, input.slot ?? null, input.mode]);
     const retry = await db
       .selectFrom('appointments.tool_changes')
-      .select(['version', 'result'])
+      .select('result')
       .where('org_id', '=', tx.orgId)
       .where('source_module', '=', 'calls')
       .where('source_id', '=', ctx.callId)
       .where('appointment_id', '=', row.id)
       .where('input_key', '=', inputKey)
       .executeTakeFirst();
-    if (retry !== undefined && Number(retry.version) === Number(row.version)) {
+    // A retry of a change this call made is answered with its result while the appointment still
+    // shows that change (review item 25): comparing versions missed retries after any other update
+    // of the row, since every update bumps it. A change undone since (moved back, say) is made again.
+    if (retry !== undefined && (await this.#stillShows(tx, ctx, row, input, retry.result))) {
       return { result: retry.result as ChangeAppointmentOutput['result'], reason: null };
     }
     const now = this.#deps.now();
@@ -439,6 +445,40 @@ export class PostgresAppointmentService implements AppointmentService {
     return scoped(tx, () => changeRequestsOf(tx, id));
   }
 
+  /** Whether the appointment still shows the change this call made with the same input. */
+  async #stillShows(
+    tx: OrgTransaction,
+    ctx: CallContext,
+    row: AppointmentRow,
+    input: ChangeAppointmentInput,
+    result: string,
+  ): Promise<boolean> {
+    switch (result) {
+      case 'cancelled':
+        return row.status === 'cancelled';
+      case 'confirmed':
+        return row.status === 'confirmed';
+      case 'rescheduled':
+        return row.status !== 'cancelled' && input.slot !== undefined && row.slot_key === input.slot;
+      case 'requested': {
+        let waiting = apptDb(tx)
+          .selectFrom('appointments.change_requests')
+          .select('id')
+          .where('org_id', '=', tx.orgId)
+          .where('appointment_id', '=', row.id)
+          .where('source_module', '=', 'calls')
+          .where('source_id', '=', ctx.callId)
+          .where('action', '=', input.action)
+          .where('handled_at', 'is', null);
+        waiting =
+          input.slot === undefined ? waiting.where('slot_id', 'is', null) : waiting.where('slot_id', '=', input.slot);
+        return (await waiting.executeTakeFirst()) !== undefined;
+      }
+      default:
+        return false;
+    }
+  }
+
   /** Makes the change at once and answers its result (10.3 changeAppointment; Q137). */
   async #apply(
     tx: OrgTransaction,
@@ -466,10 +506,8 @@ export class PostgresAppointmentService implements AppointmentService {
       return 'cancelled';
     }
     const status: AppointmentStatus = row.status === 'confirmed' ? 'booked' : (row.status as AppointmentStatus);
-    let moved: AppointmentRow;
-    try {
-      await sql`savepoint appointments_reschedule`.execute(db);
-      moved = (await base
+    const moved = (await asConflict(db, 'appointments_reschedule', () =>
+      base
         .set({
           starts_at: slot.startsAt,
           ends_at: slot.endsAt,
@@ -478,13 +516,8 @@ export class PostgresAppointmentService implements AppointmentService {
           status,
           updated_at: now,
         })
-        .executeTakeFirstOrThrow()) as AppointmentRow;
-      await sql`release savepoint appointments_reschedule`.execute(db);
-    } catch (error) {
-      if (!isUniqueViolation(error)) throw error;
-      await sql`rollback to savepoint appointments_reschedule`.execute(db);
-      throw slotTaken();
-    }
+        .executeTakeFirstOrThrow(),
+    )) as AppointmentRow;
     await this.#emit(tx, 'appointment.changed', row.id, status);
     await emitAppointment(tx, 'appointments.appointment.updated.v1', moved);
     return 'rescheduled';
@@ -645,9 +678,10 @@ async function staffNames(tx: OrgTransaction, slots: readonly Slot[]): Promise<M
 }
 
 /**
- * The slots among `slots` that are taken: held by a live appointment (`slot_key`), or, for a slot
- * with a staff member, overlapping a live appointment of that staff member. `except` is an
- * appointment to leave out, the one a reschedule moves.
+ * The slots among `slots` that are taken: held by a live appointment (`slot_key`), or overlapping a
+ * live appointment of the slot's staff member, or, for a slot with nobody named, a live appointment
+ * with nobody named (QUESTIONS.md Q9a). `except` is an appointment to leave out, the one a
+ * reschedule moves.
  */
 async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: AppointmentId): Promise<Set<string>> {
   if (slots.length === 0) return new Set();
@@ -665,27 +699,31 @@ async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: A
   if (except !== undefined) held = held.where('id', '<>', except);
   const taken = new Set((await held.execute()).flatMap((row) => (row.slot_key === null ? [] : [row.slot_key])));
   const staffIds = [...new Set(slots.flatMap((slot) => (slot.staffId === null ? [] : [slot.staffId])))];
-  if (staffIds.length > 0) {
-    const earliest = new Date(Math.min(...slots.map((slot) => slot.startsAt.getTime())));
-    const latest = new Date(Math.max(...slots.map((slot) => slot.endsAt.getTime())));
-    let busy = db
-      .selectFrom('appointments.appointments')
-      .select(['staff_id', 'starts_at', 'ends_at'])
-      .where('org_id', '=', tx.orgId)
-      .where('status', '<>', 'cancelled')
-      .where('staff_id', 'in', staffIds)
-      .where('starts_at', '<', latest)
-      .where('ends_at', '>', earliest);
-    if (except !== undefined) busy = busy.where('id', '<>', except);
-    for (const row of await busy.execute()) {
-      for (const slot of slots) {
-        if (
-          slot.staffId === row.staff_id &&
-          slot.startsAt.getTime() < new Date(row.ends_at).getTime() &&
-          new Date(row.starts_at).getTime() < slot.endsAt.getTime()
-        ) {
-          taken.add(slot.id);
-        }
+  const unstaffed = slots.some((slot) => slot.staffId === null);
+  const earliest = new Date(Math.min(...slots.map((slot) => slot.startsAt.getTime())));
+  const latest = new Date(Math.max(...slots.map((slot) => slot.endsAt.getTime())));
+  let busy = db
+    .selectFrom('appointments.appointments')
+    .select(['staff_id', 'starts_at', 'ends_at'])
+    .where('org_id', '=', tx.orgId)
+    .where('status', '<>', 'cancelled')
+    .where((eb) =>
+      eb.or([
+        ...(staffIds.length > 0 ? [eb('staff_id', 'in', staffIds)] : []),
+        ...(unstaffed ? [eb('staff_id', 'is', null)] : []),
+      ]),
+    )
+    .where('starts_at', '<', latest)
+    .where('ends_at', '>', earliest);
+  if (except !== undefined) busy = busy.where('id', '<>', except);
+  for (const row of await busy.execute()) {
+    for (const slot of slots) {
+      if (
+        slot.staffId === row.staff_id &&
+        slot.startsAt.getTime() < new Date(row.ends_at).getTime() &&
+        new Date(row.starts_at).getTime() < slot.endsAt.getTime()
+      ) {
+        taken.add(slot.id);
       }
     }
   }
@@ -694,12 +732,12 @@ async function takenSlots(tx: OrgTransaction, slots: readonly Slot[], except?: A
 
 /**
  * Takes the transaction lock of the organization's staff member, so bookings that would overlap for
- * one person are decided one after the other; the lock ends with the transaction. Nothing for a slot
- * with no staff member, which only its own `slot_key` holds.
+ * one person are decided one after the other; the lock ends with the transaction. With nobody named
+ * (null) it is the organization's lock for appointments with nobody named (QUESTIONS.md Q9a).
  */
 export async function lockStaffMember(tx: OrgTransaction, staffId: StaffId | null): Promise<void> {
-  if (staffId === null) return;
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`appointments:${tx.orgId}:${staffId}`}, 0))`.execute(
+  const resource = staffId === null ? 'unstaffed' : `staff:${staffId}`;
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`appointments:${tx.orgId}:${resource}`}, 0))`.execute(
     apptDb(tx),
   );
 }
@@ -724,8 +762,27 @@ function slotTaken(): DomainError {
   return new DomainError('conflict', 'That slot was just taken. Search again with findOpenings.');
 }
 
-function isUniqueViolation(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === '23505';
+/** A unique (23505) or exclusion (23P01) violation: the slot or the time is taken. */
+export function isTakenViolation(error: unknown): boolean {
+  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === '23505' || code === '23P01';
+}
+
+/**
+ * Runs one write under a savepoint, so a unique or exclusion violation leaves the transaction usable
+ * and answers `conflict` (slotTaken) instead.
+ */
+async function asConflict<T>(db: ReturnType<typeof apptDb>, name: string, work: () => Promise<T>): Promise<T> {
+  await sql.raw(`savepoint ${name}`).execute(db);
+  try {
+    const result = await work();
+    await sql.raw(`release savepoint ${name}`).execute(db);
+    return result;
+  } catch (error) {
+    await sql.raw(`rollback to savepoint ${name}`).execute(db);
+    if (isTakenViolation(error)) throw slotTaken();
+    throw error;
+  }
 }
 
 /**

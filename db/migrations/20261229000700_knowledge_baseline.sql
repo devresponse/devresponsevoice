@@ -9,7 +9,8 @@
 -- events it emits through the event sink as knowledge.<public type>.v1 (knowledge_document.*,
 -- search_index.progress).
 -- Consumes: appointments.service.created.v1, appointments.service.updated.v1,
--- appointments.service.deleted.v1 (a searchable copy of each service as a fact of kind 'service'), and
+-- appointments.service.deleted.v1 (a searchable copy of each service as a fact of kind 'service', in
+-- version order, none for an organization deleted), and
 -- calls.call.deleted.v1 (the call's unanswered questions go with it).
 
 SELECT voice.create_module('knowledge');
@@ -29,6 +30,18 @@ CREATE UNIQUE INDEX facts_one_hours ON knowledge.facts (org_id) WHERE kind = 'ho
 CREATE INDEX facts_kind_order ON knowledge.facts (org_id, kind, created_at, id);
 SELECT voice.track_updated_at('knowledge.facts');
 SELECT voice.org_table('knowledge.facts');
+
+-- The newest appointments.service.*.v1 applied to each service's searchable copy (its aggregate
+-- version), kept after the service's deletion: an event applied late (an older version, or one after
+-- the deletion) changes nothing (consumers.ts, applyServiceEvent).
+CREATE TABLE knowledge.service_versions (
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  service_id text NOT NULL,
+  source_version bigint NOT NULL CHECK (source_version >= 1),
+  applied_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, service_id)
+);
+SELECT voice.org_table('knowledge.service_versions');
 
 CREATE TABLE knowledge.docs (
   id text PRIMARY KEY,

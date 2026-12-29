@@ -18,6 +18,7 @@ import { FakeBlobStore } from '@devresponse/voice-contracts/fakes';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { routes } from '../src/routes.ts';
 import type { UploadView } from '../src/service.ts';
 import {
@@ -419,6 +420,83 @@ describe('POST /v1/uploads/{id}/complete (10.9 step 4)', () => {
     await put(good, FILES.pdf);
     expect((await complete(api, good.upload.id)).status).toBe(200);
     expect(h.r2.bytesOf(uploadFinalKey(ORG, good.upload.id))).toEqual(FILES.pdf);
+  });
+
+  describe('the storage work runs outside any transaction (review item 31)', () => {
+    /** The upload's row as another connection sees it: its status, and whether its lock is free. */
+    async function seen(id: string): Promise<{ status: string; locked: boolean }> {
+      return database.db.transaction().execute(async (trx) => {
+        await sql`set local role none`.execute(trx);
+        try {
+          const { rows } = await sql<{ status: string }>`
+            select status from core.uploads where id = ${id} for update nowait`.execute(trx);
+          return { status: rows[0]?.status ?? 'gone', locked: false };
+        } catch (error) {
+          if ((error as { code?: string }).code !== '55P03') throw error;
+          const { rows } = await sql<{ status: string }>`select status from core.uploads where id = ${id}`.execute(trx);
+          return { status: rows[0]?.status ?? 'gone', locked: true };
+        }
+      });
+    }
+
+    it('holds no row lock while it copies, and deletes the staging object only once the row says ready', async () => {
+      let id = '';
+      const during: Array<{ step: string; status: string; locked: boolean }> = [];
+      class WatchingStore extends FakeBlobStore {
+        override async copy(from: string, to: string, meta: Parameters<BlobStore['copy']>[2]): Promise<void> {
+          during.push({ step: 'copy', ...(await seen(id)) });
+          await super.copy(from, to, meta);
+        }
+        override async delete(key: string): Promise<void> {
+          if (key.includes('staging')) during.push({ step: 'delete staging', ...(await seen(id)) });
+          await super.delete(key);
+        }
+      }
+      const clock = new ManualClock();
+      const api = setUp({ clock, r2: new WatchingStore({ id: 'r2', now: clock.now }) });
+      const target = await start(api, { ...PDF, size_bytes: FILES.pdf.length });
+      id = target.upload.id;
+      await put(target, FILES.pdf);
+      expect((await complete(api, id)).status).toBe(200);
+      expect(during).toEqual([
+        { step: 'copy', status: 'pending', locked: false },
+        { step: 'delete staging', status: 'ready', locked: false },
+      ]);
+    });
+
+    it('the cleanup leaves an upload alone while a complete checks it, even past its expiry', async () => {
+      let id = '';
+      let cleaned: { deleted: number } | null = null;
+      class SlowStore extends FakeBlobStore {
+        override async copy(from: string, to: string, meta: Parameters<BlobStore['copy']>[2]): Promise<void> {
+          // The upload's 24 hours run out while its file is copied, and the cleanup runs.
+          h.clock.advance(2 * 60_000);
+          cleaned = await h.uploads.cleanupExpired();
+          await super.copy(from, to, meta);
+        }
+      }
+      const clock = new ManualClock();
+      const api = setUp({ clock, r2: new SlowStore({ id: 'r2', now: clock.now }) });
+      const target = await start(api, { ...PDF, size_bytes: FILES.pdf.length });
+      id = target.upload.id;
+      await put(target, FILES.pdf);
+      // Completed a minute before its 24 hours are up.
+      h.clock.advance(UPLOAD_LIMITS.UNATTACHED_EXPIRY_MS - 60_000);
+      const res = await complete(api, id);
+      expect(res.status).toBe(200);
+      expect(cleaned).toMatchObject({ deleted: 0 });
+      expect(await seen(id)).toEqual({ status: 'ready', locked: false });
+    });
+
+    it('a failure while it checks ends its claim: the upload stays pending and completes on a retry at once', async () => {
+      const api = setUp();
+      const target = await start(api, { ...PDF, size_bytes: FILES.pdf.length });
+      await put(target, FILES.pdf);
+      h.r2.failNext('unavailable', { method: 'head' });
+      expect((await complete(api, target.upload.id)).status).toBeGreaterThanOrEqual(500);
+      expect(await seen(target.upload.id)).toEqual({ status: 'pending', locked: false });
+      expect((await complete(api, target.upload.id)).status).toBe(200);
+    });
   });
 
   it('of two completes at once, both answer the same ready upload and the file is checked and copied once', async () => {

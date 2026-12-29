@@ -70,7 +70,7 @@ export function registerAgentRoutes(routes: Router): void {
     const body = c.req.valid('json');
     const s = services(c);
     const row = await withOrg(s.db, c.get('orgId'), async (tx) => {
-      const current = await getAgent(tx, id);
+      const current = await getAgent(tx, id, true);
       assertIfMatch(c, etagOf(agentJson(current)));
       return updateAgent(s, tx, current, body, greetingQueue(s));
     });
@@ -81,7 +81,7 @@ export function registerAgentRoutes(routes: Router): void {
     const { id } = c.req.valid('param');
     const s = services(c);
     await withOrg(s.db, c.get('orgId'), async (tx) => {
-      const current = await getAgent(tx, id);
+      const current = await getAgent(tx, id, true);
       assertIfMatch(c, etagOf(agentJson(current)));
       await deleteAgent(s, tx, current);
     });
