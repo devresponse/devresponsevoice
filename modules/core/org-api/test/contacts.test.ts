@@ -6,13 +6,13 @@ import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit'
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
 import type { ContactServiceDriver } from '@devresponse/voice-contracts/suites';
 import { contactServiceContract } from '@devresponse/voice-contracts/suites';
-import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { newId, newPrefixedId } from '@devresponse/voice-core';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { createContactService } from '../src/contacts.ts';
+import { CONTACT_EVENTS, createContactService, normalEmail } from '../src/contacts.ts';
 import { routes } from '../src/routes.ts';
-import { ManualClock, servicesFor, silentLogger } from './helpers.ts';
+import { asOrg, asPlatform, ManualClock, servicesFor, silentLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 const SUITE_ORGS = ['org_contacts_contract_a', 'org_contacts_contract_b'];
@@ -25,7 +25,11 @@ beforeAll(async () => {
 });
 
 async function clearContacts(): Promise<void> {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('contacts').execute());
+  await asPlatform(database, 'core', async (db) => {
+    await db.updateTable('core.contacts').set({ merged_into_id: null }).execute();
+    await db.deleteFrom('core.contacts').execute();
+    await db.deleteFrom('core.outbox').execute();
+  });
 }
 
 contactServiceContract('PgContactService', {
@@ -35,22 +39,34 @@ contactServiceContract('PgContactService', {
     const driver: ContactServiceDriver = {
       inTransaction: (orgId, work) => database.driver.inTransaction(orgId, work),
       seedContact: (orgId, seed) =>
-        withOrg(database.db, orgId, async (tx) => {
+        asOrg(database, orgId, 'core', async (db) => {
           const id = newId('contact');
-          await orgDb(tx)
-            .insertInto('contacts')
+          await db
+            .insertInto('core.contacts')
             .values({
               id,
               org_id: orgId,
-              e164: seed.phone,
-              name: seed.name,
-              email: seed.email,
+              display_name: seed.name,
               timezone: seed.timeZone,
               locale: seed.locale,
               blocked_at: seed.blockedAt,
               created_at: seed.createdAt,
             })
             .execute();
+          const identity = (kind: 'phone' | 'email', value: string) => ({
+            id: newPrefixedId('cid'),
+            org_id: orgId,
+            contact_id: id,
+            kind,
+            value,
+            value_norm: kind === 'email' ? normalEmail(value) : value,
+            is_primary: true,
+            source_module: 'core',
+          });
+          await db.insertInto('core.contact_identities').values(identity('phone', seed.phone)).execute();
+          if (seed.email !== null && seed.email !== undefined) {
+            await db.insertInto('core.contact_identities').values(identity('email', seed.email)).execute();
+          }
           return id;
         }),
       setNow: (at) => clock.set(at),
@@ -242,5 +258,108 @@ describe('/v1/contacts', () => {
     expect((await call('POST', `/v1/contacts/${made.body.id}/block`, 'operator', undefined, actAs)).status).toBe(200);
     expect((await call('POST', `/v1/contacts/${made.body.id}/unblock`, 'operator', undefined, actAs)).status).toBe(403);
     expect((await call('DELETE', `/v1/contacts/${made.body.id}`, 'operator', undefined, actAs)).status).toBe(403);
+  });
+});
+
+// Events (port brief rule 6) ----------------------------------------------------------------------------
+
+/** The events in core's outbox, oldest first. */
+async function contactEvents() {
+  return asPlatform(database, 'core', (db) =>
+    db
+      .selectFrom('core.outbox')
+      .select(['org_id', 'type', 'aggregate_type', 'aggregate_id', 'aggregate_version', 'payload'])
+      .orderBy('id')
+      .execute(),
+  );
+}
+
+describe('contact events', () => {
+  afterEach(clearContacts);
+
+  it('publishes created, updated (identities only) and deleted, with the identities and version', async () => {
+    const made = await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101', email: 'Jane@Example.test' });
+    const id = made.body.id as string;
+    // A name or a block changes no identity, so it publishes nothing.
+    await call('PATCH', `/v1/contacts/${id}`, 'outbound', { name: 'Jane' });
+    await call('POST', `/v1/contacts/${id}/block`, 'outbound');
+    await call('PATCH', `/v1/contacts/${id}`, 'outbound', { phone: '+15145550102', email: null });
+    expect((await call('DELETE', `/v1/contacts/${id}`, 'outbound')).status).toBe(204);
+    const event = (type: string, version: string, identities: Array<{ kind: string; value_norm: string }>) => ({
+      org_id: ORG,
+      type,
+      aggregate_type: 'contact',
+      aggregate_id: id,
+      aggregate_version: version,
+      payload: { contact_id: id, identities },
+    });
+    expect(await contactEvents()).toEqual([
+      event(CONTACT_EVENTS.created, '1', [
+        { kind: 'email', value_norm: 'jane@example.test' },
+        { kind: 'phone', value_norm: '+15145550101' },
+      ]),
+      event(CONTACT_EVENTS.updated, '4', [{ kind: 'phone', value_norm: '+15145550102' }]),
+      event(CONTACT_EVENTS.deleted, '5', [{ kind: 'phone', value_norm: '+15145550102' }]),
+    ]);
+    expect(Object.values(CONTACT_EVENTS)).toEqual([
+      'core.contact.created.v1',
+      'core.contact.updated.v1',
+      'core.contact.merged.v1',
+      'core.contact.deleted.v1',
+    ]);
+  });
+
+  it('publishes nothing when the change rolls back', async () => {
+    const service = createContactService({ now: () => NOW });
+    await expect(
+      withOrg(database.db, ORG, async (tx) => {
+        await service.create(tx, { phone: '+15145550101' });
+        throw new Error('rolled back');
+      }),
+    ).rejects.toThrow('rolled back');
+    expect(await contactEvents()).toEqual([]);
+  });
+
+  it('merges one contact into another: merged for the loser, updated for the winner', async () => {
+    const winner = (await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550101' })).body.id as string;
+    const loser = (
+      await call('POST', '/v1/contacts', 'outbound', { phone: '+15145550102', email: 'jane@example.test' })
+    ).body.id as string;
+    const service = createContactService({ now: () => NOW });
+    const merged = await withOrg(database.db, ORG, (tx) => service.merge(tx, loser, winner));
+    // The winner keeps its own phone as primary and takes the loser's email as its primary email.
+    expect(merged).toMatchObject({ id: winner, phone: '+15145550101', email: 'jane@example.test' });
+    const events = (await contactEvents()).slice(2);
+    expect(events.map((e) => [e.type, e.aggregate_id, e.payload])).toEqual([
+      [
+        CONTACT_EVENTS.merged,
+        loser,
+        {
+          contact_id: loser,
+          identities: [
+            { kind: 'email', value_norm: 'jane@example.test' },
+            { kind: 'phone', value_norm: '+15145550102' },
+          ],
+          merged_into_id: winner,
+        },
+      ],
+      [
+        CONTACT_EVENTS.updated,
+        winner,
+        {
+          contact_id: winner,
+          identities: [
+            { kind: 'email', value_norm: 'jane@example.test' },
+            { kind: 'phone', value_norm: '+15145550101' },
+            { kind: 'phone', value_norm: '+15145550102' },
+          ],
+        },
+      ],
+    ]);
+    // A merged contact leaves the list, and cannot be merged again.
+    expect((await call('GET', '/v1/contacts', 'outbound')).body.items.map((c: { id: string }) => c.id)).toEqual([
+      winner,
+    ]);
+    await expect(withOrg(database.db, ORG, (tx) => service.merge(tx, loser, winner))).rejects.toThrow();
   });
 });

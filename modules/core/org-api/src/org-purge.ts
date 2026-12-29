@@ -15,9 +15,16 @@
 //    parents, so a table added later is covered too; each table counted first and checked empty after;
 // 5. the knowledge package's index rebuild (`knowledgePurge.afterPurge`, given the rows deleted);
 // 6. the record `verified`, with each store's counts.
-// It keeps the `orgs` row, scrubbed (QUESTIONS.md Q32), its `usage` (kept 7 years, 12) and its
-// `deletions` record. Each store's counts are saved on the row as its step finishes, so a retry adds
-// to them instead of forgetting them, and every change of the row is logged after it commits (Q245).
+// It keeps the `core.orgs` row, scrubbed (QUESTIONS.md Q32), its `billing.usage` (kept 7 years, 12)
+// and its `core.deletions` record. Step 4 runs module by module (every module of MODULE_NAMES, core
+// last, since every other module's tables refer only to core's), each in platform transactions as that
+// module's platform role (`inModulePlatform`), on the tables the catalog lists in that module's schema
+// alone (`purgeTables`; README.md "Other modules' tables"); the database store counts each table as
+// `<schema>_<table>` (`countKey`), and `afterPurge` gets those keys. The record's `stores` is a JSON
+// object (the column's check) keyed `<store>:<adapter>`, each entry with its place in the list (`seq`;
+// `deletionRecord` gives the list back). Each store's counts are saved on the row as its step finishes,
+// so a retry adds to them instead of forgetting them, and every change of the row is logged after it
+// commits (Q245).
 // The nightly sweep starts what is due and queues every `running` purge, including the ones a
 // restore's replay wrote back (infra Q2).
 
@@ -32,20 +39,52 @@ import {
   storesThatMayHold,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type DeletionsTable, type PlatformTransaction, platformDb, withPlatform } from '@devresponse/voice-db';
+import {
+  type AnyTransaction,
+  type CoreDeletionsTable,
+  inModule,
+  inModulePlatform,
+  MODULE_NAMES,
+  type ModuleName,
+  type PlatformTransaction,
+  withPlatform,
+} from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
+import { core } from './db.ts';
 import { releaseNumber } from './numbers.ts';
 
 /** Rows deleted per statement, each in its own transaction, so none holds many locks for long. */
 export const ORG_PURGE_BATCH = 1_000;
 
 /** The organization tables the purge keeps: the organization's row, its usage and its deletion records. */
-export const KEPT_TABLES: readonly string[] = ['orgs', 'usage', 'deletions'];
+export const KEPT_TABLES: readonly string[] = ['core.orgs', 'billing.usage', 'core.deletions'];
+
+/** The order the modules' rows are purged in: every other module first, then core, which they refer to. */
+export const PURGE_MODULES: readonly ModuleName[] = [...MODULE_NAMES.filter((name) => name !== 'core'), 'core'];
 
 /** The actor of a purge the retention period started (6.4, 12; DeletionRecordSchema). */
 const SYSTEM_ACTOR = 'system';
 
-type DeletionRow = Selectable<DeletionsTable>;
+type DeletionRow = Selectable<CoreDeletionsTable>;
+
+/** A store's entry in `core.deletions.stores`: the contracts' record and its place in the list. */
+type StoredStore = DeletionStoreRecord & { seq: number };
+
+/** The record's stores, in the order they were first added. */
+function storesOf(row: Pick<DeletionRow, 'stores'>): DeletionStoreRecord[] {
+  const entries = Object.values((row.stores ?? {}) as Record<string, StoredStore>);
+  return entries
+    .sort((a, b) => a.seq - b.seq)
+    .map(({ seq, ...store }) => {
+      void seq;
+      return store;
+    });
+}
+
+/** `stores` as the column keeps it: an object keyed `<store>:<adapter>`. */
+function storedStores(stores: readonly DeletionStoreRecord[]): Record<string, StoredStore> {
+  return Object.fromEntries(stores.map((store, seq) => [`${store.store}:${store.adapter}`, { ...store, seq }]));
+}
 
 /** Where an organization's objects live in every store (contracts `uploadFolder` and recordings). */
 export function orgPrefix(orgId: string): string {
@@ -63,27 +102,65 @@ export function deletionRecord(row: DeletionRow): DeletionRecord {
     status: row.status,
     requested_at: row.requested_at.toISOString(),
     verified_at: row.verified_at === null ? null : row.verified_at.toISOString(),
-    stores: row.stores,
+    stores: storesOf(row),
   });
 }
 
 /** The organizations whose purge is due and not started yet (briefs Q14). */
 export async function duePurges(s: Services): Promise<string[]> {
   const now = s.now();
-  const rows = await withPlatform(s.db, (tx) =>
-    sql<{ id: string }>`
-      select o.id from orgs o
-      where o.kit_status = 'deleted'
-        and o.kit_status_at is not null
-        and o.kit_status_at <= case
-          when o.transcript_retention_days is null
+  return withPlatform(s.db, async (tx) => {
+    const deleted = await core(tx, (db) =>
+      db
+        .selectFrom('core.orgs as o')
+        .select(['o.id', 'o.kit_status_at'])
+        .where('o.kit_status', '=', 'deleted')
+        .where('o.kit_status_at', 'is not', null)
+        .where(({ not, exists, selectFrom }) =>
+          not(
+            exists(
+              selectFrom('core.deletions as d')
+                .select(sql`1`.as('one'))
+                .whereRef('d.org_id', '=', 'o.id')
+                .where('d.subject', '=', 'org'),
+            ),
+          ),
+        )
+        .orderBy('o.id')
+        .execute(),
+    );
+    if (deleted.length === 0) return [];
+    const cutoffs = await transcriptCutoffs(
+      tx,
+      deleted.map((org) => org.id),
+      now,
+    );
+    return deleted
+      .filter((org) => {
+        const cutoff = cutoffs.get(org.id);
+        return cutoff !== undefined && org.kit_status_at !== null && org.kit_status_at.getTime() <= cutoff.getTime();
+      })
+      .map((org) => org.id);
+  });
+}
+
+/**
+ * Where each organization's transcript retention ends now: `now` less its `transcript_retention_days`
+ * (calls.org_settings), or 1 calendar year without one, as the database counts years. Read as the calls
+ * module.
+ */
+async function transcriptCutoffs(tx: AnyTransaction, orgIds: string[], now: Date): Promise<Map<string, Date>> {
+  const rows = await inModule(tx, 'calls', (db) =>
+    sql<{ org_id: string; cutoff: Date }>`
+      select z.org_id, case
+          when s.transcript_retention_days is null
             then ${now}::timestamptz - make_interval(years => ${RETENTION_DEFAULTS.TRANSCRIPTS_YEARS})
-          else ${now}::timestamptz - make_interval(days => o.transcript_retention_days)
-        end
-        and not exists (select 1 from deletions d where d.org_id = o.id and d.subject = 'org')
-      order by o.id`.execute(platformDb(tx)),
+          else ${now}::timestamptz - make_interval(days => s.transcript_retention_days)
+        end as cutoff
+      from unnest(${orgIds}::text[]) as z (org_id)
+      left join calls.org_settings s on s.org_id = z.org_id`.execute(db),
   );
-  return rows.rows.map((row) => row.id);
+  return new Map(rows.rows.map((row) => [row.org_id, row.cutoff]));
 }
 
 /** What the purge job is given: IDs only. */
@@ -102,30 +179,33 @@ export type QueuePurge = (tx: PlatformTransaction, task: OrgPurgeTask) => Promis
  */
 export async function startPurge(s: Services, orgId: string, queue: QueuePurge): Promise<string | null> {
   return withPlatform(s.db, async (tx) => {
-    const db = platformDb(tx);
-    // Locks the organization, so two sweeps never start two purges of it.
-    await sql`select 1 from orgs where id = ${orgId} for update`.execute(db);
-    const existing = await db
-      .selectFrom('deletions')
-      .select('id')
-      .where('org_id', '=', orgId)
-      .where('subject', '=', 'org')
-      .executeTakeFirst();
-    if (existing !== undefined) return null;
-    const row = await db
-      .insertInto('deletions')
-      .values({
-        id: newId('deletion', s.now().getTime()),
-        org_id: orgId,
-        subject: 'org',
-        subject_id: orgId,
-        actor: SYSTEM_ACTOR,
-        requested_at: s.now(),
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    const row = await core(tx, async (db) => {
+      // Locks the organization, so two sweeps never start two purges of it.
+      await sql`select 1 from core.orgs where id = ${orgId} for update`.execute(db);
+      const existing = await db
+        .selectFrom('core.deletions')
+        .select('id')
+        .where('org_id', '=', orgId)
+        .where('subject', '=', 'org')
+        .executeTakeFirst();
+      if (existing !== undefined) return null;
+      return db
+        .insertInto('core.deletions')
+        .values({
+          id: newId('deletion', s.now().getTime()),
+          org_id: orgId,
+          subject: 'org',
+          subject_id: orgId,
+          actor: SYSTEM_ACTOR,
+          requested_at: s.now(),
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    });
+    if (row === null) return null;
     await domain(s, 'deletionLog').append(deletionRecord(row));
-    await queue(tx, { orgId, deletionId: row.id });
+    // The job is sent as core, the module the purge belongs to (the sender checks it).
+    await core(tx, () => queue(tx, { orgId, deletionId: row.id }));
     return row.id;
   });
 }
@@ -133,13 +213,15 @@ export async function startPurge(s: Services, orgId: string, queue: QueuePurge):
 /** Every `running` organization purge: the sweep queues them all again (infra Q2). */
 export async function runningPurges(s: Services): Promise<OrgPurgeTask[]> {
   const rows = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('deletions')
-      .select(['id', 'org_id'])
-      .where('subject', '=', 'org')
-      .where('status', '=', 'running')
-      .orderBy('id')
-      .execute(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.deletions')
+        .select(['id', 'org_id'])
+        .where('subject', '=', 'org')
+        .where('status', '=', 'running')
+        .orderBy('id')
+        .execute(),
+    ),
   );
   return rows.map((row) => ({ orgId: row.org_id, deletionId: row.id }));
 }
@@ -159,31 +241,33 @@ async function saveStore(
   store: DeletionStoreRecord,
   replace = false,
 ): Promise<DeletionStoreRecord[]> {
-  const row = await withPlatform(s.db, async (tx) => {
-    const db = platformDb(tx);
-    const current = await db
-      .selectFrom('deletions')
-      .selectAll()
-      .where('id', '=', deletionId)
-      .forUpdate()
-      .executeTakeFirstOrThrow();
-    const stores = (current.stores as DeletionStoreRecord[]).map((known) => ({ ...known }));
-    const known = stores.find((entry) => entry.store === store.store && entry.adapter === store.adapter);
-    if (known === undefined) stores.push(store);
-    else if (replace) stores[stores.indexOf(known)] = store;
-    else {
-      for (const [item, count] of Object.entries(store.counts)) known.counts[item] = (known.counts[item] ?? 0) + count;
-      known.verified_at = store.verified_at;
-    }
-    return db
-      .updateTable('deletions')
-      .set({ stores: JSON.stringify(stores) })
-      .where('id', '=', deletionId)
-      .returningAll()
-      .executeTakeFirstOrThrow();
-  });
+  const row = await withPlatform(s.db, (tx) =>
+    core(tx, async (db) => {
+      const current = await db
+        .selectFrom('core.deletions')
+        .selectAll()
+        .where('id', '=', deletionId)
+        .forUpdate()
+        .executeTakeFirstOrThrow();
+      const stores = storesOf(current).map((known) => ({ ...known, counts: { ...known.counts } }));
+      const known = stores.find((entry) => entry.store === store.store && entry.adapter === store.adapter);
+      if (known === undefined) stores.push(store);
+      else if (replace) stores[stores.indexOf(known)] = store;
+      else {
+        for (const [item, count] of Object.entries(store.counts))
+          known.counts[item] = (known.counts[item] ?? 0) + count;
+        known.verified_at = store.verified_at;
+      }
+      return db
+        .updateTable('core.deletions')
+        .set({ stores: JSON.stringify(storedStores(stores)) })
+        .where('id', '=', deletionId)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+    }),
+  );
   await domain(s, 'deletionLog').append(deletionRecord(row));
-  return row.stores as DeletionStoreRecord[];
+  return storesOf(row);
 }
 
 /**
@@ -193,12 +277,14 @@ async function saveStore(
  */
 async function releaseNumbers(s: Services, orgId: string): Promise<{ released: number; kept: number }> {
   const numbers = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('phone_numbers')
-      .select(['id', 'credential_id'])
-      .where('org_id', '=', orgId)
-      .orderBy('id')
-      .execute(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.phone_numbers')
+        .select(['id', 'credential_id'])
+        .where('org_id', '=', orgId)
+        .orderBy('id')
+        .execute(),
+    ),
   );
   const credentials = domain(s, 'credentials');
   let released = 0;
@@ -254,27 +340,32 @@ async function purgeObjects(s: Services, deletionId: string, orgId: string): Pro
 }
 
 /**
- * The organization tables the database's catalog lists (an `org_id` column in `public`), but those the
- * purge keeps, ordered children before parents by their foreign keys.
+ * The organization tables the database's catalog lists in one module's schema (an `org_id` column),
+ * schema-qualified, but those the purge keeps, ordered children before parents by their foreign keys
+ * inside that schema. Read as that module's platform role.
  */
-export async function purgeTables(s: Services): Promise<string[]> {
-  const { tables, edges } = await withPlatform(s.db, async (tx) => {
-    const db = platformDb(tx);
-    const tables = await sql<{ name: string }>`
-      select c.relname as name
-      from pg_class c
-      join pg_namespace n on n.oid = c.relnamespace
-      join pg_attribute a on a.attrelid = c.oid and a.attname = 'org_id' and not a.attisdropped
-      where n.nspname = 'public' and c.relkind in ('r', 'p') and not c.relispartition
-      order by c.relname`.execute(db);
-    const edges = await sql<{ child: string; parent: string }>`
-      select child.relname as child, parent.relname as parent
-      from pg_constraint k
-      join pg_class child on child.oid = k.conrelid
-      join pg_class parent on parent.oid = k.confrelid
-      where k.contype = 'f' and k.connamespace = 'public'::regnamespace and k.conrelid <> k.confrelid`.execute(db);
-    return { tables: tables.rows.map((row) => row.name), edges: edges.rows };
-  });
+export async function purgeTables(s: Services, module: ModuleName): Promise<string[]> {
+  const { tables, edges } = await withPlatform(s.db, (tx) =>
+    inModulePlatform(tx, module, async (db) => {
+      const tables = await sql<{ name: string }>`
+        select n.nspname || '.' || c.relname as name
+        from pg_class c
+        join pg_namespace n on n.oid = c.relnamespace
+        join pg_attribute a on a.attrelid = c.oid and a.attname = 'org_id' and not a.attisdropped
+        where n.nspname = ${module} and c.relkind in ('r', 'p') and not c.relispartition
+        order by c.relname`.execute(db);
+      const edges = await sql<{ child: string; parent: string }>`
+        select cn.nspname || '.' || child.relname as child, pn.nspname || '.' || parent.relname as parent
+        from pg_constraint k
+        join pg_class child on child.oid = k.conrelid
+        join pg_namespace cn on cn.oid = child.relnamespace
+        join pg_class parent on parent.oid = k.confrelid
+        join pg_namespace pn on pn.oid = parent.relnamespace
+        where k.contype = 'f' and cn.nspname = ${module} and pn.nspname = ${module}
+          and k.conrelid <> k.confrelid`.execute(db);
+      return { tables: tables.rows.map((row) => row.name), edges: edges.rows };
+    }),
+  );
   const purged = tables.filter((name) => !KEPT_TABLES.includes(name));
   const children = new Map<string, Set<string>>(purged.map((name) => [name, new Set<string>()]));
   for (const { child, parent } of edges) {
@@ -296,39 +387,56 @@ export async function purgeTables(s: Services): Promise<string[]> {
   return ordered;
 }
 
-async function countRows(s: Services, table: string, orgId: string): Promise<number> {
+/**
+ * A table's key in the record's counts: its schema and name joined by `_` (`calls.turns` is
+ * `calls_turns`), since the contracts' counts take snake_case names and two schemas may share a name.
+ */
+export function countKey(table: string): string {
+  return table.replace('.', '_');
+}
+
+async function countRows(s: Services, module: ModuleName, table: string, orgId: string): Promise<number> {
   const result = await withPlatform(s.db, (tx) =>
-    sql<{ n: string }>`select count(*) as n from ${sql.table(table)} where org_id = ${orgId}`.execute(platformDb(tx)),
+    inModulePlatform(tx, module, (db) =>
+      sql<{ n: string }>`select count(*) as n from ${sql.table(table)} where org_id = ${orgId}`.execute(db),
+    ),
   );
   return Number(result.rows[0]?.n ?? 0);
 }
 
 /**
- * Step 4: the rows of every table, in batches, each table counted first and checked empty after. Each
- * table's count is saved on the record as soon as it is done (summed with an earlier attempt's), and
- * the store verified once the last is; answers the record's totals, every attempt included.
+ * Step 4: the rows of every table, module by module (PURGE_MODULES), in batches, each table counted
+ * first and checked empty after. Each table's count is saved on the record as soon as it is done
+ * (summed with an earlier attempt's), by its `countKey` (`<schema>_<table>`), and the store verified once the
+ * last is; answers the record's totals, every attempt included.
  */
 async function purgeRows(s: Services, deletionId: string, orgId: string): Promise<Record<string, number>> {
   const database = { store: 'database' as const, adapter: 'postgres' };
-  for (const table of await purgeTables(s)) {
-    const counted = await countRows(s, table, orgId);
-    let deleted = 0;
-    while (counted > 0) {
-      const result = await withPlatform(s.db, (tx) =>
-        sql`delete from ${sql.table(table)} where (tableoid, ctid) in (
-              select tableoid, ctid from ${sql.table(table)} where org_id = ${orgId} limit ${ORG_PURGE_BATCH})`.execute(
-          platformDb(tx),
-        ),
-      );
-      const n = Number(result.numAffectedRows ?? 0n);
-      deleted += n;
-      if (n === 0) break;
-    }
-    if (deleted > 0) await saveStore(s, deletionId, { ...database, counts: { [table]: deleted }, verified_at: null });
-    // A delete that row-level security filtered away reports fewer rows than were counted (7.7 step 3).
-    const left = await countRows(s, table, orgId);
-    if (deleted < counted || left > 0) {
-      throw new OrgPurgeIncompleteError(`${table}: counted ${counted}, deleted ${deleted}, ${left} left`);
+  for (const module of PURGE_MODULES) {
+    for (const table of await purgeTables(s, module)) {
+      const counted = await countRows(s, module, table, orgId);
+      let deleted = 0;
+      while (counted > 0) {
+        const result = await withPlatform(s.db, (tx) =>
+          inModulePlatform(tx, module, (db) =>
+            sql`delete from ${sql.table(table)} where (tableoid, ctid) in (
+                  select tableoid, ctid from ${sql.table(table)} where org_id = ${orgId} limit ${ORG_PURGE_BATCH})`.execute(
+              db,
+            ),
+          ),
+        );
+        const n = Number(result.numAffectedRows ?? 0n);
+        deleted += n;
+        if (n === 0) break;
+      }
+      if (deleted > 0) {
+        await saveStore(s, deletionId, { ...database, counts: { [countKey(table)]: deleted }, verified_at: null });
+      }
+      // A delete that row-level security filtered away reports fewer rows than were counted (7.7 step 3).
+      const left = await countRows(s, module, table, orgId);
+      if (deleted < counted || left > 0) {
+        throw new OrgPurgeIncompleteError(`${table}: counted ${counted}, deleted ${deleted}, ${left} left`);
+      }
     }
   }
   const stores = await saveStore(s, deletionId, { ...database, counts: {}, verified_at: s.now().toISOString() });
@@ -336,10 +444,14 @@ async function purgeRows(s: Services, deletionId: string, orgId: string): Promis
   return { ...(saved?.counts ?? {}) };
 }
 
-/** The `orgs` row kept for its usage, without what it says about the organization (QUESTIONS.md Q32). */
+/**
+ * The `core.orgs` row kept for its usage, without what it says about the organization (QUESTIONS.md
+ * Q32). Its backup number, which the row held before the split, was in calls.org_settings, whose row
+ * step 4 deleted.
+ */
 async function scrubOrg(s: Services, orgId: string): Promise<void> {
   await withPlatform(s.db, (tx) =>
-    platformDb(tx).updateTable('orgs').set({ name: orgId, backup_number: null }).where('id', '=', orgId).execute(),
+    core(tx, (db) => db.updateTable('core.orgs').set({ name: orgId }).where('id', '=', orgId).execute()),
   );
 }
 
@@ -353,13 +465,15 @@ export type OrgPurgeOutcome = 'verified' | 'not_running';
 export async function purgeOrg(s: Services, task: OrgPurgeTask): Promise<OrgPurgeOutcome> {
   const { orgId, deletionId } = task;
   const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('deletions')
-      .selectAll()
-      .where('id', '=', deletionId)
-      .where('org_id', '=', orgId)
-      .where('subject', '=', 'org')
-      .executeTakeFirst(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.deletions')
+        .selectAll()
+        .where('id', '=', deletionId)
+        .where('org_id', '=', orgId)
+        .where('subject', '=', 'org')
+        .executeTakeFirst(),
+    ),
   );
   if (row === undefined) return 'not_running';
   if (row.status === 'verified') {
@@ -383,13 +497,15 @@ export async function purgeOrg(s: Services, task: OrgPurgeTask): Promise<OrgPurg
   await scrubOrg(s, orgId);
 
   const verified = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .updateTable('deletions')
-      .set({ status: 'verified', verified_at: s.now() })
-      .where('id', '=', deletionId)
-      .where('status', '=', 'running')
-      .returningAll()
-      .executeTakeFirst(),
+    core(tx, (db) =>
+      db
+        .updateTable('core.deletions')
+        .set({ status: 'verified', verified_at: s.now() })
+        .where('id', '=', deletionId)
+        .where('status', '=', 'running')
+        .returningAll()
+        .executeTakeFirst(),
+    ),
   );
   if (verified !== undefined) await domain(s, 'deletionLog').append(deletionRecord(verified));
   return 'verified';

@@ -132,13 +132,13 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** `CallSchema` has `contact_id` and a non-null `carrier`; `calls` has no contact column, and `carrier` is null until known.
 
-**Reading.** `contact_id` is null until a column holds it (a change request for F2 if a call package needs it). A null carrier is shown as an empty string.
+**Reading.** `contact_id` is null until a column holds it (a change request for F2 if a call package needs it). A null carrier is shown as an empty string. Since the split by module, `/v1/calls` is modules/calls/history's, which keeps this reading.
 
 ### Q25. Can a call in progress be deleted?
 
 **Design.** 10.4: "Delete a call for good, with its transcript and recording".
 
-**Reading.** No: a call not ended or failed answers 409, because the runner is still writing its turns and recording. Deleting removes the row (its legs, turns, state and commands go with it; its usage stays with `call_id` null) and, in the same transaction, queues `calls.delete_recording` with the organization, call and object key only. That job deletes the key in every store and throws while any store fails, so pg-boss tries it again (60 s doubling to an hour, 30 retries, about a day); a store that no longer has the object counts as deleted. The answer is 204 once the row is gone. A job that still fails after its retries is a dead letter, and the runbook says what to do.
+**Reading.** No: a call not ended or failed answers 409, because the runner is still writing its turns and recording. Deleting removes the row (its legs, turns, state and commands go with it; its usage stays with `call_id` null) and, in the same transaction, queues `calls.delete_recording` with the organization, call and object key only. That job deletes the key in every store and throws while any store fails, so pg-boss tries it again (60 s doubling to an hour, 30 retries, about a day); a store that no longer has the object counts as deleted. The answer is 204 once the row is gone. A job that still fails after its retries is a dead letter, and the runbook says what to do. Since the split by module, the route and the job are modules/calls/history's.
 
 ### Q26. What do an audit entry's `action`, `path` and `operator` hold?
 
@@ -160,13 +160,13 @@ What the design and the brief don't answer, with the reading this package takes 
 
 ### Q29. What does an operator's hang-up say, and what if the runner's service isn't wired?
 
-**Reading.** The `end` command's reason is `Ended by DevResponse staff: <reason>`, cut to 200 characters (`EndCallInput`). A call row with `ended_at` set answers 409 and an unknown ID 404; an outbound call without a task (which the table forbids) 409. Until W1-RUN's `calls` service is wired the route answers 500 (`ServiceNotWiredError`), as briefs Q12 says.
+**Reading.** The `end` command's reason is `Ended by DevResponse staff: <reason>`, cut to 200 characters (`EndCallInput`). A call row with `ended_at` set answers 409 and an unknown ID 404; an outbound call without a task (which the table forbids) 409. Until W1-RUN's `calls` service is wired the route answers 500 (`ServiceNotWiredError`), as briefs Q12 says. Since the split by module, the route is modules/calls/history's; the audit log still files it under the call's organization (`callOrg`).
 
 ### Q30. Retention purge: when, from what, and what if a store fails?
 
 **Design.** 12: recordings 90 days, transcripts, turns and summaries 1 year, usage 7 years; "A nightly job purges what has expired".
 
-**Reading.** Job `retention.purge` at 03:17 UTC, exclusive. Ages count from the call's start. An organization's own setting in days counts in days; the defaults count calendar years in the database (`make_interval`). A recording is deleted from every store, then its key is cleared; one a store failed on keeps its key and is tried the next night, with an error line for the operator. Turns are deleted and summaries cleared together. Usage older than 7 calendar years is deleted for all organizations. Archived calls are purged the same way.
+**Reading.** Job `retention.purge` at 03:17 UTC, exclusive. Ages count from the call's start. An organization's own setting in days counts in days; the defaults count calendar years in the database (`make_interval`). A recording is deleted from every store, then its key is cleared; one a store failed on keeps its key and is tried the next night, with an error line for the operator. Turns are deleted and summaries cleared together. Usage older than 7 calendar years is deleted for all organizations. Archived calls are purged the same way. Since the split by module, the calls' part is modules/calls/history's `calls.retention_purge` (same time and rules), and `retention.purge` deletes old usage only (`billing.usage`).
 
 ### Q31. What becomes of a purged organization's phone numbers?
 
@@ -178,13 +178,13 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** 12 keeps usage 7 years, and `usage` references `orgs`. Briefs Q14 leaves the row to the builder.
 
-**Reading.** It is kept, with `kit_status` `deleted`, so the usage and the `deletions` record keep their organization. The purge replaces its name with its ID and clears its backup number, the only columns that describe the organization; its settings stay, since they say nothing about anyone.
+**Reading.** It is kept, with `kit_status` `deleted`, so the usage and the `deletions` record keep their organization. The purge replaces its name with its ID and clears its backup number, the only columns that describe the organization; its settings stay, since they say nothing about anyone. Since the split by module, the backup number and the call settings are in `calls.org_settings`, an organization table of the calls module, which step 4 deletes; `core.orgs` keeps the scrubbed name, time zone and locale.
 
 ### Q33. When does the purge start, and what does its record list?
 
 **Design.** Briefs Q14: once the kit deleted the organization longer ago than its transcript retention. Brief: pick up every `running` purge, not only the ones the job queued (infra Q2).
 
-**Reading.** A nightly sweep, `orgs.purge_sweep` at 03:47 UTC (after the retention purge), starts every due organization that has no `deletions` row of subject `org` yet, and queues `orgs.purge` again for every `running` one; `orgs.purge` is keyed by the organization, so one run at a time. The tables are every table in `public` with an `org_id` column, read from the catalog at each run, but `orgs`, `usage` and `deletions`. The record lists the `search_index` stores `knowledgePurge.dropSpaces` answers, as they are (each call answers for every index, so the last call's answer replaces an earlier one; none when nothing lives outside the database); one `object_storage` store per storage adapter with its `objects`; and one `database` store with the rows of each table that had any. A store's counts are saved on the row as its step ends (the database's after each table, verified once the last is done) and summed on a retry, and `knowledgePurge.afterPurge` gets the record's totals, every attempt included, and every change of the row is logged after it commits (contracts Q245).
+**Reading.** A nightly sweep, `orgs.purge_sweep` at 03:47 UTC (after the retention purge), starts every due organization that has no `deletions` row of subject `org` yet, and queues `orgs.purge` again for every `running` one; `orgs.purge` is keyed by the organization, so one run at a time. The tables are every table with an `org_id` column, read from the catalog at each run, but `core.orgs`, `billing.usage` and `core.deletions`; since the split by module, read per module schema (every module but core first, then core, since only core's tables are referred to across schemas) and deleted as that module's platform role. The database store counts each table as `<schema>_<table>` (the contracts' counts take snake_case names), and `afterPurge` gets those keys. `core.deletions.stores` is a JSON object (its check) keyed `<store>:<adapter>`, each entry with its place in the list; `deletionRecord` gives the list back. The record lists the `search_index` stores `knowledgePurge.dropSpaces` answers, as they are (each call answers for every index, so the last call's answer replaces an earlier one; none when nothing lives outside the database); one `object_storage` store per storage adapter with its `objects`; and one `database` store with the rows of each table that had any. A store's counts are saved on the row as its step ends (the database's after each table, verified once the last is done) and summed on a retry, and `knowledgePurge.afterPurge` gets the record's totals, every attempt included, and every change of the row is logged after it commits (contracts Q245).
 
 ### Q34. How do an organization's trunks follow its OpenAI key?
 
@@ -212,3 +212,16 @@ What the design and the brief don't answer, with the reading this package takes 
 - **A voicemail** is a message, but no agent's: the agent couldn't pick up.
 - **Permissions.** Each section follows the rule of the list it counts (`isRequestAllowed` on that route group) and is null without it. Agents' results need the calls' and the agents' permissions, because they name agents.
 - All figures come from one repeatable-read snapshot, so they add up. The tables belong to other packages; this one only counts their rows.
+- **Since the split by module**, each module's figures are read as that module, one after another in the same transaction, and added up in TypeScript. The old `messages` are calls.callback_requests taken on a call, calls.voicemails (with the urgency and callback of the request taken from the voicemail, if any) and chat.handoff_requests; a callback is asked for when `callback` isn't `none`. Facts are knowledge.facts (hours and closures), services appointments.services (a service deleted since shows no name), documents knowledge.docs and placed calls calls.tasks. A contact merged into another isn't counted.
+
+### Q36. Who merges contacts, and what do the contact events carry?
+
+**Design.** Port brief rule 6: contacts publish `core.contact.created.v1`, `.updated.v1`, `.merged.v1` and `.deleted.v1` with `{ contact_id, identities: [{ kind, value_norm }], merged_into_id? }`, so calls and chat set their own `contact_id` (the old triggers could not cross modules). The core baseline has `core.contacts.merged_into_id`; no route merges contacts.
+
+**Reading.** `PgContactService.merge(tx, loser, winner)` moves the loser's identities to the winner (each stays primary only where the winner has none of that kind), sets the loser's `merged_into_id`, and publishes `merged` for the loser (the identities it gave) and `updated` for the winner (all its identities now). `updated` is published only when the identities change (phone or email added, changed or removed), not for a name, time zone, locale or block. Each event's version is the contact's row version after the change; `deleted` takes the next version, since a delete leaves the row's version where the last change left it. A merged contact leaves `/v1/contacts` and the dashboard's count, and can't be merged again. A route for merging is left to a later change.
+
+### Q37. Which usage kinds does `/v1/usage` show?
+
+**Design.** `billing.usage` keeps `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms_segments`, `mms`, `emails`, `ai_chat_replies` and `amd`, one row per source and kind (`source_module`, `source_id`); the API's kinds are `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms` and `amd`.
+
+**Reading.** `sms_segments` is shown as `sms`; `mms`, `emails` and `ai_chat_replies` are left out of `/v1/usage` and `/v1/ops/usage` until the API lists them (a contracts change). Nothing is lost: the rows stay in `billing.usage`.

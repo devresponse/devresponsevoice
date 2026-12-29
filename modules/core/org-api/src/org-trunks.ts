@@ -13,7 +13,8 @@
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { type Carrier, VendorError } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
+import { core } from './db.ts';
 import { type OrgOrigination, type OriginationAddress, orgOrigination } from './numbers.ts';
 
 /** What one pass did, by trunk ID. */
@@ -59,14 +60,16 @@ function messageOf(error: unknown): string {
 export async function keepOrgTrunks(s: Services, options: { orgIds?: readonly string[] } = {}): Promise<OrgTrunkPass> {
   const { orgIds } = options;
   if (orgIds !== undefined && orgIds.length === 0) return { changed: [], unchanged: [], failed: [] };
-  const rows = await withPlatform(s.db, (tx) => {
-    let query = platformDb(tx)
-      .selectFrom('trunks')
-      .select(['id', 'org_id', 'name', 'carrier', 'credential_id', 'origination'])
-      .where('org_id', 'is not', null);
-    if (orgIds !== undefined) query = query.where('org_id', 'in', [...orgIds]);
-    return query.orderBy('org_id').orderBy('id').execute();
-  });
+  const rows = await withPlatform(s.db, (tx) =>
+    core(tx, (db) => {
+      let query = db
+        .selectFrom('core.trunks')
+        .select(['id', 'org_id', 'name', 'carrier', 'credential_id', 'origination'])
+        .where('org_id', 'is not', null);
+      if (orgIds !== undefined) query = query.where('org_id', 'in', [...orgIds]);
+      return query.orderBy('org_id').orderBy('id').execute();
+    }),
+  );
   const pass: OrgTrunkPass = { changed: [], unchanged: [], failed: [] };
   const wanted = new Map<string, Promise<OrgOrigination>>();
   for (const { org_id: orgId, ...rest } of rows) {
@@ -122,15 +125,17 @@ async function pointTrunk(s: Services, row: TrunkRow, want: OrgOrigination): Pro
   // the dialer's termination stay as they are (QUESTIONS.md Q34).
   const ref = await carrier.ensureTrunk({ name: row.name, origination: want.origination });
   await withOrg(s.db, row.org_id, (tx) =>
-    orgDb(tx)
-      .updateTable('trunks')
-      .set({
-        origination: JSON.stringify(want.origination),
-        carrier_trunk_id: ref.carrierTrunkId,
-        termination_uri: ref.terminationUri,
-      })
-      .where('id', '=', row.id)
-      .execute(),
+    core(tx, (db) =>
+      db
+        .updateTable('core.trunks')
+        .set({
+          origination: JSON.stringify(want.origination),
+          carrier_trunk_id: ref.carrierTrunkId,
+          termination_uri: ref.terminationUri,
+        })
+        .where('id', '=', row.id)
+        .execute(),
+    ),
   );
   s.logger.info('organization trunk origination changed', {
     org_id: row.org_id,

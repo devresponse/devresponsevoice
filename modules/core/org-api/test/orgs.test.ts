@@ -4,12 +4,12 @@
 
 import type { KitCaller } from '@devresponse/voice-contracts';
 import { FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { readOrg } from '../src/org-settings.ts';
 import { caller, OPERATOR, type TestApi, testApi } from './api-harness.ts';
-import { ManualClock } from './helpers.ts';
+import { asPlatform, ManualClock } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_orgs_a';
@@ -29,9 +29,10 @@ let limits: FakeBillingLimits;
 let api: TestApi;
 
 beforeEach(async () => {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).deleteFrom('orgs').where('id', 'like', 'org_orgs_%').execute(),
+  await asPlatform(database, 'calls', (db) =>
+    db.deleteFrom('calls.org_settings').where('org_id', 'like', 'org_orgs_%').execute(),
   );
+  await asPlatform(database, 'core', (db) => db.deleteFrom('core.orgs').where('id', 'like', 'org_orgs_%').execute());
   await database.seedOrg(ORG, { name: 'Acme', timezone: 'America/Toronto', locale: 'en-CA' });
   await database.seedOrg(OTHER, { name: 'Beta' });
   limits = new FakeBillingLimits({ now: clock.now });
@@ -145,8 +146,13 @@ describe('/v1/org', () => {
   });
 
   it('shows outbound enabled once accepted and while the account allows it', async () => {
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ outbound_enabled_at: NOW }).where('id', '=', ORG).execute(),
+    // The outbound acceptance lives in the calls module's settings (calls.org_settings).
+    await asPlatform(database, 'calls', (db) =>
+      db
+        .insertInto('calls.org_settings')
+        .values({ org_id: ORG, outbound_enabled_at: NOW })
+        .onConflict((oc) => oc.column('org_id').doUpdateSet({ outbound_enabled_at: NOW }))
+        .execute(),
     );
     limits.seedAccount(ORG, {
       state: 'managed',
@@ -200,9 +206,9 @@ describe('/v1/ops/orgs', () => {
       (await api.call('PUT', '/v1/ops/orgs/org_orgs_later', 'operator', { timezone: 'America/Toronto', locale: 'en' }))
         .status,
     ).toBe(503);
-    const rows = await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .selectFrom('orgs')
+    const rows = await asPlatform(database, 'core', (db) =>
+      db
+        .selectFrom('core.orgs')
         .select('id')
         .where('id', 'in', ['org_orgs_susp', 'org_orgs_none', 'org_orgs_later'])
         .execute(),
@@ -253,8 +259,8 @@ describe('/v1/ops/orgs', () => {
     expect(
       (await api.call('POST', `/v1/ops/orgs/${ORG}/suspend`, 'operator', { reason: 'Again' })).body.suspended_at,
     ).toBe(NOW.toISOString());
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ kit_status: 'suspended' }).where('id', '=', OTHER).execute(),
+    await asPlatform(database, 'core', (db) =>
+      db.updateTable('core.orgs').set({ kit_status: 'suspended' }).where('id', '=', OTHER).execute(),
     );
     const listed = await api.call('GET', '/v1/ops/orgs?suspended=true', 'operator');
     expect(

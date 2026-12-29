@@ -52,30 +52,29 @@ An organization's own trunk (`voice-<org id>`, a `trunks` row with an `org_id`) 
 - `organization trunk left as it was; the next pass tries again`: the carrier refused the change (`error` starts with the kind), the account that holds the trunk has no credential any more (the organization removed its own carrier account), or the origination couldn't be worked out (an engine's operator key isn't set). The row keeps its old origination, so every pass tries again until it works. For a refusal, check that carrier account's health and credential. For a removed account, the trunk and its numbers stay in the organization's own account, where Voice can't reach them until the organization adds that account's credential again.
 - After a quota failure, the breaker on the key's account opens at once and the trunk moves to the operator's project. It stays there while the breaker is half-open, and points back once other work on the key, such as a call's summary, closes the breaker (QUESTIONS.md Q34).
 - The job sends the carrier only the origination, so the trunk's disaster recovery URL stays the one the safety net set.
-- To check a trunk by hand: `select id, org_id, name, carrier, credential_id, origination, updated_at from trunks where org_id = '<org id>';` shows the origination last sent and when the row last changed. In the carrier's console, the trunk named `name` in the account of `credential_id` (`env:twilio` is the operator's account) should list the same addresses. Each address names the OpenAI project in its user part (`sip:<project id>@…`).
+- To check a trunk by hand: `select id, org_id, name, carrier, credential_id, origination, updated_at from core.trunks where org_id = '<org id>';` (as `voice_core_platform`) shows the origination last sent and when the row last changed. In the carrier's console, the trunk named `name` in the account of `credential_id` (`env:twilio` is the operator's account) should list the same addresses. Each address names the OpenAI project in its user part (`sip:<project id>@…`).
 
 ## Calls and recordings
 
-- `a call names a recording that is in no store`: the call's `recording_key` points at an object neither store has. The API answers 404 for its recording. Check the runner's recording upload for that call.
-- `an object could not be deleted from a store` with a `key` under `orgs/<org>/recordings/`, from `calls.delete_recording`: a call was deleted for good and its recording is still in that store. The `calls.delete_recording` job that logged it fails and is tried again on its own (60 s doubling to an hour, for about a day), so check that store's credentials and health. A `calls.delete_recording` job that becomes a dead letter (`job.dead`) has given up: fix the store, then retry it in `/v1/ops/jobs`, or delete the key in that store by hand.
+Moved to the calls module with `/v1/calls` and `calls.delete_recording`: modules/calls/history runbook.md.
 
 ## Health and the heartbeat
 
-`GET /v1/ops/health` lists edge and runner copies whose heartbeat is under 90 s old. A copy missing from the list while it runs logs `heartbeat could not be written` (the database is unreachable from it, or the migration `org_api_copies` isn't applied). Parser copies never appear: check them with the parser checks. `leases.lapsed` above 0 for more than a minute means a runner copy died holding calls; the runner's own takeover settles them.
+`GET /v1/ops/health` lists edge and runner copies whose heartbeat is under 90 s old. A copy missing from the list while it runs logs `heartbeat could not be written` (the database is unreachable from it, or the ops baseline with `ops.instances` isn't applied). Parser copies never appear: check them with the parser checks. `leases.lapsed` above 0 for more than a minute means a runner copy died holding calls; the runner's own takeover settles them.
 
 ## Retention purge (`retention.purge`, 03:17 UTC)
 
-Logs `retention purge done` with its counts. `retention purge left recordings a store could not delete` means a store failed deletes: check that store's credentials and health; the keys stay on the calls and the next night tries again. To run it now, send the job from `drv` or retry its last run in `/v1/ops/jobs`.
+Logs `retention purge done` with the usage rows it deleted (older than 7 years, `billing.usage`). The recordings, turns and summaries are purged by the calls module's `calls.retention_purge` (modules/calls/history runbook.md). To run it now, send the job from `drv` or retry its last run in `/v1/ops/jobs`.
 
 ## Organization purge (`orgs.purge_sweep`, 03:47 UTC, and `orgs.purge`)
 
-An organization the kit deleted is purged once it has been deleted for its transcript retention (1 calendar year by default). The sweep logs `organization purge sweep done` with how many it `started` and how many are `running`. Each purge has a `deletions` row (subject `org`) and entries in the deletion log; `orgs.purge` logs `organization purge done` with outcome `verified`.
+An organization the kit deleted is purged once it has been deleted for its transcript retention (1 calendar year by default). The sweep logs `organization purge sweep done` with how many it `started` and how many are `running`. Each purge has a `core.deletions` row (subject `org`) and entries in the deletion log; `orgs.purge` logs `organization purge done` with outcome `verified`.
 
 - A purge can't start while the deletion log's bucket is down: the sweep fails and tries again (contracts Q245).
-- `orgs.purge` attempts failing with `OrgPurgeIncompleteError`: a store failed to delete objects under `orgs/<org>/`, or a table still had rows after its batches (the message names the table and its counts). Check that store's health, or for a table, whether something still writes rows for a deleted organization. Failures of the number release (Q31) or of `knowledgePurge.dropSpaces` (a search index) also fail the attempt.
+- `orgs.purge` attempts failing with `OrgPurgeIncompleteError`: a store failed to delete objects under `orgs/<org>/`, or a table still had rows after its batches (the message names the table and its counts). Check that store's health, or for a table (named `<schema>.<table>`), whether something still writes rows for a deleted organization. Each module's tables are deleted as that module's platform role; a table that role may not delete from fails the same way. Failures of the number release (Q31) or of `knowledgePurge.dropSpaces` (a search index) also fail the attempt.
 - The job retries for about a day, then becomes a dead letter (`job.dead`). The next night's sweep queues every `running` purge again, so fixing the cause is enough; to run it sooner, retry it in `/v1/ops/jobs`.
 - After a restore, the replay writes logged purges back as `running`; the next sweep finishes them (infra QUESTIONS.md Q2). To finish sooner, send `orgs.purge_sweep` from `drv`.
-- The organization's `orgs` row, its usage and its `deletions` record stay (QUESTIONS.md Q32).
+- The organization's `core.orgs` row, its `billing.usage` and its `core.deletions` record stay (QUESTIONS.md Q32).
 - `organization purge left a number in the organization's own carrier account`: the number is theirs and stays in their carrier account; only its row is gone (Q31). Numbers in the operator's account are released.
 
 ## A bad prompt has gone live (13.4)

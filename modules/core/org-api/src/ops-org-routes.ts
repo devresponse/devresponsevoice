@@ -3,7 +3,8 @@
 // (contracts Q253: W1-LIM treats an organization without one as `free`). Allowances and the outbound
 // switch of a managed account go through W1-LIM's `limits` service; for any other account
 // `allowances` is null and `outbound_allowed` is whether `effect().outbound` is anything but `off`.
-// Suspend and resume set and clear `operator_suspended_at` (contracts Q255).
+// Suspend and resume set and clear `operator_suspended_at` (contracts Q255). Enabling also gives the
+// organization its call settings row with the defaults (`writeCallSettings`, a nested calls write).
 
 import {
   assertIfMatch,
@@ -22,10 +23,14 @@ import {
   OPS_ORG_CHANGE_EXTRA_PERMISSIONS,
   type OrgId,
 } from '@devresponse/voice-contracts';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type CoreOrgsTable, withOrg, withPlatform } from '@devresponse/voice-db';
+import type { Selectable } from 'kysely';
+import { core } from './db.ts';
 import { kitClientFor } from './kit.ts';
 import { KitLookupError } from './kit-client.ts';
-import type { OrgRow } from './org-settings.ts';
+import { writeCallSettings } from './org-settings.ts';
+
+type OrgRow = Selectable<CoreOrgsTable>;
 
 type Router = ReturnType<typeof createRouter>;
 type ServicesOf = Parameters<typeof domain>[0];
@@ -40,7 +45,7 @@ export async function opsOrgJson(s: ServicesOf, row: OrgRow) {
   return {
     id: row.id,
     name: row.name,
-    kit_status: row.kit_status,
+    kit_status: row.kit_status as 'active' | 'suspended' | 'deleted',
     suspended_at: row.operator_suspended_at?.toISOString() ?? null,
     outbound_allowed: terms === null ? effect.outbound !== 'off' : terms.outboundAllowed,
     allowances:
@@ -59,7 +64,7 @@ export async function opsOrgJson(s: ServicesOf, row: OrgRow) {
 
 async function readOpsOrg(s: ServicesOf, id: OrgId): Promise<OrgRow> {
   const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('orgs').selectAll().where('id', '=', id).executeTakeFirst(),
+    core(tx, (db) => db.selectFrom('core.orgs').selectAll().where('id', '=', id).executeTakeFirst()),
   );
   if (row === undefined) throw new DomainError('not_found', 'Voice is not enabled for that organization.');
   return row;
@@ -70,24 +75,29 @@ export function registerOpsOrgRoutes(routes: Router): void {
     const s = services(c);
     const query = c.req.valid('query');
     const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
-    const rows = await withPlatform(s.db, (tx) => {
-      let select = platformDb(tx)
-        .selectFrom('orgs')
-        .selectAll()
-        .orderBy('id')
-        .limit(query.limit + 1);
-      if (typeof after === 'string') select = select.where('id', '>', after);
-      if (query.suspended !== undefined) {
-        // Suspended in Voice: by the operator, or by the kit's explicit answer (contracts Q255).
-        select =
-          query.suspended === 'true'
-            ? select.where((eb) =>
-                eb.or([eb('operator_suspended_at', 'is not', null), eb('kit_status', 'in', ['suspended', 'deleted'])]),
-              )
-            : select.where('operator_suspended_at', 'is', null).where('kit_status', '=', 'active');
-      }
-      return select.execute();
-    });
+    const rows = await withPlatform(s.db, (tx) =>
+      core(tx, (db) => {
+        let select = db
+          .selectFrom('core.orgs')
+          .selectAll()
+          .orderBy('id')
+          .limit(query.limit + 1);
+        if (typeof after === 'string') select = select.where('id', '>', after);
+        if (query.suspended !== undefined) {
+          // Suspended in Voice: by the operator, or by the kit's explicit answer (contracts Q255).
+          select =
+            query.suspended === 'true'
+              ? select.where((eb) =>
+                  eb.or([
+                    eb('operator_suspended_at', 'is not', null),
+                    eb('kit_status', 'in', ['suspended', 'deleted']),
+                  ]),
+                )
+              : select.where('operator_suspended_at', 'is', null).where('kit_status', '=', 'active');
+        }
+        return select.execute();
+      }),
+    );
     const page = rows.slice(0, query.limit);
     const items = [];
     for (const row of page) items.push(await opsOrgJson(s, row));
@@ -120,30 +130,35 @@ export function registerOpsOrgRoutes(routes: Router): void {
       );
     }
     const now = s.now();
-    const row = await withPlatform(s.db, (tx) =>
-      platformDb(tx)
-        .insertInto('orgs')
-        .values({
-          id,
-          name: answer.value.name,
-          timezone: body.timezone,
-          locale: body.locale,
-          kit_status: 'active',
-          kit_status_at: now,
-          kit_synced_at: now,
-        })
-        .onConflict((oc) =>
-          oc.column('id').doUpdateSet({
+    const row = await withPlatform(s.db, async (tx) => {
+      const enabled = await core(tx, (db) =>
+        db
+          .insertInto('core.orgs')
+          .values({
+            id,
             name: answer.value.name,
             timezone: body.timezone,
             locale: body.locale,
             kit_status: 'active',
+            kit_status_at: now,
             kit_synced_at: now,
-          }),
-        )
-        .returningAll()
-        .executeTakeFirstOrThrow(),
-    );
+          })
+          .onConflict((oc) =>
+            oc.column('id').doUpdateSet({
+              name: answer.value.name,
+              timezone: body.timezone,
+              locale: body.locale,
+              kit_status: 'active',
+              kit_synced_at: now,
+            }),
+          )
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      );
+      // The call settings with their defaults; an organization enabled again keeps the ones it has.
+      await writeCallSettings(tx, id, {});
+      return enabled;
+    });
     return c.json(await opsOrgJson(s, row), 200);
   });
 
@@ -205,13 +220,15 @@ export function registerOpsOrgRoutes(routes: Router): void {
 async function setSuspended(s: ServicesOf, id: OrgId, suspended: boolean): Promise<OrgRow> {
   const now = s.now();
   const changed = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .updateTable('orgs')
-      .set({ operator_suspended_at: suspended ? now : null })
-      .where('id', '=', id)
-      .where('operator_suspended_at', suspended ? 'is' : 'is not', null)
-      .returningAll()
-      .executeTakeFirst(),
+    core(tx, (db) =>
+      db
+        .updateTable('core.orgs')
+        .set({ operator_suspended_at: suspended ? now : null })
+        .where('id', '=', id)
+        .where('operator_suspended_at', suspended ? 'is' : 'is not', null)
+        .returningAll()
+        .executeTakeFirst(),
+    ),
   );
   return changed ?? readOpsOrg(s, id);
 }

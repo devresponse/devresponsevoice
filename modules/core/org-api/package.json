@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "The organization and operator API: /v1/org, agents, numbers, contacts, calls, usage and audit, /v1/ops for organizations, jobs, calls and health, the kit organization sync, the people lookup cache, the audit log's writer and the purges (W1-API, design 6.4, 10.4, 12).",
+  "description": "The organization and operator API: /v1/org, agents, numbers, contacts, usage, dashboard and audit, /v1/ops for organizations, usage, jobs, audit and health, the kit organization sync, the people lookup cache, the audit log's writer and the purges (W1-API, design 6.4, 10.4, 12).",
   "exports": {
     ".": "./src/index.ts"
   },

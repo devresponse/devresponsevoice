@@ -1,6 +1,15 @@
-// The totals of `GET /v1/dashboard` (design 10.4 "Dashboard"; NF-21; QUESTIONS.md Q35). It reads tables of
-// W1-APPT, W1-KNOW, W2-TASK and W2-CHAT, only to count their rows, in the organization's own transaction,
-// so row-level security keeps every figure to one organization.
+// The totals of `GET /v1/dashboard` (design 10.4 "Dashboard"; NF-21; QUESTIONS.md Q35). It counts rows of
+// the calls, chat, appointments, knowledge and core modules in the organization's own transaction, so
+// row-level security keeps every figure to one organization. No statement touches two modules' schemas:
+// each module's figures come from statements run as that module (`inModule`), one module after another
+// in the same transaction (one snapshot: the route opens it `repeatable read`), and figures that span
+// modules (the days, the busiest times, the messages and the agents) are added up here. The agents'
+// last grouping and ordering runs as core, over the other modules' partial sums passed in as JSON, so
+// names sort by the database's collation as before the split (README.md "Other modules' tables").
+// What the tables were before the split: `messages` is calls.callback_requests (taken on a call; those
+// of a voicemail count with it), calls.voicemails and chat.handoff_requests; `org_facts` is
+// knowledge.facts, but services, which are appointments.services; `kb_docs` is knowledge.docs and
+// `call_tasks` calls.tasks.
 
 import {
   type LocalDate,
@@ -10,7 +19,7 @@ import {
   type Weekday,
   WeekdaySchema,
 } from '@devresponse/voice-contracts';
-import { orgDb } from '@devresponse/voice-db';
+import { inModule, type ModuleName } from '@devresponse/voice-db';
 import { type RawBuilder, sql } from 'kysely';
 import { z } from 'zod';
 import { orgTimeZone } from './usage-audit.ts';
@@ -37,6 +46,8 @@ interface Period {
 }
 
 type Rows = <T>(query: RawBuilder<T>) => Promise<T[]>;
+/** Runs raw statements as one module, in the dashboard's transaction. */
+type As = (module: ModuleName) => Rows;
 type Numbers<K extends string> = Record<K, number>;
 
 /** The last `days` days in the organization's zone up to `now`, and as long a span the same days earlier. */
@@ -79,11 +90,11 @@ const count = (condition: RawBuilder<boolean>) => sql<number>`count(*) FILTER (W
 const ANSWERED = sql<boolean>`(c.direction = 'inbound' AND c.answered_at IS NOT NULL)`;
 
 /** A chat counts once its visitor wrote; opening one in a messaging app only gets a greeting (modules/chat/service). */
-const VISITOR_WROTE = sql<boolean>`EXISTS (SELECT 1 FROM chat_messages v
+const VISITOR_WROTE = sql<boolean>`EXISTS (SELECT 1 FROM chat.messages v
   WHERE v.org_id = c.org_id AND v.conversation_id = c.id AND v.sender = 'visitor')`;
 
 /** The period's chats. A chat's last message is never before it began, which lets the index narrow them. */
-const chatsOf = (p: Period) => sql`(SELECT * FROM chat_conversations c
+const chatsOf = (p: Period) => sql`(SELECT * FROM chat.conversations c
   WHERE c.last_message_at >= ${p.from} AND ${within(sql`c.created_at`, p)} AND ${VISITOR_WROTE})`;
 
 const HoursPayload = z.object({
@@ -94,7 +105,7 @@ const ClosurePayload = z.object({ startDate: z.string(), endDate: z.string() });
 /** When the organization was open in the period, by the contracts' one reading; null with no hours set. */
 async function openSpans(rows: Rows, p: Period) {
   const facts = await rows(sql<{ kind: string; payload: unknown }>`
-    SELECT kind, payload FROM org_facts WHERE kind IN ('hours', 'closure')`);
+    SELECT kind, payload FROM knowledge.facts WHERE kind IN ('hours', 'closure')`);
   const weekly = facts.flatMap((fact) =>
     fact.kind === 'hours' ? (HoursPayload.safeParse(fact.payload).data?.weekly ?? []) : [],
   );
@@ -106,8 +117,9 @@ async function openSpans(rows: Rows, p: Period) {
   return referenceOpenSpans({ timeZone: p.zone, weekly, closures }, p.from.getTime(), p.to.getTime() + 1);
 }
 
-async function callTotals(rows: Rows, p: Period) {
-  const spans = await openSpans(rows, p);
+async function callTotals(as: As, p: Period) {
+  const spans = await openSpans(as('knowledge'), p);
+  const rows = as('calls');
   const starts = (spans ?? []).map(([start]) => new Date(start).toISOString());
   const ends = (spans ?? []).map(([, end]) => new Date(end).toISOString());
   const [calls] = await rows(sql<
@@ -136,10 +148,10 @@ async function callTotals(rows: Rows, p: Period) {
       ${count(sql`from_number IS NULL`)} AS hidden,
       ${count(sql`from_number IS NOT NULL AND same_number > 1`)} AS repeat
     FROM (SELECT c.*, count(*) OVER (PARTITION BY c.from_number) AS same_number
-      FROM calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}) c`);
+      FROM calls.calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}) c`);
   const [other] = await rows(sql<Numbers<'previous' | 'voicemails'>>`
-    SELECT (SELECT count(*)::int FROM calls c WHERE ${ANSWERED} AND ${before(sql`c.started_at`, p)}) AS previous,
-      (SELECT count(*)::int FROM messages WHERE source = 'voicemail' AND ${within(sql`created_at`, p)}) AS voicemails`);
+    SELECT (SELECT count(*)::int FROM calls.calls c WHERE ${ANSWERED} AND ${before(sql`c.started_at`, p)}) AS previous,
+      (SELECT count(*)::int FROM calls.voicemails WHERE ${within(sql`created_at`, p)}) AS voicemails`);
   if (calls === undefined || other === undefined) throw new Error('the call totals answered no row');
   const { answered, finished, transferred, silence, call_limit, going, hidden, repeat } = calls;
   return {
@@ -161,31 +173,33 @@ async function callTotals(rows: Rows, p: Period) {
 }
 
 async function placedCallTotals(rows: Rows, p: Period) {
+  // As the calls module.
   const [row] = await rows(sql<Numbers<'reached' | 'voicemail' | 'no_answer' | 'not_connected' | 'scheduled'>>`
     SELECT ${count(sql`t.recent AND outcome IN ('completed', 'opted_out')`)} AS reached,
       ${count(sql`t.recent AND outcome = 'voicemail'`)} AS voicemail,
       ${count(sql`t.recent AND outcome = 'no_answer'`)} AS no_answer,
       ${count(sql`t.recent AND outcome IN ('busy', 'failed')`)} AS not_connected,
       ${count(sql`status = 'scheduled'`)} AS scheduled
-    FROM (SELECT status, outcome, coalesce(${within(sql`last_attempt_at`, p)}, false) AS recent FROM call_tasks) t`);
+    FROM (SELECT status, outcome, coalesce(${within(sql`last_attempt_at`, p)}, false) AS recent FROM calls.tasks) t`);
   if (row === undefined) throw new Error('the call task totals answered no row');
   return row;
 }
 
 async function chatTotals(rows: Rows, p: Period) {
+  // As the chat module.
   const [chats] = await rows(sql<
     Numbers<'total' | 'web' | 'left_contact' | 'staff_joined' | 'unanswered'> & { previous: number; waiting: number }
   >`
     SELECT count(*)::int AS total,
       ${count(sql`c.channel = 'web'`)} AS web,
       ${count(sql`c.visitor_name IS NOT NULL OR c.visitor_phone IS NOT NULL OR c.visitor_email IS NOT NULL`)} AS left_contact,
-      ${count(sql`EXISTS (SELECT 1 FROM chat_messages m
+      ${count(sql`EXISTS (SELECT 1 FROM chat.messages m
         WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.sender = 'staff')`)} AS staff_joined,
-      ${count(sql`EXISTS (SELECT 1 FROM chat_messages m
+      ${count(sql`EXISTS (SELECT 1 FROM chat.messages m
         WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.answered_by = 'none')`)} AS unanswered,
-      (SELECT count(*)::int FROM chat_conversations c
+      (SELECT count(*)::int FROM chat.conversations c
         WHERE c.last_message_at >= ${p.previousFrom} AND ${before(sql`c.created_at`, p)} AND ${VISITOR_WROTE}) AS previous,
-      (SELECT count(*)::int FROM chat_conversations c WHERE c.waiting_since IS NOT NULL AND ${VISITOR_WROTE}) AS waiting
+      (SELECT count(*)::int FROM chat.conversations c WHERE c.waiting_since IS NOT NULL AND ${VISITOR_WROTE}) AS waiting
     FROM ${chatsOf(p)} c`);
   const [replies] = await rows(sql<Numbers<'instant' | 'ai' | 'none' | 'staff' | 'helpful' | 'unhelpful'>>`
     SELECT ${count(sql`m.answered_by = 'instant'`)} AS instant,
@@ -194,7 +208,7 @@ async function chatTotals(rows: Rows, p: Period) {
       ${count(sql`m.sender = 'staff'`)} AS staff,
       ${count(sql`m.helpful`)} AS helpful,
       ${count(sql`NOT m.helpful`)} AS unhelpful
-    FROM ${chatsOf(p)} c JOIN chat_messages m ON m.org_id = c.org_id AND m.conversation_id = c.id`);
+    FROM ${chatsOf(p)} c JOIN chat.messages m ON m.org_id = c.org_id AND m.conversation_id = c.id`);
   if (chats === undefined || replies === undefined) throw new Error('the chat totals answered no row');
   const pages = await rows(sql<{ url: string; chats: number }>`
     SELECT split_part(split_part(page_url, '#', 1), '?', 1) AS url, count(*)::int AS chats
@@ -210,9 +224,9 @@ async function chatTotals(rows: Rows, p: Period) {
     created_at: Date;
     first_message: string;
   }>`
-    SELECT c.id, c.channel, c.created_at, (SELECT left(v.text, 200) FROM chat_messages v
+    SELECT c.id, c.channel, c.created_at, (SELECT left(v.text, 200) FROM chat.messages v
       WHERE v.org_id = c.org_id AND v.conversation_id = c.id AND v.sender = 'visitor' ORDER BY v.seq LIMIT 1) AS first_message
-    FROM ${chatsOf(p)} c WHERE EXISTS (SELECT 1 FROM chat_messages m
+    FROM ${chatsOf(p)} c WHERE EXISTS (SELECT 1 FROM chat.messages m
       WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.answered_by = 'none')
     ORDER BY c.created_at DESC, c.id DESC LIMIT ${LATEST}`);
   const { helpful, unhelpful, instant, ai, staff, none } = replies;
@@ -234,39 +248,57 @@ async function chatTotals(rows: Rows, p: Period) {
   };
 }
 
-/** When each counted call and chat began, on the organization's clock. */
-const conversations = (p: Period) => sql`(
-  SELECT c.started_at AT TIME ZONE ${p.zone} AS wall, true AS call
-    FROM calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}
-  UNION ALL SELECT c.created_at AT TIME ZONE ${p.zone}, false FROM ${chatsOf(p)} c)`;
+/** When each counted call (as the calls module) or chat (as the chat module) began, on the organization's clock. */
+const conversations = (module: 'calls' | 'chat', p: Period) =>
+  module === 'calls'
+    ? sql`(SELECT c.started_at AT TIME ZONE ${p.zone} AS wall
+        FROM calls.calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)})`
+    : sql`(SELECT c.created_at AT TIME ZONE ${p.zone} AS wall FROM ${chatsOf(p)} c)`;
 
-async function perDay(rows: Rows, p: Period) {
-  return rows(sql<{ date: LocalDate; calls: number; chats: number }>`
-    SELECT to_char(d, 'YYYY-MM-DD') AS date, ${count(sql`call`)} AS calls, ${count(sql`NOT call`)} AS chats
+/** Each day's count of one module's conversations. */
+async function countPerDay(rows: Rows, module: 'calls' | 'chat', p: Period) {
+  return rows(sql<{ date: LocalDate; n: number }>`
+    SELECT to_char(d, 'YYYY-MM-DD') AS date, count(a.wall)::int AS n
     FROM generate_series(${p.firstDay}::timestamp, ${p.lastDay}::timestamp, interval '1 day') AS d
-    LEFT JOIN ${conversations(p)} AS a ON date_trunc('day', a.wall) = d
+    LEFT JOIN ${conversations(module, p)} AS a ON date_trunc('day', a.wall) = d
     GROUP BY d ORDER BY d`);
 }
 
-async function busiestTimes(rows: Rows, p: Period) {
-  const found = await rows(sql<{ day: number } & Numbers<'morning' | 'afternoon' | 'evening' | 'night'>>`
+async function perDay(as: As, p: Period) {
+  const calls = await countPerDay(as('calls'), 'calls', p);
+  const chats = await countPerDay(as('chat'), 'chat', p);
+  return calls.map((day, at) => ({ date: day.date, calls: day.n, chats: chats[at]?.n ?? 0 }));
+}
+
+type DayParts = { day: number } & Numbers<'morning' | 'afternoon' | 'evening' | 'night'>;
+
+/** One module's conversations by ISO weekday and part of the day. */
+async function countBusiest(rows: Rows, module: 'calls' | 'chat', p: Period) {
+  return rows(sql<DayParts>`
     SELECT day, ${count(sql`hour >= 6 AND hour < 12`)} AS morning, ${count(sql`hour >= 12 AND hour < 17`)} AS afternoon,
       ${count(sql`hour >= 17 AND hour < 22`)} AS evening, ${count(sql`hour >= 22 OR hour < 6`)} AS night
-    FROM (SELECT extract(isodow FROM wall)::int AS day, extract(hour FROM wall) AS hour FROM ${conversations(p)} AS a) AS a
+    FROM (SELECT extract(isodow FROM wall)::int AS day, extract(hour FROM wall) AS hour FROM ${conversations(module, p)} AS a) AS a
     GROUP BY day`);
+}
+
+async function busiestTimes(as: As, p: Period) {
+  const found = [...(await countBusiest(as('calls'), 'calls', p)), ...(await countBusiest(as('chat'), 'chat', p))];
   return WeekdaySchema.options.map((weekday: Weekday, at) => {
-    const row = found.find(({ day }) => day === at + 1);
+    const rows = found.filter(({ day }) => day === at + 1);
+    const total = (part: 'morning' | 'afternoon' | 'evening' | 'night') =>
+      rows.reduce((sum, row) => sum + row[part], 0);
     return {
       weekday,
-      morning: row?.morning ?? 0,
-      afternoon: row?.afternoon ?? 0,
-      evening: row?.evening ?? 0,
-      night: row?.night ?? 0,
+      morning: total('morning'),
+      afternoon: total('afternoon'),
+      evening: total('evening'),
+      night: total('night'),
     };
   });
 }
 
 async function appointmentTotals(rows: Rows, p: Period) {
+  // As the appointments module. A service deleted since shows no name, as a deleted service fact did.
   const [row] = await rows(sql<
     Numbers<'total' | 'previous' | 'confirmed' | 'booked' | 'requested' | 'cancelled' | 'to_approve'>
   >`
@@ -276,11 +308,12 @@ async function appointmentTotals(rows: Rows, p: Period) {
       ${count(sql`a.recent AND status = 'requested'`)} AS requested,
       ${count(sql`a.recent AND status = 'cancelled'`)} AS cancelled,
       ${count(sql`status = 'requested' AND starts_at > ${p.to}`)} AS to_approve
-    FROM (SELECT *, ${within(sql`created_at`, p)} AS recent FROM appointments) a`);
+    FROM (SELECT *, ${within(sql`created_at`, p)} AS recent FROM appointments.appointments) a`);
   if (row === undefined) throw new Error('the appointment totals answered no row');
   const services = await rows(sql<{ service_id: string; name: string | null; appointments: number }>`
-    SELECT a.service_id, max(f.payload ->> 'name') AS name, count(*)::int AS appointments
-    FROM appointments a LEFT JOIN org_facts f ON f.org_id = a.org_id AND f.id = a.service_id
+    SELECT a.service_id, max(f.name) AS name, count(*)::int AS appointments
+    FROM appointments.appointments a
+    LEFT JOIN appointments.services f ON f.org_id = a.org_id AND f.id = a.service_id AND f.deleted_at IS NULL
     WHERE ${within(sql`a.created_at`, p)} GROUP BY 1 ORDER BY 3 DESC, 2, 1 LIMIT ${LISTED}`);
   const { total, previous, confirmed, booked, requested, cancelled } = row;
   return {
@@ -293,107 +326,171 @@ async function appointmentTotals(rows: Rows, p: Period) {
   };
 }
 
-async function messageTotals(rows: Rows, p: Period) {
-  const wanted = sql<boolean>`callback <> 'not_requested'`;
-  const [row] = await rows(sql<
-    Numbers<
-      | 'total'
-      | 'previous_total'
-      | 'by_chat'
-      | 'handled'
-      | 'urgent'
-      | 'callbacks'
-      | 'new_total'
-      | 'new_urgent'
-      | 'new_callbacks'
-    >
-  >`
+type MessageNumbers = Numbers<
+  | 'total'
+  | 'previous_total'
+  | 'by_chat'
+  | 'handled'
+  | 'urgent'
+  | 'callbacks'
+  | 'new_total'
+  | 'new_urgent'
+  | 'new_callbacks'
+>;
+
+/**
+ * The message figures of one kind of message, from `source`, a statement giving `created_at`,
+ * `handled_at`, `urgent`, `wanted` (a callback asked for) and `chat` (left in a chat) per message.
+ */
+async function countMessages(rows: Rows, source: RawBuilder<unknown>, p: Period) {
+  const [row] = await rows(sql<MessageNumbers>`
     SELECT ${count(sql`m.recent`)} AS total, ${count(before(sql`created_at`, p))} AS previous_total,
-      ${count(sql`m.recent AND source = 'chat'`)} AS by_chat,
+      ${count(sql`m.recent AND chat`)} AS by_chat,
       ${count(sql`m.recent AND handled_at IS NOT NULL`)} AS handled,
       ${count(sql`m.recent AND urgent`)} AS urgent,
-      ${count(sql`m.recent AND ${wanted}`)} AS callbacks,
+      ${count(sql`m.recent AND wanted`)} AS callbacks,
       ${count(sql`handled_at IS NULL`)} AS new_total,
       ${count(sql`handled_at IS NULL AND urgent`)} AS new_urgent,
-      ${count(sql`handled_at IS NULL AND ${wanted}`)} AS new_callbacks
-    FROM (SELECT *, ${within(sql`created_at`, p)} AS recent FROM messages) m`);
+      ${count(sql`handled_at IS NULL AND wanted`)} AS new_callbacks
+    FROM (SELECT *, ${within(sql`created_at`, p)} AS recent FROM ${source} AS s) m`);
   if (row === undefined) throw new Error('the message totals answered no row');
-  const { new_total, new_urgent, new_callbacks, ...period } = row;
+  return row;
+}
+
+/**
+ * The messages: callback requests taken on calls (those of a voicemail count with the voicemail) and
+ * voicemails, as the calls module, and chat hand-offs, as the chat module.
+ */
+async function messageTotals(as: As, p: Period) {
+  const calls = as('calls');
+  const taken = await countMessages(
+    calls,
+    sql`(SELECT created_at, handled_at, urgent, callback <> 'none' AS wanted, false AS chat
+      FROM calls.callback_requests WHERE voicemail_id IS NULL)`,
+    p,
+  );
+  const voicemails = await countMessages(
+    calls,
+    // A voicemail's urgency and callback are on the callback request taken from it, if any (the old
+    // message carried them itself).
+    sql`(SELECT v.created_at, v.handled_at, coalesce(r.urgent, false) AS urgent,
+        coalesce(r.callback <> 'none', false) AS wanted, false AS chat
+      FROM calls.voicemails v LEFT JOIN LATERAL (SELECT urgent, callback FROM calls.callback_requests r
+        WHERE r.org_id = v.org_id AND r.voicemail_id = v.id ORDER BY r.created_at, r.id LIMIT 1) r ON true)`,
+    p,
+  );
+  const chats = await countMessages(
+    as('chat'),
+    sql`(SELECT created_at, handled_at, urgent, false AS wanted, true AS chat FROM chat.handoff_requests)`,
+    p,
+  );
+  const sum = (key: keyof MessageNumbers) => taken[key] + voicemails[key] + chats[key];
+  const total = sum('total');
+  const byChat = sum('by_chat');
   return {
-    ...period,
-    by_phone: row.total - row.by_chat,
-    new_now: { total: new_total, urgent: new_urgent, callbacks: new_callbacks },
+    total,
+    previous_total: sum('previous_total'),
+    by_chat: byChat,
+    handled: sum('handled'),
+    urgent: sum('urgent'),
+    callbacks: sum('callbacks'),
+    by_phone: total - byChat,
+    new_now: { total: sum('new_total'), urgent: sum('new_urgent'), callbacks: sum('new_callbacks') },
   };
 }
 
 async function contactTotals(rows: Rows, p: Period) {
+  // As core. A contact merged into another is no longer one of the organization's.
   const [row] = await rows(sql<Numbers<'total' | 'added'>>`
-    SELECT count(*)::int AS total, ${count(within(sql`created_at`, p))} AS added FROM contacts`);
+    SELECT count(*)::int AS total, ${count(within(sql`created_at`, p))} AS added
+    FROM core.contacts WHERE merged_into_id IS NULL`);
   return row ?? { total: 0, added: 0 };
 }
 
-/** Every agent the organization has, and any other that worked in the period (one deleted since, or none). */
-async function agentTotals(rows: Rows, p: Period) {
-  return rows(sql<
+type AgentWork = { agent_id: string | null } & Numbers<'calls' | 'chats' | 'seconds' | 'messages' | 'handed_over'>;
+
+/**
+ * Every agent the organization has, and any other that worked in the period (one deleted since, or
+ * none). Each module sums its own work per agent; core adds its agents and groups and orders the whole.
+ */
+async function agentTotals(as: As, p: Period) {
+  const calls = await as('calls')(sql<AgentWork>`
+    WITH work AS (
+      SELECT c.agent_id, 1 AS calls, 0 AS chats, c.billed_seconds AS seconds, 0 AS messages,
+          (c.outcome IS NOT DISTINCT FROM 'transferred')::int AS handed_over
+        FROM calls.calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}
+      UNION ALL SELECT c.agent_id, 0, 0, 0, 1, 0
+        FROM calls.callback_requests m JOIN calls.calls c ON c.org_id = m.org_id AND c.id = m.call_id
+        WHERE m.voicemail_id IS NULL AND ${within(sql`m.created_at`, p)})
+    SELECT agent_id, sum(calls)::int AS calls, sum(chats)::int AS chats, sum(seconds)::int AS seconds,
+      sum(messages)::int AS messages, sum(handed_over)::int AS handed_over
+    FROM work GROUP BY agent_id`);
+  const chats = await as('chat')(sql<AgentWork>`
+    WITH work AS (
+      SELECT w.agent_id, 0 AS calls, 1 AS chats, 0 AS seconds, 0 AS messages, EXISTS (SELECT 1 FROM chat.messages m
+          WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.sender = 'staff')::int AS handed_over
+        FROM ${chatsOf(p)} c JOIN chat.widgets w ON w.org_id = c.org_id AND w.id = c.widget_id
+      UNION ALL SELECT w.agent_id, 0, 0, 0, 1, 0
+        FROM chat.handoff_requests m
+        JOIN chat.conversations v ON v.org_id = m.org_id AND v.id = m.conversation_id
+        LEFT JOIN chat.widgets w ON w.org_id = v.org_id AND w.id = v.widget_id
+        WHERE ${within(sql`m.created_at`, p)})
+    SELECT agent_id, sum(calls)::int AS calls, sum(chats)::int AS chats, sum(seconds)::int AS seconds,
+      sum(messages)::int AS messages, sum(handed_over)::int AS handed_over
+    FROM work GROUP BY agent_id`);
+  const work = JSON.stringify([...calls, ...chats]);
+  return as('core')(sql<
     { agent_id: string | null; name: string | null } & Numbers<
       'calls' | 'chats' | 'seconds' | 'messages' | 'handed_over'
     >
   >`
     WITH work AS (
-      SELECT c.agent_id, 1 AS calls, 0 AS chats, c.billed_seconds AS seconds, 0 AS messages,
-          (c.outcome IS NOT DISTINCT FROM 'transferred')::int AS handed_over
-        FROM calls c WHERE ${ANSWERED} AND ${within(sql`c.started_at`, p)}
-      UNION ALL SELECT w.agent_id, 0, 1, 0, 0, EXISTS (SELECT 1 FROM chat_messages m
-          WHERE m.org_id = c.org_id AND m.conversation_id = c.id AND m.sender = 'staff')::int
-        FROM ${chatsOf(p)} c JOIN chat_widgets w ON w.org_id = c.org_id AND w.id = c.widget_id
-      UNION ALL SELECT coalesce(c.agent_id, w.agent_id), 0, 0, 0, 1, 0
-        FROM messages m
-        LEFT JOIN calls c ON c.org_id = m.org_id AND c.id = m.call_id
-        LEFT JOIN chat_conversations v ON v.org_id = m.org_id AND v.id = m.chat_conversation_id
-        LEFT JOIN chat_widgets w ON w.org_id = v.org_id AND w.id = v.widget_id
-        WHERE m.source <> 'voicemail' AND (c.id IS NOT NULL OR v.id IS NOT NULL) AND ${within(sql`m.created_at`, p)}
-      UNION ALL SELECT id, 0, 0, 0, 0, 0 FROM agents WHERE deleted_at IS NULL)
+      SELECT * FROM jsonb_to_recordset(${work}::jsonb)
+        AS w (agent_id text, calls int, chats int, seconds int, messages int, handed_over int)
+      UNION ALL SELECT id, 0, 0, 0, 0, 0 FROM core.agents WHERE deleted_at IS NULL)
     SELECT work.agent_id, max(a.name) AS name, sum(calls)::int AS calls, sum(chats)::int AS chats,
       sum(seconds)::int AS seconds, sum(messages)::int AS messages, sum(handed_over)::int AS handed_over
-    FROM work LEFT JOIN agents a ON a.id = work.agent_id
+    FROM work LEFT JOIN core.agents a ON a.id = work.agent_id
     GROUP BY work.agent_id
     ORDER BY sum(calls) + sum(chats) DESC, max(a.name), work.agent_id`);
 }
 
-async function setupNow(rows: Rows) {
-  const [row] = await rows(sql<
-    Numbers<
-      'numbers' | 'numbers_without_agent' | 'chat_widgets' | 'chat_widgets_on' | 'chat_websites' | 'faqs' | 'services'
-    >
-  >`
-    SELECT (SELECT count(*)::int FROM phone_numbers) AS numbers,
-      (SELECT count(*)::int FROM phone_numbers WHERE agent_id IS NULL) AS numbers_without_agent,
-      (SELECT count(*)::int FROM chat_widgets WHERE deleted_at IS NULL) AS chat_widgets,
-      (SELECT count(*)::int FROM chat_widgets WHERE deleted_at IS NULL AND enabled) AS chat_widgets_on,
-      (SELECT count(DISTINCT site)::int FROM chat_widgets, unnest(websites) AS site
-        WHERE deleted_at IS NULL AND enabled) AS chat_websites,
-      (SELECT count(*)::int FROM org_facts WHERE kind = 'faq') AS faqs,
-      (SELECT count(*)::int FROM org_facts WHERE kind = 'service') AS services`);
-  if (row === undefined) throw new Error('the setup query answered no row');
-  const channels = await rows(sql<{ id: string; kind: 'telegram'; name: string; failing: boolean }>`
-    SELECT id, kind, name, failed_at IS NOT NULL AS failing FROM chat_channels ORDER BY created_at, id`);
-  return { ...row, chat_channels: channels };
+async function setupNow(as: As) {
+  const [numbers] = await as('core')(sql<Numbers<'numbers' | 'numbers_without_agent'>>`
+    SELECT count(*)::int AS numbers, ${count(sql`agent_id IS NULL`)} AS numbers_without_agent
+    FROM core.phone_numbers WHERE released_at IS NULL`);
+  const chat = as('chat');
+  const [widgets] = await chat(sql<Numbers<'chat_widgets' | 'chat_widgets_on' | 'chat_websites'>>`
+    SELECT (SELECT count(*)::int FROM chat.widgets WHERE deleted_at IS NULL) AS chat_widgets,
+      (SELECT count(*)::int FROM chat.widgets WHERE deleted_at IS NULL AND enabled) AS chat_widgets_on,
+      (SELECT count(DISTINCT site)::int FROM chat.widgets, unnest(websites) AS site
+        WHERE deleted_at IS NULL AND enabled) AS chat_websites`);
+  const [faqs] = await as('knowledge')(sql<Numbers<'faqs'>>`
+    SELECT count(*)::int AS faqs FROM knowledge.facts WHERE kind = 'faq'`);
+  const [services] = await as('appointments')(sql<Numbers<'services'>>`
+    SELECT count(*)::int AS services FROM appointments.services WHERE deleted_at IS NULL`);
+  if (numbers === undefined || widgets === undefined || faqs === undefined || services === undefined) {
+    throw new Error('the setup query answered no row');
+  }
+  const channels = await chat(sql<{ id: string; kind: 'telegram'; name: string; failing: boolean }>`
+    SELECT id, kind, name, failed_at IS NOT NULL AS failing FROM chat.channels ORDER BY created_at, id`);
+  return { ...numbers, ...widgets, ...faqs, ...services, chat_channels: channels };
 }
 
 async function documentsNow(rows: Rows) {
+  // As the knowledge module.
   const [row] = await rows(sql<Numbers<'ready' | 'failed'>>`
-    SELECT ${count(sql`status = 'ready'`)} AS ready, ${count(sql`status = 'failed'`)} AS failed FROM kb_docs`);
+    SELECT ${count(sql`status = 'ready'`)} AS ready, ${count(sql`status = 'failed'`)} AS failed FROM knowledge.docs`);
   const latest = await rows(sql<{ id: string; title: string | null }>`
-    SELECT id, title FROM kb_docs WHERE status = 'failed' ORDER BY updated_at DESC, id LIMIT ${LATEST}`);
+    SELECT id, title FROM knowledge.docs WHERE status = 'failed' ORDER BY updated_at DESC, id LIMIT ${LATEST}`);
   return { ready: row?.ready ?? 0, failed: row?.failed ?? 0, latest_failed: latest };
 }
 
 /** Everything the dashboard shows, each section null when `may` refuses the lists it counts. */
 export async function dashboardTotals(tx: OrgTransaction, options: DashboardOptions) {
   const { may } = options;
-  const db = orgDb(tx);
-  const rows: Rows = async (query) => (await query.execute(db)).rows;
-  const p = await periodOf(rows, await orgTimeZone(tx), options.now, options.days);
+  const as: As = (module) => async (query) => inModule(tx, module, async (db) => (await query.execute(db)).rows);
+  const p = await periodOf(as('core'), await orgTimeZone(tx), options.now, options.days);
   const conversationsToo = may('calls', 'chat.conversations');
   return {
     period: {
@@ -406,16 +503,16 @@ export async function dashboardTotals(tx: OrgTransaction, options: DashboardOpti
       previous_from: p.previousFrom.toISOString(),
       previous_to: p.previousTo.toISOString(),
     },
-    calls: may('calls', 'messages') ? await callTotals(rows, p) : null,
-    placed_calls: may('call_tasks') ? await placedCallTotals(rows, p) : null,
-    chats: may('chat.conversations') ? await chatTotals(rows, p) : null,
-    days: conversationsToo ? await perDay(rows, p) : null,
-    busiest: conversationsToo ? await busiestTimes(rows, p) : null,
-    appointments: may('appointments') ? await appointmentTotals(rows, p) : null,
-    messages: may('messages') ? await messageTotals(rows, p) : null,
-    contacts: may('contacts') ? await contactTotals(rows, p) : null,
-    agents: conversationsToo && may('agents', 'messages') ? await agentTotals(rows, p) : null,
-    setup: may('numbers', 'chat.widgets', 'chat.channels', 'facts') ? await setupNow(rows) : null,
-    documents: may('knowledge') ? await documentsNow(rows) : null,
+    calls: may('calls', 'messages') ? await callTotals(as, p) : null,
+    placed_calls: may('call_tasks') ? await placedCallTotals(as('calls'), p) : null,
+    chats: may('chat.conversations') ? await chatTotals(as('chat'), p) : null,
+    days: conversationsToo ? await perDay(as, p) : null,
+    busiest: conversationsToo ? await busiestTimes(as, p) : null,
+    appointments: may('appointments') ? await appointmentTotals(as('appointments'), p) : null,
+    messages: may('messages') ? await messageTotals(as, p) : null,
+    contacts: may('contacts') ? await contactTotals(as('core'), p) : null,
+    agents: conversationsToo && may('agents', 'messages') ? await agentTotals(as, p) : null,
+    setup: may('numbers', 'chat.widgets', 'chat.channels', 'facts') ? await setupNow(as) : null,
+    documents: may('knowledge') ? await documentsNow(as('knowledge')) : null,
   };
 }

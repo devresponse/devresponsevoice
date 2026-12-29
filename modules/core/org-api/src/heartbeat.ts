@@ -1,12 +1,18 @@
-// The heartbeat of one server copy (briefs QUESTIONS.md Q11): its row in `org_api_copies`, written when
+// The heartbeat of one server copy (briefs QUESTIONS.md Q11): its row in `ops.instances`, written when
 // it starts and refreshed every HEARTBEAT_INTERVAL_MS, so `GET /v1/ops/health` lists the copies seen
 // within HEARTBEAT_SEEN_WITHIN_MS. A beat that fails is logged and the next one tries again: the
 // heartbeat never stops the copy. Rows not seen for a day are deleted by the next beat of any copy.
+// `ops.instances` is the ops module's platform table, written and read here in a nested
+// `inModule(tx, 'ops', …)` (`opsInstances`; README.md "Other modules' tables").
 
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
-import type { OrgApiDatabase } from './tables.ts';
+import { type AllTables, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import type { Kysely, Transaction } from 'kysely';
+
+/** Runs `work` on `ops.instances` as the ops module's platform role, in its own platform transaction. */
+function opsInstances<T>(db: Kysely<VoiceDatabase>, work: (trx: Transaction<AllTables>) => Promise<T>): Promise<T> {
+  return withPlatform(db, (tx) => inModule(tx, 'ops', work));
+}
 
 export const HEARTBEAT_INTERVAL_MS = 30_000;
 /** A copy is listed while its last beat is this recent: three beats, so one missed beat doesn't drop it. */
@@ -22,7 +28,7 @@ export interface CopyInfo {
 }
 
 export interface Heartbeat {
-  /** This copy's ID in `org_api_copies`. */
+  /** This copy's ID in `ops.instances`. */
   readonly id: string;
   /** Writes the row now and every HEARTBEAT_INTERVAL_MS after. */
   start(): Promise<void>;
@@ -51,15 +57,14 @@ export function createHeartbeat(options: {
     startedAt ??= now;
     const started = startedAt;
     try {
-      await withPlatform(options.db, async (tx) => {
-        const db = platformDb<OrgApiDatabase>(tx);
+      await opsInstances(options.db, async (db) => {
         await db
-          .insertInto('org_api_copies')
+          .insertInto('ops.instances')
           .values({ id, ...options.copy, started_at: started, last_seen_at: now })
           .onConflict((oc) => oc.column('id').doUpdateSet({ last_seen_at: now }))
           .execute();
         await db
-          .deleteFrom('org_api_copies')
+          .deleteFrom('ops.instances')
           .where('last_seen_at', '<', new Date(now.getTime() - HEARTBEAT_FORGET_AFTER_MS))
           .execute();
       });
@@ -81,9 +86,7 @@ export function createHeartbeat(options: {
       if (timer !== null) clearInterval(timer);
       timer = null;
       try {
-        await withPlatform(options.db, (tx) =>
-          platformDb<OrgApiDatabase>(tx).deleteFrom('org_api_copies').where('id', '=', id).execute(),
-        );
+        await opsInstances(options.db, (db) => db.deleteFrom('ops.instances').where('id', '=', id).execute());
       } catch (error) {
         options.logger.warn('heartbeat row could not be deleted', {
           error: error instanceof Error ? error.name : 'unknown',
@@ -95,13 +98,14 @@ export function createHeartbeat(options: {
 
 /** The copies seen within HEARTBEAT_SEEN_WITHIN_MS of `now`, oldest start first. */
 export async function seenCopies(db: Kysely<VoiceDatabase>, now: Date) {
-  return withPlatform(db, (tx) =>
-    platformDb<OrgApiDatabase>(tx)
-      .selectFrom('org_api_copies')
+  const rows = await opsInstances(db, (trx) =>
+    trx
+      .selectFrom('ops.instances')
       .select(['id', 'role', 'runtime', 'version', 'started_at', 'last_seen_at'])
       .where('last_seen_at', '>=', new Date(now.getTime() - HEARTBEAT_SEEN_WITHIN_MS))
       .orderBy('started_at')
       .orderBy('id')
       .execute(),
   );
+  return rows as Array<Omit<(typeof rows)[number], 'role' | 'runtime'> & Pick<CopyInfo, 'role' | 'runtime'>>;
 }

@@ -1,23 +1,17 @@
-// The operator's usage, jobs, calls, audit and health (design 10.4 "Operator endpoints"; 13.4; briefs
-// QUESTIONS.md Q10 to Q12). Every one reads across organizations with `withPlatform`; a hang-up runs
-// in the call's own organization transaction, through W1-RUN's CallCommands, as the agent's endCall
-// does, so the runner settles the call as it settles any other.
+// The operator's usage, jobs, audit and health (design 10.4 "Operator endpoints"; 13.4; briefs
+// QUESTIONS.md Q10 and Q11). Every one reads across organizations with `withPlatform`. The operator's
+// calls (`/v1/ops/calls` and the hang-up) moved with the call history to modules/calls/history. Usage is
+// the billing module's and the call leases the calls module's, each read in a nested `inModule`
+// (`opsUsage`, `callLeases`; README.md "Other modules' tables").
 
-import {
-  type createRouter,
-  decodeCursor,
-  domain,
-  encodeCursor,
-  opsPlatform,
-  services,
-} from '@devresponse/voice-api-kit';
-import { type CallContext, DomainError } from '@devresponse/voice-contracts';
-import { platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type createRouter, decodeCursor, encodeCursor, opsPlatform, services } from '@devresponse/voice-api-kit';
+import { DomainError } from '@devresponse/voice-contracts';
+import { type AnyTransaction, inModule, withPlatform } from '@devresponse/voice-db';
 import type { JobRecord } from '@devresponse/voice-jobs';
 import { sql } from 'kysely';
-import { type CallPosition, type CallRow, callJson, pageCalls } from './calls.ts';
+import { core } from './db.ts';
 import { seenCopies } from './heartbeat.ts';
-import { auditJson, monthAt, pageAudit } from './usage-audit.ts';
+import { API_KINDS, API_USAGE_KIND, auditJson, monthAt, pageAudit, type UsageKind } from './usage-audit.ts';
 
 type Router = ReturnType<typeof createRouter>;
 type ServicesOf = ReturnType<typeof services>;
@@ -51,79 +45,82 @@ export async function opsUsageLines(
 ) {
   const month = Number(filter.period.slice(5, 7));
   if (month < 1 || month > 12) throw new DomainError('invalid_input', 'The period is a month, YYYY-MM.');
-  const first = `${filter.period}-01`;
   return withPlatform(s.db, async (tx) => {
-    let query = platformDb(tx)
-      .selectFrom('usage')
-      .innerJoin('orgs', 'orgs.id', 'usage.org_id')
-      .select(['usage.org_id', 'usage.vendor', 'usage.kind', 'usage.paid_by'])
-      .select((eb) => eb.fn.sum<string>('usage.quantity').as('quantity'))
-      .where(sql<boolean>`usage.at >= (${first}::timestamp at time zone orgs.timezone)`)
-      .where(sql<boolean>`usage.at < ((${first}::timestamp + interval '1 month') at time zone orgs.timezone)`)
-      .groupBy(['usage.org_id', 'usage.vendor', 'usage.kind', 'usage.paid_by'])
-      .orderBy('usage.org_id')
-      .orderBy('usage.vendor')
-      .orderBy('usage.kind')
-      .orderBy('usage.paid_by');
-    if (filter.orgId !== undefined) query = query.where('usage.org_id', '=', filter.orgId);
-    if (filter.vendor !== undefined) query = query.where('usage.vendor', '=', filter.vendor);
-    if (filter.paidBy !== undefined) query = query.where('usage.paid_by', '=', filter.paidBy);
-    const rows = await query.execute();
+    // Each organization's time zone is core's; the sums are billing's, over those zones.
+    const zones = await core(tx, (db) => {
+      let query = db.selectFrom('core.orgs').select(['id', 'timezone']);
+      if (filter.orgId !== undefined) query = query.where('id', '=', filter.orgId);
+      return query.execute();
+    });
+    const rows = await opsUsage(tx, filter, zones);
     return rows.map((row) => ({
       org_id: row.org_id,
       vendor: row.vendor,
-      kind: row.kind,
-      paid_by: row.paid_by,
+      kind: row.kind as UsageKind,
+      paid_by: row.paid_by as 'deployment' | 'org',
       quantity: Number(row.quantity),
     }));
   });
 }
 
-/** The CallContext of a live call, built from its row (briefs Q12). */
-function callContext(s: ServicesOf, row: CallRow): CallContext {
-  const base = { orgId: row.org_id, agentId: row.agent_id, callId: row.id };
-  if (row.direction === 'outbound') {
-    if (row.task_id === null)
-      throw new DomainError('conflict', 'This outbound call has no task, so it cannot be ended here.');
-    return { ...base, direction: 'outbound', taskId: row.task_id, phone: row.to_number as never };
-  }
-  const engine = s.adapters.adapter('voice.inbound', row.engine);
-  return {
-    ...base,
-    direction: 'inbound',
-    taskId: null,
-    phone: row.from_number as never,
-    keypad: engine?.can.keypadEvents ?? false,
-  };
+/**
+ * Usage per organization, vendor, kind and payer in `filter.period`, each organization's month in the
+ * time zone `zones` gives it, read as the billing module (`billing.usage`). An organization not in
+ * `zones` is left out, as the join on `orgs` left it out before the split.
+ */
+async function opsUsage(
+  tx: AnyTransaction,
+  filter: { period: string; vendor?: string | undefined; paidBy?: 'deployment' | 'org' | undefined },
+  zones: Array<{ id: string; timezone: string }>,
+) {
+  const first = `${filter.period}-01`;
+  const ids = zones.map((zone) => zone.id);
+  const timeZones = zones.map((zone) => zone.timezone);
+  return inModule(tx, 'billing', (db) => {
+    let query = db
+      .selectFrom('billing.usage as usage')
+      .innerJoin(
+        sql<{
+          org_id: string;
+          timezone: string;
+        }>`(select * from unnest(${ids}::text[], ${timeZones}::text[]) as zone (org_id, timezone))`.as('orgs'),
+        (join) => join.onRef('orgs.org_id', '=', 'usage.org_id'),
+      )
+      .select(['usage.org_id', 'usage.vendor'])
+      .select(API_USAGE_KIND.as('kind'))
+      .select('usage.paid_by')
+      .select((eb) => eb.fn.sum<string>('usage.quantity').as('quantity'))
+      .where('usage.kind', 'in', API_KINDS)
+      .where(sql<boolean>`usage.at >= (${first}::timestamp at time zone orgs.timezone)`)
+      .where(sql<boolean>`usage.at < ((${first}::timestamp + interval '1 month') at time zone orgs.timezone)`)
+      .groupBy(['usage.org_id', 'usage.vendor', API_USAGE_KIND, 'usage.paid_by'])
+      .orderBy('usage.org_id')
+      .orderBy('usage.vendor')
+      .orderBy(API_USAGE_KIND)
+      .orderBy('usage.paid_by');
+    if (filter.vendor !== undefined) query = query.where('usage.vendor', '=', filter.vendor);
+    if (filter.paidBy !== undefined) query = query.where('usage.paid_by', '=', filter.paidBy);
+    return query.execute();
+  });
 }
 
-/** Queues an `end` for a live call, as the operator (briefs Q12). */
-export async function hangUp(s: ServicesOf, id: string, reason: string): Promise<void> {
-  const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx).selectFrom('calls').selectAll().where('id', '=', id).executeTakeFirst(),
-  );
-  if (row === undefined) throw new DomainError('not_found', 'No call with that ID.');
-  if (row.ended_at !== null) throw new DomainError('conflict', 'This call has already ended.');
-  const commands = domain(s, 'calls');
-  const ctx = callContext(s, row);
-  await withOrg(s.db, row.org_id, (tx) =>
-    commands.endCall(tx, ctx, { reason: `Ended by DevResponse staff: ${reason}`.slice(0, 200) }),
-  );
-  s.logger.info('call ended by the operator', { call: row.id, org: row.org_id });
-}
-
-/** Live leases on calls (`call_state`): held while `lease_until` is ahead, lapsed once it has passed. */
-async function leases(s: ServicesOf): Promise<{ held: number; lapsed: number }> {
+/**
+ * Live leases on calls (`calls.state`, read as the calls module): held while `lease_until` is ahead,
+ * lapsed once it has passed.
+ */
+async function callLeases(s: ServicesOf): Promise<{ held: number; lapsed: number }> {
   const now = s.now();
   const row = await withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('call_state')
-      .select((eb) => [
-        eb.fn.countAll<string>().filterWhere('lease_until', '>', now).as('held'),
-        eb.fn.countAll<string>().filterWhere('lease_until', '<=', now).as('lapsed'),
-      ])
-      .where('holder', 'is not', null)
-      .executeTakeFirstOrThrow(),
+    inModule(tx, 'calls', (db) =>
+      db
+        .selectFrom('calls.state')
+        .select((eb) => [
+          eb.fn.countAll<string>().filterWhere('lease_until', '>', now).as('held'),
+          eb.fn.countAll<string>().filterWhere('lease_until', '<=', now).as('lapsed'),
+        ])
+        .where('holder', 'is not', null)
+        .executeTakeFirstOrThrow(),
+    ),
   );
   return { held: Number(row.held), lapsed: Number(row.lapsed) };
 }
@@ -134,7 +131,7 @@ async function jobOrMissing(s: ServicesOf, id: string): Promise<JobRecord> {
   return job;
 }
 
-function callPosition(cursor: string | undefined): CallPosition | undefined {
+function jobPosition(cursor: string | undefined): { at: string; id: string } | undefined {
   if (cursor === undefined) return undefined;
   const { at, id } = decodeCursor(cursor);
   return typeof at === 'string' && typeof id === 'string' ? { at, id } : undefined;
@@ -152,7 +149,7 @@ export function registerOpsRoutes(routes: Router): void {
   routes.openapi(opsPlatform.listJobs, async (c) => {
     const query = c.req.valid('query');
     const s = services(c);
-    const after = callPosition(query.cursor);
+    const after = jobPosition(query.cursor);
     const page = await s.jobs.list({
       limit: query.limit,
       ...(query.status === undefined ? {} : { status: query.status }),
@@ -184,39 +181,13 @@ export function registerOpsRoutes(routes: Router): void {
     return c.json(jobJson(await jobOrMissing(s, id)), 200);
   });
 
-  routes.openapi(opsPlatform.listOpsCalls, async (c) => {
-    const query = c.req.valid('query');
-    const { db } = services(c);
-    const page = await withPlatform(db, (tx) =>
-      pageCalls(
-        platformDb(tx),
-        { orgId: query.org, status: query.status, route: query.route, archived: 'any' },
-        { limit: query.limit, after: callPosition(query.cursor) },
-      ),
-    );
-    return c.json(
-      {
-        items: page.items.map((row) => ({ ...callJson(row), org_id: row.org_id })),
-        next_cursor: page.next === null ? null : encodeCursor({ at: page.next.at, id: page.next.id }),
-      },
-      200,
-    );
-  });
-
-  routes.openapi(opsPlatform.hangUpOpsCall, async (c) => {
-    const { id } = c.req.valid('param');
-    const { reason } = c.req.valid('json');
-    await hangUp(services(c), id, reason);
-    return c.json({ status: 'accepted' as const }, 202);
-  });
-
   routes.openapi(opsPlatform.listOpsAudit, async (c) => {
     const query = c.req.valid('query');
     const before = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
     const { db } = services(c);
     const page = await withPlatform(db, (tx) =>
       pageAudit(
-        platformDb(tx),
+        tx,
         { orgId: query.org, actor: query.actor },
         { limit: query.limit, before: typeof before === 'string' ? before : undefined },
       ),
@@ -245,7 +216,7 @@ export function registerOpsRoutes(routes: Router): void {
           started_at: copy.started_at.toISOString(),
           last_seen_at: copy.last_seen_at.toISOString(),
         })),
-        leases: await leases(s),
+        leases: await callLeases(s),
         queue_depth: queueDepth,
       },
       200,

@@ -15,14 +15,13 @@ import {
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { convertGreeting } from '../src/greetings.ts';
 import { convertGreetingJob } from '../src/jobs.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
-import { ManualClock, memoryLogger, servicesFor } from './helpers.ts';
+import { asOrg, asPlatform, ManualClock, memoryLogger, servicesFor, storeUpload } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_agents_a';
@@ -85,11 +84,14 @@ function lookup(engines: Record<string, FixtureFormat | null>): FakeAdapterLooku
 }
 
 beforeEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    await platformDb(tx).deleteFrom('calls').where('org_id', 'like', 'org_agents_%').execute();
-    await platformDb(tx).deleteFrom('phone_numbers').where('org_id', 'like', 'org_agents_%').execute();
-    await platformDb(tx).deleteFrom('agents').where('org_id', 'like', 'org_agents_%').execute();
-    await platformDb(tx).deleteFrom('orgs').where('id', 'like', 'org_agents_%').execute();
+  await asPlatform(database, 'calls', (db) =>
+    db.deleteFrom('calls.calls').where('org_id', 'like', 'org_agents_%').execute(),
+  );
+  await asPlatform(database, 'core', async (db) => {
+    await db.deleteFrom('core.phone_numbers').where('org_id', 'like', 'org_agents_%').execute();
+    await db.deleteFrom('core.agents').where('org_id', 'like', 'org_agents_%').execute();
+    await db.deleteFrom('core.uploads').where('org_id', 'like', 'org_agents_%').execute();
+    await db.deleteFrom('core.orgs').where('id', 'like', 'org_agents_%').execute();
   });
   await database.seedOrg(ORG, { name: 'Acme' });
   await database.seedOrg(OTHER, { name: 'Beta' });
@@ -118,6 +120,7 @@ async function greetingUpload(orgId = ORG, store = r2): Promise<string> {
     checkedType: 'wav',
     size: 4_000,
   });
+  await storeUpload(database, orgId, upload.id);
   const bytes = encodeSilentWav({ sampleRateHz: 16_000, durationMs: 500 });
   await store.put(uploadFinalKey(orgId, upload.id), new Blob([bytes]).stream(), { contentType: 'audio/wav' });
   return upload.id;
@@ -211,6 +214,7 @@ describe('/v1/agents', () => {
     const res = await api.call('POST', '/v1/agents', 'admin', { ...AGENT, greeting: { upload_id: upload } });
     expect(res.status).toBe(422);
     const pending = uploads.seedUpload(ORG, { kind: 'greeting', fileName: 'x.wav' });
+    await storeUpload(database, ORG, pending.id, 'pending');
     const refused = await api.call('POST', '/v1/agents', 'admin', {
       ...AGENT,
       greeting: { text: 'Hi', upload_id: pending.id },
@@ -275,9 +279,9 @@ describe('/v1/agents', () => {
   it('only marks an agent with calls deleted, and leaves its numbers without an agent (Q13)', async () => {
     const created = await api.call('POST', '/v1/agents', 'admin', AGENT);
     const id = created.body.id;
-    await withOrg(database.db, ORG, async (tx) => {
-      await orgDb(tx)
-        .insertInto('phone_numbers')
+    await asOrg(database, ORG, 'core', (db) =>
+      db
+        .insertInto('core.phone_numbers')
         .values({
           id: 'pn_agents_1',
           org_id: ORG,
@@ -287,9 +291,11 @@ describe('/v1/agents', () => {
           agent_id: id,
           credential_id: 'env:twilio',
         } as never)
-        .execute();
-      await orgDb(tx)
-        .insertInto('calls')
+        .execute(),
+    );
+    await asOrg(database, ORG, 'calls', (db) =>
+      db
+        .insertInto('calls.calls')
         .values({
           id: 'call_agents_1',
           org_id: ORG,
@@ -300,16 +306,16 @@ describe('/v1/agents', () => {
           to_number: '+15145550111',
           engine: 'gpt-live',
         } as never)
-        .execute();
-    });
+        .execute(),
+    );
     const res = await api.call('DELETE', `/v1/agents/${id}`, 'admin', undefined, { 'if-match': await tag(id) });
     expect(res.status).toBe(204);
     expect((await api.call('GET', `/v1/agents/${id}`, 'admin')).status).toBe(404);
     expect((await api.call('GET', '/v1/agents', 'admin')).body.items).toEqual([]);
-    const rows = await withOrg(database.db, ORG, async (tx) => ({
-      agent: await orgDb(tx).selectFrom('agents').select('deleted_at').where('id', '=', id).executeTakeFirst(),
-      number: await orgDb(tx)
-        .selectFrom('phone_numbers')
+    const rows = await asOrg(database, ORG, 'core', async (db) => ({
+      agent: await db.selectFrom('core.agents').select('deleted_at').where('id', '=', id).executeTakeFirst(),
+      number: await db
+        .selectFrom('core.phone_numbers')
         .select('agent_id')
         .where('id', '=', 'pn_agents_1')
         .executeTakeFirst(),
@@ -349,8 +355,8 @@ describe('greetings.convert', () => {
   it('does nothing for an agent that no longer holds the upload', async () => {
     const upload = await greetingUpload();
     const agentId = await agentWith(upload);
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).updateTable('agents').set({ greeting_upload_id: null }).where('id', '=', agentId).execute(),
+    await asOrg(database, ORG, 'core', (db) =>
+      db.updateTable('core.agents').set({ greeting_upload_id: null }).where('id', '=', agentId).execute(),
     );
     const result = await convertGreeting(
       api.services,
@@ -434,6 +440,7 @@ describe('greetings.convert', () => {
       checkedType: 'wav',
       size: 10,
     });
+    await storeUpload(database, ORG, upload.id);
     await r2.put(uploadFinalKey(ORG, upload.id), new Blob([new Uint8Array(10)]).stream());
     const agentId = await agentWith(upload.id);
     const log = memoryLogger();

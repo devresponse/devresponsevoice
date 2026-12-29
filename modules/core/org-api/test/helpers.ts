@@ -7,10 +7,18 @@ import type { Services } from '@devresponse/voice-api-kit';
 import type { AdapterLookup, KitOrganizationStatus, OrgId } from '@devresponse/voice-contracts';
 import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  FakeNotifications,
+  inModule,
+  type ModuleName,
+  type VoiceDatabase,
+  withOrg,
+  withPlatform,
+} from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
-import type { Kysely } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 
 export const KIT_URL = 'https://kit.example.test';
 
@@ -175,6 +183,50 @@ export function servicesFor(
     logger: options.logger ?? silentLogger,
     domains: options.domains ?? {},
   };
+}
+
+type Work<T> = (db: Transaction<AllTables>) => Promise<T>;
+
+/** Runs `work` as `module` in `orgId`'s transaction: a test's own seeds and reads. */
+export function asOrg<T>(database: TestDatabaseHandle, orgId: string, module: ModuleName, work: Work<T>): Promise<T> {
+  return withOrg(database.db, orgId, (tx) => inModule(tx, module, work));
+}
+
+/** Runs `work` as `module` in a platform transaction: a test's own seeds, reads and clean-ups. */
+export function asPlatform<T>(database: TestDatabaseHandle, module: ModuleName, work: Work<T>): Promise<T> {
+  return withPlatform(database.db, (tx) => inModule(tx, module, work));
+}
+
+/**
+ * Stores a `core.uploads` row for an upload the fake upload service made, so an agent's greeting can
+ * point at it (core.agents has a foreign key to core.uploads). The fake service keeps the upload itself.
+ */
+export async function storeUpload(
+  database: TestDatabaseHandle,
+  orgId: string,
+  id: string,
+  status: 'pending' | 'ready' | 'attached' = 'ready',
+): Promise<void> {
+  const checked = status === 'pending' ? null : { checked_type: 'wav', size_bytes: '4000', final_key: `final/${id}` };
+  await asPlatform(database, 'core', (db) =>
+    db
+      .insertInto('core.uploads')
+      .values({
+        id,
+        org_id: orgId,
+        kind: 'greeting',
+        file_name: 'greeting.wav',
+        declared_type: 'audio/wav',
+        declared_size_bytes: '4000',
+        staging_key: `staging/${id}`,
+        storage_id: 'test',
+        status,
+        expires_at: new Date('2027-01-01T00:00:00Z'),
+        ...(checked ?? {}),
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute(),
+  );
 }
 
 export type { OrgId };

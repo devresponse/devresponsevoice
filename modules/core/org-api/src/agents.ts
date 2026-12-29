@@ -4,17 +4,28 @@
 // deletes the agent (contracts Q186, Q191). Saving the agent with the upload it already has calls
 // neither. A recorded greeting needs a text too (Q201). The same transaction queues the conversion to
 // the engines' clip formats (10.9 step 5; `greetings.convert` in jobs.ts). Deleting an agent that has
-// calls only sets `deleted_at`, since `calls` keeps referring to it.
+// calls only sets `deleted_at`, since `calls.calls` keeps referring to it: whether it has any is read in
+// a nested `inModule(tx, 'calls', …)` (`agentHasCalls`; README.md "Other modules' tables").
 
 import type { Services } from '@devresponse/voice-api-kit';
 import { domain } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type AgentsTable, orgDb } from '@devresponse/voice-db';
+import { type AnyTransaction, type CoreAgentsTable, inModule } from '@devresponse/voice-db';
 import type { Selectable } from 'kysely';
+import { core } from './db.ts';
 
-/** An `agents` row as read: its JSON columns come back parsed (`JsonDefault`). */
-export type AgentRow = Selectable<AgentsTable>;
+/** A transfer target as `core.agents.transfer_targets` holds it. */
+interface StoredTarget {
+  name: string;
+  e164: string;
+}
+
+/** A `core.agents` row as read: its JSON columns come back parsed. */
+export type AgentRow = Omit<Selectable<CoreAgentsTable>, 'voices' | 'transfer_targets'> & {
+  voices: Record<string, string>;
+  transfer_targets: StoredTarget[];
+};
 
 /** An agent's fields as the API takes them (AgentCreateSchema). */
 export interface AgentFields {
@@ -70,7 +81,17 @@ async function swapGreeting(
   const uploads = domain(s, 'uploads');
   if (after !== null) await uploads.attach(tx, after, 'greeting');
   if (before !== null) await uploads.release(tx, before, 'greeting');
-  if (after !== null) await queue(tx, { orgId: tx.orgId, agentId, uploadId: after });
+  // The job is sent in the agent's transaction, as the core module (packages/jobs: a send in a
+  // transaction runs inside the sending module's inModule).
+  if (after !== null) await core(tx, () => queue(tx, { orgId: tx.orgId, agentId, uploadId: after }));
+}
+
+/** Whether any call names the agent: a nested read of `calls.calls`, as the calls module. */
+export async function agentHasCalls(tx: AnyTransaction, agentId: string): Promise<boolean> {
+  const call = await inModule(tx, 'calls', (db) =>
+    db.selectFrom('calls.calls').select('id').where('agent_id', '=', agentId).limit(1).executeTakeFirst(),
+  );
+  return call !== undefined;
 }
 
 function checkGreeting(text: string | null, uploadId: string | null): void {
@@ -87,27 +108,26 @@ export async function listAgents(
   tx: OrgTransaction,
   options: { limit: number; after?: string },
 ): Promise<{ items: AgentRow[]; nextAfter: string | null }> {
-  let query = orgDb(tx)
-    .selectFrom('agents')
-    .selectAll()
-    .where('deleted_at', 'is', null)
-    .orderBy('id')
-    .limit(options.limit + 1);
-  if (options.after !== undefined) query = query.where('id', '>', options.after);
-  const rows = await query.execute();
+  const rows = (await core(tx, (db) => {
+    let query = db
+      .selectFrom('core.agents')
+      .selectAll()
+      .where('deleted_at', 'is', null)
+      .orderBy('id')
+      .limit(options.limit + 1);
+    if (options.after !== undefined) query = query.where('id', '>', options.after);
+    return query.execute();
+  })) as unknown as AgentRow[];
   const items = rows.slice(0, options.limit);
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
 
 export async function getAgent(tx: OrgTransaction, id: string): Promise<AgentRow> {
-  const row = await orgDb(tx)
-    .selectFrom('agents')
-    .selectAll()
-    .where('id', '=', id)
-    .where('deleted_at', 'is', null)
-    .executeTakeFirst();
+  const row = await core(tx, (db) =>
+    db.selectFrom('core.agents').selectAll().where('id', '=', id).where('deleted_at', 'is', null).executeTakeFirst(),
+  );
   if (row === undefined) throw notFound();
-  return row;
+  return row as unknown as AgentRow;
 }
 
 export async function createAgent(
@@ -120,23 +140,25 @@ export async function createAgent(
   const uploadId = fields.greeting?.upload_id ?? null;
   checkGreeting(text, uploadId);
   const id = newId('agent', s.now().getTime());
-  const row = await orgDb(tx)
-    .insertInto('agents')
-    .values({
-      id,
-      org_id: tx.orgId,
-      name: fields.name,
-      voices: JSON.stringify(fields.voices ?? {}),
-      languages: fields.languages,
-      greeting: text,
-      greeting_upload_id: uploadId,
-      extra_instructions: fields.instructions ?? null,
-      transfer_targets: JSON.stringify((fields.transfer_targets ?? []).map((t) => ({ name: t.name, e164: t.phone }))),
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  const row = await core(tx, (db) =>
+    db
+      .insertInto('core.agents')
+      .values({
+        id,
+        org_id: tx.orgId,
+        name: fields.name,
+        voices: JSON.stringify(fields.voices ?? {}),
+        languages: fields.languages,
+        greeting: text,
+        greeting_upload_id: uploadId,
+        extra_instructions: fields.instructions ?? null,
+        transfer_targets: JSON.stringify((fields.transfer_targets ?? []).map((t) => ({ name: t.name, e164: t.phone }))),
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow(),
+  );
   await swapGreeting(s, tx, id, null, uploadId, queue);
-  return row;
+  return row as unknown as AgentRow;
 }
 
 export async function updateAgent(
@@ -161,12 +183,9 @@ export async function updateAgent(
   if (uploadId !== current.greeting_upload_id) changes.greeting_upload_id = uploadId;
   await swapGreeting(s, tx, current.id, current.greeting_upload_id, uploadId, queue);
   if (Object.keys(changes).length === 0) return current;
-  return await orgDb(tx)
-    .updateTable('agents')
-    .set(changes)
-    .where('id', '=', current.id)
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  return (await core(tx, (db) =>
+    db.updateTable('core.agents').set(changes).where('id', '=', current.id).returningAll().executeTakeFirstOrThrow(),
+  )) as unknown as AgentRow;
 }
 
 /**
@@ -174,18 +193,20 @@ export async function updateAgent(
  * (QUESTIONS.md Q13), and an agent with calls is only marked deleted.
  */
 export async function deleteAgent(s: Services, tx: OrgTransaction, current: AgentRow): Promise<void> {
-  const db = orgDb(tx);
   if (current.greeting_upload_id !== null)
     await domain(s, 'uploads').release(tx, current.greeting_upload_id, 'greeting');
-  await db.updateTable('phone_numbers').set({ agent_id: null }).where('agent_id', '=', current.id).execute();
-  const call = await db.selectFrom('calls').select('id').where('agent_id', '=', current.id).limit(1).executeTakeFirst();
-  if (call === undefined) {
-    await db.deleteFrom('agents').where('id', '=', current.id).execute();
+  await core(tx, (db) =>
+    db.updateTable('core.phone_numbers').set({ agent_id: null }).where('agent_id', '=', current.id).execute(),
+  );
+  if (!(await agentHasCalls(tx, current.id))) {
+    await core(tx, (db) => db.deleteFrom('core.agents').where('id', '=', current.id).execute());
     return;
   }
-  await db
-    .updateTable('agents')
-    .set({ deleted_at: s.now(), greeting_upload_id: null })
-    .where('id', '=', current.id)
-    .execute();
+  await core(tx, (db) =>
+    db
+      .updateTable('core.agents')
+      .set({ deleted_at: s.now(), greeting_upload_id: null })
+      .where('id', '=', current.id)
+      .execute(),
+  );
 }

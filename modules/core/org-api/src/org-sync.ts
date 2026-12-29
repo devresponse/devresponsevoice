@@ -9,8 +9,9 @@
 
 import { KIT_SYNC, type OrgId } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
+import { core } from './db.ts';
 import { KitLookupError, type KitPlatformClient } from './kit-client.ts';
 
 /** The operator's alert, watched by W1-OPS's rules. Never change its wording without theirs. */
@@ -45,15 +46,17 @@ export async function syncOrganization(deps: OrgSyncDeps, row: SyncRow): Promise
       const now = deps.now();
       const statusChanged = organization.status !== row.kit_status;
       await withPlatform(deps.db, (tx) =>
-        platformDb(tx)
-          .updateTable('orgs')
-          .set({
-            name: organization.name,
-            kit_synced_at: now,
-            ...(statusChanged ? { kit_status: organization.status, kit_status_at: now } : {}),
-          })
-          .where('id', '=', row.id)
-          .execute(),
+        core(tx, (db) =>
+          db
+            .updateTable('core.orgs')
+            .set({
+              name: organization.name,
+              kit_synced_at: now,
+              ...(statusChanged ? { kit_status: organization.status, kit_status_at: now } : {}),
+            })
+            .where('id', '=', row.id)
+            .execute(),
+        ),
       );
       if (statusChanged) {
         deps.logger.warn('organization status changed in the kit', {
@@ -100,11 +103,13 @@ export async function syncOrganization(deps: OrgSyncDeps, row: SyncRow): Promise
 /** Reads every organization with Voice enabled; resolves with each one's outcome. */
 export async function syncOrganizations(deps: OrgSyncDeps): Promise<Map<OrgId, OrgSyncOutcome>> {
   const rows = await withPlatform(deps.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('orgs')
-      .select(['id', 'name', 'kit_status', 'kit_synced_at', 'created_at'])
-      .orderBy('id')
-      .execute(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.orgs')
+        .select(['id', 'name', 'kit_status', 'kit_synced_at', 'created_at'])
+        .orderBy('id')
+        .execute(),
+    ),
   );
   const outcomes = new Map<OrgId, OrgSyncOutcome>();
   let next = 0;

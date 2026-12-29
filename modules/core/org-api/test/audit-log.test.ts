@@ -2,14 +2,13 @@
 // API kit as `createApiApp({ audit })`: which organization each row goes to, its route, target and
 // source, and that one organization reads only its own rows.
 
-import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
+import { createApiApp, createRouter, type KitTokenVerifier, opsPlatform } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { auditRow, createAuditLog } from '../src/audit-log.ts';
 import { routes } from '../src/routes.ts';
-import { servicesFor, silentLogger } from './helpers.ts';
+import { asOrg, asPlatform, servicesFor, silentLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_audit_a';
@@ -19,10 +18,12 @@ const NOW = new Date('2026-12-09T09:00:00Z');
 
 beforeAll(async () => {
   for (const id of [ORG, OTHER, OPERATOR]) await database.seedOrg(id);
-  await withOrg(database.db, OTHER, async (tx) => {
-    await orgDb(tx).insertInto('agents').values({ id: 'agt_audit_b', org_id: OTHER, name: 'Front desk' }).execute();
-    await orgDb(tx)
-      .insertInto('calls')
+  await asOrg(database, OTHER, 'core', (db) =>
+    db.insertInto('core.agents').values({ id: 'agt_audit_b', org_id: OTHER, name: 'Front desk' }).execute(),
+  );
+  await asOrg(database, OTHER, 'calls', async (db) => {
+    await db
+      .insertInto('calls.calls')
       .values({
         id: 'call_audit_b',
         org_id: OTHER,
@@ -37,7 +38,7 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('audit_log').execute());
+  await asPlatform(database, 'core', (db) => db.deleteFrom('core.audit_log').execute());
 });
 
 function caller(
@@ -69,10 +70,15 @@ const verifier: KitTokenVerifier = {
   },
 };
 
+// The operator hang-up moved to the calls module (modules/calls/history); the writer still files it
+// under the call's organization, so this stand-in answers the same catalog route and does nothing.
+const hangUp = createRouter();
+hangUp.openapi(opsPlatform.hangUpOpsCall, (c) => c.json({ status: 'accepted' as const }, 202));
+
 function api() {
   return createApiApp({
     verifier,
-    routers: [routes],
+    routers: [routes, hangUp],
     audit: createAuditLog({ db: database.db }),
     logger: silentLogger,
     now: () => NOW,
@@ -100,9 +106,9 @@ async function send(method: string, path: string, token: string, body?: unknown,
 }
 
 async function rows() {
-  return withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('audit_log')
+  return asPlatform(database, 'core', (db) =>
+    db
+      .selectFrom('core.audit_log')
       .select(['org_id', 'actor', 'actor_source', 'act_as', 'method', 'route', 'target_id', 'status', 'at'])
       .orderBy('id')
       .execute(),
@@ -170,7 +176,7 @@ describe('the audit log writer', () => {
     await send('POST', '/v1/contacts', 'outbound', { phone: '+15145550102' });
     await send('POST', '/v1/ops/calls/call_audit_b/hangup', 'operator');
     const seen = async (orgId: OrgId) =>
-      withOrg(database.db, orgId, (tx) => orgDb(tx).selectFrom('audit_log').select('route').execute());
+      asOrg(database, orgId, 'core', (db) => db.selectFrom('core.audit_log').select('route').execute());
     expect(await seen(ORG)).toEqual([{ route: '/v1/contacts' }]);
     expect(await seen(OTHER)).toEqual([{ route: '/v1/ops/calls/{id}/hangup' }]);
   });

@@ -13,13 +13,12 @@ import {
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { orgTrunkName, usePublicOrigin } from '../src/numbers.ts';
 import { keepOrgTrunks } from '../src/org-trunks.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
-import { ManualClock, madeUp } from './helpers.ts';
+import { asOrg, asPlatform, ManualClock, madeUp } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_numbers_a';
@@ -56,9 +55,9 @@ async function platformTrunk(): Promise<void> {
     origination: [{ uri: 'sip:platform@sip.example.com', priority: 0 }],
     disasterRecoveryUrl: SAFETY_NET,
   });
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .insertInto('trunks')
+  await asPlatform(database, 'core', (db) =>
+    db
+      .insertInto('core.trunks')
       .values({
         id: PLATFORM_TRUNK,
         org_id: null,
@@ -94,8 +93,8 @@ function ownOpenAi(orgId: string) {
 }
 
 async function ownTrunkRow(orgId: string) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb(tx).selectFrom('trunks').selectAll().where('name', '=', orgTrunkName(orgId)).executeTakeFirstOrThrow(),
+  return asOrg(database, orgId, 'core', (db) =>
+    db.selectFrom('core.trunks').selectAll().where('name', '=', orgTrunkName(orgId)).executeTakeFirstOrThrow(),
   );
 }
 
@@ -108,13 +107,12 @@ const gptLiveAt = (credential: Parameters<FakeVoiceEngine['sipUriOf']>[0]) =>
   new FakeVoiceEngine({ engine: 'gpt-live', credentials }).sipUriOf(credential);
 
 beforeEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb(tx);
-    await db.deleteFrom('phone_numbers').where('org_id', 'like', 'org_numbers_%').execute();
-    await db.deleteFrom('agents').where('org_id', 'like', 'org_numbers_%').execute();
-    await db.deleteFrom('trunks').where('id', '=', PLATFORM_TRUNK).execute();
-    await db.deleteFrom('trunks').where('org_id', 'like', 'org_numbers_%').execute();
-    await db.deleteFrom('orgs').where('id', 'like', 'org_numbers_%').execute();
+  await asPlatform(database, 'core', async (db) => {
+    await db.deleteFrom('core.phone_numbers').where('org_id', 'like', 'org_numbers_%').execute();
+    await db.deleteFrom('core.agents').where('org_id', 'like', 'org_numbers_%').execute();
+    await db.deleteFrom('core.trunks').where('id', '=', PLATFORM_TRUNK).execute();
+    await db.deleteFrom('core.trunks').where('org_id', 'like', 'org_numbers_%').execute();
+    await db.deleteFrom('core.orgs').where('id', 'like', 'org_numbers_%').execute();
   });
   await database.seedOrg(ORG, { name: 'Acme' });
   await database.seedOrg(OTHER, { name: 'Beta' });
@@ -160,8 +158,8 @@ describe('/v1/numbers', () => {
       e164: '+15145550101',
       smsUrl: `${ORIGIN}/hooks/twilio/rt_env_twilio/sms`,
     });
-    const row = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('phone_numbers').selectAll().where('id', '=', res.body.id).executeTakeFirstOrThrow(),
+    const row = await asOrg(database, ORG, 'core', (db) =>
+      db.selectFrom('core.phone_numbers').selectAll().where('id', '=', res.body.id).executeTakeFirstOrThrow(),
     );
     expect(row).toMatchObject({ trunk_id: PLATFORM_TRUNK, credential_id: 'env:twilio', carrier: 'twilio' });
     const full = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' });
@@ -201,16 +199,12 @@ describe('/v1/numbers', () => {
     await carrier
       .bound({ credential: own })
       .ensureTrunk({ name: orgTrunkName(ORG), disasterRecoveryUrl: OWN_SAFETY_NET });
-    await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx)
-        .updateTable('trunks')
-        .set({ disaster_recovery_url: OWN_SAFETY_NET })
-        .where('id', '=', trunk.id)
-        .execute(),
+    await asOrg(database, ORG, 'core', (db) =>
+      db.updateTable('core.trunks').set({ disaster_recovery_url: OWN_SAFETY_NET }).where('id', '=', trunk.id).execute(),
     );
     const second = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+14165550102' });
     expect(second.status).toBe(201);
-    const trunks = await withOrg(database.db, ORG, (tx) => orgDb(tx).selectFrom('trunks').selectAll().execute());
+    const trunks = await asOrg(database, ORG, 'core', (db) => db.selectFrom('core.trunks').selectAll().execute());
     expect(trunks.map((row) => [row.id, row.disaster_recovery_url])).toEqual([[trunk.id, OWN_SAFETY_NET]]);
     expect(carrier.trunks.find((t) => t.name === orgTrunkName(ORG))?.disasterRecoveryUrl).toBe(OWN_SAFETY_NET);
   });
@@ -236,8 +230,8 @@ describe('/v1/numbers', () => {
     const trunk = await ownTrunkRow(ORG);
     credentials.setStatus(key.id, 'invalid');
     expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' })).status).toBe(201);
-    const numbers = await withOrg(database.db, ORG, (tx) =>
-      orgDb(tx).selectFrom('phone_numbers').select(['e164', 'trunk_id']).orderBy('e164').execute(),
+    const numbers = await asOrg(database, ORG, 'core', (db) =>
+      db.selectFrom('core.phone_numbers').select(['e164', 'trunk_id']).orderBy('e164').execute(),
     );
     expect(numbers).toEqual([
       { e164: '+15145550101', trunk_id: trunk.id },
@@ -264,9 +258,7 @@ describe('/v1/numbers', () => {
     usePublicOrigin(api.services, undefined);
     expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(503);
     usePublicOrigin(api.services, ORIGIN);
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).deleteFrom('trunks').where('id', '=', PLATFORM_TRUNK).execute(),
-    );
+    await asPlatform(database, 'core', (db) => db.deleteFrom('core.trunks').where('id', '=', PLATFORM_TRUNK).execute());
     expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(503);
     expect(carrier.numbers).toEqual([]);
   });
@@ -276,8 +268,8 @@ describe('/v1/numbers', () => {
     managed(OTHER, 2);
     expect((await api.call('POST', '/v1/numbers', 'other', { phone: '+15145550101' })).status).toBe(201);
     // Recorded for another organization meanwhile: the carrier sells the same number twice in this fake.
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('phone_numbers').set({ e164: '+15145550102' }).where('org_id', '=', OTHER).execute(),
+    await asPlatform(database, 'core', (db) =>
+      db.updateTable('core.phone_numbers').set({ e164: '+15145550102' }).where('org_id', '=', OTHER).execute(),
     );
     const res = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' });
     expect(res.status).toBe(409);

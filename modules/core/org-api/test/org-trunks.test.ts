@@ -15,13 +15,12 @@ import {
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { jobs, keepOrgTrunksJob } from '../src/jobs.ts';
 import { chooseTrunk, orgTrunkName } from '../src/numbers.ts';
 import { keepOrgTrunks } from '../src/org-trunks.ts';
-import { ManualClock, madeUp, memoryLogger, servicesFor } from './helpers.ts';
+import { asOrg, asPlatform, ManualClock, madeUp, memoryLogger, servicesFor } from './helpers.ts';
 
 const database = useTestDatabase();
 const clock = new ManualClock();
@@ -75,8 +74,8 @@ async function trunkFor(orgId: string, account: Credential): Promise<string> {
 }
 
 async function rowOf(orgId: string, id: string) {
-  return withOrg(database.db, orgId, (tx) =>
-    orgDb(tx).selectFrom('trunks').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
+  return asOrg(database, orgId, 'core', (db) =>
+    db.selectFrom('core.trunks').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
   );
 }
 
@@ -89,11 +88,10 @@ function trunkRequests(): number {
 }
 
 beforeEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb(tx);
-    await db.deleteFrom('trunks').where('id', '=', PLATFORM_TRUNK).execute();
-    await db.deleteFrom('trunks').where('org_id', 'in', ORGS).execute();
-    await db.deleteFrom('orgs').where('id', 'in', ORGS).execute();
+  await asPlatform(database, 'core', async (db) => {
+    await db.deleteFrom('core.trunks').where('id', '=', PLATFORM_TRUNK).execute();
+    await db.deleteFrom('core.trunks').where('org_id', 'in', ORGS).execute();
+    await db.deleteFrom('core.orgs').where('id', 'in', ORGS).execute();
   });
   await database.seedOrg(ORG, { name: 'Acme' });
   await database.seedOrg(OTHER, { name: 'Beta' });
@@ -119,9 +117,9 @@ beforeEach(async () => {
     origination: PLATFORM_ORIGINATION,
     disasterRecoveryUrl: SAFETY_NET,
   });
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .insertInto('trunks')
+  await asPlatform(database, 'core', (db) =>
+    db
+      .insertInto('core.trunks')
       .values({
         id: PLATFORM_TRUNK,
         org_id: null,
@@ -260,12 +258,8 @@ describe('the keeper of the organizations’ trunks', () => {
     expect(atCarrier(operator, orgTrunkName(ORG))?.origination).toEqual(at(key));
     expect((await rowOf(ORG, id)).origination).toEqual(at(key));
     expect(atCarrier(operator, PLATFORM_NAME)?.origination).toEqual(PLATFORM_ORIGINATION);
-    const platform = await withPlatform(database.db, (tx) =>
-      platformDb(tx)
-        .selectFrom('trunks')
-        .select('origination')
-        .where('id', '=', PLATFORM_TRUNK)
-        .executeTakeFirstOrThrow(),
+    const platform = await asPlatform(database, 'core', (db) =>
+      db.selectFrom('core.trunks').select('origination').where('id', '=', PLATFORM_TRUNK).executeTakeFirstOrThrow(),
     );
     expect(platform.origination).toEqual(PLATFORM_ORIGINATION);
   });

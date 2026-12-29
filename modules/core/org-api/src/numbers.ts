@@ -25,11 +25,12 @@ import {
   VendorError,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type PhoneNumbersTable, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type CorePhoneNumbersTable, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
+import { core } from './db.ts';
 import { isUniqueViolation } from './pg-errors.ts';
 
-export type NumberRow = Selectable<PhoneNumbersTable>;
+export type NumberRow = Selectable<CorePhoneNumbersTable>;
 
 const origins = new WeakMap<Services, string | undefined>();
 
@@ -69,13 +70,15 @@ export async function listNumbers(
   tx: OrgTransaction,
   options: { limit: number; after?: string },
 ): Promise<{ items: NumberRow[]; nextAfter: string | null }> {
-  let query = orgDb(tx)
-    .selectFrom('phone_numbers')
-    .selectAll()
-    .orderBy('id')
-    .limit(options.limit + 1);
-  if (options.after !== undefined) query = query.where('id', '>', options.after);
-  const rows = await query.execute();
+  const rows = await core(tx, (db) => {
+    let query = db
+      .selectFrom('core.phone_numbers')
+      .selectAll()
+      .orderBy('id')
+      .limit(options.limit + 1);
+    if (options.after !== undefined) query = query.where('id', '>', options.after);
+    return query.execute();
+  });
   const items = rows.slice(0, options.limit);
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
@@ -159,14 +162,16 @@ function trunkRef(row: {
 /** The operator's trunk at `carrierId`, in its default account (org_id null), or null. */
 async function platformTrunk(s: Services, carrierId: string, credentialId: string) {
   return withPlatform(s.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('trunks')
-      .select(['id', 'carrier', 'carrier_trunk_id', 'termination_uri', 'credential_id', 'disaster_recovery_url'])
-      .where('org_id', 'is', null)
-      .where('carrier', '=', carrierId)
-      .where('credential_id', '=', credentialId)
-      .orderBy('id')
-      .executeTakeFirst(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.trunks')
+        .select(['id', 'carrier', 'carrier_trunk_id', 'termination_uri', 'credential_id', 'disaster_recovery_url'])
+        .where('org_id', 'is', null)
+        .where('carrier', '=', carrierId)
+        .where('credential_id', '=', credentialId)
+        .orderBy('id')
+        .executeTakeFirst(),
+    ),
   );
 }
 
@@ -225,13 +230,15 @@ export async function orgOrigination(s: Services, orgId: string): Promise<OrgOri
 /** The organization's own trunk at the carrier, in the account of `credentialId`, or undefined. */
 async function ownTrunk(s: Services, orgId: string, carrierId: string, credentialId: string) {
   return withOrg(s.db, orgId, (tx) =>
-    orgDb(tx)
-      .selectFrom('trunks')
-      .select('id')
-      .where('carrier', '=', carrierId)
-      .where('credential_id', '=', credentialId)
-      .where('name', '=', orgTrunkName(orgId))
-      .executeTakeFirst(),
+    core(tx, (db) =>
+      db
+        .selectFrom('core.trunks')
+        .select('id')
+        .where('carrier', '=', carrierId)
+        .where('credential_id', '=', credentialId)
+        .where('name', '=', orgTrunkName(orgId))
+        .executeTakeFirst(),
+    ),
   );
 }
 
@@ -266,38 +273,39 @@ export async function chooseTrunk(
   const ref = await carrier.ensureTrunk(
     ownAccount ? { name, origination } : { name, origination, disasterRecoveryUrl },
   );
-  const row = await withOrg(s.db, orgId, async (tx) => {
-    const db = orgDb(tx);
-    const values = {
-      carrier: ref.carrier,
-      carrier_trunk_id: ref.carrierTrunkId,
-      origination: JSON.stringify(origination),
-      termination_uri: ref.terminationUri,
-      ...(ownAccount ? {} : { disaster_recovery_url: disasterRecoveryUrl }),
-    };
-    const found = await db
-      .selectFrom('trunks')
-      .select('id')
-      .where('carrier', '=', ref.carrier)
-      .where('credential_id', '=', ref.credentialId)
-      .where('name', '=', name)
-      .executeTakeFirst();
-    if (found !== undefined) {
-      await db.updateTable('trunks').set(values).where('id', '=', found.id).execute();
-      return found;
-    }
-    return db
-      .insertInto('trunks')
-      .values({
-        id: newId('trunk', s.now().getTime()),
-        org_id: tx.orgId,
-        credential_id: ref.credentialId,
-        name,
-        ...values,
-      })
-      .returning('id')
-      .executeTakeFirstOrThrow();
-  });
+  const row = await withOrg(s.db, orgId, (tx) =>
+    core(tx, async (db) => {
+      const values = {
+        carrier: ref.carrier,
+        carrier_trunk_id: ref.carrierTrunkId,
+        origination: JSON.stringify(origination),
+        termination_uri: ref.terminationUri,
+        ...(ownAccount ? {} : { disaster_recovery_url: disasterRecoveryUrl }),
+      };
+      const found = await db
+        .selectFrom('core.trunks')
+        .select('id')
+        .where('carrier', '=', ref.carrier)
+        .where('credential_id', '=', ref.credentialId)
+        .where('name', '=', name)
+        .executeTakeFirst();
+      if (found !== undefined) {
+        await db.updateTable('core.trunks').set(values).where('id', '=', found.id).execute();
+        return found;
+      }
+      return db
+        .insertInto('core.trunks')
+        .values({
+          id: newId('trunk', s.now().getTime()),
+          org_id: tx.orgId,
+          credential_id: ref.credentialId,
+          name,
+          ...values,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+    }),
+  );
   return { id: row.id, ref };
 }
 
@@ -311,10 +319,12 @@ async function allowance(s: Services, tx: OrgTransaction): Promise<number> {
 }
 
 async function countNumbers(tx: OrgTransaction): Promise<number> {
-  const row = await orgDb(tx)
-    .selectFrom('phone_numbers')
-    .select((eb) => eb.fn.countAll<string>().as('n'))
-    .executeTakeFirstOrThrow();
+  const row = await core(tx, (db) =>
+    db
+      .selectFrom('core.phone_numbers')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .executeTakeFirstOrThrow(),
+  );
   return Number(row.n);
 }
 
@@ -327,12 +337,14 @@ function fullError(limit: number): DomainError {
 
 async function checkAgent(tx: OrgTransaction, agentId: string | undefined): Promise<void> {
   if (agentId === undefined) return;
-  const agent = await orgDb(tx)
-    .selectFrom('agents')
-    .select('id')
-    .where('id', '=', agentId)
-    .where('deleted_at', 'is', null)
-    .executeTakeFirst();
+  const agent = await core(tx, (db) =>
+    db
+      .selectFrom('core.agents')
+      .select('id')
+      .where('id', '=', agentId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst(),
+  );
   if (agent === undefined) throw new DomainError('not_found', 'No agent with that ID in this organization.');
 }
 
@@ -376,25 +388,28 @@ export async function buyNumber(
   const bought = { numberId: purchase.numberId };
   try {
     return await withOrg(s.db, orgId, async (tx) => {
-      // Locks the organization, so two purchases at once count one after the other.
-      await sql`select 1 from orgs where id = ${orgId} for update`.execute(orgDb(tx));
+      // Locks the organization, so two purchases at once count one after the other. The organization's
+      // own role may update core.orgs (its time zone), so it may lock its row: FOR NO KEY UPDATE.
+      await core(tx, (db) => sql`select 1 from core.orgs where id = ${orgId} for no key update`.execute(db));
       const limit = await allowance(s, tx);
       if ((await countNumbers(tx)) >= limit) throw fullError(limit);
       await checkAgent(tx, input.agentId);
-      return orgDb(tx)
-        .insertInto('phone_numbers')
-        .values({
-          id: newId('phoneNumber', s.now().getTime()),
-          org_id: tx.orgId,
-          agent_id: input.agentId ?? null,
-          e164: input.phone,
-          carrier: carrier.id,
-          carrier_number_id: bought.numberId,
-          credential_id: credential.id,
-          trunk_id: trunk.id,
-        })
-        .returningAll()
-        .executeTakeFirstOrThrow();
+      return core(tx, (db) =>
+        db
+          .insertInto('core.phone_numbers')
+          .values({
+            id: newId('phoneNumber', s.now().getTime()),
+            org_id: tx.orgId,
+            agent_id: input.agentId ?? null,
+            e164: input.phone,
+            carrier: carrier.id,
+            carrier_number_id: bought.numberId,
+            credential_id: credential.id,
+            trunk_id: trunk.id,
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow(),
+      );
     });
   } catch (error) {
     await releaseQuietly(s, carrier, bought.numberId, input.phone);
@@ -421,7 +436,7 @@ async function releaseQuietly(s: Services, carrier: Carrier, numberId: string, p
 /** Releases a number at the carrier and account that hold it, then deletes its row (10.4). */
 export async function releaseNumber(s: Services, orgId: string, id: string): Promise<void> {
   const row = await withOrg(s.db, orgId, (tx) =>
-    orgDb(tx).selectFrom('phone_numbers').selectAll().where('id', '=', id).executeTakeFirst(),
+    core(tx, (db) => db.selectFrom('core.phone_numbers').selectAll().where('id', '=', id).executeTakeFirst()),
   );
   if (row === undefined) throw new DomainError('not_found', 'No number with that ID in this organization.');
   try {
@@ -442,5 +457,7 @@ export async function releaseNumber(s: Services, orgId: string, id: string): Pro
   } catch (error) {
     throw carrierProblem(error, 'release that number');
   }
-  await withOrg(s.db, orgId, (tx) => orgDb(tx).deleteFrom('phone_numbers').where('id', '=', row.id).execute());
+  await withOrg(s.db, orgId, (tx) =>
+    core(tx, (db) => db.deleteFrom('core.phone_numbers').where('id', '=', row.id).execute()),
+  );
 }

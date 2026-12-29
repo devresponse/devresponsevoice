@@ -23,7 +23,8 @@ import {
   UPLOAD_LIMITS,
 } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
+import { core } from './db.ts';
 
 /**
  * The limits each conversion runs under (contracts Q16): 7.7's 60 s per document and 512 MB per child,
@@ -87,12 +88,14 @@ export async function convertGreeting(
   logger: Logger,
 ): Promise<GreetingOutcome> {
   const upload = await withOrg(s.db, input.orgId, async (tx) => {
-    const agent = await orgDb(tx)
-      .selectFrom('agents')
-      .select('greeting_upload_id')
-      .where('id', '=', input.agentId)
-      .where('deleted_at', 'is', null)
-      .executeTakeFirst();
+    const agent = await core(tx, (db) =>
+      db
+        .selectFrom('core.agents')
+        .select('greeting_upload_id')
+        .where('id', '=', input.agentId)
+        .where('deleted_at', 'is', null)
+        .executeTakeFirst(),
+    );
     if (agent?.greeting_upload_id !== input.uploadId) return null;
     return domain(s, 'uploads').get(tx, input.uploadId);
   });

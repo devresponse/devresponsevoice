@@ -7,12 +7,75 @@
 // `org_id` is the organization acted in. For an `/v1/ops` request it is the organization the route
 // names (`/v1/ops/orgs/{id}…`, `/v1/ops/billing/accounts/{org}…`, the call's own organization on
 // `/v1/ops/calls/{id}/hangup`), else null, so the organization sees in `/v1/audit` every operator
-// call that touched it.
+// call that touched it. A hang-up's call is read as the calls module in a nested
+// `inModulePlatform(tx, 'calls', …)` (`callOrg`; README.md "Other modules' tables"), then the row is
+// inserted as core, in the same transaction. `module` is the module whose route answered (AUDIT_MODULES).
 
 import type { AuditedRequest, RequestAudit } from '@devresponse/voice-api-kit';
-import { ROUTE_SCOPES } from '@devresponse/voice-contracts';
-import { type AuditLogTable, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, sql } from 'kysely';
+import { ROUTE_SCOPES, type RouteGroup } from '@devresponse/voice-contracts';
+import {
+  type AnyTransaction,
+  inModulePlatform,
+  type ModuleName,
+  type VoiceDatabase,
+  withPlatform,
+} from '@devresponse/voice-db';
+import type { Kysely } from 'kysely';
+import { core } from './db.ts';
+
+/** The module each route group belongs to (`core.audit_log.module`; db/README.md, "Modules"). */
+export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
+  me: 'core',
+  openapi: 'core',
+  org: 'core',
+  agents: 'core',
+  facts: 'knowledge',
+  uploads: 'core',
+  knowledge: 'knowledge',
+  deletions: 'core',
+  events: 'webhooks',
+  numbers: 'core',
+  credentials: 'ops',
+  contacts: 'core',
+  consents: 'core',
+  do_not_call: 'calls',
+  calls: 'calls',
+  call_tasks: 'calls',
+  campaigns: 'calls',
+  appointments: 'appointments',
+  messages: 'calls',
+  'chat.widgets': 'chat',
+  'chat.channels': 'chat',
+  'chat.conversations': 'chat',
+  'chat.usage': 'chat',
+  dashboard: 'core',
+  usage: 'billing',
+  'billing.plans': 'billing',
+  'billing.account': 'billing',
+  'billing.checkout': 'billing',
+  'billing.cap': 'billing',
+  'billing.portal': 'billing',
+  'billing.history': 'billing',
+  webhooks: 'webhooks',
+  audit: 'core',
+  'ops.orgs': 'core',
+  'ops.vendors': 'ops',
+  'ops.search_index': 'knowledge',
+  'ops.routes': 'ops',
+  'ops.credentials': 'ops',
+  'ops.usage': 'billing',
+  'ops.chat': 'chat',
+  'ops.jobs': 'ops',
+  'ops.calls': 'calls',
+  'ops.dncl': 'calls',
+  'ops.audit': 'core',
+  'ops.health': 'ops',
+  'ops.events': 'webhooks',
+  'ops.billing.catalog': 'billing',
+  'ops.billing.accounts': 'billing',
+  'ops.billing.margins': 'billing',
+  'ops.billing.provider': 'billing',
+};
 
 /** The `/v1/ops` routes whose `{id}` names an organization. */
 const OPS_ORG_ROUTE_PREFIX = '/v1/ops/orgs/{id}';
@@ -23,6 +86,7 @@ const OPS_HANGUP_ROUTE = '/v1/ops/calls/{id}/hangup';
 
 export interface AuditRow {
   org_id: string | null;
+  module: ModuleName;
   /** Set when the organization is the call's, looked up in the insert itself. */
   call_id: string | null;
   at: Date;
@@ -51,6 +115,7 @@ export function auditRow(request: AuditedRequest): AuditRow {
   }
   return {
     org_id: orgId,
+    module: AUDIT_MODULES[request.group],
     call_id: callId,
     at: request.at,
     actor: request.caller.userId,
@@ -65,33 +130,41 @@ export function auditRow(request: AuditedRequest): AuditRow {
   };
 }
 
+/** The organization of a call, or null when there is none: a nested read of `calls.calls`, as the calls module. */
+export async function callOrg(tx: AnyTransaction, callId: string): Promise<string | null> {
+  const row = await inModulePlatform(tx, 'calls', (db) =>
+    db.selectFrom('calls.calls').select('org_id').where('id', '=', callId).executeTakeFirst(),
+  );
+  return row?.org_id ?? null;
+}
+
 /** W1-API's `RequestAudit`: the integrator passes it as `createApiApp({ audit })`. */
 export function createAuditLog(options: { db: Kysely<VoiceDatabase> }): RequestAudit {
   return {
     async record(request) {
       const row = auditRow(request);
-      // One statement: the call's organization, when the route names a call, is read in the insert.
-      const orgId =
-        row.call_id === null
-          ? sql<string | null>`${row.org_id}::text`
-          : sql<string | null>`(select org_id from calls where id = ${row.call_id})`;
-      await withPlatform(options.db, (tx) =>
-        platformDb(tx)
-          .insertInto('audit_log')
-          .values({
-            org_id: orgId,
-            at: row.at,
-            actor: row.actor,
-            actor_source: row.actor_source,
-            act_as: row.act_as,
-            method: row.method as AuditLogTable['method'],
-            route: row.route,
-            target_id: row.target_id,
-            status: row.status,
-            request_id: row.request_id,
-          })
-          .execute(),
-      );
+      // One transaction: the call's organization, when the route names a call, is read before the insert.
+      await withPlatform(options.db, async (tx) => {
+        const orgId = row.call_id === null ? row.org_id : await callOrg(tx, row.call_id);
+        await core(tx, (db) =>
+          db
+            .insertInto('core.audit_log')
+            .values({
+              org_id: orgId,
+              module: row.module,
+              at: row.at,
+              actor: row.actor,
+              actor_source: row.actor_source,
+              act_as: row.act_as,
+              method: row.method,
+              route: row.route,
+              target_id: row.target_id,
+              status: row.status,
+              request_id: row.request_id,
+            })
+            .execute(),
+        );
+      });
     },
   };
 }

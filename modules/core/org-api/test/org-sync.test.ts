@@ -3,35 +3,28 @@
 // alerts the operator after 30 minutes without a good read.
 
 import { KIT_SYNC } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { syncOrgsJob } from '../src/jobs.ts';
 import { createKitPlatformClient } from '../src/kit-client.ts';
 import { ORG_SYNC_ALERT, syncOrganizations } from '../src/org-sync.ts';
-import { CLIENT_ID, CLIENT_SECRET, FakeKit, KIT_URL, ManualClock, memoryLogger } from './helpers.ts';
+import { asPlatform, CLIENT_ID, CLIENT_SECRET, FakeKit, KIT_URL, ManualClock, memoryLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORGS = ['org_sync_a', 'org_sync_b', 'org_sync_c', 'org_sync_d', 'org_sync_e', 'org_sync_f'];
 
 async function resetOrgs(at: Date): Promise<void> {
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx).deleteFrom('orgs').where('id', 'like', 'org_sync_%').execute(),
-  );
+  await asPlatform(database, 'core', (db) => db.deleteFrom('core.orgs').where('id', 'like', 'org_sync_%').execute());
   for (const id of ORGS) await database.seedOrg(id, { name: `Old ${id}` });
-  await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .updateTable('orgs')
-      .set({ kit_synced_at: at, created_at: at })
-      .where('id', 'like', 'org_sync_%')
-      .execute(),
+  await asPlatform(database, 'core', (db) =>
+    db.updateTable('core.orgs').set({ kit_synced_at: at, created_at: at }).where('id', 'like', 'org_sync_%').execute(),
   );
 }
 
 async function state(id: string) {
-  return withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .selectFrom('orgs')
+  return asPlatform(database, 'core', (db) =>
+    db
+      .selectFrom('core.orgs')
       .select(['name', 'kit_status', 'kit_status_at', 'kit_synced_at', 'operator_suspended_at'])
       .where('id', '=', id)
       .executeTakeFirstOrThrow(),
@@ -91,8 +84,8 @@ describe('the organization sync', () => {
 
   it('never changes the status on a 404, an error, a timeout, a malformed answer or a kit that is down', async () => {
     const { clock, kit, run } = setUp();
-    await withPlatform(database.db, (tx) =>
-      platformDb(tx).updateTable('orgs').set({ kit_status: 'suspended' }).where('id', '=', 'org_sync_f').execute(),
+    await asPlatform(database, 'core', (db) =>
+      db.updateTable('core.orgs').set({ kit_status: 'suspended' }).where('id', '=', 'org_sync_f').execute(),
     );
     kit.organizations.set('org_sync_a', 'unknown');
     kit.organizations.set('org_sync_b', { fail: 500 });
