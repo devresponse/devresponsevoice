@@ -321,6 +321,12 @@
       "kind": "domain"
     },
     {
+      "path": "modules/sms/service",
+      "name": "@devresponse/voice-sms-service",
+      "owner": "W2-SMS",
+      "kind": "domain"
+    },
+    {
       "path": "modules/chat/widget",
       "name": "@devresponse/voice-chat-widget",
       "owner": "W2-CHAT",

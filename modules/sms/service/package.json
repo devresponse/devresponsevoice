@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-sms-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Text messages on the organization's numbers (W2-SMS): threads and messages in sms.*, the carriers' sms webhooks call setup passes on (texts received, opt-out words, statuses and their billed segments), texts out through the contracts' SmsService and the sms.send job, contact links from core's events, inbox replies, /v1/sms and the retention purge.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
