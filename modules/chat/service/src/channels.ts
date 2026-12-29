@@ -24,6 +24,7 @@ import {
 import { newId } from '@devresponse/voice-core';
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely, Selectable } from 'kysely';
+import { CHAT_EVENTS, emitConversation } from './events.ts';
 import { chatRuntime } from './runtime.ts';
 import { scoped } from './scope.ts';
 import type { ChatChannelsTable } from './tables.ts';
@@ -205,10 +206,19 @@ export async function changeChannel(
     const { widget_id } = change;
     if (widget_id !== undefined && widget_id !== row.widget_id) {
       await getWidget(tx, widget_id, true);
-      // Somebody who wrote before goes on in the same conversation, with the new widget's answers.
-      await scoped(tx, (db) =>
-        db.updateTable('chat.conversations').set({ widget_id }).where('channel_id', '=', id).execute(),
-      );
+      // Somebody who wrote before goes on in the same conversation, with the new widget's answers. Each
+      // conversation moved is emitted as chat.conversation.updated.v1 (its widget_id), as any other change.
+      await scoped(tx, async (db) => {
+        const moved = await db
+          .updateTable('chat.conversations')
+          .set({ widget_id })
+          .where('channel_id', '=', id)
+          .returning('id')
+          .execute();
+        for (const conversation of moved.sort((a, b) => (a.id < b.id ? -1 : 1))) {
+          await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, conversation.id);
+        }
+      });
       set = { ...set, ...{ widget_id } };
     }
     if (Object.keys(set).length === 0) return row;
