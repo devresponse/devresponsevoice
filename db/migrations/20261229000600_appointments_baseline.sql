@@ -14,6 +14,9 @@
 
 SELECT voice.create_module('appointments');
 
+-- The exclusion constraints below compare text with = in a GiST index.
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
 -- The one service catalogue (GET /v1/services): what is offered, how long it takes, its price and how
 -- callers book it by phone (`book` at once, `request` for the team to confirm, `none` not by phone). A
 -- removed service keeps its row (deleted_at), because appointments name it. The list order is the
@@ -85,7 +88,18 @@ CREATE TABLE appointments.appointments (
   FOREIGN KEY (org_id, service_id) REFERENCES appointments.services (org_id, id),
   FOREIGN KEY (org_id, staff_id) REFERENCES core.staff (org_id, id) ON DELETE SET NULL (staff_id),
   CHECK (starts_at < ends_at),
-  CONSTRAINT appointments_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL))
+  CONSTRAINT appointments_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL)),
+  -- A staff member is never in two live appointments at once (QUESTIONS.md Q9). The code checks
+  -- first, under the staff member's lock, and answers `conflict`; this is the backstop (23P01).
+  CONSTRAINT appointments_staff_no_overlap EXCLUDE USING gist (
+    org_id WITH =, staff_id WITH =, tstzrange(starts_at, ends_at) WITH &&
+  ) WHERE (staff_id IS NOT NULL AND status <> 'cancelled'),
+  -- Slots with nobody named are one resource of the organization (QUESTIONS.md Q9a): two live
+  -- bookings made on such slots never overlap. Appointments the team makes with nobody named
+  -- (slot_key null) are outside it: they may overlap (Q9), though a slot that overlaps one is taken.
+  CONSTRAINT appointments_unstaffed_slots_no_overlap EXCLUDE USING gist (
+    org_id WITH =, tstzrange(starts_at, ends_at) WITH &&
+  ) WHERE (staff_id IS NULL AND slot_key IS NOT NULL AND status <> 'cancelled')
 );
 CREATE UNIQUE INDEX appointments_slot_held ON appointments.appointments (org_id, slot_key)
   WHERE slot_key IS NOT NULL AND status <> 'cancelled';

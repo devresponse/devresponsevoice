@@ -16,7 +16,13 @@ import {
   type StaffId,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { type AppointmentRow, changeRequestsOf, emitAppointment, lockStaffMember } from './appointments.ts';
+import {
+  type AppointmentRow,
+  changeRequestsOf,
+  emitAppointment,
+  isTakenViolation,
+  lockStaffMember,
+} from './appointments.ts';
 import { apptDb } from './db.ts';
 import type { AppointmentDeps } from './deps.ts';
 import { ServiceStore } from './services.ts';
@@ -209,24 +215,26 @@ export async function createAppointment(
   await refuseDoubleBooking(tx, input.staffId, input.startsAt, endsAt, null);
   const now = deps.now();
   const id = newId('appointment', now.getTime());
-  const row = (await apptDb(tx)
-    .insertInto('appointments.appointments')
-    .values({
-      id,
-      org_id: tx.orgId,
-      contact_id: input.contactId,
-      service_id: service.id,
-      staff_id: input.staffId,
-      name: input.name.trim(),
-      starts_at: input.startsAt,
-      ends_at: endsAt,
-      status: input.status,
-      reminder_call: input.reminderCall,
-      created_at: now,
-      updated_at: now,
-    })
-    .returning(COLUMNS)
-    .executeTakeFirstOrThrow()) as Row;
+  const row = (await orConflict(
+    apptDb(tx)
+      .insertInto('appointments.appointments')
+      .values({
+        id,
+        org_id: tx.orgId,
+        contact_id: input.contactId,
+        service_id: service.id,
+        staff_id: input.staffId,
+        name: input.name.trim(),
+        starts_at: input.startsAt,
+        ends_at: endsAt,
+        status: input.status,
+        reminder_call: input.reminderCall,
+        created_at: now,
+        updated_at: now,
+      })
+      .returning(COLUMNS)
+      .executeTakeFirstOrThrow(),
+  )) as Row;
   await deps.events().emit(tx, { type: 'appointment.created', data: { appointment_id: id, status: input.status } });
   await emitAppointment(tx, 'appointments.appointment.booked.v1', row as AppointmentRow);
   return appointmentJson(row);
@@ -267,22 +275,24 @@ export async function patchAppointment(
     (input.name !== undefined && input.name.trim() !== current.name) ||
     (input.reminderCall !== undefined && input.reminderCall !== current.reminder_call);
   if (!changed) return appointmentJson(current);
-  const row = (await apptDb(tx)
-    .updateTable('appointments.appointments')
-    .set({
-      staff_id: staffId,
-      name: input.name?.trim() ?? current.name,
-      starts_at: startsAt,
-      ends_at: endsAt,
-      status,
-      reminder_call: input.reminderCall ?? current.reminder_call,
-      slot_key: moved || status === 'cancelled' ? null : current.slot_key,
-      updated_at: deps.now(),
-    })
-    .where('org_id', '=', tx.orgId)
-    .where('id', '=', current.id)
-    .returning(COLUMNS)
-    .executeTakeFirstOrThrow()) as Row;
+  const row = (await orConflict(
+    apptDb(tx)
+      .updateTable('appointments.appointments')
+      .set({
+        staff_id: staffId,
+        name: input.name?.trim() ?? current.name,
+        starts_at: startsAt,
+        ends_at: endsAt,
+        status,
+        reminder_call: input.reminderCall ?? current.reminder_call,
+        slot_key: moved || status === 'cancelled' ? null : current.slot_key,
+        updated_at: deps.now(),
+      })
+      .where('org_id', '=', tx.orgId)
+      .where('id', '=', current.id)
+      .returning(COLUMNS)
+      .executeTakeFirstOrThrow(),
+  )) as Row;
   const cancelled = status === 'cancelled' && current.status !== 'cancelled';
   await deps.events().emit(tx, {
     type: cancelled ? 'appointment.cancelled' : 'appointment.changed',
@@ -326,7 +336,11 @@ async function requireStaff(tx: OrgTransaction, id: StaffId): Promise<void> {
     throw new DomainError('invalid_input', 'staff_id names no staff member of this organization.');
 }
 
-/** A staff member is never booked twice at the same time (QUESTIONS.md Q9): `conflict`. */
+/**
+ * A staff member is never booked twice at the same time (QUESTIONS.md Q9): `conflict`. With nobody
+ * named nothing is refused, but the organization's lock for such appointments is taken, so a booking
+ * by phone of a slot with nobody named sees this one (Q9a).
+ */
 async function refuseDoubleBooking(
   tx: OrgTransaction,
   staffId: StaffId | null,
@@ -334,8 +348,8 @@ async function refuseDoubleBooking(
   endsAt: Date,
   except: AppointmentId | null,
 ): Promise<void> {
-  if (staffId === null) return;
   await lockStaffMember(tx, staffId);
+  if (staffId === null) return;
   let busy = apptDb(tx)
     .selectFrom('appointments.appointments')
     .select('id')
@@ -345,7 +359,19 @@ async function refuseDoubleBooking(
     .where('starts_at', '<', endsAt)
     .where('ends_at', '>', startsAt);
   if (except !== null) busy = busy.where('id', '<>', except);
-  if ((await busy.executeTakeFirst()) !== undefined) {
-    throw new DomainError('conflict', 'That staff member already has an appointment at that time.');
+  if ((await busy.executeTakeFirst()) !== undefined) throw staffBusy();
+}
+
+function staffBusy(): DomainError {
+  return new DomainError('conflict', 'That staff member already has an appointment at that time.');
+}
+
+/** The write, with an exclusion violation (the baseline's backstop for Q9 and Q9a) as `conflict`. */
+async function orConflict<T>(work: Promise<T>): Promise<T> {
+  try {
+    return await work;
+  } catch (error) {
+    if (isTakenViolation(error)) throw staffBusy();
+    throw error;
   }
 }

@@ -15,6 +15,8 @@ import {
   clearAppointments,
   type Harness,
   harness,
+  seedAppointment,
+  seedContact,
   startCall,
   verifyOnCall,
 } from './helpers.ts';
@@ -212,6 +214,62 @@ describe("a staff member's own bookings", () => {
     const [, alexSlot] = await slotIds(ctx, service, TUE);
     await book(ctx, service, alexSlot as string);
     expect(await said(ctx, service, TUE)).toEqual([`${TUE} 09:00-09:30 anyone`]);
+  });
+});
+
+describe('slots with nobody named are one resource (QUESTIONS.md Q9a)', () => {
+  it("a booking takes every other service's slot with nobody named that overlaps it", async () => {
+    await rule({ serviceId: service, weekday: weekdayNumber(TUE), start: '09:00', end: '09:30' });
+    await rule({ serviceId: colour, weekday: weekdayNumber(TUE), start: '09:00', end: '10:30' });
+    const ctx = await call();
+    const [haircut] = await slotIds(ctx, service, TUE);
+    const [colourSlot] = await slotIds(ctx, colour, TUE);
+    await book(ctx, service, haircut as string);
+    expect(await said(ctx, colour, TUE)).toEqual([]);
+    expect(await refusal(book(await call(OTHER_PHONE), colour, colourSlot as string))).toBe('conflict');
+  });
+
+  it('two calls booking overlapping slots with nobody named at once: one booking and one conflict', async () => {
+    await rule({ serviceId: service, weekday: weekdayNumber(TUE), start: '09:00', end: '09:30' });
+    await rule({ serviceId: colour, weekday: weekdayNumber(TUE), start: '09:00', end: '10:30' });
+    const first = await call();
+    const second = await call(OTHER_PHONE);
+    const [haircut] = await slotIds(first, service, TUE);
+    const [colourSlot] = await slotIds(first, colour, TUE);
+    await expectConcurrentTransactions(database.driver, ORG);
+    const outcomes = await Promise.all([
+      refusal(book(first, service, haircut as string)),
+      refusal(book(second, colour, colourSlot as string)),
+    ]);
+    expect([...outcomes].sort()).toEqual(['answered', 'conflict']);
+  });
+
+  it('an appointment the team made with nobody named takes the slots it overlaps', async () => {
+    await rule({ serviceId: service, weekday: weekdayNumber(TUE), start: '09:00', end: '10:00' });
+    const contact = await seedContact(database, ORG, { phone: OTHER_PHONE, name: 'Team Booking' });
+    await seedAppointment(database, ORG, {
+      contact,
+      service,
+      staff: null,
+      name: 'Team Booking',
+      date: TUE,
+      start: '09:15',
+      end: '09:45',
+      status: 'booked',
+    });
+    expect(await said(await call(), service, TUE)).toEqual([]);
+  });
+});
+
+describe('the exclusion constraints, behind the checks', () => {
+  it('refuse two live appointments of one staff member at overlapping times (23P01)', async () => {
+    const contact = await seedContact(database, ORG, { phone: OTHER_PHONE, name: 'Pat Doe' });
+    const at = (start: string, end: string, status: 'booked' | 'cancelled' = 'booked') =>
+      seedAppointment(database, ORG, { contact, service, staff: alex, name: 'Pat Doe', date: TUE, start, end, status });
+    await at('09:00', '09:30');
+    await expect(at('09:15', '09:45')).rejects.toMatchObject({ code: '23P01' });
+    await at('09:15', '09:45', 'cancelled');
+    await at('09:30', '10:00');
   });
 });
 

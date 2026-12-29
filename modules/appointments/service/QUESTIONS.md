@@ -62,6 +62,12 @@ The design lets staff book and change appointments freely through the API.
 
 Reading, the conservative one: staff may book any time, outside the rules too, but never one staff member twice at the same time: `POST` and `PATCH` answer 409 `conflict` when a live appointment of that staff member overlaps, under the same lock as bookings by phone. An appointment with nobody named never conflicts.
 
+## Q9a. Slots with nobody named
+
+Review item 24 (2026-12-29): two bookings by phone on slots with no staff member could overlap, since only each slot's own `slot_key` held it. The design doesn't say whether such slots share one resource.
+
+Reading, the conservative one: slots with nobody named are one resource of the organization, the organization itself. A booking or reschedule by phone onto such a slot takes the organization's lock for them and is a `conflict` when any live appointment with nobody named overlaps it, and findOpenings leaves such slots out. An exclusion constraint (`appointments_unstaffed_slots_no_overlap`) keeps two live bookings made on such slots from overlapping. Appointments the team makes through the API with nobody named still never conflict (Q9), though they take the same lock and the slots they overlap. A staff member's appointments are kept apart the same way by `appointments_staff_no_overlap` (23P01 answers `conflict`). An organization that wants parallel bookings names a staff member (or a room as one) on each rule. **Needs Yuri's confirmation.**
+
 ## Q10. Events when staff delete an appointment
 
 The event catalog has `appointment.created`, `.changed`, `.cancelled` and `.change_requested`, and no deletion event (10.5).
