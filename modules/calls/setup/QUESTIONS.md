@@ -102,3 +102,7 @@ Reading:
 7.5 "On failure": a key the vendor refuses is marked invalid at once and its owners and the operator are told. Call setup's answers and rejects recorded only a health sample (found by Check 1, Voice PR #167).
 
 Reading: after every health sample (the answer and the reject, inbound and Out-B alike), a failure of `auth` or `quota` on a credential whose `source` is `org` is reported with `CredentialResolver.reportFailure(id, kind, reason, version)`, at the webhook credential's version, with the reason `the <adapter> adapter reported <kind>` (as failover's `#recordWork`). The vendor's own message isn't passed, since call setup logs and stores codes only. The operator's credential is never reported. A report that fails is logged (`call_setup.credential_report_failed`) and the call goes on. What the call itself should do meanwhile is open for Yuri (apps/server QUESTIONS.md Q11): today it goes to the safety net.
+
+## Moved: texts to the sms module (Dec 29, 2026)
+
+Q11 and Q13 now hold in modules/sms/service: call setup still checks the signature, and passes `sms.received` and `sms.status` to `SmsService.carrierEvent`. The lines `call_setup.text_status_not_ours` and `call_setup.consent_not_wired` became `sms.status_not_ours` and `sms.consent_not_wired`; texts are kept, and an opt-out also puts the number on the business number's STOP list (`sms.opt_outs`). Without the sms module wired, call setup logs `call_setup.sms_not_wired`.

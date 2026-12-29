@@ -10,9 +10,9 @@ The list merges three tables: `calls.callback_requests` (messages taken on calls
 
 ## Callers can't get a texted code (`unavailable`)
 
-The tool answers `unavailable` when the cap of codes per contact was reached (5 in 24 hours, `calls.verification_codes`), when the organization's limits refuse a text, or when the code can't go out: the organization's number isn't in `core.phone_numbers`, its carrier isn't coded, its credential was removed or can't be read, or the send failed. A failed send logs the warning "a verification code could not be texted; the caller was told to use another way", with `orgId`, `callId` and `carrier`. Texts never move to another carrier or account: fix the carrier or the organization's own account. Callers can still use the keypad PIN or leave a message.
+The tool answers `unavailable` when the cap of codes per contact was reached (5 in 24 hours, `calls.verification_codes`), when the organization's limits refuse a text, or when the sms module can't send it: the organization's number isn't in `core.phone_numbers`, its carrier isn't coded, its credential was removed or can't be read, or the send failed (`sms.send_failed`; see modules/sms/service/runbook.md). A failed send logs the warning "a verification code could not be texted; the caller was told to use another way", with `orgId`, `callId` and `carrier`. Texts never move to another carrier or account: fix the carrier or the organization's own account. Callers can still use the keypad PIN or leave a message.
 
-The warning "VOICE_PUBLIC_ORIGIN is not set, so code texts go out without a status URL" (once per process) means code texts carry no status webhook, so a text whose segments the carrier did not report at once is never counted (contracts Q265). Set `VOICE_PUBLIC_ORIGIN` on the edge and runner.
+Code texts go through the sms module, which counts their segments and gives them a status URL; see modules/sms/service/runbook.md for `VOICE_PUBLIC_ORIGIN`.
 
 ## A caller's PIN is locked
 
