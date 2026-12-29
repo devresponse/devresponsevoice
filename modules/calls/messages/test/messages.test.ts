@@ -5,14 +5,14 @@
 
 import { messageServiceContract } from '@devresponse/voice-contracts/suites';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
-import { clearAppointments, harness, messageDriver } from './helpers.ts';
+import { clearMessages, harness, messageDriver } from './helpers.ts';
 
 const database = useTestDatabase();
 
 messageServiceContract('PostgresMessageService', {
   create: async () => {
     await database.ready();
-    await clearAppointments(database);
+    await clearMessages(database);
     const h = harness();
     return { subject: h.messages, driver: messageDriver(database, h) };
   },

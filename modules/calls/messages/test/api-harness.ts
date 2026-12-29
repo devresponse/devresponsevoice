@@ -25,7 +25,7 @@ export function caller(permissions: VoicePermission[], orgId: OrgId, now: Date):
   };
 }
 
-/** The server's `Services` for a test: the harness's fakes and this package's appointments. */
+/** The server's `Services` for a test: the harness's fakes and this package's messages. */
 export function servicesFor(
   database: TestDatabaseHandle,
   h: Harness,
@@ -46,12 +46,10 @@ export function servicesFor(
     now: h.clock.now,
     logger: silentLogger,
     domains: {
-      knowledge: h.knowledge as unknown as NonNullable<Services['domains']['knowledge']>,
       contacts: h.contacts as unknown as NonNullable<Services['domains']['contacts']>,
-      verification: h.verification,
       tasks: h.tasks,
       events: h.events,
-      appointments: h.appointments,
+      messages: h.messages,
       ...options.domains,
     },
   };

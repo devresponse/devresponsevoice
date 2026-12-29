@@ -1,19 +1,20 @@
 // Safety-net voicemails as messages (IN-10; contracts MessageService.recordVoicemail, Q147 and Q266;
-// QUESTIONS.md Q19), beyond the MessageService contract: the row and its contact, the API's `source`,
-// `message.created` and the voicemail's own staff email queued in the import's transaction, the
-// database's check that a voicemail has no call, and the voicemail email job's run.
+// QUESTIONS.md Q19), beyond the MessageService contract: the `calls.voicemails` row and its contact,
+// the API's `source`, `message.created`, `calls.voicemail.received.v1` and the voicemail's own staff
+// email queued in the import's transaction, the database's check on a voicemail's source, and the
+// voicemail email job's run.
 
 import { type CallContext, type Mail, voicemailMessageBody } from '@devresponse/voice-contracts';
 import { FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { Kysely } from 'kysely';
 import { messageJson } from '../src/message-api.ts';
-import { type StaffEmailDeps, sendVoicemailEmail } from '../src/staff-emails.ts';
-import type { AppointmentTables } from '../src/tables.ts';
+import { callbackRow, voicemailRow } from '../src/rows.ts';
+import { sendVoicemailEmail, type VoicemailEmailDeps } from '../src/voicemail-email.ts';
 import {
-  clearAppointments,
+  clearMessages,
   ensureOrg,
   type Harness,
   harness,
@@ -21,8 +22,6 @@ import {
   seedContact,
   startCall,
 } from './helpers.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
 
 const database = useTestDatabase();
 const ORG = 'org_voicemails';
@@ -36,7 +35,7 @@ let log: ReturnType<typeof memoryLogger>;
 let people: FakePeopleDirectory;
 let mailer: FakeMailer;
 
-function deps(more: Partial<Omit<StaffEmailDeps, 'send'>> = {}): Omit<StaffEmailDeps, 'send'> {
+function deps(more: Partial<VoicemailEmailDeps> = {}): VoicemailEmailDeps {
   return {
     db: database.db as Kysely<VoiceDatabase>,
     people,
@@ -56,13 +55,36 @@ async function record(from: string | null = CALLER, durationSeconds: number | nu
 
 async function row(id: string) {
   return withOrg(database.db, ORG, (tx) =>
-    orgDb<Db>(tx).selectFrom('messages').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
+    inModule(tx, 'calls', (db) =>
+      db.selectFrom('calls.voicemails').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
+    ),
+  );
+}
+
+async function callback(id: string) {
+  return withOrg(database.db, ORG, (tx) =>
+    inModule(tx, 'calls', (db) =>
+      db.selectFrom('calls.callback_requests').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
+    ),
+  );
+}
+
+async function outbox(aggregateId: string) {
+  return withOrg(database.db, ORG, (tx) =>
+    inModule(tx, 'calls', (db) =>
+      db
+        .selectFrom('calls.outbox')
+        .select(['type', 'aggregate_type', 'payload'])
+        .where('aggregate_id', '=', aggregateId)
+        .orderBy('id')
+        .execute(),
+    ),
   );
 }
 
 beforeEach(async () => {
   await database.ready();
-  await clearAppointments(database);
+  await clearMessages(database);
   await ensureOrg(database, ORG);
   log = memoryLogger();
   h = harness({ logger: log.logger });
@@ -77,23 +99,23 @@ describe('recordVoicemail beyond the contract', () => {
     const message = await record();
     const stored = await row(message.id);
     expect(stored).toMatchObject({
-      source: 'voicemail',
+      source: 'safety_net',
       call_id: null,
       contact_id: contact,
       from_number: CALLER,
-      callback_number: CALLER,
-      name: null,
-      body: voicemailMessageBody(42),
-      urgent: false,
-      callback: 'not_requested',
-      callback_task_id: null,
+      duration_seconds: 42,
+      recording_key: null,
       handled_at: null,
     });
+    expect(stored.received_at).toEqual(RECEIVED);
     expect(stored.created_at).toEqual(RECEIVED);
-    expect(messageJson(stored)).toMatchObject({
+    expect(messageJson(voicemailRow(stored))).toMatchObject({
       id: message.id,
       source: 'voicemail',
       call_id: null,
+      body: voicemailMessageBody(42),
+      callback_number: CALLER,
+      callback: 'not_requested',
       status: 'new',
       created_at: RECEIVED.toISOString(),
     });
@@ -107,9 +129,21 @@ describe('recordVoicemail beyond the contract', () => {
         data: { message_id: message.id, call_id: null, urgent: false, callback_task_id: null },
       },
     ]);
+    const events = await outbox(message.id);
+    expect(events.map((event) => [event.type, event.aggregate_type])).toEqual([
+      ['calls.voicemail.received.v1', 'voicemail'],
+    ]);
+    expect(events[0]?.payload).toMatchObject({
+      voicemail_id: message.id,
+      source: 'safety_net',
+      call_id: null,
+      from: CALLER,
+      duration_seconds: 42,
+      received_at: RECEIVED.toISOString(),
+    });
     expect(h.sentJobs).toEqual([
       {
-        name: 'appointments.voicemail_email',
+        name: 'calls.voicemail_email',
         data: { orgId: ORG, messageId: message.id },
         singletonKey: message.id,
         inTx: true,
@@ -126,7 +160,7 @@ describe('recordVoicemail beyond the contract', () => {
       }),
     ).rejects.toThrow('the import failed after the message');
     const left = await withOrg(database.db, ORG, (tx) =>
-      orgDb<Db>(tx).selectFrom('messages').select('id').where('id', '=', id).execute(),
+      inModule(tx, 'calls', (db) => db.selectFrom('calls.voicemails').select('id').where('id', '=', id).execute()),
     );
     expect(left).toEqual([]);
   });
@@ -143,32 +177,25 @@ describe('recordVoicemail beyond the contract', () => {
     };
     await startCall(database, ctx);
     const output = await withOrg(database.db, ORG, (tx) => h.messages.takeMessage(tx, ctx, { body: 'Hello.' }));
-    expect(await row(output.message_id)).toMatchObject({ source: 'call', call_id: ctx.callId });
-    await withPlatform(database.db, (tx) => platformDb(tx).deleteFrom('calls').where('id', '=', ctx.callId).execute());
-    expect(await row(output.message_id)).toMatchObject({ source: 'call', call_id: null });
-    expect(messageJson(await row(output.message_id)).source).toBe('call');
+    expect(await callback(output.message_id)).toMatchObject({ call_id: ctx.callId });
+    await withOrg(database.db, ORG, (tx) =>
+      inModule(tx, 'calls', (db) => db.deleteFrom('calls.calls').where('id', '=', ctx.callId).execute()),
+    );
+    expect(await callback(output.message_id)).toMatchObject({ call_id: null });
+    expect(messageJson(callbackRow(await callback(output.message_id))).source).toBe('call');
   });
 
-  it('the database refuses a voicemail with a call, and a source it does not know', async () => {
-    const ctx: CallContext = {
-      orgId: ORG,
-      agentId: `agt_${ORG}`,
-      callId: 'call_voicemails_2',
-      direction: 'inbound',
-      taskId: null,
-      phone: CALLER,
-      keypad: true,
-    };
-    await startCall(database, ctx);
-    const insert = (id: string, source: string, callId: string | null) =>
+  it('the database refuses a voicemail from a source it does not know', async () => {
+    await expect(
       withOrg(database.db, ORG, (tx) =>
-        orgDb<Db>(tx)
-          .insertInto('messages')
-          .values({ id, org_id: ORG, call_id: callId, body: 'x', callback: 'not_requested', source })
-          .execute(),
-      );
-    await expect(insert('msg_vm_call', 'voicemail', ctx.callId)).rejects.toThrow(/messages_voicemail_no_call/);
-    await expect(insert('msg_vm_other', 'email', null)).rejects.toThrow(/messages_source_check/);
+        inModule(tx, 'calls', (db) =>
+          db
+            .insertInto('calls.voicemails')
+            .values({ id: 'msg_vm_other', org_id: ORG, source: 'email', received_at: RECEIVED })
+            .execute(),
+        ),
+      ),
+    ).rejects.toThrow(/voicemails_source_check/);
   });
 });
 
@@ -182,7 +209,7 @@ describe('the voicemail email', () => {
     expect(mail?.subject).toBe('A caller left a voicemail');
     expect(mail?.text).toContain(`${ORIGIN}/messages`);
     expect(mail?.tag).toBe('staff_email');
-    expect(mail?.idempotencyKey).toBe(`appointments.voicemail_email:${message.id}:usr_reader`);
+    expect(mail?.idempotencyKey).toBe(`calls.voicemail_email:${message.id}:usr_reader`);
     const everything = JSON.stringify(mail);
     for (const secret of ['Jane', 'Doe', CALLER, '5550192', '42 seconds']) expect(everything).not.toContain(secret);
   });

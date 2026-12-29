@@ -546,38 +546,43 @@ export async function setContactPin(
       `A PIN is ${CALLER_VERIFICATION.PIN_MIN_DIGITS} to ${CALLER_VERIFICATION.PIN_MAX_DIGITS} digits.`,
     );
   }
-  const db = callsDb(tx);
   await requireContact(tx, input.contactId);
   const pinHash = await hashPin(input.pin, input.log2N);
-  await db
-    .insertInto('calls.contact_pins')
-    .values({ contact_id: input.contactId, org_id: tx.orgId, pin_hash: pinHash, set_by: input.setBy })
-    .onConflict((oc) =>
-      oc
-        .columns(['org_id', 'contact_id'])
-        .doUpdateSet({ pin_hash: pinHash, wrong_entries: 0, locked_at: null, set_by: input.setBy }),
-    )
-    .execute();
+  await scoped(tx, (db) =>
+    db
+      .insertInto('calls.contact_pins')
+      .values({ contact_id: input.contactId, org_id: tx.orgId, pin_hash: pinHash, set_by: input.setBy })
+      .onConflict((oc) =>
+        oc
+          .columns(['org_id', 'contact_id'])
+          .doUpdateSet({ pin_hash: pinHash, wrong_entries: 0, locked_at: null, set_by: input.setBy }),
+      )
+      .execute(),
+  );
 }
 
 /** `not_found` unless the contact is this organization's. */
 export async function requireContact(tx: OrgTransaction, contactId: ContactId): Promise<void> {
-  const contact = await callsDb(tx)
+  const contact = await scoped(tx, (db) =>
+    db
     .selectFrom('core.contacts')
     .select('id')
     .where('org_id', '=', tx.orgId)
     .where('id', '=', contactId)
-    .executeTakeFirst();
+    .executeTakeFirst(),
+  );
   if (contact === undefined) throw new DomainError('not_found', 'There is no such contact.');
 }
 
 /** Removes the contact's PIN, so `pin` is refused for them until one is set again. */
 export async function removeContactPin(tx: OrgTransaction, contactId: ContactId): Promise<boolean> {
-  const result = await callsDb(tx)
-    .deleteFrom('calls.contact_pins')
-    .where('org_id', '=', tx.orgId)
-    .where('contact_id', '=', contactId)
-    .executeTakeFirst();
+  const result = await scoped(tx, (db) =>
+    db
+      .deleteFrom('calls.contact_pins')
+      .where('org_id', '=', tx.orgId)
+      .where('contact_id', '=', contactId)
+      .executeTakeFirst(),
+  );
   return Number(result.numDeletedRows) > 0;
 }
 

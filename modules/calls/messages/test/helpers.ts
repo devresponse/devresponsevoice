@@ -1,20 +1,22 @@
 // Test helpers: this package's services over the test database, with a clock the test moves and the
-// contracts' fakes for every other domain (AGENTS.md rule 3). Two stand-ins are not fakes of the
-// contracts, because the database needs real rows: `DbContacts` reads and writes F2's `contacts`
-// table, which `appointments.contact_id` references, as W1-API's ContactService does; and
-// `KnowledgeWithBooking` lets a test change a service's booking on FakeKnowledgeService, which has
-// no control for it. Calls are written to `calls` when a suite starts one (`startCall`).
+// contracts' fakes for every other domain (AGENTS.md rule 3). One stand-in is not a fake of the
+// contracts, because the database needs real rows: `DbContacts` reads and writes `core.contacts` and
+// their phone identities, as the core module's ContactService does, as the core module. Appointments
+// are the appointments module's: verification reads their owner through `AppointmentService.get`,
+// here a map (`AppointmentOwners`). Rows of other modules (core's organizations and contacts, the
+// task service's calls.tasks rows, chat's conversations) are written as those modules (`inModule`).
 
 import type {
   AdapterLookup,
   AllowanceUseCheck,
   AllowanceUseRefusal,
   AppointmentId,
+  AppointmentRecord,
+  AppointmentService,
   BillingLimits,
   CallbackTaskInput,
   CallbackTaskResult,
   CallContext,
-  CallId,
   CallTask,
   CallTaskId,
   ConsentService,
@@ -26,44 +28,25 @@ import type {
   CredentialBinding,
   CredentialResolver,
   E164,
-  KnowledgeService,
-  OfferedService,
   OrgId,
-  OrgOpeningHours,
   OrgTransaction,
-  ServiceBooking,
-  ServiceId,
   TaskService,
-  VerifyCallerMethod,
 } from '@devresponse/voice-contracts';
 import { OwnCarrierUnavailableError } from '@devresponse/voice-contracts';
-import {
-  FakeAppointmentBook,
-  FakeCallerVerification,
-  FakeEventSink,
-  FakeKnowledgeService,
-  FakeTaskService,
-} from '@devresponse/voice-contracts/fakes';
+import { FakeEventSink, FakeTaskService } from '@devresponse/voice-contracts/fakes';
 import type {
-  AppointmentServiceDriver,
-  AppointmentSuiteAppointment,
   CallerVerificationDriver,
   MessageCallbackRequest,
   MessageServiceDriver,
 } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger, newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, transactionOf, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { sql } from 'kysely';
-import { PostgresAppointmentService } from '../src/appointments.ts';
-import { addAvailabilityRule, addStaff } from '../src/availability.ts';
-import type { AppointmentDeps } from '../src/deps.ts';
+import { scoped } from '../src/db.ts';
+import type { MessageDeps } from '../src/deps.ts';
 import { PostgresMessageService } from '../src/messages.ts';
-import type { AppointmentTables } from '../src/tables.ts';
-import { instantsOf, parseMinutes, weekdayNumber } from '../src/time.ts';
 import { type PostgresCallerVerification, setContactPin } from '../src/verification.ts';
-
-type Db = AppointmentTables & VoiceDatabase;
 
 /** A clock a test sets and moves by hand. */
 export class ManualClock {
@@ -87,35 +70,85 @@ export function memoryLogger(): { logger: Logger; lines: Array<Record<string, un
   return { logger: createLogger({ write: (line) => lines.push(JSON.parse(line)) }), lines };
 }
 
-/** ContactService over F2's `contacts` table, as W1-API's: unique per organization and number. */
+/**
+ * ContactService over `core.contacts` and their phone identities, as the core module's: unique per
+ * organization and number. Runs as the core module, nested in the caller's module.
+ */
 export class DbContacts implements Pick<ContactService, 'get' | 'findByNumber' | 'findOrCreate'> {
   async get(tx: OrgTransaction, id: ContactId): Promise<ContactRecord | null> {
-    const row = await orgDb(tx).selectFrom('contacts').selectAll().where('id', '=', id).executeTakeFirst();
-    return row === undefined ? null : toContact(row);
+    return inModule(tx, 'core', async (db) => {
+      const row = await contactQuery(db, tx.orgId).where('core.contacts.id', '=', id).executeTakeFirst();
+      return row === undefined ? null : toContact(row);
+    });
   }
 
   async findByNumber(tx: OrgTransaction, phone: E164): Promise<ContactRecord | null> {
-    const row = await orgDb(tx).selectFrom('contacts').selectAll().where('e164', '=', phone).executeTakeFirst();
-    return row === undefined ? null : toContact(row);
+    return inModule(tx, 'core', async (db) => {
+      const row = await contactQuery(db, tx.orgId).where('i.value_norm', '=', phone).executeTakeFirst();
+      return row === undefined ? null : toContact(row);
+    });
   }
 
   async findOrCreate(tx: OrgTransaction, input: { phone: E164; name?: string | null }): Promise<ContactRecord> {
     const found = await this.findByNumber(tx, input.phone);
     if (found !== null) return found;
-    const row = await orgDb(tx)
-      .insertInto('contacts')
-      .values({ id: newId('contact'), org_id: tx.orgId, e164: input.phone, name: input.name ?? null })
-      .returningAll()
-      .executeTakeFirstOrThrow();
-    return toContact(row);
+    const id = newId('contact');
+    await insertContact(tx, { id, phone: input.phone, name: input.name ?? null });
+    const made = await this.get(tx, id);
+    if (made === null) throw new Error('the contact just written is missing');
+    return made;
   }
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: the core module's Kysely transaction, as inModule gives it
+function contactQuery(db: any, orgId: OrgId) {
+  return db
+    .selectFrom('core.contacts')
+    .innerJoin('core.contact_identities as i', (join: any) =>
+      join.onRef('i.contact_id', '=', 'core.contacts.id').on('i.kind', '=', 'phone').on('i.is_primary', '=', true),
+    )
+    .select([
+      'core.contacts.id as id',
+      'i.value_norm as phone',
+      'core.contacts.display_name as name',
+      'core.contacts.timezone as timezone',
+      'core.contacts.locale as locale',
+      'core.contacts.blocked_at as blocked_at',
+      'core.contacts.created_at as created_at',
+    ])
+    .where('core.contacts.org_id', '=', orgId);
+}
+
+/** Writes a contact and its primary phone identity as the core module. */
+export async function insertContact(
+  tx: OrgTransaction,
+  contact: { id: ContactId; phone: E164; name: string | null },
+): Promise<void> {
+  await inModule(tx, 'core', async (db) => {
+    await db
+      .insertInto('core.contacts')
+      .values({ id: contact.id, org_id: tx.orgId, display_name: contact.name })
+      .execute();
+    await db
+      .insertInto('core.contact_identities')
+      .values({
+        id: newId('contact'),
+        org_id: tx.orgId,
+        contact_id: contact.id,
+        kind: 'phone',
+        value: contact.phone,
+        value_norm: contact.phone,
+        is_primary: true,
+        source_module: 'calls',
+      })
+      .execute();
+  });
 }
 
 function toContact(row: {
   id: string;
-  e164: string | null;
+  phone: string;
   name: string | null;
-  email: string | null;
   timezone: string | null;
   locale: string | null;
   blocked_at: Date | null;
@@ -123,9 +156,9 @@ function toContact(row: {
 }): ContactRecord {
   return {
     id: row.id,
-    phone: row.e164 as E164,
+    phone: row.phone as E164,
     name: row.name,
-    email: row.email,
+    email: null,
     timeZone: row.timezone,
     locale: row.locale,
     blockedAt: row.blocked_at,
@@ -133,27 +166,48 @@ function toContact(row: {
   };
 }
 
-/** FakeKnowledgeService with a booking a test can change per service. */
-export class KnowledgeWithBooking implements Pick<KnowledgeService, 'findService' | 'openingHours'> {
-  readonly fake: FakeKnowledgeService;
-  readonly #booking = new Map<string, ServiceBooking>();
+/** Writes the task service's `calls.tasks` row for a task the fake made, and its contact, unless they exist. */
+export async function mirrorTask(
+  tx: OrgTransaction,
+  id: CallTaskId,
+  contactId: ContactId,
+  phone: E164,
+  name: string | null,
+): Promise<void> {
+  await inModule(tx, 'core', async (db) => {
+    const found = await db.selectFrom('core.contacts').select('id').where('id', '=', contactId).executeTakeFirst();
+    if (found === undefined) {
+      await db.insertInto('core.contacts').values({ id: contactId, org_id: tx.orgId, display_name: name }).execute();
+    }
+  });
+  await inModule(tx, 'calls', (db) =>
+    db
+      .insertInto('calls.tasks')
+      .values({
+        id,
+        org_id: tx.orgId,
+        contact_id: contactId,
+        phone,
+        purpose: 'callback',
+        goal: 'A test task.',
+        not_before: new Date(0),
+        status: 'held',
+      })
+      .onConflict((oc) => oc.column('id').doNothing())
+      .execute(),
+  );
+}
 
-  constructor(fake: FakeKnowledgeService) {
-    this.fake = fake;
+/** AppointmentService.get over appointments a test names: whose each one is (verification's `#whom`). */
+export class AppointmentOwners implements Pick<AppointmentService, 'get'> {
+  readonly #owners = new Map<string, AppointmentRecord>();
+
+  add(orgId: OrgId, record: AppointmentRecord): void {
+    this.#owners.set(JSON.stringify([orgId, record.id]), record);
   }
 
-  setBooking(orgId: OrgId, service: ServiceId, booking: ServiceBooking): void {
-    this.#booking.set(JSON.stringify([orgId, service]), booking);
-  }
-
-  async findService(tx: OrgTransaction, ref: string): Promise<OfferedService | null> {
-    const found = await this.fake.findService(tx, ref);
-    if (found === null) return null;
-    return { ...found, booking: this.#booking.get(JSON.stringify([tx.orgId, found.id])) ?? found.booking };
-  }
-
-  openingHours(tx: OrgTransaction): Promise<OrgOpeningHours> {
-    return this.fake.openingHours(tx);
+  async get(tx: OrgTransaction, id: AppointmentId): Promise<AppointmentRecord | null> {
+    return this.#owners.get(JSON.stringify([tx.orgId, id])) ?? null;
   }
 }
 
@@ -178,10 +232,12 @@ export class RecordingCallbacks implements Pick<TaskService, 'get' | 'createCall
 
   async createCallback(tx: OrgTransaction, input: CallbackTaskInput): Promise<CallbackTaskResult> {
     if (this.#failing.delete(tx.orgId)) {
-      await sql`select 1 / 0`.execute(orgDb(tx));
+      await sql`select 1 / 0`.execute(transactionOf(tx));
       throw new Error('unreachable: the statement above fails');
     }
     const made = await this.#tasks.createCallback(tx, input);
+    // The task service's row, which the message's callback_task_id references (calls.tasks).
+    await mirrorTask(tx, made.task.id, made.task.contactId, input.phone, input.name);
     this.#requests.push({ orgId: tx.orgId, input, taskId: made.task.id, callback: made.callback });
     return made;
   }
@@ -297,15 +353,11 @@ export interface SentJob {
 
 export interface Harness {
   clock: ManualClock;
-  knowledge: KnowledgeWithBooking;
   contacts: DbContacts;
   events: FakeEventSink;
-  /** Its book holds only what `markVerified` needs: the contacts verified on calls. */
-  verification: FakeCallerVerification;
-  verificationBook: FakeAppointmentBook;
   tasks: FakeTaskService;
-  deps: AppointmentDeps;
-  appointments: PostgresAppointmentService;
+  appointments: AppointmentOwners;
+  deps: MessageDeps;
   messages: PostgresMessageService;
   /** The TaskService the services were given: `tasks`, recording the callbacks asked for. */
   callbacks: RecordingCallbacks;
@@ -319,21 +371,14 @@ export interface Harness {
 
 export function harness(options: { logger?: Logger } = {}): Harness {
   const clock = new ManualClock();
-  const knowledge = new KnowledgeWithBooking(new FakeKnowledgeService({ now: clock.now }));
   const contacts = new DbContacts();
   const events = new FakeEventSink({ now: clock.now });
-  const verificationBook = new FakeAppointmentBook({ now: clock.now });
-  const verification = new FakeCallerVerification({ book: verificationBook, attemptsPerCall: 3 });
-  const holder: { appointments?: PostgresAppointmentService; messages?: PostgresMessageService } = {};
+  const appointments = new AppointmentOwners();
+  const holder: { messages?: PostgresMessageService } = {};
   const tasks = new FakeTaskService({
     now: clock.now,
     callbackDelaySeconds: 0,
-    appointments: {
-      get: (tx, id) => {
-        if (holder.appointments === undefined) throw new Error('not wired');
-        return holder.appointments.get(tx, id);
-      },
-    },
+    appointments,
     messages: {
       get: (tx, id) => {
         if (holder.messages === undefined) throw new Error('not wired');
@@ -346,12 +391,11 @@ export function harness(options: { logger?: Logger } = {}): Harness {
   const callbacks = new RecordingCallbacks(tasks);
   const texting = new TextingWorld();
   const sentJobs: SentJob[] = [];
-  const deps: AppointmentDeps = {
+  const deps: MessageDeps = {
     now: clock.now,
     logger: () => logger,
-    knowledge: () => knowledge,
     contacts: () => contacts,
-    verification: () => verification,
+    appointments: () => appointments,
     tasks: () => callbacks,
     events: () => events,
     adapters: () => texting,
@@ -370,29 +414,12 @@ export function harness(options: { logger?: Logger } = {}): Harness {
       },
     }),
   };
-  const appointments = new PostgresAppointmentService({ deps });
-  holder.appointments = appointments;
   const messages = new PostgresMessageService({
     deps,
     onCallbackFailure: (error, report) => callbackFailures.push({ orgId: report.orgId, error }),
   });
   holder.messages = messages;
-  return {
-    clock,
-    knowledge,
-    contacts,
-    events,
-    verification,
-    verificationBook,
-    tasks,
-    deps,
-    appointments,
-    messages,
-    callbacks,
-    callbackFailures,
-    texting,
-    sentJobs,
-  };
+  return { clock, contacts, events, tasks, appointments, deps, messages, callbacks, callbackFailures, texting, sentJobs };
 }
 
 const orgNumbers = new Map<OrgId, E164>();
@@ -408,38 +435,46 @@ export function orgNumber(orgId: OrgId): E164 {
   return number;
 }
 
-/** Inserts the organization's `orgs` row, its agent and its number unless it has them. */
+/** Inserts the organization's `core.orgs` row, its agent and its number unless it has them, as core. */
 export async function ensureOrg(
   database: TestDatabaseHandle,
   orgId: OrgId,
   timezone = 'America/Toronto',
 ): Promise<void> {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<VoiceDatabase>(tx);
-    await db
-      .insertInto('orgs')
-      .values({ id: orgId, name: `Test ${orgId}`, timezone, locale: 'en-CA' })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
-    await db
-      .insertInto('agents')
-      .values({ id: agentOf(orgId), org_id: orgId, name: 'Front desk' })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
-    await db
-      .insertInto('phone_numbers')
-      .values({
-        id: `num_${orgId}`,
-        org_id: orgId,
-        agent_id: agentOf(orgId),
-        e164: orgNumber(orgId),
-        carrier: 'twilio',
-        carrier_number_id: `PN_${orgId}`,
-        credential_id: 'env:twilio',
-      })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute();
-  });
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', async (db) => {
+      await db
+        .insertInto('core.orgs')
+        .values({ id: orgId, name: `Test ${orgId}`, timezone, locale: 'en-CA' })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await db
+        .insertInto('core.agents')
+        .values({ id: agentOf(orgId), org_id: orgId, name: 'Front desk' })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+      await db
+        .insertInto('core.phone_numbers')
+        .values({
+          id: `num_${orgId}`,
+          org_id: orgId,
+          agent_id: agentOf(orgId),
+          e164: orgNumber(orgId),
+          carrier: 'twilio',
+          carrier_number_id: `PN_${orgId}`,
+          credential_id: 'env:twilio',
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute();
+    }),
+  );
+}
+
+/** Sets the organization's time zone (`core.orgs.timezone`), as core. */
+export async function setOrgTimeZone(database: TestDatabaseHandle, orgId: OrgId, timezone: string): Promise<void> {
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', (db) => db.updateTable('core.orgs').set({ timezone }).where('id', '=', orgId).execute()),
+  );
 }
 
 /** The agent `ensureOrg` makes for the organization. */
@@ -447,44 +482,89 @@ export function agentOf(orgId: OrgId): string {
   return `agt_${orgId}`;
 }
 
-/** Deletes every row of this package's tables, and the contacts and calls the tests made, as the platform. */
-export async function clearAppointments(database: TestDatabaseHandle): Promise<void> {
+/**
+ * Deletes every row of this package's tables, and the contacts, calls, tasks and chats the tests
+ * made, each module's as that module's platform role.
+ */
+export async function clearMessages(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
-    const db = platformDb<Db>(tx);
-    await db.deleteFrom('call_verified_contacts').execute();
-    await db.deleteFrom('call_verifications').execute();
-    await db.deleteFrom('contact_text_codes').execute();
-    await db.deleteFrom('contact_pins').execute();
-    await db.deleteFrom('messages').execute();
-    await db.deleteFrom('appointment_tool_changes').execute();
-    await db.deleteFrom('appointment_change_requests').execute();
-    await db.deleteFrom('appointments').execute();
-    await db.deleteFrom('availability_rules').execute();
-    await db.deleteFrom('staff').execute();
-    await db.deleteFrom('calls').execute();
-    await db.deleteFrom('contacts').execute();
+    await inModule(tx, 'calls', async (db) => {
+      await db.deleteFrom('calls.verified_contacts').execute();
+      await db.deleteFrom('calls.verifications').execute();
+      await db.deleteFrom('calls.verification_codes').execute();
+      await db.deleteFrom('calls.contact_pins').execute();
+      await db.deleteFrom('calls.staff_notices').execute();
+      await db.deleteFrom('calls.callback_requests').execute();
+      await db.deleteFrom('calls.voicemails').execute();
+      await db.deleteFrom('calls.calls').execute();
+      await db.deleteFrom('calls.tasks').execute();
+      await db.deleteFrom('calls.org_settings').execute();
+    });
+    await inModule(tx, 'chat', async (db) => {
+      await db.deleteFrom('chat.handoff_requests').execute();
+    });
+    await inModule(tx, 'core', async (db) => {
+      await db.deleteFrom('core.contact_identities').execute();
+      await db.deleteFrom('core.contacts').execute();
+    });
   });
 }
 
-/** Writes the call's `calls` row, as call setup or the dialer would, unless it exists. */
+/** Writes the outbound call's task row (`calls.tasks`), as the task service would, unless it exists. */
+export async function ensureTaskRow(
+  database: TestDatabaseHandle,
+  orgId: OrgId,
+  task: { id: CallTaskId; contactId: ContactId; phone: E164 },
+): Promise<void> {
+  await withOrg(database.db, orgId, (tx) =>
+    inModule(tx, 'calls', (db) =>
+      db
+        .insertInto('calls.tasks')
+        .values({
+          id: task.id,
+          org_id: orgId,
+          contact_id: task.contactId,
+          phone: task.phone,
+          purpose: 'reminder',
+          goal: 'A test task.',
+          not_before: new Date(0),
+          status: 'in_progress',
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute(),
+    ),
+  );
+}
+
+/** Writes the call's `calls.calls` row, as call setup or the dialer would, unless it exists. */
 export async function startCall(database: TestDatabaseHandle, ctx: CallContext): Promise<void> {
   await ensureOrg(database, ctx.orgId);
+  const taskId = ctx.direction === 'outbound' ? ctx.taskId : null;
+  if (taskId !== null) {
+    // The dialer's task, with a contact of its own that has no number on file, so the call's
+    // number still finds whatever contact the test seeds for it.
+    await withOrg(database.db, ctx.orgId, (tx) =>
+      mirrorTask(tx, taskId, `con_task_${taskId}` as ContactId, ctx.phone ?? orgNumber(ctx.orgId), null),
+    );
+  }
   await withOrg(database.db, ctx.orgId, (tx) =>
-    orgDb(tx)
-      .insertInto('calls')
-      .values({
-        id: ctx.callId,
-        org_id: ctx.orgId,
-        agent_id: agentOf(ctx.orgId),
-        direction: ctx.direction,
-        from_number: ctx.direction === 'inbound' ? ctx.phone : orgNumber(ctx.orgId),
-        to_number: ctx.direction === 'inbound' ? orgNumber(ctx.orgId) : ctx.phone,
-        engine: 'gpt-live',
-        task_id: ctx.direction === 'outbound' ? ctx.taskId : null,
-        status: 'in_progress',
-      })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute(),
+    inModule(tx, 'calls', (db) =>
+      db
+        .insertInto('calls.calls')
+        .values({
+          id: ctx.callId,
+          org_id: ctx.orgId,
+          agent_id: agentOf(ctx.orgId),
+          direction: ctx.direction,
+          from_number: ctx.direction === 'inbound' ? ctx.phone : orgNumber(ctx.orgId),
+          to_number: ctx.direction === 'inbound' ? orgNumber(ctx.orgId) : (ctx.phone ?? orgNumber(ctx.orgId)),
+          engine: 'gpt-live',
+          task_id: ctx.direction === 'outbound' ? ctx.taskId : null,
+          status: 'in_progress',
+        })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute(),
+    ),
   );
 }
 
@@ -496,121 +576,19 @@ export async function seedContact(
 ): Promise<ContactId> {
   await ensureOrg(database, orgId);
   const id = newId('contact');
-  await withOrg(database.db, orgId, (tx) =>
-    orgDb(tx).insertInto('contacts').values({ id, org_id: orgId, e164: seed.phone, name: seed.name }).execute(),
-  );
+  await withOrg(database.db, orgId, (tx) => insertContact(tx, { id, phone: seed.phone, name: seed.name }));
   return id;
 }
 
-/** The suite's driver over the test database (AppointmentServiceDriver): each call its own transaction. */
-export function appointmentDriver(database: TestDatabaseHandle, h: Harness): AppointmentServiceDriver {
-  const inOrg = async <T>(orgId: OrgId, work: (tx: OrgTransaction) => Promise<T>): Promise<T> => {
-    await ensureOrg(database, orgId);
-    return withOrg(database.db, orgId, work);
-  };
-  return {
-    inTransaction: async (orgId, work) => {
-      await ensureOrg(database, orgId);
-      return database.driver.inTransaction(orgId, work);
-    },
-    setNow: (at) => h.clock.set(at),
-    setTimeZone: async (orgId, timeZone) => {
-      await ensureOrg(database, orgId, timeZone);
-      await withPlatform(database.db, (tx) =>
-        platformDb(tx).updateTable('orgs').set({ timezone: timeZone }).where('id', '=', orgId).execute(),
-      );
-      h.knowledge.fake.setHours(orgId, { timeZone, weekly: [], closures: [] });
-      h.verificationBook.setTimeZone(orgId, timeZone);
-    },
-    seedService: (orgId, seed) =>
-      h.knowledge.fake.addService(orgId, {
-        name: seed.name,
-        description: null,
-        durationMinutes: null,
-        price: null,
-        priceNote: null,
-        booking: seed.booking,
-      }).id,
-    seedStaff: (orgId, seed) => inOrg(orgId, async (tx) => (await addStaff(tx, seed, h.clock.now())).id),
-    seedOpenings: (orgId, seed) =>
-      inOrg(orgId, async (tx) => {
-        for (const slot of seed.slots) {
-          await addAvailabilityRule(
-            tx,
-            {
-              serviceId: seed.service,
-              staffId: seed.staff,
-              weekday: weekdayNumber(seed.date),
-              start: slot.start,
-              end: slot.end,
-              validFrom: seed.date,
-              validTo: seed.date,
-              slotMinutes: parseMinutes(slot.end) - parseMinutes(slot.start),
-            },
-            h.clock.now(),
-          );
-        }
-      }),
-    seedContact: (orgId, seed) => seedContact(database, orgId, seed),
-    seedAppointment: (orgId, seed) => seedAppointment(database, orgId, seed),
-    seedOutboundTask: (orgId, seed) => seedOutboundTask(database, h, orgId, seed),
-    verifyOnCall: (orgId, callId, contact, method) => verifyOnCall(database, h, orgId, callId, contact, method),
-    setServiceBooking: (orgId, service, booking) => h.knowledge.setBooking(orgId, service, booking),
-    contact: (orgId, id) =>
-      inOrg(orgId, async (tx) => {
-        const found = await h.contacts.get(tx, id);
-        return found === null ? null : { phone: found.phone, name: found.name };
-      }),
-    startCall: (ctx) => startCall(database, ctx),
-  };
-}
-
-/** An appointment at a time of its own, holding no slot (AppointmentServiceDriver.seedAppointment). */
-export async function seedAppointment(
-  database: TestDatabaseHandle,
-  orgId: OrgId,
-  seed: AppointmentSuiteAppointment,
-): Promise<AppointmentId> {
-  await ensureOrg(database, orgId);
+export async function contactPhone(database: TestDatabaseHandle, orgId: OrgId, contact: ContactId): Promise<E164> {
   return withOrg(database.db, orgId, async (tx) => {
-    const timezone = (
-      await orgDb(tx).selectFrom('orgs').select('timezone').where('id', '=', orgId).executeTakeFirstOrThrow()
-    ).timezone;
-    const startsAt = instantsOf(seed.date, parseMinutes(seed.start), timezone)[0];
-    const endsAt = instantsOf(seed.date, parseMinutes(seed.end), timezone)[0];
-    if (startsAt === undefined || endsAt === undefined)
-      throw new Error('a seeded appointment at a time the clocks skip');
-    const id = newId('appointment');
-    await orgDb<Db>(tx)
-      .insertInto('appointments')
-      .values({
-        id,
-        org_id: orgId,
-        contact_id: seed.contact,
-        service_id: seed.service,
-        staff_id: seed.staff,
-        name: seed.name,
-        starts_at: startsAt,
-        ends_at: endsAt,
-        status: seed.status,
-      })
-      .execute();
-    return id;
+    const found = await new DbContacts().get(tx, contact);
+    if (found === null) throw new Error(`no contact ${contact}`);
+    return found.phone;
   });
 }
 
-async function contactPhone(database: TestDatabaseHandle, orgId: OrgId, contact: ContactId): Promise<E164> {
-  return withOrg(database.db, orgId, async (tx) => {
-    const row = await orgDb(tx)
-      .selectFrom('contacts')
-      .select(['e164'])
-      .where('id', '=', contact)
-      .executeTakeFirstOrThrow();
-    return row.e164 as E164;
-  });
-}
-
-/** The task an outbound call runs for, made by FakeTaskService (TaskService.get). */
+/** The task an outbound call runs for, made by FakeTaskService (TaskService.get), with its calls.tasks row. */
 export async function seedOutboundTask(
   database: TestDatabaseHandle,
   h: Harness,
@@ -630,38 +608,22 @@ export async function seedOutboundTask(
     }),
   );
   if (!result.created) throw new Error(`the fake task service refused the task: ${result.reason}`);
+  await ensureTaskRow(database, orgId, { id: result.task.id, contactId: seed.contact, phone });
   return result.task.id;
 }
 
-/** Marks the contact verified on the call in the fake verification (AppointmentServiceDriver.verifyOnCall). */
-export async function verifyOnCall(
-  database: TestDatabaseHandle,
-  h: Harness,
-  orgId: OrgId,
-  callId: CallId,
-  contact: ContactId,
-  method: VerifyCallerMethod,
-): Promise<void> {
-  if (h.verificationBook.contact(orgId, contact) === null) {
-    const phone = await contactPhone(database, orgId, contact);
-    h.verificationBook.addContact(orgId, { id: contact, phone, name: 'Contact' });
-  }
-  h.verification.markVerified(orgId, callId, contact, method);
-}
-
-/** A text chat's conversation, which modules/chat/service owns: only what a message needs to name it. */
+/** A text chat's conversation, which the chat module owns: only what a hand-off needs to name it. */
 export async function startConversation(database: TestDatabaseHandle, orgId: OrgId, id: string): Promise<void> {
   await ensureOrg(database, orgId);
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb(tx);
-    await sql`insert into chat_widgets (id, org_id, public_key, name, websites, color, texts, answer_level)
-      values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '[]', 'instant')
-      on conflict do nothing`.execute(db);
-    await sql`insert into chat_conversations (id, org_id, widget_id, session_hash, session_expires_at, language, last_message_at)
-      values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(
-      db,
-    );
-  });
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'chat', async (db) => {
+      await sql`insert into chat.widgets (id, org_id, public_key, name, websites, color, texts, answer_level)
+        values (${`chw_${id}`}, ${orgId}, ${`wk_${id}`}, 'Website', '{}', '#1f6feb', '{}', 'instant')
+        on conflict do nothing`.execute(db);
+      await sql`insert into chat.conversations (id, org_id, widget_id, session_hash, session_expires_at, language, last_message_at)
+        values (${id}, ${orgId}, ${`chw_${id}`}, ${Buffer.from(id)}, now(), 'en', now()) on conflict do nothing`.execute(db);
+    }),
+  );
 }
 
 /** The MessageService contract's driver over the harness (contracts suites/messages.ts). */
@@ -721,36 +683,33 @@ export function verificationDriver(
       if (refusal === null) h.texting.textRefusals.delete(orgId);
       else h.texting.textRefusals.set(orgId, refusal);
     },
-    seedAppointment: (orgId, seed) =>
-      inOrg(orgId, async (tx) => {
-        const id = newId('appointment');
-        const startsAt = new Date(h.clock.now().getTime() + 2 * 86_400_000);
-        await orgDb<Db>(tx)
-          .insertInto('appointments')
-          .values({
-            id,
-            org_id: orgId,
-            contact_id: seed.contact,
-            service_id: 'svc_verification',
-            staff_id: null,
-            name: seed.name,
-            starts_at: startsAt,
-            ends_at: new Date(startsAt.getTime() + 30 * 60_000),
-            status: 'booked',
-          })
-          .execute();
-        return id;
-      }),
+    seedAppointment: async (orgId, seed) => {
+      await ensureOrg(database, orgId);
+      const id = newId('appointment');
+      const startsAt = new Date(h.clock.now().getTime() + 2 * 86_400_000);
+      h.appointments.add(orgId, {
+        id,
+        contactId: seed.contact,
+        serviceId: 'svc_verification',
+        staffId: null,
+        name: seed.name,
+        startsAt,
+        endsAt: new Date(startsAt.getTime() + 30 * 60_000),
+        status: 'booked',
+        reminderCall: false,
+        callId: null,
+        createdAt: h.clock.now(),
+      } as unknown as AppointmentRecord);
+      return id;
+    },
     seedOutboundTask: (orgId, seed) => seedOutboundTask(database, h, orgId, seed),
     codesSent: (orgId) =>
       h.texting.codes().flatMap((text) => (text.from === orgNumber(orgId) ? [{ to: text.to, code: text.code }] : [])),
     subjectProof: (orgId, callId) =>
       inOrg(orgId, async (tx) => {
-        const row = await orgDb<Db>(tx)
-          .selectFrom('call_verifications')
-          .select('proof')
-          .where('call_id', '=', callId)
-          .executeTakeFirst();
+        const row = await scoped(tx, (db) =>
+          db.selectFrom('calls.verifications').select('proof').where('call_id', '=', callId).executeTakeFirst(),
+        );
         return row?.proof ?? null;
       }),
     startCall: (ctx) => startCall(database, ctx),
