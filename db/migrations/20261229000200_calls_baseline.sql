@@ -26,7 +26,7 @@ CREATE TABLE calls.org_settings (
   outbound_calls_at_once integer CHECK (outbound_calls_at_once > 0),
   outbound_calls_per_day integer CHECK (outbound_calls_per_day > 0),
   outbound_minutes_percent double precision CHECK (outbound_minutes_percent BETWEEN 0 AND 100),
-  outbound_leave_voicemail boolean NOT NULL DEFAULT false,
+  outbound_leave_voicemail boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT org_settings_forward_needs_backup_number CHECK (safety_net_mode <> 'forward' OR backup_number IS NOT NULL)
