@@ -137,28 +137,30 @@ export function createEventSink(options: EventSinkOptions = {}): VoiceEventSink 
     });
   };
 
-  return { emit } as unknown as VoiceEventSink;
+  const sink: VoiceEventSink = { emit };
+  return sink;
 }
 
 /**
  * What an event is about, for its outbox row: `call.ended` is about the call in `data.call_id`;
- * `knowledge_document.ready` about `data.document_id` or `data.id`. Version: the data's own
- * `version` when it has one, else 1, so a consumer that needs order goes by the event's time.
+ * `knowledge_document.ready` about `data.document_id` or `data.id`. Version: the data's own `version`
+ * when it has one; else none, and the outbox gives the event one past the newest version this module
+ * gave the aggregate (packages/db outbox.ts `emit`), so the versions of an aggregate's events only go up,
+ * in commit order, and a consumer can drop an older one.
  */
 export function aggregateOf(
   type: string,
   data: Record<string, unknown>,
-): { type: string; id: string; version: number } {
+): { type: string; id: string; version: number | undefined } {
   const kind = type.slice(0, type.lastIndexOf('.'));
   const short = kind.includes('_') ? kind.slice(kind.lastIndexOf('_') + 1) : kind;
+  const version = Number(data.version);
+  const own = Number.isSafeInteger(version) && version >= 1 ? version : undefined;
   for (const key of [`${kind}_id`, `${short}_id`, 'id']) {
     const value = data[key];
-    if (typeof value === 'string' && value !== '') {
-      const version = Number(data.version);
-      return { type: kind, id: value, version: Number.isSafeInteger(version) && version >= 1 ? version : 1 };
-    }
+    if (typeof value === 'string' && value !== '') return { type: kind, id: value, version: own };
   }
-  return { type: kind, id: kind, version: 1 };
+  return { type: kind, id: kind, version: own };
 }
 
 /**
