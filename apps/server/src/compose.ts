@@ -72,6 +72,7 @@ import {
 import { createConsentService } from '@devresponse/voice-outbound-consent';
 import { createTaskService, outboundDisabledMayCall } from '@devresponse/voice-outbound-tasks';
 import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
+import { createSmsService } from '@devresponse/voice-sms-service';
 import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
 import { createUploadService } from '@devresponse/voice-uploads';
 import { type CodedAdaptersOptions, codedAdapters } from './adapters.ts';
@@ -264,6 +265,9 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   // `outbound_disabled`, so every callback is held for the staff, until W2-DIAL wires its gatherer
   // over W2-RULES's mayCall here (briefs QUESTIONS.md Q38).
   domains.consent = createConsentService(services);
+  // W2-SMS: texts out (caller verification's codes, inbox replies) and the carriers' sms webhooks call
+  // setup verified. Each text goes through the carrier and account that hold its number.
+  domains.sms = createSmsService(services);
   domains.tasks = createTaskService(services, {
     callbackDelaySeconds: CALLBACK_DELAY_SECONDS,
     mayCall: outboundDisabledMayCall,

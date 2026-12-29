@@ -47,6 +47,7 @@
         "@devresponse/voice-outbound-consent": "workspace:*",
         "@devresponse/voice-outbound-tasks": "workspace:*",
         "@devresponse/voice-parser": "workspace:*",
+        "@devresponse/voice-sms-service": "workspace:*",
         "@devresponse/voice-tools": "workspace:*",
         "@devresponse/voice-uploads": "workspace:*",
         "@hono/node-server": "2.1.11",
@@ -398,6 +399,22 @@
         "@opentelemetry/resources": "3.1.2",
         "@opentelemetry/sdk-metrics": "3.1.2",
         "@opentelemetry/sdk-trace": "3.1.2",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "modules/sms/service": {
+      "name": "@devresponse/voice-sms-service",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
         "kysely": "0.29.9",
         "zod": "4.6.7",
       },
@@ -891,6 +908,8 @@
     "@devresponse/voice-safety-net": ["@devresponse/voice-safety-net@workspace:modules/calls/safety-net"],
 
     "@devresponse/voice-server": ["@devresponse/voice-server@workspace:apps/server"],
+
+    "@devresponse/voice-sms-service": ["@devresponse/voice-sms-service@workspace:modules/sms/service"],
 
     "@devresponse/voice-testing": ["@devresponse/voice-testing@workspace:toolchain/testing"],
 

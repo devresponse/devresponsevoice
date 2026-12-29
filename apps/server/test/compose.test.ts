@@ -74,6 +74,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'messages',
   'people',
   'platformEvents',
+  'sms',
   'tasks',
   'terminationSecrets',
   'toolDispatcher',
