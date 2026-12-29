@@ -6,12 +6,15 @@ import type { OrgTransaction } from '@devresponse/voice-contracts';
 import { expectConcurrentTransactions } from '@devresponse/voice-contracts/suites';
 import { newId } from '@devresponse/voice-core';
 import { beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { sql } from 'kysely';
+import { CompiledQuery, sql, type Transaction } from 'kysely';
 import { consumeEvent, emit, type VoiceEvent } from '../src/outbox.ts';
+import type { AllTables } from '../src/schema/index.ts';
 import {
   currentModule,
   inModule,
+  inModulePlatform,
   isOpenTransaction,
+  type ModuleTables,
   orgDb,
   transactionOf,
   withOrg,
@@ -137,8 +140,12 @@ describe('module isolation', () => {
   it("never lets a module read another module's schema", async () => {
     await expect(
       withOrg(database.db, A, (tx) =>
+        // @ts-expect-error: chat's transaction is typed with chat's tables and core's only (ModuleTables)
         inModule(tx, 'chat', (db) => db.selectFrom('calls.calls').select('id').execute()),
       ),
+    ).rejects.toThrow(/permission denied/);
+    await expect(
+      withOrg(database.db, A, (tx) => inModule(tx, 'chat', (db) => sql`select id from calls.calls`.execute(db))),
     ).rejects.toThrow(/permission denied/);
   });
 
@@ -157,6 +164,22 @@ describe('module isolation', () => {
     expect(roles).toEqual(['voice_inbox', 'voice_calls', 'voice_inbox', 'inbox']);
   });
 
+  it("refuses a caller-typed database that names another module's tables (compile time)", async () => {
+    const typedForChat = (db: Transaction<ModuleTables<'chat'>>) =>
+      db.selectFrom('chat.conversations').select('id').execute();
+    const typedForAll = (db: Transaction<AllTables>) => db.selectFrom('calls.calls').select('id').execute();
+    const refined = (db: Transaction<Pick<ModuleTables<'calls'>, 'calls.calls' | 'core.orgs'>>) =>
+      db.selectFrom('calls.calls').select('id').execute();
+    await withOrg(database.db, A, async (tx) => {
+      await inModule(tx, 'chat', typedForChat);
+      await inModule(tx, 'calls', refined);
+    });
+    await expect(
+      // @ts-expect-error: a database type holding every module's tables is refused for chat
+      withOrg(database.db, A, (tx) => inModule(tx, 'chat', typedForAll)),
+    ).rejects.toThrow(/permission denied/);
+  });
+
   it('refuses two modules running side by side on one transaction', async () => {
     await expect(
       withOrg(database.db, A, (tx) =>
@@ -169,6 +192,146 @@ describe('module isolation', () => {
         ]),
       ),
     ).rejects.toThrow(/entered while calls runs/);
+  });
+
+  it('refuses two modules entered in the same tick, before either has switched role', async () => {
+    const roles: string[] = [];
+    const results = await withOrg(database.db, A, (tx) =>
+      Promise.allSettled([
+        inModule(tx, 'calls', async (db) => {
+          roles.push((await sql<{ r: string }>`select current_user as r`.execute(db)).rows[0]?.r ?? '');
+        }),
+        inModule(tx, 'chat', async (db) => {
+          roles.push((await sql<{ r: string }>`select current_user as r`.execute(db)).rows[0]?.r ?? '');
+        }),
+      ]),
+    );
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(String((results[1] as PromiseRejectedResult).reason)).toMatch(/chat entered while calls runs/);
+    expect(roles).toEqual(['voice_calls']);
+  });
+
+  it('refuses two nested calls side by side under one outer call', async () => {
+    const results = await withOrg(database.db, A, (tx) =>
+      inModule(tx, 'inbox', () =>
+        Promise.allSettled([inModule(tx, 'calls', async () => 'calls'), inModule(tx, 'chat', async () => 'chat')]),
+      ),
+    );
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    expect(String((results[1] as PromiseRejectedResult).reason)).toMatch(/chat entered while calls runs/);
+  });
+
+  it('still runs nested calls one after the other, and the outer module after them', async () => {
+    const seen = await withOrg(database.db, A, (tx) =>
+      inModule(tx, 'inbox', async (outer) => {
+        const a = await inModule(tx, 'calls', (db) => sql<{ r: string }>`select current_user as r`.execute(db));
+        const b = await inModule(tx, 'chat', (db) => sql<{ r: string }>`select current_user as r`.execute(db));
+        const c = await sql<{ r: string }>`select current_user as r`.execute(outer);
+        return [a, b, c].map((x) => x.rows[0]?.r);
+      }),
+    );
+    expect(seen).toEqual(['voice_calls', 'voice_chat', 'voice_inbox']);
+  });
+
+  it("refuses a query on the outer module's transaction while a nested module runs", async () => {
+    await expect(
+      withOrg(database.db, A, (tx) =>
+        inModule(tx, 'inbox', (outer) => inModule(tx, 'calls', () => sql`select 1`.execute(outer))),
+      ),
+    ).rejects.toThrow(/inbox's transaction used while calls runs inside it/);
+  });
+
+  it('hands out a transaction that refuses every query once the module has settled', async () => {
+    const after = await withOrg(database.db, A, async (tx) => {
+      let kept: Transaction<ModuleTables<'calls'>> | undefined;
+      const builder = await inModule(tx, 'calls', async (db) => {
+        kept = db;
+        return db.selectFrom('calls.calls').select('id');
+      });
+      const db = kept as Transaction<ModuleTables<'calls'>>;
+      const outcomes: string[] = [];
+      for (const attempt of [
+        async () => db.selectFrom('calls.calls').select('id').execute(),
+        async () => builder.execute(),
+        async () => sql`select 1`.execute(db),
+        async () => db.executeQuery(CompiledQuery.raw('select 1')),
+      ]) {
+        outcomes.push(
+          await attempt().then(
+            () => 'ran',
+            (error: unknown) => String(error),
+          ),
+        );
+      }
+      // The transaction itself is still usable, through a new module frame.
+      const fresh = await inModule(tx, 'calls', (db) => db.selectFrom('calls.calls').select('id').execute());
+      return { outcomes, fresh: fresh.length };
+    });
+    for (const outcome of after.outcomes) expect(outcome).toMatch(/calls's work has settled/);
+    expect(after.fresh).toBe(1);
+  });
+
+  it('refuses a nested call started from a module whose work has settled', async () => {
+    await expect(
+      withOrg(database.db, A, async (tx) => {
+        // A continuation registered inside inbox's work (so it runs in inbox's frame) that runs only once
+        // that work has settled: as a call left running without an await would.
+        let release = () => {};
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        let later: Promise<unknown> | undefined;
+        await inModule(tx, 'inbox', async () => {
+          later = gate.then(() => inModule(tx, 'calls', async () => undefined));
+        });
+        release();
+        return later;
+      }),
+    ).rejects.toThrow(/entered from inbox's work after it settled/);
+  });
+});
+
+describe('inModulePlatform', () => {
+  it("is a module frame: currentModule and emit see its module, and it runs as the module's platform role", async () => {
+    const seen = await withOrg(database.db, A, (tx) =>
+      inModulePlatform(tx, 'calls', async (db) => {
+        const role = (await sql<{ r: string }>`select current_user as r`.execute(db)).rows[0]?.r;
+        const id = await emit(tx, {
+          type: 'calls.call.ended.v1',
+          aggregateType: 'call',
+          aggregateId: callA,
+          aggregateVersion: 3,
+          payload: { call_id: callA },
+        });
+        const row = await db
+          .selectFrom('calls.outbox')
+          .select(['org_id', 'type'])
+          .where('id', '=', id)
+          .executeTakeFirst();
+        return { module: currentModule(tx), role, row };
+      }),
+    );
+    expect(seen).toEqual({
+      module: 'calls',
+      role: 'voice_calls_platform',
+      row: { org_id: A, type: 'calls.call.ended.v1' },
+    });
+  });
+
+  it('follows the same rules on nesting as inModule', async () => {
+    const results = await withPlatform(database.db, (tx) =>
+      Promise.allSettled([
+        inModulePlatform(tx, 'calls', async () => undefined),
+        inModule(tx, 'chat', async () => undefined),
+      ]),
+    );
+    expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+    const nested = await withOrg(database.db, A, (tx) =>
+      inModule(tx, 'inbox', () =>
+        inModulePlatform(tx, 'calls', async () => [currentModule(tx)]).then((inner) => [...inner, currentModule(tx)]),
+      ),
+    );
+    expect(nested).toEqual(['calls', 'inbox']);
   });
 });
 
