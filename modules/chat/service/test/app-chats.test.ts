@@ -76,7 +76,7 @@ describe('connecting an account', () => {
     });
     expect(JSON.stringify(channel)).not.toContain(KEY);
     expect(h.app.webhookOf(account)?.url).toMatch(/^https:\/\/voice\.example\.test\/hooks\/chat\/[\w-]{32}$/);
-    const [row] = await rows(database, 'chat_channels');
+    const [row] = await rows(database, 'chat.channels');
     expect(Buffer.from((row as unknown as { secrets_ciphertext: Buffer }).secrets_ciphertext).includes(KEY)).toBe(
       false,
     );
@@ -95,7 +95,7 @@ describe('connecting an account', () => {
     expect((await create({ widget_id: 'chw_none' })).status).toBe(404);
     h.app.failNext('unavailable');
     expect((await create({})).status).toBe(503);
-    expect(await rows(database, 'chat_channels')).toEqual([]);
+    expect(await rows(database, 'chat.channels')).toEqual([]);
     expect((await create({})).status).toBe(201);
     expect((await create({})).status).toBe(409);
     const other = await h.widget(ORG_B);
@@ -111,7 +111,7 @@ describe('connecting an account', () => {
     };
     const made = await h.as(ORG_A, 'POST', '/v1/chat/channels', { kind: 'telegram', widget_id: widget.id, key: KEY });
     expect(made.status).toBe(503);
-    expect(await rows(database, 'chat_channels')).toEqual([]);
+    expect(await rows(database, 'chat.channels')).toEqual([]);
   });
 
   it('says so when the server has no public address', async () => {
@@ -157,7 +157,7 @@ describe('connecting an account', () => {
     const late = written({ text: 'Still there?' });
     h.app.revoke(KEY);
     expect((await h.as(ORG_A, 'DELETE', `/v1/chat/channels/${channel.id}`)).status).toBe(204);
-    expect(await rows(database, 'chat_channels')).toEqual([]);
+    expect(await rows(database, 'chat.channels')).toEqual([]);
     expect(await post(late)).toBe(404);
     const { id, channel: kind } = await open();
     expect(kind).toBe('telegram');
@@ -228,7 +228,7 @@ describe('what somebody writes', () => {
     await Promise.all([post(written({ text: 'Do you fix crowns?' })), post(written({ text: 'And bridges?' }))]);
     h.model.answer('Both.');
     expect((await work()).at(-1)).toBe('Both.');
-    expect(await rows(database, 'chat_conversations')).toHaveLength(1);
+    expect(await rows(database, 'chat.conversations')).toHaveLength(1);
     expect(h.model.requests).toHaveLength(1);
     expect(h.model.requests[0]?.request.turns.at(-1)?.text.split('\n').sort()).toEqual([
       'And bridges?',
@@ -269,7 +269,7 @@ describe('what somebody writes', () => {
   it('takes 10 messages a minute from one person', async () => {
     await connect({ answer_level: 'instant' });
     for (let at = 0; at < 12; at += 1) expect(await post(written({ text: `Message ${at}` }))).toBe(200);
-    const visitor = (await rows(database, 'chat_messages')).filter((row) => row.sender === 'visitor');
+    const visitor = (await rows(database, 'chat.messages')).filter((row) => row.sender === 'visitor');
     expect(visitor).toHaveLength(10);
     h.clock.advance(61_000);
     await post(written({ text: 'Later' }));
@@ -282,7 +282,7 @@ describe('what somebody writes', () => {
     expect(await post({ ...request, headers: { 'x-fake-secret': 'guess' } })).toBe(401);
     expect(await post({ ...request, headers: {} })).toBe(401);
     expect(await post({ ...request, url: `${request.url}x` })).toBe(404);
-    expect(await rows(database, 'chat_messages')).toEqual([]);
+    expect(await rows(database, 'chat.messages')).toEqual([]);
   });
 
   it('stays silent while the widget is off', async () => {
@@ -292,7 +292,7 @@ describe('what somebody writes', () => {
     expect(await post(written({ text: 'Anyone?' }))).toBe(200);
     expect(await work()).toEqual([]);
     expect(outcomes).toEqual(['gone']);
-    expect(await rows(database, 'chat_messages')).toHaveLength(2);
+    expect(await rows(database, 'chat.messages')).toHaveLength(2);
     await h.as(ORG_A, 'PATCH', `/v1/chat/widgets/${widget.id}`, { enabled: true });
     // It answers what is asked now, not what was asked while it was off.
     h.model.answer('Yes.');
@@ -306,10 +306,10 @@ describe('what somebody writes', () => {
       if (at % 10 === 0) h.clock.advance(61_000);
       await post(written({ text: `Message ${at}` }));
     }
-    expect(await rows(database, 'chat_conversations')).toHaveLength(1);
+    expect(await rows(database, 'chat.conversations')).toHaveLength(1);
     h.clock.advance(61_000);
     await post(written({ text: 'One more' }));
-    expect(await rows(database, 'chat_conversations')).toHaveLength(2);
+    expect(await rows(database, 'chat.conversations')).toHaveLength(2);
   });
 });
 
@@ -419,7 +419,7 @@ describe('when something fails', () => {
     await post(written({ opened: true }));
     h.clock.advance(25 * 3_600_000);
     expect(await work()).toEqual([]);
-    expect((await rows(database, 'chat_messages'))[0]?.delivery).toBe('failed');
+    expect((await rows(database, 'chat.messages'))[0]?.delivery).toBe('failed');
   });
 
   it('says that something went wrong when no answer can be made', async () => {

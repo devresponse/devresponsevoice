@@ -22,13 +22,12 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely, Selectable } from 'kysely';
 import { chatRuntime } from './runtime.ts';
-import type { ChatChannelsTable, ChatTables } from './tables.ts';
+import { scoped } from './scope.ts';
+import type { ChatChannelsTable } from './tables.ts';
 import { getWidget } from './widgets.ts';
-
-type Db = ChatTables & VoiceDatabase;
 export type ChannelRow = Selectable<ChatChannelsTable>;
 
 /** What `secrets_ciphertext` holds. */
@@ -39,7 +38,8 @@ interface ChannelSecrets {
 }
 
 const sha256 = (value: string): Buffer => createHash('sha256').update(value).digest();
-const rowOf = (id: string) => ({ table: 'chat_channels', id });
+/** The KeyWrapper context of a connection's secrets: it binds them to that row. */
+const rowOf = (id: string) => ({ table: 'chat.channels', id });
 
 export function channelJson(row: ChannelRow) {
   return {
@@ -97,21 +97,25 @@ function webhookUrl(s: Services, routeToken: string): string {
 const notFound = () => new DomainError('not_found', 'No messaging app connection with that ID in this organization.');
 
 export async function getChannel(tx: OrgTransaction, id: string, lock = false): Promise<ChannelRow> {
-  let query = orgDb<Db>(tx).selectFrom('chat_channels').selectAll().where('id', '=', id);
-  if (lock) query = query.forUpdate();
-  const row = await query.executeTakeFirst();
+  const row = await scoped(tx, (trx) => {
+    let query = trx.selectFrom('chat.channels').selectAll().where('id', '=', id);
+    if (lock) query = query.forUpdate();
+    return query.executeTakeFirst();
+  });
   if (row === undefined) throw notFound();
   return row;
 }
 
 export async function listChannels(tx: OrgTransaction, options: { limit: number; after?: string }) {
-  let query = orgDb<Db>(tx)
-    .selectFrom('chat_channels')
-    .selectAll()
-    .orderBy('id')
-    .limit(options.limit + 1);
-  if (options.after !== undefined) query = query.where('id', '>', options.after);
-  const rows = await query.execute();
+  const rows = await scoped(tx, (trx) => {
+    let query = trx
+      .selectFrom('chat.channels')
+      .selectAll()
+      .orderBy('id')
+      .limit(options.limit + 1);
+    if (options.after !== undefined) query = query.where('id', '>', options.after);
+    return query.execute();
+  });
   const items = rows.slice(0, options.limit);
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
@@ -130,23 +134,25 @@ export async function connectChannel(
   const sealed = await seal(s, id, { key: input.key, secret });
   const row = await withOrg(s.db, orgId, async (tx) => {
     await getWidget(tx, input.widget_id, true);
-    return orgDb<Db>(tx)
-      .insertInto('chat_channels')
-      .values({
-        id,
-        org_id: orgId,
-        widget_id: input.widget_id,
-        kind: input.kind,
-        account_id: account.id,
-        name: account.name,
-        url: account.url,
-        secrets_ciphertext: sealed,
-        key_last4: input.key.slice(-4),
-        route_token: routeToken,
-        secret_hash: sha256(secret),
-      })
-      .returningAll()
-      .executeTakeFirstOrThrow();
+    return scoped(tx, (trx) =>
+      trx
+        .insertInto('chat.channels')
+        .values({
+          id,
+          org_id: orgId,
+          widget_id: input.widget_id,
+          kind: input.kind,
+          account_id: account.id,
+          name: account.name,
+          url: account.url,
+          secrets_ciphertext: sealed,
+          key_last4: input.key.slice(-4),
+          route_token: routeToken,
+          secret_hash: sha256(secret),
+        })
+        .returningAll()
+        .executeTakeFirstOrThrow(),
+    );
   }).catch((error: unknown) => {
     // Any organization's: whoever has the key may know that the account is in use.
     if ((error as { code?: unknown } | null)?.code !== '23505') throw error;
@@ -155,7 +161,9 @@ export async function connectChannel(
   try {
     await asking(s, orgId, () => adapter.listen(input.key, { url, secret }));
   } catch (error) {
-    await withOrg(s.db, orgId, (tx) => orgDb<Db>(tx).deleteFrom('chat_channels').where('id', '=', id).execute());
+    await withOrg(s.db, orgId, (tx) =>
+      scoped(tx, (trx) => trx.deleteFrom('chat.channels').where('id', '=', id).execute()),
+    );
     throw error;
   }
   return row;
@@ -192,18 +200,21 @@ export async function changeChannel(
     };
   }
   return withOrg(s.db, orgId, async (tx) => {
-    const db = orgDb<Db>(tx);
     const row = await getChannel(tx, id, true);
     check(row);
     const { widget_id } = change;
     if (widget_id !== undefined && widget_id !== row.widget_id) {
       await getWidget(tx, widget_id, true);
       // Somebody who wrote before goes on in the same conversation, with the new widget's answers.
-      await db.updateTable('chat_conversations').set({ widget_id }).where('channel_id', '=', id).execute();
+      await scoped(tx, (db) =>
+        db.updateTable('chat.conversations').set({ widget_id }).where('channel_id', '=', id).execute(),
+      );
       set = { ...set, ...{ widget_id } };
     }
     if (Object.keys(set).length === 0) return row;
-    return db.updateTable('chat_channels').set(set).where('id', '=', id).returningAll().executeTakeFirstOrThrow();
+    return scoped(tx, (db) =>
+      db.updateTable('chat.channels').set(set).where('id', '=', id).returningAll().executeTakeFirstOrThrow(),
+    );
   });
 }
 
@@ -225,17 +236,21 @@ export async function disconnectChannel(
       error,
     });
   }
-  await withOrg(s.db, orgId, (tx) => orgDb<Db>(tx).deleteFrom('chat_channels').where('id', '=', id).execute());
+  await withOrg(s.db, orgId, (tx) =>
+    scoped(tx, (trx) => trx.deleteFrom('chat.channels').where('id', '=', id).execute()),
+  );
 }
 
 /** Whether the app takes the key now: noted when that changes. */
 export async function noteChannel(tx: OrgTransaction, id: string, failedAt: Date | null): Promise<void> {
-  await orgDb<Db>(tx)
-    .updateTable('chat_channels')
-    .set({ failed_at: failedAt })
-    .where('id', '=', id)
-    .where('failed_at', failedAt === null ? 'is not' : 'is', null)
-    .execute();
+  await scoped(tx, (trx) =>
+    trx
+      .updateTable('chat.channels')
+      .set({ failed_at: failedAt })
+      .where('id', '=', id)
+      .where('failed_at', failedAt === null ? 'is not' : 'is', null)
+      .execute(),
+  );
 }
 
 /** A webhook's connection, looked up as the platform to find its organization (21.5). */
@@ -244,16 +259,18 @@ export async function channelByRoute(
   routeToken: string,
 ): Promise<{ channel: ChannelRow; live: boolean } | null> {
   return withPlatform(db, async (tx) => {
-    const row = await platformDb<Db>(tx)
-      .selectFrom('chat_channels as ch')
-      .innerJoin('chat_widgets as w', (join) =>
-        join.onRef('w.org_id', '=', 'ch.org_id').onRef('w.id', '=', 'ch.widget_id'),
-      )
-      .innerJoin('orgs', 'orgs.id', 'ch.org_id')
-      .selectAll('ch')
-      .select(['w.enabled', 'w.deleted_at', 'orgs.kit_status', 'orgs.operator_suspended_at'])
-      .where('ch.route_token', '=', routeToken)
-      .executeTakeFirst();
+    const row = await scoped(tx, (trx) =>
+      trx
+        .selectFrom('chat.channels as ch')
+        .innerJoin('chat.widgets as w', (join) =>
+          join.onRef('w.org_id', '=', 'ch.org_id').onRef('w.id', '=', 'ch.widget_id'),
+        )
+        .innerJoin('core.orgs as orgs', 'orgs.id', 'ch.org_id')
+        .selectAll('ch')
+        .select(['w.enabled', 'w.deleted_at', 'orgs.kit_status', 'orgs.operator_suspended_at'])
+        .where('ch.route_token', '=', routeToken)
+        .executeTakeFirst(),
+    );
     if (row === undefined) return null;
     const { enabled, deleted_at, kit_status, operator_suspended_at, ...channel } = row;
     return {

@@ -6,7 +6,13 @@
 --
 -- Events (chat.outbox): chat.conversation.started.v1, chat.conversation.updated.v1 (contact linked,
 -- visitor details, staff answering), chat.message.created.v1, chat.message.updated.v1 (delivery),
--- chat.handoff.requested.v1, chat.handoff.handled.v1, chat.conversation.deleted.v1.
+-- chat.handoff.requested.v1, chat.handoff.handled.v1, chat.conversation.deleted.v1. A hand-off also
+-- goes out as the public message.created through the event sink, which writes it here as
+-- chat.message.created.v1 with aggregate_type 'message' (the chat's own have 'chat_message').
+--
+-- Consumes: core.contact.created.v1, core.contact.updated.v1, core.contact.merged.v1 and
+-- core.contact.deleted.v1 (consumer chat_contacts), which set, move or clear
+-- chat.conversations.contact_id from core.contact_identities.
 
 SELECT voice.create_module('chat');
 
@@ -18,7 +24,9 @@ CREATE TABLE chat.widgets (
   name text NOT NULL,
   websites text[] NOT NULL DEFAULT '{}',
   color text NOT NULL,
-  texts jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(texts) = 'object'),
+  -- The widget's words per language, in the order the organization gave: the first is the default
+  -- language (modules/chat/service widgets.ts).
+  texts jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(texts) = 'array'),
   answer_level text NOT NULL CHECK (answer_level IN ('instant', 'ai')),
   enabled boolean NOT NULL DEFAULT true,
   deleted_at timestamptz,
@@ -91,6 +99,15 @@ CREATE INDEX conversations_retention ON chat.conversations (last_message_at);
 CREATE INDEX conversations_widget ON chat.conversations (org_id, widget_id);
 CREATE INDEX conversations_contact ON chat.conversations (org_id, contact_id, last_message_at DESC) WHERE contact_id IS NOT NULL;
 CREATE INDEX conversations_waiting ON chat.conversations (org_id, waiting_since) WHERE waiting_since IS NOT NULL;
+-- The list of conversations that wait for the team, latest first (GET /v1/chat/conversations?waiting).
+CREATE INDEX conversations_waiting_latest ON chat.conversations (org_id, last_message_at DESC, id DESC)
+  WHERE waiting_since IS NOT NULL;
+-- A contact's identities find the conversations they name (contacts.ts, the chat_contacts consumer).
+CREATE INDEX conversations_visitor_phone ON chat.conversations (org_id, visitor_phone) WHERE visitor_phone IS NOT NULL;
+CREATE INDEX conversations_visitor_email ON chat.conversations (org_id, lower(btrim(visitor_email)))
+  WHERE visitor_email IS NOT NULL;
+CREATE INDEX conversations_app_person ON chat.conversations (org_id, channel, channel_conversation)
+  WHERE channel_conversation IS NOT NULL;
 CREATE INDEX conversations_channel ON chat.conversations (org_id, channel_id, channel_conversation, created_at DESC)
   WHERE channel_id IS NOT NULL;
 SELECT voice.track_updated_at('chat.conversations');
@@ -124,6 +141,7 @@ CREATE TABLE chat.messages (
 );
 CREATE INDEX messages_unanswered ON chat.messages (org_id, conversation_id) WHERE answered_by = 'none';
 CREATE INDEX messages_waiting ON chat.messages (org_id, conversation_id, seq) WHERE delivery = 'waiting';
+CREATE INDEX messages_unhelpful ON chat.messages (org_id, conversation_id) WHERE helpful = false;
 SELECT voice.track_version('chat.messages');
 SELECT voice.org_table('chat.messages');
 
@@ -146,14 +164,20 @@ CREATE TABLE chat.handoff_requests (
   updated_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, conversation_id) REFERENCES chat.conversations (org_id, id) ON DELETE CASCADE,
-  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id)
+  FOREIGN KEY (org_id, contact_id) REFERENCES core.contacts (org_id, id) ON DELETE SET NULL (contact_id),
+  -- How to reach the visitor: at least one of the two (contracts ChatRequestInput).
+  CONSTRAINT handoff_requests_reachable CHECK (phone IS NOT NULL OR email IS NOT NULL)
 );
 CREATE INDEX handoff_requests_open ON chat.handoff_requests (org_id, created_at DESC) WHERE handled_at IS NULL;
+CREATE INDEX handoff_requests_list ON chat.handoff_requests (org_id, created_at DESC, id DESC);
+CREATE INDEX handoff_requests_conversation ON chat.handoff_requests (org_id, conversation_id);
 SELECT voice.track_updated_at('chat.handoff_requests');
 SELECT voice.track_version('chat.handoff_requests');
 SELECT voice.org_table('chat.handoff_requests');
 
 -- AI reply limits and counts ----------------------------------------------------------------------------
+-- The allowance's tables (chat.usage, chat.org_settings) are the platform's to write: an organization
+-- may only read its own.
 
 CREATE TABLE chat.org_settings (
   org_id text PRIMARY KEY REFERENCES core.orgs (id),
@@ -163,6 +187,7 @@ CREATE TABLE chat.org_settings (
 );
 SELECT voice.track_updated_at('chat.org_settings');
 SELECT voice.org_table('chat.org_settings');
+REVOKE INSERT, UPDATE, DELETE ON chat.org_settings FROM voice_chat;
 
 CREATE TABLE chat.usage (
   org_id text NOT NULL REFERENCES core.orgs (id),
@@ -171,6 +196,7 @@ CREATE TABLE chat.usage (
   PRIMARY KEY (org_id, month)
 );
 SELECT voice.org_table('chat.usage');
+REVOKE INSERT, UPDATE, DELETE ON chat.usage FROM voice_chat;
 
 CREATE TABLE chat.platform_settings (
   id boolean PRIMARY KEY DEFAULT true CHECK (id),
@@ -187,3 +213,10 @@ CREATE TABLE chat.platform_usage (
   ai_replies integer NOT NULL DEFAULT 0 CHECK (ai_replies >= 0)
 );
 SELECT voice.platform_table('chat.platform_usage');
+
+-- 300 free AI replies for each organization in a month (design 21.1; Yuri, 25 December 2026), and at
+-- most 2,000 a day for the whole platform (modules/chat/service QUESTIONS.md Q3). The table forces
+-- row-level security on its owner too, so the row is written as the platform role.
+SET LOCAL ROLE voice_chat_platform;
+INSERT INTO chat.platform_settings (monthly_ai_replies, daily_ai_replies) VALUES (300, 2000);
+RESET ROLE;

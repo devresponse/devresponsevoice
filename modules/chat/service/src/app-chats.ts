@@ -18,7 +18,7 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { answerEvents, type Question } from './answer.ts';
@@ -30,14 +30,14 @@ import {
   isChannelSecret,
   noteChannel,
 } from './channels.ts';
+import { contactFor } from './contacts.ts';
 import { answeringNow, type ConversationRow, languageOf, type Session } from './conversations.ts';
+import { CHAT_EVENTS, emitConversation, emitMessages } from './events.ts';
 import { CONVERSATION_LIMIT } from './limits.ts';
-import type { ChatTables } from './tables.ts';
+import { type ChatTrx, scoped } from './scope.ts';
 import { queueStaffEmail, wantedInApp } from './team.ts';
 import { WORDS } from './texts.ts';
 import type { WidgetRow } from './widgets.ts';
-
-type Db = ChatTables & VoiceDatabase;
 
 /** A message the app didn't take for this long is given up: an answer a day late helps nobody. */
 export const DELIVERY_MS = 24 * 3_600_000;
@@ -73,25 +73,29 @@ export async function takeWebhook(
 
 type Taken = 'taken' | 'repeated' | 'too_many' | 'gone';
 
-async function takeMessage(
+function takeMessage(s: Services, tx: OrgTransaction, channelId: string, message: ChatChannelMessage): Promise<Taken> {
+  return scoped(tx, (db) => takeMessageIn(s, tx, db, channelId, message));
+}
+
+async function takeMessageIn(
   s: Services,
   tx: OrgTransaction,
+  db: ChatTrx,
   channelId: string,
   message: ChatChannelMessage,
 ): Promise<Taken> {
-  const db = orgDb<Db>(tx);
   const now = s.now();
   // One message of an account at a time, for as long as this takes: two first messages make one conversation.
   const channel = await db
-    .selectFrom('chat_channels')
+    .selectFrom('chat.channels')
     .selectAll()
     .where('id', '=', channelId)
     .forUpdate()
     .executeTakeFirst();
   if (channel === undefined) return 'gone';
   const counts = await db
-    .selectFrom('chat_messages as m')
-    .innerJoin('chat_conversations as c', (join) =>
+    .selectFrom('chat.messages as m')
+    .innerJoin('chat.conversations as c', (join) =>
       join.onRef('c.org_id', '=', 'm.org_id').onRef('c.id', '=', 'm.conversation_id'),
     )
     .select((eb) => [
@@ -110,22 +114,25 @@ async function takeMessage(
   if (Number(counts.lately) >= CONVERSATION_LIMIT.limit) return 'too_many';
 
   const widget = await db
-    .selectFrom('chat_widgets')
+    .selectFrom('chat.widgets')
     .selectAll()
     .where('id', '=', channel.widget_id)
     .executeTakeFirstOrThrow();
-  const found = await openConversation(tx, channel, message.conversation, now);
-  const conversation = found ?? (await newConversation(s, tx, channel, widget, message, now));
+  const found = await openConversation(db, channel, message.conversation, now);
+  const conversation = found ?? (await newConversation(s, tx, db, channel, widget, message, now));
   const words = WORDS[conversation.language];
   const answering = answeringNow(conversation, now);
   const text = message.text?.trim() ?? '';
   let seq = conversation.message_count;
+  const added: string[] = [];
   const add = async (row: { sender: 'visitor' | 'agent'; text: string; client_id?: string }): Promise<void> => {
     seq += 1;
+    const id = newId('chatMessage');
+    added.push(id);
     await db
-      .insertInto('chat_messages')
+      .insertInto('chat.messages')
       .values({
-        id: newId('chatMessage'),
+        id,
         org_id: tx.orgId,
         conversation_id: conversation.id,
         seq,
@@ -135,10 +142,10 @@ async function takeMessage(
       })
       .execute();
   };
-  const set: Partial<ConversationRow> = {};
+  const set: Partial<Omit<ConversationRow, 'version'>> = {};
 
   if (found === undefined || message.opened) {
-    const greeting = await greetingIn(tx, widget, conversation.language);
+    const greeting = await greetingIn(db, tx.orgId, widget, conversation.language);
     await add({ sender: 'agent', text: greeting, ...(message.opened ? { client_id: message.id } : {}) });
   }
   if (!message.opened && text === '') {
@@ -171,17 +178,28 @@ async function takeMessage(
       }
     }
   }
+  const visitorName = conversation.visitor_name ?? message.name?.slice(0, CHAT_LIMITS.REQUEST_FIELD_MAX_CHARS) ?? null;
   await db
-    .updateTable('chat_conversations')
+    .updateTable('chat.conversations')
     .set({
       ...set,
       message_count: seq,
       last_message_at: now,
       session_expires_at: answerableUntil(s, channel, now),
-      visitor_name: conversation.visitor_name ?? message.name?.slice(0, CHAT_LIMITS.REQUEST_FIELD_MAX_CHARS) ?? null,
+      visitor_name: visitorName,
     })
     .where('id', '=', conversation.id)
     .execute();
+  if (found === undefined) {
+    await emitConversation(tx, db, CHAT_EVENTS.conversationStarted, conversation.id);
+  } else if (
+    (set.answering !== undefined && set.answering !== conversation.answering) ||
+    set.waiting_since !== undefined ||
+    visitorName !== conversation.visitor_name
+  ) {
+    await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, conversation.id);
+  }
+  await emitMessages(tx, db, CHAT_EVENTS.messageCreated, added);
   await queueAppChat(s, tx, conversation.id);
   return 'taken';
 }
@@ -194,14 +212,13 @@ function answerableUntil(s: Services, channel: ChannelRow, now: Date): Date {
 
 /** The conversation somebody goes on with: their latest, unless it is full. */
 async function openConversation(
-  tx: OrgTransaction,
+  db: ChatTrx,
   channel: ChannelRow,
   person: string,
   now: Date,
 ): Promise<ConversationRow | undefined> {
-  const db = orgDb<Db>(tx);
   const row = await db
-    .selectFrom('chat_conversations')
+    .selectFrom('chat.conversations')
     .selectAll()
     .where('channel_id', '=', channel.id)
     .where('channel_conversation', '=', person)
@@ -213,7 +230,7 @@ async function openConversation(
   // While the team answers, or a message waits for it, a full conversation still goes on.
   if (row === undefined || answeringNow(row, now) === 'staff' || row.waiting_since !== null) return row;
   const { written } = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select((eb) => eb.fn.countAll<string>().as('written'))
     .where('conversation_id', '=', row.id)
     .where('sender', '=', 'visitor')
@@ -221,19 +238,29 @@ async function openConversation(
   return Number(written) >= CHAT_LIMITS.MESSAGES_PER_CONVERSATION ? undefined : row;
 }
 
-function newConversation(
+/** A new conversation, linked to the contact core knows the person's account in the app by. */
+async function newConversation(
   s: Services,
   tx: OrgTransaction,
+  db: ChatTrx,
   channel: ChannelRow,
   widget: WidgetRow,
   message: ChatChannelMessage,
   now: Date,
 ): Promise<ConversationRow> {
   const spoken = message.language?.slice(0, 2).toLowerCase();
-  return orgDb<Db>(tx)
-    .insertInto('chat_conversations')
+  const id = newId('chatConversation');
+  const contactId = await contactFor(db, {
+    id,
+    channel: channel.kind,
+    channel_conversation: message.conversation,
+    visitor_phone: null,
+    visitor_email: null,
+  });
+  return db
+    .insertInto('chat.conversations')
     .values({
-      id: newId('chatConversation'),
+      id,
       org_id: tx.orgId,
       widget_id: widget.id,
       channel: channel.kind,
@@ -242,6 +269,7 @@ function newConversation(
       session_hash: null,
       session_expires_at: answerableUntil(s, channel, now),
       language: languageOf(widget.texts, spoken === 'fr' || spoken === 'en' ? spoken : undefined),
+      contact_id: contactId,
       last_message_at: now,
       created_at: now,
     })
@@ -250,11 +278,11 @@ function newConversation(
 }
 
 /** The widget's greeting, that the assistant is automated (21.6), and how to reach the team. */
-async function greetingIn(tx: OrgTransaction, widget: WidgetRow, language: ChatLanguage): Promise<string> {
+async function greetingIn(db: ChatTrx, orgId: string, widget: WidgetRow, language: ChatLanguage): Promise<string> {
   const words = WORDS[language];
   const own = widget.texts.find((one) => one.language === language)?.greeting ?? null;
   if (own !== null) return `${own}\n\n${words.automated} ${words.writeTeam}`;
-  const org = await orgDb(tx).selectFrom('orgs').select('name').where('id', '=', tx.orgId).executeTakeFirstOrThrow();
+  const org = await db.selectFrom('core.orgs').select('name').where('id', '=', orgId).executeTakeFirstOrThrow();
   return `${words.greeting(org.name)}\n\n${words.writeTeam}`;
 }
 
@@ -297,43 +325,42 @@ interface Work {
 
 /** The conversation with its connection, as the platform for the organization's status; null when it can't be answered. */
 async function findWork(s: Services, data: AppChatData): Promise<Work | null> {
-  return withPlatform(s.db, async (tx) => {
-    const db = platformDb<Db>(tx);
-    const row = await db
-      .selectFrom('chat_conversations as c')
-      .innerJoin('chat_widgets as w', (join) =>
-        join.onRef('w.org_id', '=', 'c.org_id').onRef('w.id', '=', 'c.widget_id'),
-      )
-      .innerJoin('orgs', 'orgs.id', 'c.org_id')
-      .selectAll('c')
-      .select(['orgs.name as org_name', 'w.agent_id', 'w.answer_level'])
-      .where('c.org_id', '=', data.orgId)
-      .where('c.id', '=', data.conversationId)
-      .where('w.enabled', '=', true)
-      .where('w.deleted_at', 'is', null)
-      .where('orgs.kit_status', '=', 'active')
-      .where('orgs.operator_suspended_at', 'is', null)
-      .executeTakeFirst();
-    if (row === undefined || row.channel_id === null || row.channel_conversation === null) return null;
-    const channel = await db
-      .selectFrom('chat_channels')
-      .selectAll()
-      .where('org_id', '=', data.orgId)
-      .where('id', '=', row.channel_id)
-      .executeTakeFirst();
-    if (channel === undefined) return null;
-    const { org_name, agent_id, answer_level, ...conversation } = row;
-    return {
-      session: {
-        orgId: conversation.org_id as OrgId,
-        orgName: org_name,
-        conversation,
-        widget: { id: conversation.widget_id, agent_id, answer_level },
-      },
-      channel,
-      person: row.channel_conversation,
-    };
-  });
+  return withPlatform(s.db, (tx) => scoped(tx, (db) => findWorkIn(db, data)));
+}
+
+async function findWorkIn(db: ChatTrx, data: AppChatData): Promise<Work | null> {
+  const row = await db
+    .selectFrom('chat.conversations as c')
+    .innerJoin('chat.widgets as w', (join) => join.onRef('w.org_id', '=', 'c.org_id').onRef('w.id', '=', 'c.widget_id'))
+    .innerJoin('core.orgs as orgs', 'orgs.id', 'c.org_id')
+    .selectAll('c')
+    .select(['orgs.name as org_name', 'w.agent_id', 'w.answer_level'])
+    .where('c.org_id', '=', data.orgId)
+    .where('c.id', '=', data.conversationId)
+    .where('w.enabled', '=', true)
+    .where('w.deleted_at', 'is', null)
+    .where('orgs.kit_status', '=', 'active')
+    .where('orgs.operator_suspended_at', 'is', null)
+    .executeTakeFirst();
+  if (row === undefined || row.channel_id === null || row.channel_conversation === null) return null;
+  const channel = await db
+    .selectFrom('chat.channels')
+    .selectAll()
+    .where('org_id', '=', data.orgId)
+    .where('id', '=', row.channel_id)
+    .executeTakeFirst();
+  if (channel === undefined) return null;
+  const { org_name, agent_id, answer_level, ...conversation } = row;
+  return {
+    session: {
+      orgId: conversation.org_id as OrgId,
+      orgName: org_name,
+      conversation,
+      widget: { id: conversation.widget_id, agent_id, answer_level },
+    },
+    channel,
+    person: row.channel_conversation,
+  };
 }
 
 /** The job's run. Throws to be retried. */
@@ -351,7 +378,9 @@ export async function runAppChat(
   for (;;) {
     const sent = await deliver(s, work, key);
     if (sent !== 'done') return sent;
-    const question = await withOrg(s.db, work.session.orgId, (tx) => nextQuestion(s, tx, work.session));
+    const question = await withOrg(s.db, work.session.orgId, (tx) =>
+      scoped(tx, (db) => nextQuestion(s, db, work.session)),
+    );
     if (question === null) return 'done';
     await answer(s, work, key, question, attempt);
   }
@@ -363,17 +392,16 @@ interface AppQuestion extends Question {
 }
 
 /** What nobody answered yet, as one question; null when there is nothing, or the team answers. */
-async function nextQuestion(s: Services, tx: OrgTransaction, session: Session): Promise<AppQuestion | null> {
-  const db = orgDb<Db>(tx);
+async function nextQuestion(s: Services, db: ChatTrx, session: Session): Promise<AppQuestion | null> {
   const row = await db
-    .selectFrom('chat_conversations')
+    .selectFrom('chat.conversations')
     .select(['answering', 'staff_at', 'answered_seq', 'message_count'])
     .where('id', '=', session.conversation.id)
     .forUpdate()
     .executeTakeFirst();
   if (row === undefined || answeringNow(row, s.now()) === 'staff') return null;
   const waiting = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select(['seq', 'text'])
     .where('conversation_id', '=', session.conversation.id)
     .where('sender', '=', 'visitor')
@@ -384,7 +412,7 @@ async function nextQuestion(s: Services, tx: OrgTransaction, session: Session): 
   const last = waiting.at(-1);
   if (first === undefined || last === undefined) return null;
   const history = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select(['sender', 'text'])
     .where('conversation_id', '=', session.conversation.id)
     .where('seq', '<', first.seq)
@@ -414,36 +442,38 @@ async function answer(s: Services, work: Work, key: string, question: AppQuestio
     if (event.type === 'TEXT_MESSAGE_START') stored = true;
   }
   if (!stored && attempt < ANSWER_ATTEMPTS) throw new Error('chat: no answer could be made; trying again');
-  await withOrg(s.db, session.orgId, async (tx) => {
-    const db = orgDb<Db>(tx);
-    if (!stored) await addAnswer(tx, session, WORDS[session.conversation.language].failed, 'none', s.now());
-    await db
-      .updateTable('chat_conversations')
-      .set((eb) => ({ answered_seq: eb.fn<number>('greatest', ['answered_seq', eb.val(question.seq)]) }))
-      .where('id', '=', session.conversation.id)
-      .execute();
-  });
+  await withOrg(s.db, session.orgId, (tx) =>
+    scoped(tx, async (db) => {
+      if (!stored) await addAnswer(tx, db, session, WORDS[session.conversation.language].failed, 'none', s.now());
+      await db
+        .updateTable('chat.conversations')
+        .set((eb) => ({ answered_seq: eb.fn<number>('greatest', ['answered_seq', eb.val(question.seq)]) }))
+        .where('id', '=', session.conversation.id)
+        .execute();
+    }),
+  );
 }
 
 async function addAnswer(
   tx: OrgTransaction,
+  db: ChatTrx,
   session: Session,
   text: string,
   answeredBy: ChatAnsweredBy,
   now: Date,
 ): Promise<void> {
-  const db = orgDb<Db>(tx);
   const row = await db
-    .updateTable('chat_conversations')
+    .updateTable('chat.conversations')
     .set((eb) => ({ message_count: eb('message_count', '+', 1), last_message_at: now }))
     .where('id', '=', session.conversation.id)
     .returning('message_count')
     .executeTakeFirst();
   if (row === undefined) return;
+  const id = newId('chatMessage');
   await db
-    .insertInto('chat_messages')
+    .insertInto('chat.messages')
     .values({
-      id: newId('chatMessage'),
+      id,
       org_id: tx.orgId,
       conversation_id: session.conversation.id,
       seq: row.message_count,
@@ -454,6 +484,7 @@ async function addAnswer(
       created_at: now,
     })
     .execute();
+  await emitMessages(tx, db, CHAT_EVENTS.messageCreated, [id]);
 }
 
 /** A model writes **bold** now and then, though it is told not to; an app would show the marks. */
@@ -465,19 +496,19 @@ async function deliver(s: Services, work: Work, key: string): Promise<'done' | '
   const { orgId, conversation } = session;
   const adapter = channelAdapter(s, channel.kind);
   const mark = (id: string, delivery: ChatDelivery) =>
-    withOrg(s.db, orgId, (tx) =>
-      orgDb<Db>(tx).updateTable('chat_messages').set({ delivery }).where('id', '=', id).execute(),
-    );
+    withOrg(s.db, orgId, (tx) => scoped(tx, (db) => markDelivery(tx, db, [id], delivery)));
   for (;;) {
     const next = await withOrg(s.db, orgId, (tx) =>
-      orgDb<Db>(tx)
-        .selectFrom('chat_messages')
-        .select(['id', 'sender', 'text', 'created_at'])
-        .where('conversation_id', '=', conversation.id)
-        .where('delivery', '=', 'waiting')
-        .orderBy('seq')
-        .limit(1)
-        .executeTakeFirst(),
+      scoped(tx, (db) =>
+        db
+          .selectFrom('chat.messages')
+          .select(['id', 'sender', 'text', 'created_at'])
+          .where('conversation_id', '=', conversation.id)
+          .where('delivery', '=', 'waiting')
+          .orderBy('seq')
+          .limit(1)
+          .executeTakeFirst(),
+      ),
     );
     if (next === undefined) return 'done';
     if (s.now().getTime() - next.created_at.getTime() > DELIVERY_MS) {
@@ -527,18 +558,48 @@ async function deliver(s: Services, work: Work, key: string): Promise<'done' | '
   }
 }
 
+/** Sets the delivery of messages, and emits `chat.message.updated.v1` for each one that changed. */
+async function markDelivery(
+  tx: OrgTransaction,
+  db: ChatTrx,
+  ids: readonly string[],
+  delivery: ChatDelivery,
+): Promise<void> {
+  if (ids.length === 0) return;
+  const changed = await db
+    .updateTable('chat.messages')
+    .set({ delivery })
+    .where('id', 'in', ids)
+    .where('delivery', 'is distinct from', delivery)
+    .returning('id')
+    .execute();
+  await emitMessages(
+    tx,
+    db,
+    CHAT_EVENTS.messageUpdated,
+    changed.map((row) => row.id),
+  );
+}
+
 /** Nothing that waits will arrive, and no automated answer is owed for what was written so far. */
-async function giveUp(tx: OrgTransaction, conversationId: string): Promise<void> {
-  const db = orgDb<Db>(tx);
-  await db
-    .updateTable('chat_messages')
-    .set({ delivery: 'failed' })
-    .where('conversation_id', '=', conversationId)
-    .where('delivery', '=', 'waiting')
-    .execute();
-  await db
-    .updateTable('chat_conversations')
-    .set((eb) => ({ answered_seq: eb.ref('message_count') }))
-    .where('id', '=', conversationId)
-    .execute();
+function giveUp(tx: OrgTransaction, conversationId: string): Promise<void> {
+  return scoped(tx, async (db) => {
+    const waiting = await db
+      .selectFrom('chat.messages')
+      .select('id')
+      .where('conversation_id', '=', conversationId)
+      .where('delivery', '=', 'waiting')
+      .execute();
+    await markDelivery(
+      tx,
+      db,
+      waiting.map((row) => row.id),
+      'failed',
+    );
+    await db
+      .updateTable('chat.conversations')
+      .set((eb) => ({ answered_seq: eb.ref('message_count') }))
+      .where('id', '=', conversationId)
+      .execute();
+  });
 }

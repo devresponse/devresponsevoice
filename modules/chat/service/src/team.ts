@@ -11,15 +11,17 @@ import {
   type ChatRequestKind,
   chatPhone,
   DomainError,
+  E164Schema,
   type Mail,
   type OrgId,
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { sql } from 'kysely';
 import { z } from 'zod';
+import { contactFor } from './contacts.ts';
 import {
   type ConversationRow,
   conversationJson,
@@ -28,11 +30,10 @@ import {
   messagesAfter,
   type Session,
 } from './conversations.ts';
-import type { ChatTables } from './tables.ts';
+import { CHAT_EVENTS, emitConversation, emitHandoff, emitMessages } from './events.ts';
+import { type ChatTrx, scoped } from './scope.ts';
 import { WORDS } from './texts.ts';
 import { plain } from './words.ts';
-
-type Db = ChatTables & VoiceDatabase;
 
 /** How long the team has to answer a visitor's message in the chat before an email says that they wait. */
 export const WAITING_EMAIL_AFTER_MS = 5 * 60_000;
@@ -79,23 +80,33 @@ export function requestBody(input: ChatRequestInput): string {
 }
 
 /**
- * Keeps what the visitor left, for the messages list and the conversation, and emails the team. Answers
- * how many messages the conversation had before.
+ * Keeps what the visitor left, as a hand-off request for the team (chat.handoff_requests, published as
+ * `chat.handoff.requested.v1` and the public `message.created`) and in the conversation, and emails the
+ * team. Answers how many messages the conversation had before.
  */
-export async function takeRequest(
+export function takeRequest(
   s: Services,
   tx: OrgTransaction,
   session: Session,
   input: ChatRequestInput,
 ): Promise<number> {
-  const db = orgDb<Db>(tx);
+  return scoped(tx, (db) => takeRequestIn(s, tx, db, session, input));
+}
+
+async function takeRequestIn(
+  s: Services,
+  tx: OrgTransaction,
+  db: ChatTrx,
+  session: Session,
+  input: ChatRequestInput,
+): Promise<number> {
   const { id } = session.conversation;
   const now = s.now();
   const words = WORDS[session.conversation.language];
-  const row = await db.selectFrom('chat_conversations').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
+  const row = await db.selectFrom('chat.conversations').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
   if (row === undefined) throw new ApiProblem('unauthorized', { detail: 'This chat has ended. Start a new one.' });
   const same = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select('id')
     .where('conversation_id', '=', id)
     .where('client_id', '=', input.id)
@@ -106,18 +117,24 @@ export async function takeRequest(
   }
   const phone = input.phone === undefined ? null : chatPhone(input.phone);
   const email = input.email ?? null;
-  await domain(s, 'messages').recordChatMessage(tx, {
+  // The request schema's own rules; a breach is a bug here, before anything is written.
+  if (phone !== null && !E164Schema.safeParse(phone).success) throw new TypeError('a chat gives an E.164 number');
+  if (phone === null && email === null) throw new TypeError('a hand-off request has a phone or an email');
+  const handoffId = await recordHandoff(s, tx, db, {
     conversationId: id,
     name: input.name,
     phone,
     email,
     body: requestBody(input),
+    now,
   });
+  const visitorId = newId('chatMessage');
+  const answerId = newId('chatMessage');
   await db
-    .insertInto('chat_messages')
+    .insertInto('chat.messages')
     .values([
       {
-        id: newId('chatMessage'),
+        id: visitorId,
         org_id: tx.orgId,
         conversation_id: id,
         seq: row.message_count + 1,
@@ -127,7 +144,7 @@ export async function takeRequest(
         created_at: now,
       },
       {
-        id: newId('chatMessage'),
+        id: answerId,
         org_id: tx.orgId,
         conversation_id: id,
         seq: row.message_count + 2,
@@ -140,7 +157,7 @@ export async function takeRequest(
     .execute();
   const visitor = { phone: phone ?? row.visitor_phone, email: email ?? row.visitor_email };
   await db
-    .updateTable('chat_conversations')
+    .updateTable('chat.conversations')
     .set({
       message_count: row.message_count + 2,
       last_message_at: now,
@@ -149,50 +166,83 @@ export async function takeRequest(
       visitor_name: input.name,
       visitor_phone: visitor.phone,
       visitor_email: visitor.email,
-      contact_id: await contactOf(tx, visitor),
+      // The visitor only typed them, so the link is never proof of who writes (contacts.ts).
+      contact_id: await contactFor(db, {
+        id,
+        channel: row.channel,
+        channel_conversation: row.channel_conversation,
+        visitor_phone: visitor.phone,
+        visitor_email: visitor.email,
+      }),
     })
     .where('id', '=', id)
     .execute();
+  await emitMessages(tx, db, CHAT_EVENTS.messageCreated, [visitorId, answerId]);
+  await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, id);
+  await emitHandoff(tx, db, CHAT_EVENTS.handoffRequested, handoffId);
   await queueStaffEmail(s, tx, id, { why: input.kind, at: now });
   return row.message_count;
 }
 
 /**
- * The contact with the visitor's number, or else with their address, for the inbox. The visitor only
- * typed them, so the link is never proof of who writes, and nothing of the contact is shown to them.
+ * Stores what a visitor left for the team (design 21.1 level 3; contracts Q276) and publishes it as
+ * `message.created` (with `call_id` null), as the messages service did for the chat until the module
+ * split. It isn't urgent and asks for no callback: nobody verified the number. It isn't filed under a
+ * contact either (contact_id null), for the same reason; the conversation's link is in the events.
+ * Inside the chat module.
  */
-async function contactOf(
+async function recordHandoff(
+  s: Services,
   tx: OrgTransaction,
-  visitor: { phone: string | null; email: string | null },
-): Promise<string | null> {
-  const contacts = orgDb<Db>(tx).selectFrom('contacts').select('id');
-  const byPhone =
-    visitor.phone === null ? undefined : await contacts.where('e164', '=', visitor.phone).executeTakeFirst();
-  if (byPhone !== undefined) return byPhone.id;
-  const byEmail =
-    visitor.email === null
-      ? undefined
-      : await contacts.where(sql`lower(email)`, '=', sql`lower(btrim(${visitor.email}))`).executeTakeFirst();
-  return byEmail?.id ?? null;
+  db: ChatTrx,
+  input: { conversationId: string; name: string; phone: string | null; email: string | null; body: string; now: Date },
+): Promise<string> {
+  const id = newId('message', input.now.getTime());
+  await db
+    .insertInto('chat.handoff_requests')
+    .values({
+      id,
+      org_id: tx.orgId,
+      conversation_id: input.conversationId,
+      contact_id: null,
+      name: input.name,
+      phone: input.phone,
+      email: input.email,
+      body: input.body,
+      urgent: false,
+      created_at: input.now,
+      updated_at: input.now,
+    })
+    .execute();
+  await domain(s, 'events').emit(tx, {
+    type: 'message.created',
+    data: { message_id: id, call_id: null, urgent: false, callback_task_id: null },
+  });
+  return id;
 }
 
 // The team's side ----------------------------------------------------------------------------------
 
-async function lockConversation(tx: OrgTransaction, id: string): Promise<ConversationRow> {
-  const row = await orgDb<Db>(tx)
-    .selectFrom('chat_conversations')
-    .selectAll()
-    .where('id', '=', id)
-    .forUpdate()
-    .executeTakeFirst();
+async function lockConversation(db: ChatTrx, id: string): Promise<ConversationRow> {
+  const row = await db.selectFrom('chat.conversations').selectAll().where('id', '=', id).forUpdate().executeTakeFirst();
   if (row === undefined) throw new DomainError('not_found', 'No chat conversation with that ID in this organization.');
   return row;
 }
 
 /** Stores the team's message. In a messaging app it then waits for the app (`queueAppChat`). */
 export async function reply(tx: OrgTransaction, id: string, message: { text: string; author: string }, now: Date) {
-  const db = orgDb<Db>(tx);
-  const row = await lockConversation(tx, id);
+  const stored = await scoped(tx, (db) => replyIn(tx, db, id, message, now));
+  return messageJson(stored);
+}
+
+async function replyIn(
+  tx: OrgTransaction,
+  db: ChatTrx,
+  id: string,
+  message: { text: string; author: string },
+  now: Date,
+) {
+  const row = await lockConversation(db, id);
   const inApp = row.channel !== 'web';
   if (inApp && row.channel_id === null) {
     throw new DomainError(
@@ -203,10 +253,11 @@ export async function reply(tx: OrgTransaction, id: string, message: { text: str
   if (row.session_expires_at <= now) {
     throw new DomainError('conflict', "The visitor's chat has ended, so they can't read a reply.");
   }
+  const messageId = newId('chatMessage');
   await db
-    .insertInto('chat_messages')
+    .insertInto('chat.messages')
     .values({
-      id: newId('chatMessage'),
+      id: messageId,
       org_id: tx.orgId,
       conversation_id: id,
       seq: row.message_count + 1,
@@ -218,7 +269,7 @@ export async function reply(tx: OrgTransaction, id: string, message: { text: str
     })
     .execute();
   await db
-    .updateTable('chat_conversations')
+    .updateTable('chat.conversations')
     .set({
       message_count: sql`message_count + 1`,
       last_message_at: now,
@@ -229,18 +280,23 @@ export async function reply(tx: OrgTransaction, id: string, message: { text: str
     })
     .where('id', '=', id)
     .execute();
+  await emitMessages(tx, db, CHAT_EVENTS.messageCreated, [messageId]);
+  await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, id);
   const [stored] = await messagesAfter(tx, id, row.message_count);
   if (stored === undefined) throw new Error('the reply was not stored');
-  return messageJson(stored);
+  return stored;
 }
 
 export async function setAnswering(tx: OrgTransaction, id: string, answering: ChatAnswering, now: Date) {
-  await lockConversation(tx, id);
-  await orgDb<Db>(tx)
-    .updateTable('chat_conversations')
-    .set(answering === 'staff' ? { answering, staff_at: now } : { answering, staff_at: null, waiting_since: null })
-    .where('id', '=', id)
-    .execute();
+  await scoped(tx, async (db) => {
+    await lockConversation(db, id);
+    await db
+      .updateTable('chat.conversations')
+      .set(answering === 'staff' ? { answering, staff_at: now } : { answering, staff_at: null, waiting_since: null })
+      .where('id', '=', id)
+      .execute();
+    await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, id);
+  });
   return conversationJson(await getListed(tx, id), now);
 }
 
@@ -315,11 +371,13 @@ export async function sendStaffEmail(
 ): Promise<'sent' | 'answered' | 'no_recipients' | 'gone'> {
   const orgId = input.orgId as OrgId;
   const row = await withOrg(s.db, orgId, (tx) =>
-    orgDb<Db>(tx)
-      .selectFrom('chat_conversations')
-      .select(['waiting_since', 'channel'])
-      .where('id', '=', input.conversationId)
-      .executeTakeFirst(),
+    scoped(tx, (trx) =>
+      trx
+        .selectFrom('chat.conversations')
+        .select(['waiting_since', 'channel'])
+        .where('id', '=', input.conversationId)
+        .executeTakeFirst(),
+    ),
   );
   if (row === undefined) return 'gone';
   if (input.why === 'waiting' && row.waiting_since?.toISOString() !== new Date(input.at).toISOString()) {

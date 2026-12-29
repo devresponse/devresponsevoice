@@ -7,30 +7,43 @@ import {
   type ChatSession,
   type ChatStreamEvent,
   ChatStreamEventSchema,
+  type EventInput,
+  type EventSink,
+  type EventType,
   type KitCaller,
   type OrgId,
-  type TaskService,
+  type OrgTransaction,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeChatChannel,
   FakeChatModel,
+  FakeEventSink,
   FakeFailover,
   FakeKeyWrapper,
   FakeKnowledgeService,
   FakeMailer,
-  FakeMessageService,
   FakePeopleDirectory,
 } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import {
+  type AllTables,
+  type AnyTransaction,
+  type ChatOutboxTable,
+  currentModule,
+  FakeNotifications,
+  inModule,
+  withPlatform,
+} from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import type { Selectable, Transaction } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { type ChatRuntime, setChatRuntime } from '../src/runtime.ts';
-import type { ChatTables } from '../src/tables.ts';
+import { type ChatTrx, scoped } from '../src/scope.ts';
+import type { ChatDb, ChatTables } from '../src/tables.ts';
 
-export type Db = ChatTables & VoiceDatabase;
+export type Db = ChatDb;
 export const OPERATOR = 'org_devresponse';
 export const ORG_A = 'org_a' as OrgId;
 export const ORG_B = 'org_b' as OrgId;
@@ -53,7 +66,8 @@ export interface Harness {
   app: FakeChatChannel;
   model: FakeChatModel;
   knowledge: FakeKnowledgeService;
-  messageService: FakeMessageService;
+  /** The public events (the event sink), each emitted inside the chat module. */
+  events: ChatEventSink;
   people: FakePeopleDirectory;
   mailer: FakeMailer;
   /** The jobs sent, in order. */
@@ -105,8 +119,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
   const app = new FakeChatChannel();
   const model = new FakeChatModel({ id: 'openai' });
   const knowledge = new FakeKnowledgeService({ now: clock.now, defaultTimeZone: 'America/Toronto' });
-  // A chat's message asks for no callback, so its TaskService is never reached.
-  const messageService = new FakeMessageService({ tasks: {} as TaskService, now: clock.now });
+  const events = new ChatEventSink(clock.now);
   const people = new FakePeopleDirectory();
   const mailer = new FakeMailer({ id: 'ses' });
   const jobs: Harness['jobs'] = [];
@@ -157,7 +170,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     domains: {
       keys: new FakeKeyWrapper(),
       knowledge,
-      messages: messageService,
+      events,
       people,
       failover: new FakeFailover({ lookup, now: clock.now }),
     },
@@ -187,7 +200,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     app,
     model,
     knowledge,
-    messageService,
+    events,
     people,
     mailer,
     jobs,
@@ -287,33 +300,124 @@ export function infoOf(events: readonly ChatStreamEvent[]) {
   return events.flatMap((event) => (event.type === 'CUSTOM' ? [event.value] : []))[0];
 }
 
+/** The event sink as the server wires it, which refuses an event emitted outside the chat module. */
+export class ChatEventSink implements EventSink<OrgTransaction> {
+  readonly #fake: FakeEventSink;
+
+  constructor(now: () => Date) {
+    this.#fake = new FakeEventSink({ now });
+  }
+
+  async emit(tx: OrgTransaction, event: EventInput) {
+    if (currentModule(tx as AnyTransaction) !== 'chat')
+      throw new Error(`${event.type} emitted outside the chat module`);
+    return this.#fake.emit(tx, event as never);
+  }
+
+  ofType<T extends EventType>(type: T) {
+    return this.#fake.ofType(type);
+  }
+}
+
+/** Runs `work` as the chat module, as the platform: a test's own reads and writes. */
+export function asChat<T>(database: Pick<TestDatabaseHandle, 'db'>, work: (trx: ChatTrx) => Promise<T>): Promise<T> {
+  return withPlatform(database.db, (tx) => scoped(tx, work));
+}
+
+/** Runs `work` as the core module, as the platform: a test's own core rows (orgs, agents, contacts). */
+export function asCore<T>(
+  database: Pick<TestDatabaseHandle, 'db'>,
+  work: (trx: Transaction<AllTables>) => Promise<T>,
+): Promise<T> {
+  return withPlatform(database.db, (tx) => inModule(tx, 'core', work));
+}
+
 /** Every row of one of this package's tables, as the platform. */
 export function rows<T extends keyof ChatTables>(database: TestDatabaseHandle, table: T) {
-  return withPlatform(database.db, (tx) =>
-    platformDb<Db>(tx)
-      .selectFrom(table as 'chat_messages')
+  return asChat(database, (trx) =>
+    trx
+      .selectFrom(table as 'chat.messages')
       .selectAll()
       .execute(),
   );
 }
 
+export type OutboxRow = Selectable<ChatOutboxTable> & { payload: Record<string, unknown> };
+
+/** chat.outbox, oldest first; only `types` when given. */
+export function outbox(database: TestDatabaseHandle, ...types: string[]): Promise<OutboxRow[]> {
+  return withPlatform(database.db, (tx) =>
+    inModule(tx, 'chat', async (trx) => {
+      let query = trx.selectFrom('chat.outbox').selectAll().orderBy('id');
+      if (types.length > 0) query = query.where('type', 'in', types);
+      return (await query.execute()) as OutboxRow[];
+    }),
+  );
+}
+
 export async function clearChats(database: TestDatabaseHandle): Promise<void> {
-  await withPlatform(database.db, async (tx) => {
-    const db = platformDb<Db>(tx);
-    await db.deleteFrom('chat_conversations').execute();
-    await db.deleteFrom('chat_channels').execute();
-    await db.deleteFrom('chat_widgets').execute();
-    await db.deleteFrom('chat_usage').execute();
-    await db.deleteFrom('chat_org_settings').execute();
-    await db.deleteFrom('chat_platform_usage').execute();
-    await db.updateTable('chat_platform_settings').set({ monthly_ai_replies: 300, daily_ai_replies: 2_000 }).execute();
-    for (const id of [ORG_A, ORG_B, OPERATOR]) {
-      const name = id === ORG_A ? 'Maple Dental' : `Test ${id}`;
-      await db
-        .insertInto('orgs')
-        .values({ id, name, timezone: 'America/Toronto', locale: 'en-CA' })
-        .onConflict((oc) => oc.column('id').doUpdateSet({ kit_status: 'active', operator_suspended_at: null }))
-        .execute();
-    }
+  await asChat(database, async (db) => {
+    await db.deleteFrom('chat.conversations').execute();
+    await db.deleteFrom('chat.channels').execute();
+    await db.deleteFrom('chat.widgets').execute();
+    await db.deleteFrom('chat.usage').execute();
+    await db.deleteFrom('chat.org_settings').execute();
+    await db.deleteFrom('chat.platform_usage').execute();
+    await db.updateTable('chat.platform_settings').set({ monthly_ai_replies: 300, daily_ai_replies: 2_000 }).execute();
   });
+  await withPlatform(database.db, (tx) => inModule(tx, 'chat', (trx) => trx.deleteFrom('chat.outbox').execute()));
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', async (db) => {
+      for (const id of [ORG_A, ORG_B, OPERATOR]) {
+        const name = id === ORG_A ? 'Maple Dental' : `Test ${id}`;
+        await db
+          .insertInto('core.orgs')
+          .values({ id, name, timezone: 'America/Toronto', locale: 'en-CA' })
+          .onConflict((oc) => oc.column('id').doUpdateSet({ kit_status: 'active', operator_suspended_at: null }))
+          .execute();
+      }
+    }),
+  );
+}
+
+/** An identity of a contact, as core keeps it. */
+export interface TestIdentity {
+  kind: 'phone' | 'email' | 'telegram' | 'whatsapp' | 'chat_visitor';
+  value: string;
+}
+
+/** Adds a contact with its identities, as the core module does. */
+export async function addContact(
+  database: Pick<TestDatabaseHandle, 'db'>,
+  orgId: string,
+  id: string,
+  identities: readonly TestIdentity[],
+): Promise<void> {
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', async (trx) => {
+      await trx.insertInto('core.contacts').values({ id, org_id: orgId }).execute();
+      for (const [n, identity] of identities.entries()) {
+        await trx
+          .insertInto('core.contact_identities')
+          .values({
+            id: `${id}_i${n}`,
+            org_id: orgId,
+            contact_id: id,
+            kind: identity.kind,
+            value: identity.value,
+            value_norm: identity.kind === 'email' ? identity.value.trim().toLowerCase() : identity.value,
+            source_module: 'core',
+          })
+          .execute();
+      }
+    }),
+  );
+}
+
+/** The contact a conversation names now. */
+export async function linkedContact(database: Pick<TestDatabaseHandle, 'db'>, conversationId: string) {
+  const row = await asChat(database, (trx) =>
+    trx.selectFrom('chat.conversations').select('contact_id').where('id', '=', conversationId).executeTakeFirst(),
+  );
+  return row?.contact_id ?? null;
 }

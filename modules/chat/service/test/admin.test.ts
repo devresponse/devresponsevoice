@@ -1,8 +1,19 @@
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { purgeChats } from '../src/jobs.ts';
-import { clearChats, type Db, type Harness, harness, OPERATOR, ORG_A, ORG_B, rows, silentLogger } from './helpers.ts';
+import {
+  asCore,
+  clearChats,
+  type Db,
+  type Harness,
+  harness,
+  OPERATOR,
+  ORG_A,
+  ORG_B,
+  rows,
+  silentLogger,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 let h: Harness;
@@ -62,7 +73,7 @@ describe('/v1/chat/widgets', () => {
     expect(await status({ websites: good })).toBe(201);
     expect(await status({ texts: [{ language: 'en' }, { language: 'en' }] })).toBe(422);
     const agent = { id: `agt_b${Date.now()}`, org_id: ORG_B, name: 'Theirs' };
-    await withPlatform(database.db, (tx) => platformDb(tx).insertInto('agents').values(agent).execute());
+    await asCore(database, (trx) => trx.insertInto('core.agents').values(agent).execute());
     expect(await status({ agent_id: agent.id })).toBe(422);
   });
 });
@@ -100,7 +111,7 @@ describe('/v1/chat/conversations', () => {
     ]);
     expect((await h.as(ORG_A, 'DELETE', path)).status).toBe(204);
     expect((await h.as(ORG_A, 'DELETE', path)).status).toBe(404);
-    expect(await rows(database, 'chat_messages')).toEqual([]);
+    expect(await rows(database, 'chat.messages')).toEqual([]);
     expect((await h.request('GET', '/chat/v1/messages', { token: session.session_token })).status).toBe(401);
   });
 });
@@ -134,26 +145,38 @@ describe('isolation and retention', () => {
     for (const path of [`/v1/chat/widgets/${widget.id}`, `/v1/chat/conversations/${session.conversation_id}`]) {
       expect((await h.as(ORG_B, 'GET', path)).status).toBe(404);
     }
-    const tables = ['chat_widgets', 'chat_conversations', 'chat_messages', 'chat_usage', 'chat_org_settings'] as const;
+    const tables = ['chat.widgets', 'chat.conversations', 'chat.messages', 'chat.usage', 'chat.org_settings'] as const;
     const count = (orgId: string) =>
       withOrg(database.db, orgId, (tx) =>
-        Promise.all(
-          tables.map(async (table) => {
-            const found = await orgDb<Db>(tx)
-              .selectFrom(table as 'chat_messages')
+        inModule<boolean[], Db>(tx, 'chat', async (trx) => {
+          const found: boolean[] = [];
+          for (const table of tables) {
+            const rows = await trx
+              .selectFrom(table as 'chat.messages')
               .select('org_id')
               .execute();
-            return found.length > 0;
-          }),
-        ),
+            found.push(rows.length > 0);
+          }
+          return found;
+        }),
       );
     expect(await count(ORG_B)).toEqual([false, false, false, false, false]);
     expect(await count(ORG_A)).toEqual([true, true, true, true, true]);
     for (const write of [
       () =>
-        withOrg(database.db, ORG_A, (tx) => orgDb<Db>(tx).updateTable('chat_usage').set({ ai_replies: 0 }).execute()),
+        withOrg(database.db, ORG_A, (tx) =>
+          inModule<unknown, Db>(tx, 'chat', (trx) => trx.updateTable('chat.usage').set({ ai_replies: 0 }).execute()),
+        ),
       () =>
-        withOrg(database.db, ORG_A, (tx) => orgDb<Db>(tx).selectFrom('chat_platform_settings').selectAll().execute()),
+        withOrg(database.db, ORG_A, (tx) =>
+          inModule<unknown, Db>(tx, 'chat', (trx) =>
+            trx.insertInto('chat.org_settings').values({ org_id: ORG_A, monthly_ai_replies: 1 }).execute(),
+          ),
+        ),
+      () =>
+        withOrg(database.db, ORG_A, (tx) =>
+          inModule<unknown, Db>(tx, 'chat', (trx) => trx.selectFrom('chat.platform_settings').selectAll().execute()),
+        ),
     ]) {
       await expect(write()).rejects.toThrow('permission denied');
     }
@@ -173,7 +196,7 @@ describe('isolation and retention', () => {
     expect(await purge()).toEqual({ conversations: 0, widgets: 0 });
     h.clock.advance(31 * 86_400_000);
     expect(await purge()).toEqual({ conversations: 2, widgets: 0 });
-    expect((await rows(database, 'chat_messages')).map((row) => row.conversation_id)).toEqual([
+    expect((await rows(database, 'chat.messages')).map((row) => row.conversation_id)).toEqual([
       recent.conversation_id,
       recent.conversation_id,
     ]);

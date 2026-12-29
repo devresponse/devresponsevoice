@@ -1,14 +1,13 @@
 import { EventSchemas, RunAgentInputSchema } from '@ag-ui/core/schemas';
 import type { ChatSession, ChatStreamEvent } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { humanCheckFrom } from '../src/human-check.ts';
 import { ADDRESS_LIMITS, CONVERSATION_LIMIT } from '../src/limits.ts';
 import { WORDS } from '../src/texts.ts';
 import {
+  asCore,
   clearChats,
-  type Db,
   type Harness,
   harness,
   infoOf,
@@ -44,7 +43,7 @@ const ANSWERED = [
   'TEXT_MESSAGE_END',
   'RUN_FINISHED',
 ];
-const used = async () => (await rows(database, 'chat_usage')) as unknown as Array<{ ai_replies: number }>;
+const used = async () => (await rows(database, 'chat.usage')) as unknown as Array<{ ai_replies: number }>;
 async function chat(fields: Record<string, unknown> = {}): Promise<ChatSession> {
   return h.start((await h.widget(ORG_A, fields)).key);
 }
@@ -109,8 +108,8 @@ describe('the widget and the session', () => {
     const on = await h.widget();
     const session = await h.start(on.key);
     expect([await status('wk_none'), await status(off.key), await status(on.key)]).toEqual([404, 404, 200]);
-    await withPlatform(database.db, (tx) =>
-      platformDb<Db>(tx).updateTable('orgs').set({ kit_status: 'suspended' }).where('id', '=', ORG_A).execute(),
+    await asCore(database, (trx) =>
+      trx.updateTable('core.orgs').set({ kit_status: 'suspended' }).where('id', '=', ORG_A).execute(),
     );
     expect(await status(on.key)).toBe(404);
     expect((await send(h, session, 'Hi', 'm1')).status).toBe(401);
@@ -120,7 +119,7 @@ describe('the widget and the session', () => {
     const widget = await h.widget();
     const session = await h.start(widget.key, { page_url: 'https://www.example.com/a?email=x@example.com#top' });
     expect(session.session_token).toMatch(/^cs_[A-Za-z0-9_-]{43}$/);
-    const [row] = (await rows(database, 'chat_conversations')) as unknown as Array<Record<string, unknown>>;
+    const [row] = (await rows(database, 'chat.conversations')) as unknown as Array<Record<string, unknown>>;
     expect(JSON.stringify(row)).not.toContain(session.session_token);
     expect(row).toMatchObject({ page_url: 'https://www.example.com/a', language: 'en', message_count: 0 });
   });
@@ -189,9 +188,9 @@ describe('answers', () => {
   });
 
   it('streams the model, counts the reply and keeps the conversation', async () => {
-    const agent = await withPlatform(database.db, (tx) =>
-      platformDb<Db>(tx)
-        .insertInto('agents')
+    const agent = await asCore(database, (trx) =>
+      trx
+        .insertInto('core.agents')
         .values({ id: `agt_${Date.now()}`, org_id: ORG_A, name: 'Mia', extra_instructions: 'Be cheerful.' })
         .returning('id')
         .executeTakeFirstOrThrow(),
@@ -217,7 +216,7 @@ describe('answers', () => {
       'visitor: And on Wednesday evening?',
     ]);
     expect(await used()).toMatchObject([{ org_id: ORG_A, month: '2027-01', ai_replies: 2 }]);
-    const stored = (await rows(database, 'chat_messages')).filter((row) => row.seq === 2);
+    const stored = (await rows(database, 'chat.messages')).filter((row) => row.seq === 2);
     expect(stored).toMatchObject([
       { sender: 'agent', answered_by: 'ai', model: 'fake-chat-1', paid_by: 'deployment', input_tokens: 100 },
     ]);
@@ -245,7 +244,7 @@ describe('answers', () => {
     h.model.answer({ text: '', finish: 'refused' });
     expect(infoOf(await h.say(session, 'Is there parking?'))?.answeredBy).toBe('instant');
     expect(await used()).toMatchObject([{ ai_replies: 0 }]);
-    expect(await rows(database, 'chat_platform_usage')).toMatchObject([{ ai_replies: 0 }]);
+    expect(await rows(database, 'chat.platform_usage')).toMatchObject([{ ai_replies: 0 }]);
   });
 
   it('keeps what was shown and ends in an error when the model breaks off', async () => {

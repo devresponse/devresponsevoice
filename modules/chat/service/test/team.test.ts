@@ -3,13 +3,22 @@
 
 import type { ChatPublicMessages, ChatSession } from '@devresponse/voice-contracts';
 import { chatPhone } from '@devresponse/voice-contracts';
-import { orgDb, type VoiceDatabase, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import type { ChatTables } from '../src/tables.ts';
 import { sendStaffEmail, staffEmailJob, WAITING_EMAIL_AFTER_MS, wantedRequest } from '../src/team.ts';
 import { WORDS } from '../src/texts.ts';
-import { clearChats, type Harness, harness, infoOf, ORG_A, ORG_B, textOf } from './helpers.ts';
+import {
+  addContact,
+  clearChats,
+  type Harness,
+  harness,
+  infoOf,
+  linkedContact,
+  ORG_A,
+  ORG_B,
+  rows,
+  textOf,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const HOUR = 3_600_000;
@@ -104,15 +113,24 @@ describe('POST /chat/v1/requests', () => {
       { seq: 1, sender: 'visitor', text: 'I would like an appointment.\nFor: Cleaning\nWhen: Friday morning' },
       { seq: 2, sender: 'agent', text: WORDS.en.appointmentSent },
     ]);
-    expect(h.messageService.messagesOf(ORG_A)).toMatchObject([
+    const [handoff] = await rows(database, 'chat.handoff_requests');
+    expect(await rows(database, 'chat.handoff_requests')).toMatchObject([
       {
-        source: 'chat',
-        conversationId: session.conversation_id,
+        org_id: ORG_A,
+        conversation_id: session.conversation_id,
+        contact_id: null,
         name: 'Ana',
-        callbackNumber: '+14165550100',
+        phone: '+14165550100',
         email: 'ana@example.test',
-        callback: 'not_requested',
+        body: 'I would like an appointment.\nFor: Cleaning\nWhen: Friday morning',
+        urgent: false,
+        handled_at: null,
       },
+    ]);
+    expect(handoff?.id).toMatch(/^msg_/);
+    // Published as the messages service did: the team's list of messages and its webhooks hear of it.
+    expect(h.events.ofType('message.created').map((event) => event.data)).toEqual([
+      { message_id: handoff?.id, call_id: null, urgent: false, callback_task_id: null },
     ]);
     expect(await conversation(session)).toMatchObject({
       answering: 'agent',
@@ -131,23 +149,16 @@ describe('POST /chat/v1/requests', () => {
   });
 
   it("links the conversation to the organization's own contact, by number and then by address", async () => {
-    const add = (org: typeof ORG_A, id: string, e164: string | null, address: string | null) =>
-      withOrg(database.db, org, (tx) =>
-        orgDb(tx).insertInto('contacts').values({ id, org_id: org, e164, email: address }).execute(),
-      );
-    await add(ORG_A, 'con_link_phone', '+14165550100', null);
-    await add(ORG_A, 'con_link_email', '+14165550101', 'Ana@Example.test');
-    await add(ORG_B, 'con_link_other', '+14165550109', 'other@example.test');
-    const linked = async (session: ChatSession) =>
-      (
-        await withOrg(database.db, ORG_A, (tx) =>
-          orgDb<ChatTables & VoiceDatabase>(tx)
-            .selectFrom('chat_conversations')
-            .select('contact_id')
-            .where('id', '=', session.conversation_id)
-            .executeTakeFirstOrThrow(),
-        )
-      ).contact_id;
+    await addContact(database, ORG_A, 'con_link_phone', [{ kind: 'phone', value: '+14165550100' }]);
+    await addContact(database, ORG_A, 'con_link_email', [
+      { kind: 'phone', value: '+14165550101' },
+      { kind: 'email', value: 'Ana@Example.test' },
+    ]);
+    await addContact(database, ORG_B, 'con_link_other', [
+      { kind: 'phone', value: '+14165550109' },
+      { kind: 'email', value: 'other@example.test' },
+    ]);
+    const linked = (session: ChatSession) => linkedContact(database, session.conversation_id);
     const { key } = await h.widget();
     const known = await h.start(key);
     expect(await linked(known)).toBeNull();
@@ -178,7 +189,8 @@ describe('POST /chat/v1/requests', () => {
     expect((await request(session, { id: 'same' })).status).toBe(409);
     for (let left = 4; left > 0; left -= 1) expect((await request(session)).status).toBe(201);
     expect((await request(session)).status).toBe(429);
-    expect(h.messageService.messagesOf(ORG_A)).toHaveLength(5);
+    expect(await rows(database, 'chat.handoff_requests')).toHaveLength(5);
+    expect(h.events.ofType('message.created')).toHaveLength(5);
   });
 });
 

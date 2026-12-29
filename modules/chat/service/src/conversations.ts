@@ -17,12 +17,13 @@ import {
   type PaidBy,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, type Selectable, sql } from 'kysely';
-import type { ChatConversationsTable, ChatMessagesTable, ChatTables, WidgetTexts } from './tables.ts';
+import { contactFor } from './contacts.ts';
+import { CHAT_EVENTS, DELETED_COLUMNS, emitConversation, emitDeleted, emitMessages } from './events.ts';
+import { type ChatTrx, scoped } from './scope.ts';
+import type { ChatConversationsTable, ChatMessagesTable, WidgetTexts } from './tables.ts';
 import type { LiveWidget, WidgetRow } from './widgets.ts';
-
-type Db = ChatTables & VoiceDatabase;
 export type ConversationRow = Selectable<ChatConversationsTable>;
 export type MessageRow = Selectable<ChatMessagesTable>;
 
@@ -54,20 +55,25 @@ export async function startConversation(
   const id = newId('chatConversation');
   const expiresAt = new Date(now.getTime() + CHAT_LIMITS.SESSION_DAYS * DAY_MS);
   await withOrg(db, live.orgId, (tx) =>
-    orgDb<Db>(tx)
-      .insertInto('chat_conversations')
-      .values({
-        id,
-        org_id: live.orgId,
-        widget_id: live.widget.id,
-        session_hash: hashOf(token),
-        session_expires_at: expiresAt,
-        language: languageOf(live.widget.texts, input.language),
-        page_url: pageOf(input.page_url),
-        last_message_at: now,
-        created_at: now,
-      })
-      .execute(),
+    scoped(tx, async (trx) => {
+      const visitor = { id, channel: 'web', channel_conversation: null, visitor_phone: null, visitor_email: null };
+      await trx
+        .insertInto('chat.conversations')
+        .values({
+          id,
+          org_id: live.orgId,
+          widget_id: live.widget.id,
+          session_hash: hashOf(token),
+          session_expires_at: expiresAt,
+          language: languageOf(live.widget.texts, input.language),
+          page_url: pageOf(input.page_url),
+          contact_id: await contactFor(trx, visitor),
+          last_message_at: now,
+          created_at: now,
+        })
+        .execute();
+      await emitConversation(tx, trx, CHAT_EVENTS.conversationStarted, id);
+    }),
   );
   return { session_token: token, conversation_id: id, expires_at: expiresAt.toISOString() };
 }
@@ -87,21 +93,23 @@ export interface Session {
 export async function findSession(db: Kysely<VoiceDatabase>, token: string, now: Date): Promise<Session | null> {
   if (!/^cs_[A-Za-z0-9_-]{43}$/.test(token)) return null;
   return withPlatform(db, async (tx) => {
-    const row = await platformDb<Db>(tx)
-      .selectFrom('chat_conversations as c')
-      .innerJoin('chat_widgets as w', (join) =>
-        join.onRef('w.org_id', '=', 'c.org_id').onRef('w.id', '=', 'c.widget_id'),
-      )
-      .innerJoin('orgs', 'orgs.id', 'c.org_id')
-      .selectAll('c')
-      .select(['orgs.name as org_name', 'w.agent_id', 'w.answer_level'])
-      .where('c.session_hash', '=', hashOf(token))
-      .where('c.session_expires_at', '>', now)
-      .where('w.enabled', '=', true)
-      .where('w.deleted_at', 'is', null)
-      .where('orgs.kit_status', '=', 'active')
-      .where('orgs.operator_suspended_at', 'is', null)
-      .executeTakeFirst();
+    const row = await scoped(tx, (trx) =>
+      trx
+        .selectFrom('chat.conversations as c')
+        .innerJoin('chat.widgets as w', (join) =>
+          join.onRef('w.org_id', '=', 'c.org_id').onRef('w.id', '=', 'c.widget_id'),
+        )
+        .innerJoin('core.orgs as orgs', 'orgs.id', 'c.org_id')
+        .selectAll('c')
+        .select(['orgs.name as org_name', 'w.agent_id', 'w.answer_level'])
+        .where('c.session_hash', '=', hashOf(token))
+        .where('c.session_expires_at', '>', now)
+        .where('w.enabled', '=', true)
+        .where('w.deleted_at', 'is', null)
+        .where('orgs.kit_status', '=', 'active')
+        .where('orgs.operator_suspended_at', 'is', null)
+        .executeTakeFirst(),
+    );
     if (row === undefined) return null;
     const { org_name, agent_id, answer_level, ...conversation } = row;
     return {
@@ -137,16 +145,25 @@ export async function takeQuestion(
   message: { id: string; text: string },
   now: Date,
 ): Promise<TakenQuestion> {
-  const db = orgDb<Db>(tx);
+  return scoped(tx, (db) => takeQuestionIn(tx, db, session, message, now));
+}
+
+async function takeQuestionIn(
+  tx: OrgTransaction,
+  db: ChatTrx,
+  session: Session,
+  message: { id: string; text: string },
+  now: Date,
+): Promise<TakenQuestion> {
   const row = await db
-    .selectFrom('chat_conversations')
+    .selectFrom('chat.conversations')
     .select(['message_count', 'answering_until', 'answering', 'staff_at', 'waiting_since'])
     .where('id', '=', session.conversation.id)
     .forUpdate()
     .executeTakeFirst();
   if (row === undefined) throw new ApiProblem('unauthorized', { detail: 'This chat has ended. Start a new one.' });
   const sent = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select((eb) => [
       eb.fn.countAll<string>().filterWhere('sender', '=', 'visitor').as('visitor'),
       eb.fn.countAll<string>().filterWhere('client_id', '=', message.id).as('same'),
@@ -163,16 +180,17 @@ export async function takeQuestion(
   const answering = answeringNow(row, now);
   const waitingSince = answering === 'staff' && row.waiting_since === null ? now : null;
   const history = await db
-    .selectFrom('chat_messages')
+    .selectFrom('chat.messages')
     .select(['sender', 'text'])
     .where('conversation_id', '=', session.conversation.id)
     .orderBy('seq', 'desc')
     .limit(8)
     .execute();
+  const messageId = newId('chatMessage');
   await db
-    .insertInto('chat_messages')
+    .insertInto('chat.messages')
     .values({
-      id: newId('chatMessage'),
+      id: messageId,
       org_id: session.orgId,
       conversation_id: session.conversation.id,
       seq: row.message_count + 1,
@@ -183,7 +201,7 @@ export async function takeQuestion(
     })
     .execute();
   await db
-    .updateTable('chat_conversations')
+    .updateTable('chat.conversations')
     .set({
       message_count: row.message_count + 1,
       last_message_at: now,
@@ -192,6 +210,11 @@ export async function takeQuestion(
     })
     .where('id', '=', session.conversation.id)
     .execute();
+  await emitMessages(tx, db, CHAT_EVENTS.messageCreated, [messageId]);
+  // Who answers changed back to the agent once the team's time was up, or the team now has a message waiting.
+  if (answering !== row.answering || waitingSince !== null) {
+    await emitConversation(tx, db, CHAT_EVENTS.conversationUpdated, session.conversation.id);
+  }
   return { history: history.reverse(), answering, waitingSince };
 }
 
@@ -210,57 +233,63 @@ export async function finishAnswer(
   answer: StoredAnswer | null,
   now: Date,
 ): Promise<void> {
-  const db = orgDb<Db>(tx);
-  const row = await db
-    .updateTable('chat_conversations')
-    .set({
-      answering_until: null,
-      ...(answer === null ? {} : { message_count: sql`message_count + 1`, last_message_at: now }),
-    })
-    .where('id', '=', session.conversation.id)
-    .returning('message_count')
-    .executeTakeFirst();
-  // The organization erased the conversation while it was being answered: there is nothing to add to.
-  if (row === undefined || answer === null) return;
-  await db
-    .insertInto('chat_messages')
-    .values({
-      id: answer.id,
-      org_id: session.orgId,
-      conversation_id: session.conversation.id,
-      seq: row.message_count,
-      sender: 'agent',
-      text: answer.text,
-      answered_by: answer.answeredBy,
-      sources: JSON.stringify(answer.sources),
-      model: answer.ai?.model ?? null,
-      paid_by: answer.ai?.paidBy ?? null,
-      input_tokens: answer.ai?.usage?.inputTokens ?? null,
-      cached_input_tokens: answer.ai?.usage?.cachedInputTokens ?? null,
-      output_tokens: answer.ai?.usage?.outputTokens ?? null,
-      delivery: session.conversation.channel === 'web' ? null : 'waiting',
-      created_at: now,
-    })
-    .execute();
+  await scoped(tx, async (db) => {
+    const row = await db
+      .updateTable('chat.conversations')
+      .set({
+        answering_until: null,
+        ...(answer === null ? {} : { message_count: sql`message_count + 1`, last_message_at: now }),
+      })
+      .where('id', '=', session.conversation.id)
+      .returning('message_count')
+      .executeTakeFirst();
+    // The organization erased the conversation while it was being answered: there is nothing to add to.
+    if (row === undefined || answer === null) return;
+    await db
+      .insertInto('chat.messages')
+      .values({
+        id: answer.id,
+        org_id: session.orgId,
+        conversation_id: session.conversation.id,
+        seq: row.message_count,
+        sender: 'agent',
+        text: answer.text,
+        answered_by: answer.answeredBy,
+        sources: JSON.stringify(answer.sources),
+        model: answer.ai?.model ?? null,
+        paid_by: answer.ai?.paidBy ?? null,
+        input_tokens: answer.ai?.usage?.inputTokens ?? null,
+        cached_input_tokens: answer.ai?.usage?.cachedInputTokens ?? null,
+        output_tokens: answer.ai?.usage?.outputTokens ?? null,
+        delivery: session.conversation.channel === 'web' ? null : 'waiting',
+        created_at: now,
+      })
+      .execute();
+    await emitMessages(tx, db, CHAT_EVENTS.messageCreated, [answer.id]);
+  });
 }
 
 export function messagesAfter(tx: OrgTransaction, conversationId: string, after: number): Promise<MessageRow[]> {
-  return orgDb<Db>(tx)
-    .selectFrom('chat_messages')
-    .selectAll()
-    .where('conversation_id', '=', conversationId)
-    .where('seq', '>', after)
-    .orderBy('seq')
-    .execute();
+  return scoped(tx, (trx) =>
+    trx
+      .selectFrom('chat.messages')
+      .selectAll()
+      .where('conversation_id', '=', conversationId)
+      .where('seq', '>', after)
+      .orderBy('seq')
+      .execute(),
+  );
 }
 
 /** What a visitor's client asks for: the messages after `after`, who answers now, and whether they wait. */
 export async function publicConversation(tx: OrgTransaction, id: string, after: number, now: Date) {
-  const row = await orgDb<Db>(tx)
-    .selectFrom('chat_conversations')
-    .select(['answering', 'staff_at', 'waiting_since'])
-    .where('id', '=', id)
-    .executeTakeFirst();
+  const row = await scoped(tx, (trx) =>
+    trx
+      .selectFrom('chat.conversations')
+      .select(['answering', 'staff_at', 'waiting_since'])
+      .where('id', '=', id)
+      .executeTakeFirst(),
+  );
   return {
     items: await publicMessages(tx, id, after),
     answering: row === undefined ? ('agent' as const) : answeringNow(row, now),
@@ -275,13 +304,15 @@ export async function rateAnswer(
   id: string,
   helpful: boolean | null,
 ): Promise<void> {
-  const rated = await orgDb<Db>(tx)
-    .updateTable('chat_messages')
-    .set({ helpful })
-    .where('id', '=', id)
-    .where('conversation_id', '=', conversationId)
-    .where('sender', '=', 'agent')
-    .executeTakeFirst();
+  const rated = await scoped(tx, (trx) =>
+    trx
+      .updateTable('chat.messages')
+      .set({ helpful })
+      .where('id', '=', id)
+      .where('conversation_id', '=', conversationId)
+      .where('sender', '=', 'agent')
+      .executeTakeFirst(),
+  );
   if (rated.numUpdatedRows === 0n) throw new DomainError('not_found', 'No answer with that ID in this chat.');
 }
 
@@ -303,13 +334,13 @@ export async function publicMessages(tx: OrgTransaction, id: string, after: numb
 
 type Listed = ConversationRow & { first_message: string | null };
 
-const listed = (tx: OrgTransaction) =>
-  orgDb<Db>(tx)
-    .selectFrom('chat_conversations as c')
+const listed = (trx: ChatTrx) =>
+  trx
+    .selectFrom('chat.conversations as c')
     .selectAll('c')
     .select((eb) =>
       eb
-        .selectFrom('chat_messages as m')
+        .selectFrom('chat.messages as m')
         .select(sql<string>`left(m.text, 200)`.as('text'))
         .whereRef('m.org_id', '=', 'c.org_id')
         .whereRef('m.conversation_id', '=', 'c.id')
@@ -351,12 +382,19 @@ export async function listConversations(
     after?: { at: Date; id: string };
   },
 ): Promise<{ items: Listed[]; next: { at: Date; id: string } | null }> {
-  let query = listed(tx)
+  return scoped(tx, (trx) => listIn(trx, options));
+}
+
+async function listIn(
+  trx: ChatTrx,
+  options: Parameters<typeof listConversations>[1],
+): Promise<{ items: Listed[]; next: { at: Date; id: string } | null }> {
+  let query = listed(trx)
     // Somebody who only opened the chat in a messaging app got a greeting, and asked nothing.
     .where((eb) =>
       eb.exists(
         eb
-          .selectFrom('chat_messages as v')
+          .selectFrom('chat.messages as v')
           .select('v.id')
           .whereRef('v.org_id', '=', 'c.org_id')
           .whereRef('v.conversation_id', '=', 'c.id')
@@ -372,7 +410,7 @@ export async function listConversations(
     query = query.where((eb) =>
       eb.exists(
         eb
-          .selectFrom('chat_messages as u')
+          .selectFrom('chat.messages as u')
           .select('u.id')
           .whereRef('u.org_id', '=', 'c.org_id')
           .whereRef('u.conversation_id', '=', 'c.id')
@@ -384,7 +422,7 @@ export async function listConversations(
     query = query.where((eb) =>
       eb.exists(
         eb
-          .selectFrom('chat_messages as u')
+          .selectFrom('chat.messages as u')
           .select('u.id')
           .whereRef('u.org_id', '=', 'c.org_id')
           .whereRef('u.conversation_id', '=', 'c.id')
@@ -410,7 +448,7 @@ export async function listConversations(
 const notFound = () => new DomainError('not_found', 'No chat conversation with that ID in this organization.');
 
 export async function getListed(tx: OrgTransaction, id: string): Promise<Listed> {
-  const row = await listed(tx).where('c.id', '=', id).executeTakeFirst();
+  const row = await scoped(tx, (trx) => listed(trx).where('c.id', '=', id).executeTakeFirst());
   if (row === undefined) throw notFound();
   return row;
 }
@@ -436,8 +474,18 @@ export async function getConversation(tx: OrgTransaction, id: string, now: Date)
   return { ...conversationJson(row, now), messages: (await messagesAfter(tx, id, 0)).map(messageJson) };
 }
 
-/** Erases a conversation for good; its messages go with it, and so does what the visitor left for the team. */
+/**
+ * Erases a conversation for good; its messages go with it, and so does what the visitor left for the
+ * team (chat.handoff_requests). Emits `chat.conversation.deleted.v1`.
+ */
 export async function eraseConversation(tx: OrgTransaction, id: string): Promise<void> {
-  const gone = await orgDb<Db>(tx).deleteFrom('chat_conversations').where('id', '=', id).executeTakeFirst();
-  if (gone.numDeletedRows === 0n) throw notFound();
+  await scoped(tx, async (trx) => {
+    const gone = await trx
+      .deleteFrom('chat.conversations')
+      .where('id', '=', id)
+      .returning(DELETED_COLUMNS)
+      .executeTakeFirst();
+    if (gone === undefined) throw notFound();
+    await emitDeleted(tx, [gone]);
+  });
 }
