@@ -31,8 +31,7 @@ The signature didn't match the route token's credential. Check that the organiza
 
 - `call_setup.status_not_ours`: a leg status named a call with no leg placed with that credential (or no outbound call at all). Usually harmless (a status after a purge); many of them from one organization's own account mean it is signing statuses for calls that aren't its own.
 - `call_setup.status_without_call`: a status URL without the `call` parameter; the dialer's status URL is wrong.
-- `call_setup.text_status_not_ours`: a text's status URL has no `number` parameter, or the number isn't held by that account (QUESTIONS.md Q11). The segments weren't counted.
-- `call_setup.consent_not_wired` (error): someone replied STOP and consent (W2-CONS) isn't wired, so the opt-out wasn't kept. Record it by hand once consent exists: the line's `event_id` is the carrier's event.
+- `call_setup.sms_not_wired` (error): a text webhook (a status or a text received) arrived while the sms module (W2-SMS) isn't wired, so it was dropped. Texts' own log lines (`sms.status_not_ours`, `sms.consent_not_wired`…) are in the sms module's runbook (modules/sms/service/runbook.md).
 - `call_setup.dialer_not_wired`: a leg status arrived while the dialer isn't wired.
 
 ## The call-setup SLO burns

@@ -4,43 +4,22 @@
 // or number names, and returns the adapter's reply.
 // - `call.status`: an Out-B leg's progress to the dialer (DialerProgress.report; contracts Q174).
 // - `amd`: the adapter's own reply, which bridges a human to the engine or plays the voicemail (9.2).
-// - `sms.status`: the settled segments to the limits (BillingLimits.countTextSegments; 14.4).
-// - `sms.received`: an opt-out word to consent (ConsentService.record; 11.3 "Opt-out"); any other text
-//   is dropped, since phase 1 has no inbox.
+// - `sms.status`, `sms.received`: to the sms module (contracts SmsService.carrierEvent), which keeps
+//   the text in its thread, counts a status's settled segments (14.4) and turns an opt-out word into a
+//   withdrawal of consent to texts (11.3 "Opt-out"). The opt-out words live there (modules/sms/service
+//   words.ts).
 
 import { type ApiEnv, ApiProblem, domain, type Services, services } from '@devresponse/voice-api-kit';
 import {
   CARRIER_STATUS_URL_PARAMS,
   type CarrierEvent,
-  E164Schema,
   type LegProgress,
   type VerifiedHook,
 } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
-import { paidByOf } from './inbound.ts';
 import { scoped } from './tables.ts';
 import { rawRequest, toResponse } from './webhook.ts';
-
-/**
- * A reply that is only one of these words, in any case, with spaces around it ignored, withdraws the
- * person's consent to texts (briefs QUESTIONS.md Q18; 11.3 "Opt-out").
- */
-export const OPT_OUT_WORDS: ReadonlySet<string> = new Set([
-  'STOP',
-  'STOPALL',
-  'UNSUBSCRIBE',
-  'CANCEL',
-  'END',
-  'QUIT',
-  'ARRET',
-  'ARRÊT',
-]);
-
-/** Whether a text is only an opt-out word (OPT_OUT_WORDS). */
-export function isOptOut(body: string): boolean {
-  return OPT_OUT_WORDS.has(body.normalize('NFC').trim().toUpperCase());
-}
 
 /** Handles one carrier webhook end to end. `adapterId` is the carrier the route names. */
 export async function handleCarrierHook(c: Context<ApiEnv>, adapterId: string, routeToken: string): Promise<Response> {
@@ -66,9 +45,8 @@ async function route(s: Services, carrier: string, hook: VerifiedHook, event: Ca
       s.logger.info('call_setup.amd', { adapter: carrier, event_id: hook.eventId, result: event.result });
       return;
     case 'sms.status':
-      return textStatus(s, carrier, hook, event);
     case 'sms.received':
-      return textReceived(s, carrier, hook, event);
+      return textEvent(s, carrier, hook, event);
   }
 }
 
@@ -154,87 +132,21 @@ async function callStatus(
 }
 
 /**
- * The organization of a number, read as the platform, when the webhook's credential is the account
- * that holds it: texts go out and come in through the account that holds the number (7.1; review item
- * 65). Null otherwise.
+ * A text's status or a text received: the sms module's (W2-SMS; contracts SmsService.carrierEvent),
+ * which stores it in its thread, counts a status's settled segments (14.4) and turns an opt-out word
+ * into a withdrawal of consent to texts (11.3 "Opt-out"), each in the organization of the number the
+ * event names. While the sms module isn't wired the event is dropped with an error line.
  */
-async function numberOrg(s: Services, e164: string, hook: VerifiedHook): Promise<string | null> {
-  const number = await withPlatform(s.db, (tx) =>
-    scoped(tx, (db) =>
-      db
-        .selectFrom('core.phone_numbers')
-        .select(['org_id', 'credential_id'])
-        .where('e164', '=', e164)
-        .executeTakeFirst(),
-    ),
-  );
-  return number !== undefined && number.credential_id === hook.credential.id ? number.org_id : null;
-}
-
-/**
- * A text's settled segments, counted in the organization of the number that sent it (14.4). The sender
- * names that number in its status URL (CARRIER_STATUS_URL_PARAMS.number; contracts Q265), which the carrier's
- * signature covers.
- */
-async function textStatus(
+async function textEvent(
   s: Services,
   carrier: string,
   hook: VerifiedHook,
-  event: Extract<CarrierEvent, { type: 'sms.status' }>,
+  event: Extract<CarrierEvent, { type: 'sms.status' | 'sms.received' }>,
 ): Promise<void> {
-  if (event.segments === null) return;
-  const sender = hook.query[CARRIER_STATUS_URL_PARAMS.number] ?? '';
-  const orgId = E164Schema.safeParse(sender).success ? await numberOrg(s, sender, hook) : null;
-  if (orgId === null) {
-    s.logger.warn('call_setup.text_status_not_ours', { adapter: carrier, event_id: hook.eventId });
+  const sms = s.domains.sms;
+  if (sms === undefined) {
+    s.logger.error('call_setup.sms_not_wired', { adapter: carrier, event_id: hook.eventId, type: event.type });
     return;
   }
-  const segments = event.segments;
-  await withOrg(s.db, orgId, (tx) =>
-    domain(s, 'limits').countTextSegments(tx, {
-      carrierMessageId: event.messageId,
-      segments,
-      paidBy: paidByOf(hook.credential),
-    }),
-  );
-}
-
-/**
- * A reply to a text: an opt-out word withdraws consent to texts, for every purpose (11.3 "Opt-out"), in
- * the organization of the number it was sent to. Anything else is dropped, logged without its body.
- */
-async function textReceived(
-  s: Services,
-  carrier: string,
-  hook: VerifiedHook,
-  event: Extract<CarrierEvent, { type: 'sms.received' }>,
-): Promise<void> {
-  if (!isOptOut(event.body)) {
-    s.logger.info('call_setup.text_dropped', { adapter: carrier, event_id: hook.eventId });
-    return;
-  }
-  const orgId = await numberOrg(s, event.to, hook);
-  const from = E164Schema.safeParse(event.from).success ? event.from : null;
-  if (orgId === null || from === null) {
-    s.logger.warn('call_setup.opt_out_not_ours', { adapter: carrier, event_id: hook.eventId });
-    return;
-  }
-  const consent = s.domains.consent;
-  if (consent === undefined) {
-    // W2-CONS's: the opt-out can't be kept until consent is wired (QUESTIONS.md Q13).
-    s.logger.error('call_setup.consent_not_wired', { adapter: carrier, event_id: hook.eventId });
-    return;
-  }
-  await withOrg(s.db, orgId, (tx) =>
-    consent.record(tx, {
-      phone: from,
-      channel: 'sms',
-      purpose: 'any',
-      status: 'withdrawn',
-      source: { kind: 'message', ref: event.messageId },
-      wording: event.body.trim(),
-      at: hook.receivedAt,
-    }),
-  );
-  s.logger.info('call_setup.opt_out', { adapter: carrier, event_id: hook.eventId });
+  await sms.carrierEvent({ carrier, hook, event });
 }

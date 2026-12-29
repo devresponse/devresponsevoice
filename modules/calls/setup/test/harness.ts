@@ -26,6 +26,7 @@ import {
   FakeHealthRecorder,
   FakeKnowledgeService,
   FakeOutboundRoute,
+  FakeSmsService,
   FakeTaskService,
   FakeVoiceEngine,
   fakeBinding,
@@ -205,6 +206,8 @@ export interface Setup {
   carrier: FakeCarrier;
   dialer: FakeDialerProgress;
   consent: FakeConsentService;
+  /** The sms module, which call setup passes the carriers' text webhooks to. */
+  sms: FakeSmsService;
   lookup: FakeAdapterLookup;
   lines: Array<Record<string, unknown>>;
   /** Sends a signed webhook to the app, as the vendor would. */
@@ -261,6 +264,7 @@ export function newSetup(
   const handoff = new DatabaseHandoff();
   const dialer = new FakeDialerProgress();
   const consent = new FakeConsentService({ now: clock.now });
+  const sms = new FakeSmsService();
   const callTokens = createCallTokens({ keys: parseCallTokenKeys(madeUpKeys()), now: clock.now });
   const domains: Services['domains'] = {
     credentials,
@@ -274,6 +278,7 @@ export function newSetup(
     callTokens,
     dialer,
     consent,
+    sms,
   };
   for (const key of options.omit ?? []) delete domains[key];
   const { logger, lines } = memoryLogger();
@@ -317,6 +322,7 @@ export function newSetup(
     carrier,
     dialer,
     consent,
+    sms,
     lookup,
     lines,
     send: async (request) =>

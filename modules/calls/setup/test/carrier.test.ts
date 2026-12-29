@@ -1,17 +1,16 @@
 // Carrier webhooks (10.1 `sms`, `call-status`, `amd`; briefs QUESTIONS.md Q18): an Out-B leg's
-// statuses go to the dialer, the AMD reply comes back from the adapter, a text's segments go to the
-// limits and an opt-out goes to consent, each in the organization the event's call or number names.
+// statuses go to the dialer, the AMD reply comes back from the adapter, and texts (statuses and texts
+// received) go to the sms module, which applies them in the organization their number names.
 
 import type { WebhookResponse } from '@devresponse/voice-contracts';
 import type { FakeCarrier } from '@devresponse/voice-contracts/fakes';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { isOptOut, legProgressOf } from '../src/carrier.ts';
+import { legProgressOf } from '../src/carrier.ts';
 import {
   AGENT_A,
   asCalls,
-  asCore,
   CALLER,
   clearCalls,
   EDGE,
@@ -251,8 +250,8 @@ describe('carrier webhooks: answering machine detection', () => {
   });
 });
 
-describe('carrier webhooks: text statuses', () => {
-  it('counts the settled segments in the organization of the number that sent the text', async () => {
+describe('carrier webhooks: texts, passed to the sms module', () => {
+  it("passes a text's status on, with the verified webhook, once its signature is checked", async () => {
     const sent = await setup.carrier.sendText({
       from: NUMBER_A,
       to: CALLER,
@@ -261,85 +260,39 @@ describe('carrier webhooks: text statuses', () => {
     });
     const request = await setup.carrier.signedTextStatus({ messageId: sent.id, status: 'delivered' });
     expect((await setup.send(request)).status).toBe(200);
-    expect((await countersOf(ORG_A)).textSegments).toBe(1);
-    expect((await countersOf(ORG_B)).textSegments).toBe(0);
-  });
-
-  it('counts nothing for a status with no number, or a number no organization holds', async () => {
-    for (const statusUrl of [`${HOOKS}/sms`, `${HOOKS}/sms?number=${encodeURIComponent('+15145550199')}`]) {
-      const sent = await setup.carrier.sendText({ from: NUMBER_A, to: CALLER, body: 'Hello', statusUrl });
-      const request = await setup.carrier.signedTextStatus({ messageId: sent.id, status: 'delivered' });
-      expect((await setup.send(request)).status).toBe(200);
-    }
+    const passed = setup.sms.events();
+    expect(passed).toHaveLength(1);
+    expect(passed[0]?.carrier).toBe('twilio');
+    expect(passed[0]?.event).toEqual({ type: 'sms.status', messageId: sent.id, status: 'delivered', segments: 1 });
+    expect(passed[0]?.hook.credential.id).toBe('env:twilio');
+    expect(passed[0]?.hook.query).toEqual({ number: NUMBER_A });
+    // Call setup counts nothing itself: the sms module does (modules/sms/service).
     expect((await countersOf(ORG_A)).textSegments).toBe(0);
-    expect(setup.lines.filter((line) => line.msg === 'call_setup.text_status_not_ours')).toHaveLength(2);
   });
 
-  it("counts nothing when the status's account doesn't hold the number", async () => {
-    await asCore(database.db, ORG_A, (db) =>
-      db
-        .updateTable('core.phone_numbers')
-        .set({ credential_id: 'cred_elsewhere' })
-        .where('e164', '=', NUMBER_A)
-        .execute(),
-    );
-    try {
-      const sent = await setup.carrier.sendText({
-        from: NUMBER_A,
-        to: CALLER,
-        body: 'Hello',
-        statusUrl: `${HOOKS}/sms?number=${encodeURIComponent(NUMBER_A)}`,
-      });
-      await setup.send(await setup.carrier.signedTextStatus({ messageId: sent.id, status: 'delivered' }));
-      expect((await countersOf(ORG_A)).textSegments).toBe(0);
-    } finally {
-      await asCore(database.db, ORG_A, (db) =>
-        db
-          .updateTable('core.phone_numbers')
-          .set({ credential_id: 'env:twilio' })
-          .where('e164', '=', NUMBER_A)
-          .execute(),
-      );
-    }
-  });
-});
-
-describe('carrier webhooks: texts received', () => {
-  it('withdraws consent to texts on an opt-out word, in the organization of the number it was sent to', async () => {
+  it('passes a text received on, and keeps nothing itself', async () => {
     const request = await setup.carrier.signedIncomingText({ to: NUMBER_B, from: CALLER, body: ' stop ' });
     expect((await setup.send(request)).status).toBe(200);
-    const records = setup.consent.recordsOf(ORG_B);
-    expect(records).toHaveLength(1);
-    expect(records[0]).toMatchObject({
-      phone: CALLER,
-      channel: 'sms',
-      purpose: 'any',
-      status: 'withdrawn',
-      source: { kind: 'message' },
-      wording: 'stop',
-    });
-    expect(setup.consent.recordsOf(ORG_A)).toEqual([]);
+    const passed = setup.sms.events();
+    expect(passed).toHaveLength(1);
+    expect(passed[0]?.event).toMatchObject({ type: 'sms.received', from: CALLER, to: NUMBER_B, body: ' stop ' });
+    expect(setup.consent.recordsOf(ORG_B)).toEqual([]);
     expect(logged()).not.toContain(CALLER);
   });
 
-  it('drops any other text, logged without its body or number', async () => {
+  it("passes nothing on when the signature doesn't match", async () => {
     const request = await setup.carrier.signedIncomingText({ to: NUMBER_A, from: CALLER, body: 'Can I come at 3?' });
-    expect((await setup.send(request)).status).toBe(200);
-    expect(setup.consent.recordsOf(ORG_A)).toEqual([]);
-    expect(logged()).not.toContain('come at');
-    expect(logged()).not.toContain(CALLER);
+    const body = new TextEncoder().encode(new TextDecoder().decode(request.body).replace('come', 'go'));
+    expect((await setup.send({ ...request, body })).status).toBe(401);
+    expect(setup.sms.events()).toEqual([]);
   });
 
-  it('keeps nothing and logs an error while consent is not wired', async () => {
-    setup = newSetup(database, { omit: ['consent'] });
+  it('drops the event with an error line while the sms module is not wired', async () => {
+    setup = newSetup(database, { omit: ['sms'] });
     await setup.carrier.holdNumber(NUMBER_A, `${HOOKS}/sms`);
     const request = await setup.carrier.signedIncomingText({ to: NUMBER_A, from: CALLER, body: 'STOP' });
     expect((await setup.send(request)).status).toBe(200);
-    expect(setup.lines.some((line) => line.msg === 'call_setup.consent_not_wired')).toBe(true);
-  });
-
-  it('knows the opt-out words in English and French, in any case', () => {
-    for (const word of ['STOP', 'stop', ' Unsubscribe ', 'arrêt', 'ARRET', 'quit']) expect(isOptOut(word)).toBe(true);
-    for (const text of ['stop calling me', 'STOP!', 'hello', '']) expect(isOptOut(text)).toBe(false);
+    expect(setup.lines.some((line) => line.msg === 'call_setup.sms_not_wired')).toBe(true);
+    expect(logged()).not.toContain(CALLER);
   });
 });
