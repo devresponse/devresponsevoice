@@ -38,6 +38,7 @@
         "@devresponse/voice-core": "workspace:*",
         "@devresponse/voice-credentials": "workspace:*",
         "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-email-service": "workspace:*",
         "@devresponse/voice-events": "workspace:*",
         "@devresponse/voice-failover": "workspace:*",
         "@devresponse/voice-jobs": "workspace:*",
@@ -295,6 +296,23 @@
         "@devresponse/voice-core": "workspace:*",
         "@devresponse/voice-db": "workspace:*",
         "@devresponse/voice-jobs": "workspace:*",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
+    "modules/email/service": {
+      "name": "@devresponse/voice-email-service",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "@devresponse/voice-jobs": "workspace:*",
+        "hono": "4.13.23",
         "kysely": "0.29.9",
         "zod": "4.6.7",
       },
@@ -865,6 +883,8 @@
     "@devresponse/voice-credentials": ["@devresponse/voice-credentials@workspace:modules/ops/credentials"],
 
     "@devresponse/voice-db": ["@devresponse/voice-db@workspace:packages/db"],
+
+    "@devresponse/voice-email-service": ["@devresponse/voice-email-service@workspace:modules/email/service"],
 
     "@devresponse/voice-events": ["@devresponse/voice-events@workspace:modules/webhooks/service"],
 
