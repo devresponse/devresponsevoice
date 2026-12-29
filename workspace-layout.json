@@ -278,6 +278,12 @@
       "kind": "domain"
     },
     {
+      "path": "modules/calls/history",
+      "name": "@devresponse/voice-calls-history",
+      "owner": "W1-API",
+      "kind": "domain"
+    },
+    {
       "path": "modules/calls/tasks",
       "name": "@devresponse/voice-outbound-tasks",
       "owner": "W2-TASK",

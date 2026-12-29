@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-calls-history",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Call history: /v1/calls (list, detail, recording, archive, delete for good), the operator's /v1/ops/calls list and hang-up, the deletion of a deleted call's recording (calls.delete_recording) and the nightly purge of recordings, turns and summaries past each organization's retention (calls.retention_purge), over calls.calls, calls.legs and calls.turns (W1-API, design 10.4, 12).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "@devresponse/voice-jobs": "workspace:*",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}
