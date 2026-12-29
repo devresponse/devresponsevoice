@@ -104,6 +104,15 @@ export interface BillingPeriodsTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingTextCountsTable {
+  org_id: string;
+  carrier_message_id: string;
+  segments: number;
+  paid_by: string;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingUsageTable {
   id: GeneratedAlways<string>;
   org_id: string;
@@ -125,5 +134,6 @@ export interface BillingTables {
   'billing.live_calls': BillingLiveCallsTable;
   'billing.outbox': BillingOutboxTable;
   'billing.periods': BillingPeriodsTable;
+  'billing.text_counts': BillingTextCountsTable;
   'billing.usage': BillingUsageTable;
 }

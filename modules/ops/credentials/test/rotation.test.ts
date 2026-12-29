@@ -3,12 +3,12 @@
 // it becomes active only once the carrier holds it.
 
 import { TOLL_FRAUD_CONTROLS } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { ROTATION_RESENDS, rotateAllTerminationsJob, rotateTerminationJob, rotationTiming } from '../src/jobs.ts';
 import { ENSURE_TRUNK_RETRY_DELAYS_MS, type RotationDeps, rotateTermination } from '../src/rotation.ts';
-import type { CredentialTables } from '../src/tables.ts';
+import { scoped } from '../src/tables.ts';
 import { TerminationStore } from '../src/termination.ts';
 import { clearCredentials, type Harness, harness, servicesFor, silentLogger } from './helpers.ts';
 
@@ -24,8 +24,8 @@ beforeAll(async () => {
 
 afterEach(async () => {
   await withPlatform(database.db, async (tx) => {
-    await platformDb<CredentialTables>(tx).deleteFrom('termination_credentials').execute();
-    await platformDb(tx).deleteFrom('trunks').execute();
+    await scoped(tx, (trx) => trx.deleteFrom('ops.termination_credentials').execute());
+    await inModule(tx, 'core', (trx) => trx.deleteFrom('core.trunks').execute());
   });
   await clearCredentials(database);
 });
@@ -80,19 +80,21 @@ async function trunk(
   });
   await s.secrets.activate(options.id, first.version);
   await withPlatform(database.db, (tx) =>
-    platformDb(tx)
-      .insertInto('trunks')
-      .values({
-        id: options.id,
-        org_id: options.orgId ?? null,
-        carrier: 'twilio',
-        carrier_trunk_id: ref.carrierTrunkId,
-        termination_uri: ref.terminationUri,
-        credential_id: options.credentialId,
-        name: `trunk-${options.id}`,
-        termination_credential_ref: options.ref === null ? null : (options.ref ?? `cl-${options.id}`),
-      })
-      .execute(),
+    inModule(tx, 'core', (trx) =>
+      trx
+        .insertInto('core.trunks')
+        .values({
+          id: options.id,
+          org_id: options.orgId ?? null,
+          carrier: 'twilio',
+          carrier_trunk_id: ref.carrierTrunkId,
+          termination_uri: ref.terminationUri,
+          credential_id: options.credentialId,
+          name: `trunk-${options.id}`,
+          termination_credential_ref: options.ref === null ? null : (options.ref ?? `cl-${options.id}`),
+        })
+        .execute(),
+    ),
   );
 }
 

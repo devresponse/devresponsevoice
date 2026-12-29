@@ -1,7 +1,10 @@
-// Kysely types of W1-OPS's own tables (migrations/). All are platform tables: none holds an
-// organization's data (docs/briefs/W1-OPS.md, "Your tables").
+// Kysely types of W1-OPS's own tables in the ops module (db/migrations/20261229000900_ops_baseline.sql):
+// ops.metric_points, ops.alert_evaluator, ops.alerts, ops.probes. All are platform tables: none holds
+// an organization's data (docs/briefs/W1-OPS.md, "Your tables"). Every query runs inside `scoped` or
+// `platform`, as the ops module (db/README.md, "Rules").
 
-import type { ColumnType } from 'kysely';
+import { type AllTables, type AnyTransaction, inModule, withPlatform } from '@devresponse/voice-db';
+import type { ColumnType, Kysely, Transaction } from 'kysely';
 
 /** bigint and double precision columns come back from `pg` as strings or numbers; write numbers. */
 type Numeric = ColumnType<number, number, number>;
@@ -54,8 +57,27 @@ export interface ObservabilityProbesTable {
 }
 
 export interface ObservabilityTables {
-  observability_probes: ObservabilityProbesTable;
-  observability_metric_points: ObservabilityMetricPointsTable;
-  observability_evaluator: ObservabilityEvaluatorTable;
-  observability_alerts: ObservabilityAlertsTable;
+  'ops.probes': ObservabilityProbesTable;
+  'ops.metric_points': ObservabilityMetricPointsTable;
+  'ops.alert_evaluator': ObservabilityEvaluatorTable;
+  'ops.alerts': ObservabilityAlertsTable;
+}
+
+/** Every table, with this package's own typed as above. */
+export type ObservabilityDatabase = Omit<AllTables, keyof ObservabilityTables> & ObservabilityTables;
+
+/** Runs `work` as the ops module in `tx` (inModule). */
+export function scoped<T>(
+  tx: AnyTransaction,
+  work: (db: Transaction<ObservabilityDatabase>) => Promise<T>,
+): Promise<T> {
+  return inModule<T, ObservabilityDatabase>(tx, 'ops', work);
+}
+
+/** Runs `work` as the ops module in a platform transaction of its own. */
+export function platform<T>(
+  db: Kysely<unknown> | Kysely<AllTables>,
+  work: (db: Transaction<ObservabilityDatabase>) => Promise<T>,
+): Promise<T> {
+  return withPlatform(db, (tx) => scoped(tx, work));
 }

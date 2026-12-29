@@ -22,7 +22,7 @@ import {
 import { FakeCredentialResolver, FakeEventSink } from '@devresponse/voice-contracts/fakes';
 import { FAILOVER_CONTRACT_ADAPTERS, type OrgCredentialSeed } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { inModule, type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { type AdapterFactories, bindingStore, createAdapterLookup } from '@devresponse/voice-jobs';
 import type { Kysely } from 'kysely';
@@ -30,7 +30,6 @@ import type { FailoverAlerts, SwitchDecision, SwitchMade } from '../src/alerts.t
 import { readBinding } from '../src/bindings.ts';
 import type { BreakerOpening } from '../src/breakers.ts';
 import { createFailover, type VendorFailover, type VendorFailoverOptions } from '../src/failover.ts';
-import type { FailoverDatabase } from '../src/tables.ts';
 
 /** A clock a test moves by hand. */
 export class ManualClock {
@@ -123,11 +122,13 @@ export async function writeBinding(db: Kysely<VoiceDatabase>, binding: Binding):
       switched_by: binding.switchedBy,
       reason: binding.reason,
     };
-    await platformDb(tx)
-      .insertInto('vendor_bindings')
-      .values(row)
-      .onConflict((conflict) => conflict.column('dependency').doUpdateSet(row))
-      .execute();
+    await inModule(tx, 'ops', (trx) =>
+      trx
+        .insertInto('ops.vendor_bindings')
+        .values(row)
+        .onConflict((conflict) => conflict.column('dependency').doUpdateSet(row))
+        .execute(),
+    );
   });
 }
 
@@ -141,7 +142,7 @@ export async function storedBinding(db: Kysely<VoiceDatabase>, dependency: Depen
 /** Every vendor_health row, oldest first, as samples. */
 export async function storedSamples(db: Kysely<VoiceDatabase>): Promise<HealthSample[]> {
   const rows = await withPlatform(db, (tx) =>
-    platformDb(tx).selectFrom('vendor_health').selectAll().orderBy('id').execute(),
+    inModule(tx, 'ops', (trx) => trx.selectFrom('ops.vendor_health').selectAll().orderBy('id').execute()),
   );
   return rows.map((row) => {
     const base = {
@@ -163,12 +164,29 @@ export async function storedSamples(db: Kysely<VoiceDatabase>): Promise<HealthSa
 
 /** Empties W1-FAIL's tables and the bindings, so each test starts clean (the file shares one database). */
 export async function clearTables(db: Kysely<VoiceDatabase>): Promise<void> {
-  await withPlatform(db, async (tx: PlatformTransaction) => {
-    const handle = platformDb<FailoverDatabase>(tx);
-    await handle.deleteFrom('failover_breakers').execute();
-    await handle.deleteFrom('vendor_health').execute();
-    await handle.deleteFrom('vendor_bindings').execute();
-  });
+  await withPlatform(db, (tx: PlatformTransaction) =>
+    inModule(tx, 'ops', async (handle) => {
+      await handle.deleteFrom('ops.failover_breakers').execute();
+      await handle.deleteFrom('ops.vendor_health').execute();
+      await handle.deleteFrom('ops.vendor_bindings').execute();
+      await handle.deleteFrom('ops.outbox').execute();
+    }),
+  );
+}
+
+/** The internal events the ops module published (ops.outbox), oldest first. */
+export async function outboxEvents(
+  db: Kysely<VoiceDatabase>,
+  type?: string,
+): Promise<Array<{ type: string; aggregate_id: string; payload: Record<string, unknown> }>> {
+  return withPlatform(db, (tx) =>
+    inModule(tx, 'ops', async (trx) => {
+      let query = trx.selectFrom('ops.outbox').select(['type', 'aggregate_id', 'payload']).orderBy('id');
+      if (type !== undefined) query = query.where('type', '=', type);
+      const rows = await query.execute();
+      return rows.map((row) => ({ ...row, payload: row.payload as Record<string, unknown> }));
+    }),
+  );
 }
 
 /** Alerts a test can read. */

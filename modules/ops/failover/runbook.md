@@ -1,14 +1,14 @@
 # Runbook: modules/ops/failover
 
-Breakers, automatic switches and the operator's vendor commands (design 7.3, 13.1). Every process shares the breakers through the Voice database (`failover_breakers`, `vendor_health`), and reads the bindings every 5 seconds (`vendor_bindings`, F5's lookup).
+Breakers, automatic switches and the operator's vendor commands (design 7.3, 13.1). Every process shares the breakers through the Voice database (`ops.failover_breakers`, `ops.vendor_health`), and reads the bindings every 5 seconds (`ops.vendor_bindings`, F5's lookup).
 
 ## See where things stand
 
 `GET /v1/ops/vendors` (or `drv ops vendors`): each dependency's active adapter, mode, and per adapter its level, breaker (`closed`, `open`, `half_open`), health and last check. In SQL, as the platform:
 
 ```sql
-SELECT breaker_key, opened_at, failed_probes_in_a_row, probes_in_flight FROM failover_breakers WHERE opened_at IS NOT NULL;
-SELECT adapter, account_kind, ok, failure_kind, probe, at FROM vendor_health
+SELECT breaker_key, opened_at, failed_probes_in_a_row, probes_in_flight FROM ops.failover_breakers WHERE opened_at IS NOT NULL;
+SELECT adapter, account_kind, ok, failure_kind, probe, at FROM ops.vendor_health
   WHERE dependency = 'email' ORDER BY id DESC LIMIT 50;
 ```
 
@@ -16,7 +16,7 @@ Never copy `org_id` or `credential_id` values into a ticket or chat beyond what 
 
 ## A breaker opened and work moved (`vendor.failover`, switched by `auto`)
 
-1. Confirm the vendor's outage (its status page, the `vendor_health` failures and their kinds).
+1. Confirm the vendor's outage (its status page, the `ops.vendor_health` failures and their kinds).
 2. New work is on the fallback; work in progress stayed where it was. Watch the fallback's breaker and its capacity.
 3. When the primary is healthy, its probes must pass for 15 minutes; then switch back: `POST /v1/ops/vendors/{dependency}/switch-back` with a reason (`drv ops switch-back …`). Nothing switches back on its own.
 
@@ -43,4 +43,4 @@ Only that organization is affected; the platform binding never moves. Its work u
 
 ## Clearing a breaker by hand
 
-Only when a breaker is stuck because of a bug, never to override a real outage: `UPDATE failover_breakers SET opened_at = NULL, probes_in_flight = '{}', failed_probes_in_a_row = 0, counted_after_id = (SELECT coalesce(max(id), 0) FROM vendor_health) WHERE breaker_key = '…';` as the platform. Record why in the incident.
+Only when a breaker is stuck because of a bug, never to override a real outage: `UPDATE ops.failover_breakers SET opened_at = NULL, probes_in_flight = '{}', failed_probes_in_a_row = 0, counted_after_id = (SELECT coalesce(max(id), 0) FROM ops.vendor_health) WHERE breaker_key = '…';` as the platform (`SET ROLE voice_ops_platform`). Record why in the incident.

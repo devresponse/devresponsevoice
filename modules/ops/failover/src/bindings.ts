@@ -1,6 +1,7 @@
-// `vendor_bindings` rows (7.2) as the contracts' Binding, and the one way this package changes them:
-// `switchBinding`, which moves new work to another adapter of the binding and emits its event in the
-// same platform transaction (7.3; contracts events `vendor.failover`, `vendor.switched_back`).
+// `ops.vendor_bindings` rows (7.2) as the contracts' Binding, and the one way this package changes them:
+// `switchBinding`, which moves new work to another adapter of the binding and emits its events in the
+// same platform transaction, as the ops module: the public `vendor.failover` or `vendor.switched_back`
+// through the EventSink (7.3), and the internal `ops.vendor.switched.v1` with its direction.
 
 import {
   type AdapterLevel,
@@ -9,7 +10,11 @@ import {
   type Dependency,
   type EventSink,
 } from '@devresponse/voice-contracts';
-import { type PlatformTransaction, platformDb } from '@devresponse/voice-db';
+import { emit, type PlatformTransaction } from '@devresponse/voice-db';
+import { scoped } from './tables.ts';
+
+/** The internal event of every switch (ops.outbox). `direction`: `failover` or `switch_back`. */
+export const VENDOR_SWITCHED_EVENT = 'ops.vendor.switched.v1';
 
 /** Reads a dependency's binding row, locked for update when asked; null when it has no row yet. */
 export async function readBinding(
@@ -17,18 +22,22 @@ export async function readBinding(
   dependency: Dependency,
   options: { lock?: boolean } = {},
 ): Promise<Binding | null> {
-  let query = platformDb(tx).selectFrom('vendor_bindings').selectAll().where('dependency', '=', dependency);
-  if (options.lock === true) query = query.forUpdate();
-  const row = await query.executeTakeFirst();
-  return row === undefined ? null : bindingOfRow(row);
+  const row = await scoped(tx, (db) => {
+    let query = db.selectFrom('ops.vendor_bindings').selectAll().where('dependency', '=', dependency);
+    if (options.lock === true) query = query.forUpdate();
+    return query.executeTakeFirst();
+  });
+  return row === undefined ? null : bindingOfRow(row as BindingRow);
 }
 
 /** Every binding row, by dependency. A row BindingSchema refuses is left out. */
 export async function readBindings(tx: PlatformTransaction): Promise<Binding[]> {
-  const rows = await platformDb(tx).selectFrom('vendor_bindings').selectAll().orderBy('dependency').execute();
+  const rows = await scoped(tx, (db) =>
+    db.selectFrom('ops.vendor_bindings').selectAll().orderBy('dependency').execute(),
+  );
   const out: Binding[] = [];
   for (const row of rows) {
-    const binding = safeBindingOfRow(row);
+    const binding = safeBindingOfRow(row as BindingRow);
     if (binding !== null) out.push(binding);
   }
   return out;
@@ -101,20 +110,38 @@ export async function switchBinding(
     switchedBy: audit.by,
     reason: audit.reason,
   });
-  await platformDb(tx)
-    .updateTable('vendor_bindings')
-    .set({
-      levels: JSON.stringify(next.levels),
-      active: next.active,
-      switched_at: audit.at,
-      switched_by: audit.by,
-      reason: audit.reason,
-    })
-    .where('dependency', '=', current.dependency)
-    .execute();
-  await events.emit(tx, {
-    type: audit.event,
-    data: { dependency: current.dependency, from_adapter: current.active, to_adapter: to, switched_by: audit.by },
+  await scoped(tx, async (db) => {
+    await db
+      .updateTable('ops.vendor_bindings')
+      .set({
+        levels: JSON.stringify(next.levels),
+        active: next.active,
+        switched_at: audit.at,
+        switched_by: audit.by,
+        reason: audit.reason,
+      })
+      .where('dependency', '=', current.dependency)
+      .execute();
+    await events.emit(tx, {
+      type: audit.event,
+      data: { dependency: current.dependency, from_adapter: current.active, to_adapter: to, switched_by: audit.by },
+    });
+    await emit(tx, {
+      type: VENDOR_SWITCHED_EVENT,
+      aggregateType: 'vendor_binding',
+      aggregateId: current.dependency,
+      // The binding has no version column: its switch time orders its switches.
+      aggregateVersion: Math.max(1, audit.at.getTime()),
+      occurredAt: audit.at,
+      payload: {
+        dependency: current.dependency,
+        direction: audit.event === 'vendor.switched_back' ? 'switch_back' : 'failover',
+        from_adapter: current.active,
+        to_adapter: to,
+        switched_by: audit.by,
+        reason: audit.reason,
+      },
+    });
   });
   return next;
 }
@@ -128,10 +155,12 @@ export async function setLevel(
 ): Promise<Binding> {
   if (adapter === current.active) throw new Error(`${adapter} is the active adapter; its level stays live`);
   const next = BindingSchema.parse({ ...current, levels: { ...current.levels, [adapter]: level } });
-  await platformDb(tx)
-    .updateTable('vendor_bindings')
-    .set({ levels: JSON.stringify(next.levels) })
-    .where('dependency', '=', current.dependency)
-    .execute();
+  await scoped(tx, (db) =>
+    db
+      .updateTable('ops.vendor_bindings')
+      .set({ levels: JSON.stringify(next.levels) })
+      .where('dependency', '=', current.dependency)
+      .execute(),
+  );
   return next;
 }

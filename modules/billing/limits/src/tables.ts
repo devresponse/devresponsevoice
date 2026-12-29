@@ -1,8 +1,11 @@
-// Kysely types of W1-LIM's own tables (migrations/; packages/db SCHEMA.md `billing_accounts`,
-// `billing_periods`; QUESTIONS.md Q1 to Q4). pg answers `bigint` columns as strings: read them with
-// `Number()` (packages/db: int8 parsing stays pg's default).
+// Kysely types of the billing module's limits tables (db/migrations/20261229000800_billing_baseline.sql;
+// QUESTIONS.md Q1 to Q4), typed by hand where a column holds JSON this package reads. pg answers
+// `bigint` columns as strings: read them with `Number()` (packages/db: int8 parsing stays pg's
+// default). Every query runs inside `scoped`, as the billing module (db/README.md, "Rules"); the
+// organization's own row is read from core.orgs, which every module may read.
 
-import type { ColumnType, Generated } from 'kysely';
+import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
+import type { ColumnType, Generated, Transaction } from 'kysely';
 
 type BigInt = ColumnType<string, number | string, number | string>;
 type DefaultBigInt = ColumnType<string, number | string | undefined, number | string>;
@@ -57,8 +60,10 @@ export interface BillingPeriodsTable {
   overage_seconds: DefaultBigInt;
   outbound_seconds: DefaultBigInt;
   own_key_seconds: DefaultBigInt;
-  segments: DefaultBigInt;
-  own_key_segments: DefaultBigInt;
+  sms_segments: DefaultBigInt;
+  own_key_sms_segments: DefaultBigInt;
+  emails: DefaultBigInt;
+  ai_chat_replies: DefaultBigInt;
   transfers: DefaultBigInt;
   reserved_seconds: DefaultBigInt;
   overage_minor: DefaultBigInt;
@@ -114,20 +119,19 @@ export interface BillingAlertsTable {
   created_at: Generated<Date>;
 }
 
-/** The orgs columns the limits read (F2's table; contracts Q255). */
-export interface OrgsReadTable {
-  id: string;
-  timezone: string;
-  operator_suspended_at: Date | null;
-  kit_status: string;
+export interface LimitsTables {
+  'billing.accounts': BillingAccountsTable;
+  'billing.periods': BillingPeriodsTable;
+  'billing.live_calls': BillingLiveCallsTable;
+  'billing.counted_calls': BillingCountedCallsTable;
+  'billing.text_counts': BillingTextCountsTable;
+  'billing.alerts': BillingAlertsTable;
 }
 
-export interface LimitsTables {
-  billing_accounts: BillingAccountsTable;
-  billing_periods: BillingPeriodsTable;
-  billing_live_calls: BillingLiveCallsTable;
-  billing_counted_calls: BillingCountedCallsTable;
-  billing_text_counts: BillingTextCountsTable;
-  billing_alerts: BillingAlertsTable;
-  orgs: OrgsReadTable;
+/** Every table, with this package's own typed as above (core.orgs as generated). */
+export type LimitsDatabase = Omit<AllTables, keyof LimitsTables> & LimitsTables;
+
+/** Runs `work` as the billing module in `tx` (inModule), the only way this package reaches its tables. */
+export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<LimitsDatabase>) => Promise<T>): Promise<T> {
+  return inModule<T, LimitsDatabase>(tx, 'billing', work);
 }

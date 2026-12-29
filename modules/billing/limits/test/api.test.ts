@@ -3,12 +3,12 @@
 
 import { createApiApp, type KitTokenVerifier } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
+import { inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { routes } from '../src/routes.ts';
-import type { LimitsTables } from '../src/tables.ts';
-import { clearLimits, ensureOrg, type Harness, harness, servicesFor, silentLogger } from './helpers.ts';
+import { LIMITS_CHANGED_EVENT } from '../src/service.ts';
+import { clearLimits, ensureOrg, type Harness, harness, outboxEvents, servicesFor, silentLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_managed_a';
@@ -151,15 +151,22 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
     const api = app();
     await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
     await withPlatform(database.db, (tx) =>
-      platformDb<LimitsTables>(tx)
-        .updateTable('billing_accounts')
-        .set({
-          state: 'active',
-          plan_allowances: JSON.stringify({ voice_minutes: 500, text_segments: 200, transfers: 100, phone_numbers: 1 }),
-          outbound: 'all',
-        })
-        .where('org_id', '=', ORG)
-        .execute(),
+      inModule(tx, 'billing', (trx) =>
+        trx
+          .updateTable('billing.accounts')
+          .set({
+            state: 'active',
+            plan_allowances: JSON.stringify({
+              voice_minutes: 500,
+              text_segments: 200,
+              transfers: 100,
+              phone_numbers: 1,
+            }),
+            outbound: 'all',
+          })
+          .where('org_id', '=', ORG)
+          .execute(),
+      ),
     );
     expect((await api.app.request(request('PUT', PATH, 'operator', PUT_BODY))).status).toBe(409);
     expect(
@@ -207,3 +214,59 @@ describe('DELETE /v1/ops/billing/accounts/{org}/managed', () => {
     expect((await api.app.request(request('DELETE', PATH, 'operator'))).status).toBe(409);
   });
 });
+
+describe('The internal event billing.limits.changed.v1', () => {
+  it('is published by PUT, changeManagedTerms and DELETE with the terms that apply after each, and not by a refused change', async () => {
+    const api = app();
+    expect((await api.app.request(request('DELETE', PATH, 'operator'))).status).toBe(409);
+    expect(await outboxEvents(database, LIMITS_CHANGED_EVENT)).toEqual([]);
+    await api.app.request(request('PUT', PATH, 'operator', { ...PUT_BODY, call_limit_seconds: 900 }));
+    await database.driver.inTransaction(ORG, (tx) => h.limits.changeManagedTerms(tx, { outboundAllowed: false }));
+    // A change that changes nothing publishes nothing.
+    await database.driver.inTransaction(ORG, (tx) => h.limits.changeManagedTerms(tx, {}));
+    await api.app.request(request('DELETE', PATH, 'operator'));
+    const events = await outboxEvents(database, LIMITS_CHANGED_EVENT);
+    expect(events.map((e) => [e.org_id, e.aggregate_type, e.aggregate_id])).toEqual([
+      [ORG, 'billing_account', ORG],
+      [ORG, 'billing_account', ORG],
+      [ORG, 'billing_account', ORG],
+    ]);
+    expect(events[0]?.payload).toMatchObject({
+      change: 'managed_put',
+      state: 'managed',
+      limits: 'managed',
+      outbound: 'all',
+      overage_allowed: false,
+      call_limit_seconds: 900,
+      allowances: PUT_BODY.allowances,
+    });
+    expect(events[1]?.payload).toMatchObject({ change: 'managed_terms', state: 'managed', outbound: 'off' });
+    expect(events[2]?.payload).toMatchObject({
+      change: 'managed_ended',
+      state: 'free',
+      limits: 'free',
+      outbound: 'off',
+      call_limit_seconds: 1_800,
+      allowances: { voice_minutes: 30, text_segments: 10, transfers: 2, phone_numbers: 0 },
+    });
+    const versions = await outboxVersions();
+    expect(versions[0]).toBeLessThan(versions[1] ?? 0);
+    expect(versions[1]).toBeLessThan(versions[2] ?? 0);
+  });
+});
+
+/** The aggregate versions of the billing outbox's limits events, oldest first. */
+async function outboxVersions(): Promise<number[]> {
+  const rows = await withPlatform(database.db, (tx) =>
+    inModule(tx, 'billing', (trx) =>
+      trx
+        .selectFrom('billing.outbox')
+        .select('aggregate_version')
+        .where('type', '=', LIMITS_CHANGED_EVENT)
+        .orderBy('occurred_at')
+        .orderBy('id')
+        .execute(),
+    ),
+  );
+  return rows.map((row) => Number(row.aggregate_version));
+}

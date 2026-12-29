@@ -6,7 +6,6 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEAD_MANS_SWITCH_NAMES, METRICS, SLO_TARGETS, SLOS } from '@devresponse/voice-contracts';
 import { findRepoRoot } from '@devresponse/voice-core';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -20,7 +19,7 @@ import {
   RESOLVE_AFTER_MS,
   STORED_METRICS,
 } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 import { fakeWorld, PAGE_TO, settings, testClock } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -31,11 +30,10 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    await q.deleteFrom('observability_metric_points').execute();
-    await q.deleteFrom('observability_alerts').execute();
-    await q.deleteFrom('observability_evaluator').execute();
+  await platform(database.db, async (q) => {
+    await q.deleteFrom('ops.metric_points').execute();
+    await q.deleteFrom('ops.alerts').execute();
+    await q.deleteFrom('ops.alert_evaluator').execute();
   });
 });
 
@@ -51,9 +49,9 @@ async function point(
   buckets?: number[],
 ) {
   const minute = Math.floor(clock.now().getTime() / MINUTE_MS) * MINUTE_MS - minutesAgo * MINUTE_MS;
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .insertInto('observability_metric_points')
+  await platform(database.db, (q) =>
+    q
+      .insertInto('ops.metric_points')
       .values({
         period_start: new Date(minute),
         span_seconds: 60,

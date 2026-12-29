@@ -7,13 +7,13 @@ import type { OrgId } from '@devresponse/voice-contracts';
 import { FakeEventSink, FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsDriver } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
-import { FakeNotifications, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { type Kysely, sql } from 'kysely';
 import { DEFAULT_CURRENCY, type LimitsAllowances } from '../src/plans.ts';
 import { BillingLimitsService } from '../src/service.ts';
-import type { LimitsTables } from '../src/tables.ts';
+import { scoped } from '../src/tables.ts';
 
 /** A clock a test sets and moves by hand. */
 export class ManualClock {
@@ -63,26 +63,66 @@ export async function ensureOrg(
   timezone = 'America/Toronto',
 ): Promise<void> {
   await withPlatform(database.db, (tx) =>
-    platformDb<VoiceDatabase>(tx)
-      .insertInto('orgs')
-      .values({ id: orgId, name: `Test ${orgId}`, timezone, locale: 'en-CA' })
-      .onConflict((oc) => oc.column('id').doNothing())
-      .execute(),
+    inModule(tx, 'core', (db) =>
+      db
+        .insertInto('core.orgs')
+        .values({ id: orgId, name: `Test ${orgId}`, timezone, locale: 'en-CA' })
+        .onConflict((oc) => oc.column('id').doNothing())
+        .execute(),
+    ),
   );
 }
 
-/** Deletes every row of W1-LIM's tables and lifts every suspension, as the platform. */
+/** Deletes every row of the limits tables and the billing outbox and lifts every suspension, as the platform. */
 export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
-    const db = platformDb<LimitsTables & VoiceDatabase>(tx);
-    await db.deleteFrom('billing_alerts').execute();
-    await db.deleteFrom('billing_counted_calls').execute();
-    await db.deleteFrom('billing_text_counts').execute();
-    await db.deleteFrom('billing_live_calls').execute();
-    await db.deleteFrom('billing_periods').execute();
-    await db.deleteFrom('billing_accounts').execute();
-    await db.updateTable('orgs').set({ operator_suspended_at: null, kit_status: 'active' }).execute();
+    await scoped(tx, async (db) => {
+      await db.deleteFrom('billing.alerts').execute();
+      await db.deleteFrom('billing.counted_calls').execute();
+      await db.deleteFrom('billing.text_counts').execute();
+      await db.deleteFrom('billing.live_calls').execute();
+      await db.deleteFrom('billing.periods').execute();
+      await db.deleteFrom('billing.accounts').execute();
+      await db.deleteFrom('billing.outbox').execute();
+    });
+    await inModule(tx, 'core', (db) =>
+      db.updateTable('core.orgs').set({ operator_suspended_at: null, kit_status: 'active' }).execute(),
+    );
   });
+}
+
+/** The billing module's internal events (billing.outbox), oldest first, of one type if given. */
+export async function outboxEvents(
+  database: TestDatabaseHandle,
+  type?: string,
+): Promise<
+  Array<{
+    org_id: string | null;
+    type: string;
+    aggregate_type: string;
+    aggregate_id: string;
+    payload: Record<string, unknown>;
+  }>
+> {
+  return withPlatform(database.db, (tx) =>
+    scoped(tx, (db) => {
+      let query = db
+        .selectFrom('billing.outbox')
+        .select(['org_id', 'type', 'aggregate_type', 'aggregate_id', 'payload'])
+        .orderBy('occurred_at')
+        .orderBy('id');
+      if (type !== undefined) query = query.where('type', '=', type);
+      return query.execute() as Promise<
+        Array<{
+          org_id: string | null;
+          type: string;
+          aggregate_type: string;
+          aggregate_id: string;
+          payload: Record<string, unknown>;
+        }>
+      >;
+    }),
+  );
 }
 
 /**
@@ -109,19 +149,29 @@ export async function seedAccount(
         });
   const managed = seed.state === 'managed';
   await withPlatform(database.db, async (tx) => {
-    const db = platformDb<LimitsTables & VoiceDatabase>(tx);
+    await scoped(tx, (db) => seedRows(db));
+    await inModule(tx, 'core', (db) =>
+      db
+        .updateTable('core.orgs')
+        .set({ operator_suspended_at: seed.suspended ? sql<Date>`now()` : null })
+        .where('id', '=', orgId)
+        .execute(),
+    );
+  });
+
+  async function seedRows(db: Parameters<Parameters<typeof scoped>[1]>[0]): Promise<void> {
     for (const table of [
-      'billing_alerts',
-      'billing_counted_calls',
-      'billing_text_counts',
-      'billing_live_calls',
-      'billing_periods',
-      'billing_accounts',
+      'billing.alerts',
+      'billing.counted_calls',
+      'billing.text_counts',
+      'billing.live_calls',
+      'billing.periods',
+      'billing.accounts',
     ] as const) {
       await db.deleteFrom(table).where('org_id', '=', orgId).execute();
     }
     await db
-      .insertInto('billing_accounts')
+      .insertInto('billing.accounts')
       .values({
         org_id: orgId,
         state: seed.state,
@@ -152,7 +202,7 @@ export async function seedAccount(
       })
       .execute();
     await db
-      .insertInto('billing_periods')
+      .insertInto('billing.periods')
       .values({
         org_id: orgId,
         cycle_start: seed.cycleStart,
@@ -162,18 +212,13 @@ export async function seedAccount(
         overage_seconds: seed.used.overageSeconds,
         own_key_seconds: seed.used.ownKeySeconds,
         outbound_seconds: seed.used.outboundSeconds,
-        segments: seed.used.textSegments,
-        own_key_segments: seed.used.ownKeyTextSegments,
+        sms_segments: seed.used.textSegments,
+        own_key_sms_segments: seed.used.ownKeyTextSegments,
         transfers: seed.used.transfers,
         currency,
       })
       .execute();
-    await db
-      .updateTable('orgs')
-      .set({ operator_suspended_at: seed.suspended ? sql<Date>`now()` : null })
-      .where('id', '=', orgId)
-      .execute();
-  });
+  }
 }
 
 /** The suite's driver over the test database (BillingLimitsDriver): each call its own transaction. */

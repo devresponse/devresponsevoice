@@ -12,7 +12,9 @@ SELECT voice.create_module('billing');
 
 CREATE TABLE billing.accounts (
   org_id text PRIMARY KEY REFERENCES core.orgs (id),
-  state text NOT NULL CHECK (state IN ('trial', 'active', 'past_due', 'cancelled', 'managed')),
+  -- Opened lazily as `free` the first time the limits read it, or `managed` by the operator
+  -- (contracts BillingAccountState).
+  state text NOT NULL CHECK (state IN ('free', 'managed', 'active', 'past_due', 'canceled')),
   provider text,
   provider_customer_id text,
   provider_subscription_id text,
@@ -20,20 +22,29 @@ CREATE TABLE billing.accounts (
   currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
   cycle_start timestamptz NOT NULL,
   cycle_end timestamptz NOT NULL,
+  -- Cycles end on whole months from this instant, on its day of the month or the month's last.
   cycle_anchor timestamptz NOT NULL,
   cap_minor bigint CHECK (cap_minor >= 0),
-  managed_allowances jsonb,
-  plan_allowances jsonb,
-  overage_prices jsonb,
+  -- { voice_minutes, text_segments, transfers, phone_numbers }
+  managed_allowances jsonb CHECK (jsonb_typeof(managed_allowances) = 'object'),
+  plan_allowances jsonb CHECK (jsonb_typeof(plan_allowances) = 'object'),
+  -- { per_minute, per_text_segment, per_transfer }, minor units of `currency`
+  overage_prices jsonb CHECK (jsonb_typeof(overage_prices) = 'object'),
   call_limit_seconds integer CHECK (call_limit_seconds > 0),
-  outbound text NOT NULL DEFAULT 'off' CHECK (outbound IN ('off', 'on', 'blocked')),
+  -- The plan's or the operator's outbound; `paused` is a state's effect, never stored.
+  outbound text NOT NULL DEFAULT 'off' CHECK (outbound IN ('off', 'callbacks_and_reminders', 'all')),
   overage_allowed boolean NOT NULL DEFAULT false,
   past_due_since timestamptz,
   paid_until timestamptz,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
-  CHECK (cycle_start < cycle_end)
+  CHECK (cycle_start < cycle_end),
+  CHECK (state = 'canceled' OR paid_until IS NULL),
+  CHECK (state = 'past_due' OR past_due_since IS NULL),
+  CHECK ((state = 'managed') = (managed_allowances IS NOT NULL)),
+  CHECK (state IN ('free', 'managed') OR plan_allowances IS NOT NULL)
 );
+CREATE INDEX accounts_cycle_end ON billing.accounts (cycle_end);
 SELECT voice.track_updated_at('billing.accounts');
 SELECT voice.org_table('billing.accounts');
 
@@ -41,18 +52,18 @@ CREATE TABLE billing.periods (
   org_id text NOT NULL REFERENCES core.orgs (id),
   cycle_start timestamptz NOT NULL,
   cycle_end timestamptz NOT NULL,
-  included_seconds bigint NOT NULL DEFAULT 0,
-  used_seconds bigint NOT NULL DEFAULT 0,
-  overage_seconds bigint NOT NULL DEFAULT 0,
-  outbound_seconds bigint NOT NULL DEFAULT 0,
-  own_key_seconds bigint NOT NULL DEFAULT 0,
-  sms_segments bigint NOT NULL DEFAULT 0,
-  own_key_sms_segments bigint NOT NULL DEFAULT 0,
-  emails bigint NOT NULL DEFAULT 0,
-  ai_chat_replies bigint NOT NULL DEFAULT 0,
-  transfers bigint NOT NULL DEFAULT 0,
-  reserved_seconds bigint NOT NULL DEFAULT 0,
-  overage_minor bigint NOT NULL DEFAULT 0,
+  included_seconds bigint NOT NULL DEFAULT 0 CHECK (included_seconds >= 0),
+  used_seconds bigint NOT NULL DEFAULT 0 CHECK (used_seconds >= 0),
+  overage_seconds bigint NOT NULL DEFAULT 0 CHECK (overage_seconds >= 0),
+  outbound_seconds bigint NOT NULL DEFAULT 0 CHECK (outbound_seconds >= 0),
+  own_key_seconds bigint NOT NULL DEFAULT 0 CHECK (own_key_seconds >= 0),
+  sms_segments bigint NOT NULL DEFAULT 0 CHECK (sms_segments >= 0),
+  own_key_sms_segments bigint NOT NULL DEFAULT 0 CHECK (own_key_sms_segments >= 0),
+  emails bigint NOT NULL DEFAULT 0 CHECK (emails >= 0),
+  ai_chat_replies bigint NOT NULL DEFAULT 0 CHECK (ai_chat_replies >= 0),
+  transfers bigint NOT NULL DEFAULT 0 CHECK (transfers >= 0),
+  reserved_seconds bigint NOT NULL DEFAULT 0 CHECK (reserved_seconds >= 0),
+  overage_minor bigint NOT NULL DEFAULT 0 CHECK (overage_minor >= 0),
   currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
   inbound_blocked boolean NOT NULL DEFAULT false,
   outbound_blocked boolean NOT NULL DEFAULT false,
@@ -103,25 +114,51 @@ CREATE TABLE billing.counted_calls (
   cycle_start timestamptz NOT NULL,
   direction text NOT NULL CHECK (direction IN ('inbound', 'outbound')),
   paid_by text NOT NULL CHECK (paid_by IN ('deployment', 'org')),
-  allowance_seconds integer NOT NULL DEFAULT 0,
-  overage_seconds integer NOT NULL DEFAULT 0,
-  own_key_seconds integer NOT NULL DEFAULT 0,
-  transfers integer NOT NULL DEFAULT 0,
-  free text,
+  allowance_seconds integer NOT NULL DEFAULT 0 CHECK (allowance_seconds >= 0),
+  overage_seconds integer NOT NULL DEFAULT 0 CHECK (overage_seconds >= 0),
+  own_key_seconds integer NOT NULL DEFAULT 0 CHECK (own_key_seconds >= 0),
+  transfers integer NOT NULL DEFAULT 0 CHECK (transfers >= 0),
+  free text CHECK (free IN ('rejected', 'unanswered', 'under_10_seconds')),
   counted_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (org_id, call_id)
+  PRIMARY KEY (org_id, call_id),
+  FOREIGN KEY (org_id, cycle_start) REFERENCES billing.periods (org_id, cycle_start)
 );
 SELECT voice.org_table('billing.counted_calls');
 
+-- Each text's last settled segment count (contracts BillingLimits.countTextSegments): a later count for
+-- the same carrier message moves the cycle's counter by the difference. A table of its own rather than
+-- billing.usage, whose rows are written once and carry the vendor, which a text's status doesn't give.
+CREATE TABLE billing.text_counts (
+  org_id text NOT NULL REFERENCES core.orgs (id),
+  carrier_message_id text NOT NULL CHECK (length(carrier_message_id) BETWEEN 1 AND 200),
+  segments integer NOT NULL CHECK (segments >= 0),
+  paid_by text NOT NULL CHECK (paid_by IN ('deployment', 'org')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (org_id, carrier_message_id)
+);
+SELECT voice.track_updated_at('billing.text_counts');
+SELECT voice.org_table('billing.text_counts');
+
+-- The allowance and cap alerts of each cycle, each at most once per cycle, and the outbox the billing
+-- managers' emails are sent from (limits.email_alert).
 CREATE TABLE billing.alerts (
   id text PRIMARY KEY,
   org_id text NOT NULL REFERENCES core.orgs (id),
   cycle_start timestamptz NOT NULL,
-  kind text NOT NULL,
-  data jsonb NOT NULL DEFAULT '{}',
+  kind text NOT NULL CHECK (
+    kind IN (
+      'voice_80', 'voice_100', 'text_segments_80', 'text_segments_100', 'transfers_80', 'transfers_100',
+      'cap_reached'
+    )
+  ),
+  data jsonb NOT NULL DEFAULT '{}' CHECK (jsonb_typeof(data) = 'object'),
   emailed_at timestamptz,
-  email_outcome text,
+  email_outcome text CHECK (email_outcome IN ('sent', 'no_billing_managers')),
   created_at timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (org_id, cycle_start, kind)
+  UNIQUE (org_id, id),
+  UNIQUE (org_id, cycle_start, kind),
+  FOREIGN KEY (org_id, cycle_start) REFERENCES billing.periods (org_id, cycle_start)
 );
+CREATE INDEX alerts_unsent ON billing.alerts (created_at) WHERE emailed_at IS NULL;
 SELECT voice.org_table('billing.alerts');

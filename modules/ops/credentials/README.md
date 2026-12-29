@@ -16,7 +16,7 @@
 | `src/jobs.ts` | `credentials.recheck_all` (daily), `credentials.recheck`, `credentials.notify_owners`, `credentials.rotate_termination_all` (daily) and `credentials.rotate_termination` |
 | `src/rotation.ts` | `rotateTermination`: one trunk's monthly termination password rotation (QUESTIONS.md Q20) |
 | `src/env.ts` | The seven default variables of 7.5, the fallback vendors' optional ones, and the wrapper choice |
-| `migrations/` | The `credentials` table: one row per version, forced row-level security |
+| `src/tables.ts` | `ops.credentials` (one row per version, forced row-level security) and `ops.termination_credentials` (db/migrations/20261229000900_ops_baseline.sql), and `scoped`, which runs each query as the ops module (`inModule`). Every save, status change and removal also publishes `ops.credential.updated.v1` (no secret) in its transaction |
 
 ## Rules it keeps
 

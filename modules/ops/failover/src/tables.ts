@@ -1,29 +1,28 @@
-// Kysely types of W1-FAIL's own table (migrations/20261209020500_failover_breakers.sql). Queries widen
-// the platform handle with it: `platformDb<FailoverDatabase>(tx)`.
+// The ops module's failover tables, from the generated types of db/migrations
+// (20261229000900_ops_baseline.sql): ops.vendor_bindings, ops.vendor_health, ops.failover_breakers.
+// Every query runs inside `scoped`, as the ops module (db/README.md, "Rules").
 
-import type { VoiceDatabase } from '@devresponse/voice-db';
-import type { ColumnType } from 'kysely';
+import {
+  type AllTables,
+  type AnyTransaction,
+  inModule,
+  type OpsFailoverBreakersTable,
+  type OpsVendorBindingsTable,
+  type OpsVendorHealthTable,
+} from '@devresponse/voice-db';
+import type { Transaction } from 'kysely';
 
-type Timestamp = ColumnType<Date, Date | string, Date | string>;
-type TimestampDefault = ColumnType<Date, Date | string | undefined, Date | string>;
-
-export interface FailoverBreakersTable {
-  breaker_key: string;
-  account_kind: 'default' | 'org';
-  dependency: string | null;
-  adapter: string | null;
-  credential_id: string | null;
-  opened_at: Timestamp | null;
-  /** A `vendor_health.id`: a bigint, which `pg` reads as a string. */
-  counted_after_id: ColumnType<string, string | undefined, string>;
-  failed_probes_in_a_row: ColumnType<number, number | undefined, number>;
-  probes_in_flight: ColumnType<Date[], Date[] | undefined, Date[]>;
-  created_at: TimestampDefault;
-  updated_at: TimestampDefault;
-}
+export type FailoverBreakersTable = OpsFailoverBreakersTable;
+export type VendorBindingsTable = OpsVendorBindingsTable;
+export type VendorHealthTable = OpsVendorHealthTable;
 
 export interface FailoverTables {
-  failover_breakers: FailoverBreakersTable;
+  'ops.failover_breakers': FailoverBreakersTable;
+  'ops.vendor_bindings': VendorBindingsTable;
+  'ops.vendor_health': VendorHealthTable;
 }
 
-export type FailoverDatabase = FailoverTables & VoiceDatabase;
+/** Runs `work` as the ops module in `tx` (inModule), the only way this package reaches its tables. */
+export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<AllTables>) => Promise<T>): Promise<T> {
+  return inModule(tx, 'ops', work);
+}

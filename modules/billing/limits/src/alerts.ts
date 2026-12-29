@@ -1,7 +1,7 @@
 // The billing managers' emails about allowances and the spending cap (design 14.5; contracts Q35,
 // Q209, Q243).
 //
-// The service writes each alert as a `billing_alerts` row in the transaction of the count that
+// The service writes each alert as a `billing.alerts` row in the transaction of the count that
 // caused it, with its event (service.ts). The emails go from jobs, never inside the organization's
 // transaction (jobs.ts): `limits.email_alerts` finds the alerts not yet emailed, and
 // `limits.email_alert` emails one to `PeopleDirectory.list(orgId, 'billing_managers')` through the
@@ -11,9 +11,9 @@
 
 import type { Mail, OrgId, PeopleDirectory } from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
-import { orgDb, platformDb, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
-import type { LimitsTables } from './tables.ts';
+import { scoped } from './tables.ts';
 
 /** The most alerts one run of `limits.email_alerts` sends jobs for; the rest wait for the next run. */
 export const ALERTS_PER_RUN = 500;
@@ -31,14 +31,16 @@ export async function pendingAlerts(
   limit = ALERTS_PER_RUN,
 ): Promise<PendingAlert[]> {
   const rows = await withPlatform(db, (tx) =>
-    platformDb<LimitsTables>(tx)
-      .selectFrom('billing_alerts')
-      .select(['id', 'org_id', 'kind'])
-      .where('emailed_at', 'is', null)
-      .orderBy('created_at')
-      .orderBy('id')
-      .limit(limit)
-      .execute(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('billing.alerts')
+        .select(['id', 'org_id', 'kind'])
+        .where('emailed_at', 'is', null)
+        .orderBy('created_at')
+        .orderBy('id')
+        .limit(limit)
+        .execute(),
+    ),
   );
   return rows.map((row) => ({ id: row.id, orgId: row.org_id, kind: row.kind }));
 }
@@ -124,11 +126,13 @@ export async function emailAlert(
   input: { orgId: OrgId; alertId: string },
 ): Promise<'sent' | 'no_billing_managers' | 'already_done' | 'gone'> {
   const alert = await withOrg(deps.db, input.orgId, (tx) =>
-    orgDb<LimitsTables>(tx)
-      .selectFrom('billing_alerts')
-      .select(['kind', 'data', 'emailed_at'])
-      .where('id', '=', input.alertId)
-      .executeTakeFirst(),
+    scoped(tx, (db) =>
+      db
+        .selectFrom('billing.alerts')
+        .select(['kind', 'data', 'emailed_at'])
+        .where('id', '=', input.alertId)
+        .executeTakeFirst(),
+    ),
   );
   if (alert === undefined) return 'gone';
   if (alert.emailed_at !== null) return 'already_done';
@@ -151,12 +155,14 @@ export async function emailAlert(
     outcome = 'sent';
   }
   await withOrg(deps.db, input.orgId, (tx) =>
-    orgDb<LimitsTables>(tx)
-      .updateTable('billing_alerts')
-      .set({ emailed_at: deps.now(), email_outcome: outcome })
-      .where('id', '=', input.alertId)
-      .where('emailed_at', 'is', null)
-      .execute(),
+    scoped(tx, (db) =>
+      db
+        .updateTable('billing.alerts')
+        .set({ emailed_at: deps.now(), email_outcome: outcome })
+        .where('id', '=', input.alertId)
+        .where('emailed_at', 'is', null)
+        .execute(),
+    ),
   );
   return outcome;
 }

@@ -1,12 +1,12 @@
-// The daily digest: every section from its source (the metric store, observability_probes,
-// vendor_health, jobs.metrics(), kb_docs across organizations), what is off, the mail through the
+// The daily digest: every section from its source (the metric store, ops.probes,
+// ops.vendor_health, jobs.metrics(), knowledge.docs across organizations), what is off, the mail through the
 // email failover, and the job off while no digest address is set.
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEAD_MANS_SWITCH_NAMES, METRICS } from '@devresponse/voice-contracts';
 import { findRepoRoot } from '@devresponse/voice-core';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -19,7 +19,7 @@ import {
   PAGED_LOG_LINES,
   sendDigest,
 } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 import { fakeWorld, PAGE_TO, settings, testClock } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -33,14 +33,15 @@ beforeAll(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    await q.deleteFrom('observability_metric_points').execute();
-    await q.deleteFrom('observability_probes').execute();
-    await sql`delete from vendor_health`.execute(q);
+  await platform(database.db, async (q) => {
+    await q.deleteFrom('ops.metric_points').execute();
+    await q.deleteFrom('ops.probes').execute();
+    await sql`delete from ops.vendor_health`.execute(q);
   });
   for (const org of ORGS) {
-    await withOrg(database.db, org, (tx) => sql`delete from kb_docs`.execute(orgDb(tx)));
+    await withOrg(database.db, org, (tx) =>
+      inModule(tx, 'knowledge', (q) => sql`delete from knowledge.docs`.execute(q)),
+    );
   }
 });
 
@@ -54,9 +55,9 @@ async function point(
   value: number,
 ) {
   const minute = Math.floor(clock.now().getTime() / MINUTE_MS) * MINUTE_MS - minutesAgo * MINUTE_MS;
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .insertInto('observability_metric_points')
+  await platform(database.db, (q) =>
+    q
+      .insertInto('ops.metric_points')
       .values({
         period_start: new Date(minute),
         span_seconds: 60,
@@ -78,21 +79,21 @@ async function health(
   clock: Clock,
   rows: Array<{ dependency: string; adapter: string; failure: string | null; probe: boolean; org?: string }>,
 ) {
-  await withPlatform(database.db, async (tx) => {
+  await platform(database.db, async (q) => {
     for (const row of rows) {
       await sql`
-        insert into vendor_health (dependency, adapter, account_kind, org_id, credential_id, ok, failure_kind, latency_ms, probe, at)
+        insert into ops.vendor_health (dependency, adapter, account_kind, org_id, credential_id, ok, failure_kind, latency_ms, probe, at)
         values (${row.dependency}, ${row.adapter}, ${row.org === undefined ? 'default' : 'org'}, ${row.org ?? null},
                 ${row.org === undefined ? null : 'cred_test'}, ${row.failure === null}, ${row.failure}, 10, ${row.probe},
-                ${new Date(clock.now().getTime() - 10 * MINUTE_MS)})`.execute(platformDb(tx));
+                ${new Date(clock.now().getTime() - 10 * MINUTE_MS)})`.execute(q);
     }
   });
 }
 
 async function probe(clock: Clock, minutesAgo: number, failure: string | null) {
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .insertInto('observability_probes')
+  await platform(database.db, (q) =>
+    q
+      .insertInto('ops.probes')
       .values({
         id: `prb_test_${minutesAgo}`,
         placed_at: new Date(clock.now().getTime() - minutesAgo * MINUTE_MS),
@@ -108,12 +109,22 @@ async function probe(clock: Clock, minutesAgo: number, failure: string | null) {
 }
 
 async function failedDoc(org: string, id: string, code: string) {
-  await withOrg(database.db, org, (tx) =>
-    sql`
-      insert into kb_docs (id, org_id, upload_id, type, status, error)
-      values (${id}, ${org}, ${`upl_${id}`}, 'pdf', 'failed',
-              ${JSON.stringify({ code, message: 'It failed.', retryable: false })}::jsonb)`.execute(orgDb(tx)),
-  );
+  await withOrg(database.db, org, async (tx) => {
+    // A document names its upload (core.uploads), written as core.
+    await inModule(tx, 'core', (q) =>
+      sql`
+        insert into core.uploads (id, org_id, kind, file_name, declared_type, declared_size_bytes, staging_key,
+                                  storage_id, status, expires_at)
+        values (${`upl_${id}`}, ${org}, 'knowledge_document', 'doc.pdf', 'application/pdf', 1, ${`staging/${id}`},
+                'storage_test', 'stored', now() + interval '1 day')`.execute(q),
+    );
+    await inModule(tx, 'knowledge', (q) =>
+      sql`
+        insert into knowledge.docs (id, org_id, upload_id, type, status, error)
+        values (${id}, ${org}, ${`upl_${id}`}, 'pdf', 'failed',
+                ${JSON.stringify({ code, message: 'It failed.', retryable: false })}::jsonb)`.execute(q),
+    );
+  });
 }
 
 describe('the daily digest', () => {

@@ -11,16 +11,17 @@
 
 import { assertIfMatch, createRouter, etagOf, opsBilling, services } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
-import { orgDb, withOrg } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { limitsOf } from './context.ts';
 import {
   type BillingLimitsService,
   checkCallLimit,
   type LimitsSnapshot,
+  limitsChanged,
   pricedOverage,
   storedAllowances,
 } from './service.ts';
-import type { LimitsTables } from './tables.ts';
+import { scoped } from './tables.ts';
 
 export const routes = createRouter();
 
@@ -93,22 +94,26 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
       );
     }
     const wasManaged = account.state === 'managed';
-    await orgDb<LimitsTables>(tx)
-      .updateTable('billing_accounts')
-      .set({
-        state: 'managed',
-        managed_allowances: JSON.stringify(allowances),
-        // Left out, the 30-minute default applies (14.3 "Call limit"; ManagedAccountPutSchema).
-        call_limit_seconds: body.call_limit_seconds ?? null,
-        outbound: wasManaged ? account.outbound : 'all',
-        overage_allowed: wasManaged ? account.overageAllowed : false,
-        plan_allowances: null,
-        overage_prices: null,
-        past_due_since: null,
-        paid_until: null,
-      })
-      .execute();
-    return opsAccountView(org, await limits.snapshot(tx));
+    await scoped(tx, (db) =>
+      db
+        .updateTable('billing.accounts')
+        .set({
+          state: 'managed',
+          managed_allowances: JSON.stringify(allowances),
+          // Left out, the 30-minute default applies (14.3 "Call limit"; ManagedAccountPutSchema).
+          call_limit_seconds: body.call_limit_seconds ?? null,
+          outbound: wasManaged ? account.outbound : 'all',
+          overage_allowed: wasManaged ? account.overageAllowed : false,
+          plan_allowances: null,
+          overage_prices: null,
+          past_due_since: null,
+          paid_until: null,
+        })
+        .execute(),
+    );
+    const after = await limits.snapshot(tx);
+    await limitsChanged(tx, after, 'managed_put');
+    return opsAccountView(org, after);
   });
   c.header('etag', etagOf(view));
   return c.json(view, 200);
@@ -123,16 +128,19 @@ routes.openapi(opsBilling.deleteManagedAccount, async (c) => {
     if (before.account.state !== 'managed') {
       throw new DomainError('conflict', "This organization isn't on a managed plan.");
     }
-    await orgDb<LimitsTables>(tx)
-      .updateTable('billing_accounts')
-      .set({
-        state: 'free',
-        managed_allowances: null,
-        call_limit_seconds: null,
-        outbound: 'off',
-        overage_allowed: false,
-      })
-      .execute();
+    await scoped(tx, (db) =>
+      db
+        .updateTable('billing.accounts')
+        .set({
+          state: 'free',
+          managed_allowances: null,
+          call_limit_seconds: null,
+          outbound: 'off',
+          overage_allowed: false,
+        })
+        .execute(),
+    );
+    await limitsChanged(tx, await limits.snapshot(tx), 'managed_ended');
   });
   return c.body(null, 204);
 });

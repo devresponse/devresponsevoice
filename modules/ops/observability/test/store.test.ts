@@ -2,12 +2,11 @@
 // same totals and buckets, hour rows past 13 months go, and what the SLOs read is unchanged.
 
 import { LATENCY_BOUNDARIES_MS, METRICS } from '@devresponse/voice-contracts';
-import { platformDb, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
 import { METRIC_STORE, readSeries, rollUpMetricStore } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 
 const database = useTestDatabase();
 const MINUTE_MS = 60_000;
@@ -15,9 +14,7 @@ const HOUR_MS = 60 * MINUTE_MS;
 const NOW = new Date(Date.UTC(2026, 11, 20, 12, 30));
 
 afterEach(async () => {
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx).deleteFrom('observability_metric_points').execute(),
-  );
+  await platform(database.db, (q) => q.deleteFrom('ops.metric_points').execute());
 });
 
 function buckets(at: Record<number, number>): number[] {
@@ -27,9 +24,9 @@ function buckets(at: Record<number, number>): number[] {
 async function insert(
   rows: Array<{ at: Date; span?: number; metric: string; attributes: object; value: number; buckets?: number[] }>,
 ) {
-  await withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .insertInto('observability_metric_points')
+  await platform(database.db, (q) =>
+    q
+      .insertInto('ops.metric_points')
       .values(
         rows.map((row) => ({
           period_start: row.at,
@@ -46,9 +43,9 @@ async function insert(
 }
 
 async function all() {
-  return withPlatform(database.db, (tx) =>
-    platformDb<ObservabilityTables>(tx)
-      .selectFrom('observability_metric_points')
+  return platform(database.db, (q) =>
+    q
+      .selectFrom('ops.metric_points')
       .select(['period_start', 'span_seconds', 'metric', 'attributes', 'value', 'sum', 'buckets'])
       .orderBy('period_start')
       .orderBy('metric')

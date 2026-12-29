@@ -3,7 +3,7 @@
 // heartbeat only after a run in which every page went out.
 
 import { DEAD_MANS_SWITCH_NAMES, DEAD_MANS_SWITCHES } from '@devresponse/voice-contracts';
-import { platformDb, readDeadMansSwitches, reportDeadMansSwitch, withPlatform } from '@devresponse/voice-db';
+import { readDeadMansSwitches, reportDeadMansSwitch } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { sql } from 'kysely';
@@ -16,7 +16,7 @@ import {
   readAlerts,
   switchCondition,
 } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 import { fakeWorld, memoryLogger, PAGE_TO, settings, testClock } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -28,19 +28,18 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await withPlatform(database.db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    await q.deleteFrom('observability_alerts').execute();
-    await q.deleteFrom('observability_evaluator').execute();
-    await sql`delete from dead_mans_switches`.execute(q);
+  await platform(database.db, async (q) => {
+    await q.deleteFrom('ops.alerts').execute();
+    await q.deleteFrom('ops.alert_evaluator').execute();
+    await sql`delete from ops.dead_mans_switches`.execute(q);
   });
 });
 
 /** Moves a switch's last report into the past by the database's clock. */
 async function reportedAgo(name: string, ms: number) {
-  await withPlatform(database.db, (tx) =>
-    sql`update dead_mans_switches set reported_at = now() - ${`${ms} milliseconds`}::interval where name = ${name}`.execute(
-      platformDb(tx),
+  await platform(database.db, (q) =>
+    sql`update ops.dead_mans_switches set reported_at = now() - ${`${ms} milliseconds`}::interval where name = ${name}`.execute(
+      q,
     ),
   );
 }

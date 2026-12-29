@@ -1,6 +1,9 @@
-// Kysely types of the credentials package's own table (migrations/; packages/db SCHEMA.md).
+// The ops module's credential tables (db/migrations/20261229000900_ops_baseline.sql): ops.credentials
+// and ops.termination_credentials, typed by hand where a column holds JSON this package reads. Every
+// query runs inside `scoped`, as the ops module (db/README.md, "Rules").
 
-import type { ColumnType, Generated } from 'kysely';
+import { type AllTables, type AnyTransaction, inModule } from '@devresponse/voice-db';
+import type { ColumnType, Generated, Transaction } from 'kysely';
 
 export interface CredentialsTable {
   id: string;
@@ -24,7 +27,7 @@ export interface CredentialsTable {
   updated_at: Generated<Date>;
 }
 
-/** Trunk termination passwords, one row per version (migrations/…_credentials_termination.sql). */
+/** Trunk termination passwords, one row per version. */
 export interface TerminationCredentialsTable {
   trunk_id: string;
   version: number;
@@ -40,6 +43,14 @@ export interface TerminationCredentialsTable {
 }
 
 export interface CredentialTables {
-  credentials: CredentialsTable;
-  termination_credentials: TerminationCredentialsTable;
+  'ops.credentials': CredentialsTable;
+  'ops.termination_credentials': TerminationCredentialsTable;
+}
+
+/** Every table, with this package's own typed as above. */
+export type CredentialDatabase = Omit<AllTables, keyof CredentialTables> & CredentialTables;
+
+/** Runs `work` as the ops module in `tx` (inModule), the only way this package reaches its tables. */
+export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<CredentialDatabase>) => Promise<T>): Promise<T> {
+  return inModule<T, CredentialDatabase>(tx, 'ops', work);
 }

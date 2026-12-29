@@ -18,10 +18,10 @@ import {
   TOLL_FRAUD_CONTROLS,
   type TrunkId,
 } from '@devresponse/voice-contracts';
-import { type PlatformTransaction, platformDb, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
-import { type Kysely, type Selectable, sql } from 'kysely';
+import { type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { type Kysely, type Selectable, sql, type Transaction } from 'kysely';
 import { type AesKey, importDataKey, newDataKey, open, seal } from './envelope.ts';
-import type { CredentialTables, TerminationCredentialsTable } from './tables.ts';
+import { type CredentialDatabase, scoped, type TerminationCredentialsTable } from './tables.ts';
 
 const DAY_MS = 86_400_000;
 const UPPER = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -67,12 +67,16 @@ export class TerminationStore implements TerminationSecrets {
     this.#leaseMs = options.leaseMs ?? TOLL_FRAUD_CONTROLS.TERMINATION_ROTATION_LEASE_MS;
   }
 
+  /** Runs `work` as the ops module in a platform transaction of its own. */
+  #platform<T>(work: (db: Transaction<CredentialDatabase>) => Promise<T>): Promise<T> {
+    return withPlatform(this.#db, (tx: PlatformTransaction) => scoped(tx, work));
+  }
+
   async issue(trunkId: TrunkId): Promise<TerminationCredential> {
-    const issued = await withPlatform(this.#db, async (tx) => {
-      await lockTrunk(tx, trunkId);
-      const db = platformDb<CredentialTables>(tx);
+    const issued = await this.#platform(async (db) => {
+      await lockTrunk(db, trunkId);
       const rows = await db
-        .selectFrom('termination_credentials')
+        .selectFrom('ops.termination_credentials')
         .select(['version', 'username', 'issued_at', 'activated_at', 'retired_at'])
         .where('trunk_id', '=', trunkId)
         .orderBy('version', 'desc')
@@ -84,7 +88,7 @@ export class TerminationStore implements TerminationSecrets {
         // Another rotation is in progress (contracts Q249; QUESTIONS.md Q16).
         if (age < this.#leaseMs) throw new TerminationRotationBusyError(trunkId, this.#leaseMs - age);
         // A rotation that crashed between issue and activate: replaced, so its late activate throws.
-        await retire(tx, trunkId, waiting.version, now);
+        await retire(db, trunkId, waiting.version, now);
       }
       const version = (rows[0]?.version ?? 0) + 1;
       const username = rows[0]?.username ?? newUsername();
@@ -95,7 +99,7 @@ export class TerminationStore implements TerminationSecrets {
       dataKey.fill(0);
       const ciphertext = await seal(key, passwordLabel(trunkId, version), password);
       await db
-        .insertInto('termination_credentials')
+        .insertInto('ops.termination_credentials')
         .values({
           trunk_id: trunkId,
           version,
@@ -122,12 +126,11 @@ export class TerminationStore implements TerminationSecrets {
   }
 
   async activate(trunkId: TrunkId, version: number): Promise<void> {
-    await withPlatform(this.#db, async (tx) => {
-      await lockTrunk(tx, trunkId);
-      const db = platformDb<CredentialTables>(tx);
+    await this.#platform(async (db) => {
+      await lockTrunk(db, trunkId);
       const row = Number.isInteger(version)
         ? await db
-            .selectFrom('termination_credentials')
+            .selectFrom('ops.termination_credentials')
             .select(['activated_at', 'retired_at'])
             .where('trunk_id', '=', trunkId)
             .where('version', '=', version)
@@ -137,15 +140,15 @@ export class TerminationStore implements TerminationSecrets {
       if (row.activated_at !== null) return; // already the active one
       const now = this.#now();
       const active = await db
-        .selectFrom('termination_credentials')
+        .selectFrom('ops.termination_credentials')
         .select('version')
         .where('trunk_id', '=', trunkId)
         .where('activated_at', 'is not', null)
         .where('retired_at', 'is', null)
         .executeTakeFirst();
-      if (active !== undefined) await retire(tx, trunkId, active.version, now);
+      if (active !== undefined) await retire(db, trunkId, active.version, now);
       await db
-        .updateTable('termination_credentials')
+        .updateTable('ops.termination_credentials')
         .set({ activated_at: now })
         .where('trunk_id', '=', trunkId)
         .where('version', '=', version)
@@ -157,9 +160,9 @@ export class TerminationStore implements TerminationSecrets {
   }
 
   async active(trunkId: TrunkId): Promise<TerminationCredential | null> {
-    const row = await withPlatform(this.#db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('termination_credentials')
+    const row = await this.#platform((db) =>
+      db
+        .selectFrom('ops.termination_credentials')
         .selectAll()
         .where('trunk_id', '=', trunkId)
         .where('activated_at', 'is not', null)
@@ -171,9 +174,9 @@ export class TerminationStore implements TerminationSecrets {
 
   async dueForRotation(now: Date): Promise<TrunkId[]> {
     const before = new Date(now.getTime() - TOLL_FRAUD_CONTROLS.TERMINATION_CREDENTIAL_ROTATION_DAYS * DAY_MS);
-    const rows = await withPlatform(this.#db, (tx) =>
-      platformDb<CredentialTables>(tx)
-        .selectFrom('termination_credentials')
+    const rows = await this.#platform((db) =>
+      db
+        .selectFrom('ops.termination_credentials')
         .select('trunk_id')
         .where('activated_at', '<=', before)
         .where('retired_at', 'is', null)
@@ -185,12 +188,9 @@ export class TerminationStore implements TerminationSecrets {
   }
 
   async remove(trunkId: TrunkId): Promise<void> {
-    await withPlatform(this.#db, async (tx) => {
-      await lockTrunk(tx, trunkId);
-      await platformDb<CredentialTables>(tx)
-        .deleteFrom('termination_credentials')
-        .where('trunk_id', '=', trunkId)
-        .execute();
+    await this.#platform(async (db) => {
+      await lockTrunk(db, trunkId);
+      await db.deleteFrom('ops.termination_credentials').where('trunk_id', '=', trunkId).execute();
     });
     for (const key of this.#dataKeys.keys()) if (key.startsWith(`${trunkId}#`)) this.#dataKeys.delete(key);
   }
@@ -278,14 +278,19 @@ function keyOf(trunkId: TrunkId, version: number): string {
 }
 
 /** Serializes every change to one trunk's versions, until the transaction ends (QUESTIONS.md Q16). */
-async function lockTrunk(tx: PlatformTransaction, trunkId: TrunkId): Promise<void> {
-  await sql`select pg_advisory_xact_lock(hashtextextended(${`termination:${trunkId}`}, 0))`.execute(platformDb(tx));
+async function lockTrunk(db: Transaction<CredentialDatabase>, trunkId: TrunkId): Promise<void> {
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`termination:${trunkId}`}, 0))`.execute(db);
 }
 
 /** Retires a version: it keeps no password and can't be activated. */
-async function retire(tx: PlatformTransaction, trunkId: TrunkId, version: number, now: Date): Promise<void> {
-  await platformDb<CredentialTables>(tx)
-    .updateTable('termination_credentials')
+async function retire(
+  db: Transaction<CredentialDatabase>,
+  trunkId: TrunkId,
+  version: number,
+  now: Date,
+): Promise<void> {
+  await db
+    .updateTable('ops.termination_credentials')
     .set({ retired_at: now, password_ciphertext: null, wrapped_data_key: null, key_ref: null })
     .where('trunk_id', '=', trunkId)
     .where('version', '=', version)

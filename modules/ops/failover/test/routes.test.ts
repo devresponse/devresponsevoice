@@ -19,7 +19,15 @@ import type { AdapterFactories } from '@devresponse/voice-jobs';
 import { afterEach, describe, expect, it } from '@devresponse/voice-testing';
 import type { SwitchMade } from '../src/alerts.ts';
 import { routes } from '../src/routes.ts';
-import { contractAdapters, createHarness, type Harness, silentLogger, storedBinding, writeBinding } from './helpers.ts';
+import {
+  contractAdapters,
+  createHarness,
+  type Harness,
+  outboxEvents,
+  silentLogger,
+  storedBinding,
+  writeBinding,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const OPERATOR_ORG = 'org_devresponse';
@@ -288,6 +296,25 @@ describe('POST /v1/ops/vendors/{dependency}/switch-back', () => {
     expect(back.body.active_adapter).toBe('alpha');
     expect(h.events.ofType('vendor.switched_back').map((event) => event.data)).toEqual([
       { dependency: 'email', from_adapter: 'beta', to_adapter: 'alpha', switched_by: 'user_operator' },
+    ]);
+    const { db } = await database.ready();
+    expect((await outboxEvents(db, 'ops.vendor.switched.v1')).map((event) => event.payload)).toEqual([
+      {
+        dependency: 'email',
+        direction: 'failover',
+        from_adapter: 'alpha',
+        to_adapter: 'beta',
+        switched_by: 'user_operator',
+        reason: 'drill',
+      },
+      {
+        dependency: 'email',
+        direction: 'switch_back',
+        from_adapter: 'beta',
+        to_adapter: 'alpha',
+        switched_by: 'user_operator',
+        reason: 'primary healthy',
+      },
     ]);
     expect(effects.slice(before).map((m) => [m.dependency, m.to, m.kind])).toEqual([['email', 'alpha', 'switch_back']]);
   });

@@ -61,6 +61,8 @@ CREATE UNIQUE INDEX termination_credentials_waiting ON ops.termination_credentia
   WHERE activated_at IS NULL AND retired_at IS NULL;
 CREATE UNIQUE INDEX termination_credentials_active ON ops.termination_credentials (trunk_id)
   WHERE activated_at IS NOT NULL AND retired_at IS NULL;
+CREATE INDEX termination_credentials_due ON ops.termination_credentials (activated_at, trunk_id)
+  WHERE activated_at IS NOT NULL AND retired_at IS NULL;
 SELECT voice.track_updated_at('ops.termination_credentials');
 SELECT voice.platform_table('ops.termination_credentials');
 

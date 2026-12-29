@@ -1,4 +1,4 @@
-// Synthetic probe calls against the contracts' FakeCarrier, with `calls` and `call_turns` rows written
+// Synthetic probe calls against the contracts' FakeCarrier, with `calls.calls` and `calls.turns` rows written
 // for the test organization: a pass, each check failing first, the health samples each records, three
 // failed probes in a row opening the platform account's breaker in a FakeHealthRecorder, the page
 // after two failed in a row, and GET /v1/ops/probes.
@@ -12,7 +12,7 @@ import {
   FakeVoiceEngine,
   fakeBinding,
 } from '@devresponse/voice-contracts/fakes';
-import { orgDb, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -24,7 +24,7 @@ import {
   routes,
   runProbe,
 } from '../src/index.ts';
-import type { ObservabilityTables } from '../src/tables.ts';
+import { platform } from '../src/tables.ts';
 import { fakeWorld, PAGE_TO, settings, silentLogger, testClock } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -39,17 +39,18 @@ beforeAll(async () => {
   await database.ready();
   await database.seedOrg(ORG);
   await withOrg(database.db, ORG, (tx) =>
-    orgDb(tx).insertInto('agents').values({ id: AGENT, org_id: ORG, name: 'Probe desk' }).execute(),
+    inModule(tx, 'core', (q) =>
+      q.insertInto('core.agents').values({ id: AGENT, org_id: ORG, name: 'Probe desk' }).execute(),
+    ),
   );
 });
 
 afterEach(async () => {
-  await withOrg(database.db, ORG, (tx) => orgDb(tx).deleteFrom('calls').execute());
-  await withPlatform(database.db, async (tx) => {
-    const q = platformDb<ObservabilityTables>(tx);
-    await q.deleteFrom('observability_probes').execute();
-    await q.deleteFrom('observability_alerts').execute();
-    await q.deleteFrom('observability_evaluator').execute();
+  await withOrg(database.db, ORG, (tx) => inModule(tx, 'calls', (q) => q.deleteFrom('calls.calls').execute()));
+  await platform(database.db, async (q) => {
+    await q.deleteFrom('ops.probes').execute();
+    await q.deleteFrom('ops.alerts').execute();
+    await q.deleteFrom('ops.alert_evaluator').execute();
   });
 });
 
@@ -97,36 +98,40 @@ async function writeCalls(scenario: Scenario, placedAt: Date, carrierEnd: Date) 
   await withOrg(database.db, ORG, async (tx) => {
     for (let i = 0; i < count; i += 1) {
       const id = `call_probe_${placedAt.getTime()}_${i}`;
-      await orgDb(tx)
-        .insertInto('calls')
-        .values({
-          id,
-          org_id: ORG,
-          agent_id: AGENT,
-          direction: 'inbound',
-          from_number: TARGET.from,
-          to_number: TARGET.to,
-          engine: 'gpt-live',
-          status: 'ended',
-          started_at: new Date(placedAt.getTime() + 3 * SECOND_MS),
-          ended_at: endedAfter === null ? null : new Date(carrierEnd.getTime() + endedAfter),
-        } as never)
-        .execute();
+      await inModule(tx, 'calls', (q) =>
+        q
+          .insertInto('calls.calls')
+          .values({
+            id,
+            org_id: ORG,
+            agent_id: AGENT,
+            direction: 'inbound',
+            from_number: TARGET.from,
+            to_number: TARGET.to,
+            engine: 'gpt-live',
+            status: 'ended',
+            started_at: new Date(placedAt.getTime() + 3 * SECOND_MS),
+            ended_at: endedAfter === null ? null : new Date(carrierEnd.getTime() + endedAfter),
+          } as never)
+          .execute(),
+      );
       const turns = scenario.turns ?? GOOD;
       if (turns.length > 0) {
-        await orgDb(tx)
-          .insertInto('call_turns')
-          .values(
-            turns.map((turn, seq) => ({
-              org_id: ORG,
-              call_id: id,
-              seq,
-              speaker: turn.speaker,
-              text: turn.text,
-              at_ms: turn.atMs,
-            })),
-          )
-          .execute();
+        await inModule(tx, 'calls', (q) =>
+          q
+            .insertInto('calls.turns')
+            .values(
+              turns.map((turn, seq) => ({
+                org_id: ORG,
+                call_id: id,
+                seq,
+                speaker: turn.speaker,
+                text: turn.text,
+                at_ms: turn.atMs,
+              })),
+            )
+            .execute(),
+        );
       }
     }
   });

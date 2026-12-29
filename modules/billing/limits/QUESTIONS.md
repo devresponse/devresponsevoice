@@ -4,9 +4,9 @@ What the design and the contracts left open while building `modules/billing/limi
 
 ### Q1. Which columns and tables beyond SCHEMA.md?
 
-**Design.** packages/db SCHEMA.md lists `billing_accounts` and `billing_periods` with W1-LIM as owner; their column names are proposals the owner may settle with the integrator. The contracts need more than they hold: a past-due date, the cycle's day of the month, outbound, the managed overage flag, overage seconds, own-key segments, the calls in progress, the calls counted, each text's last count and the alerts sent.
+**Design.** packages/db SCHEMA.md listed `billing.accounts` and `billing.periods` with W1-LIM as owner; their column names are proposals the owner may settle with the integrator. The contracts need more than they hold: a past-due date, the cycle's day of the month, outbound, the managed overage flag, overage seconds, own-key segments, the calls in progress, the calls counted, each text's last count and the alerts sent.
 
-**Reading.** Added, in W1-LIM's own migration: on `billing_accounts`, `cycle_anchor` (cycles end on whole months from it, BL-6), `plan_allowances` and `overage_prices` (Q2), `outbound`, `overage_allowed` (contracts Q128) and `past_due_since`; on `billing_periods`, `overage_seconds` and `own_key_segments`; and four tables, `billing_live_calls`, `billing_counted_calls`, `billing_text_counts` and `billing_alerts`, each with forced row-level security (`voice_org_table`). The spec (`packages/db/src/spec/tables.ts`) should list them: for the integrator.
+**Reading.** Added: on `billing.accounts`, `cycle_anchor` (cycles end on whole months from it, BL-6), `plan_allowances` and `overage_prices` (Q2), `outbound`, `overage_allowed` (contracts Q128) and `past_due_since`; on `billing.periods`, `overage_seconds` and `own_key_sms_segments`; and four tables, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts`, each an organization table with row-level security (`voice.org_table`). They now live in the billing module's baseline (`db/migrations/20261229000800_billing_baseline.sql`); `billing.text_counts` was added there when the module split, as each text's last count has no other home (`billing.usage` is append-only).
 
 ### Q2. Where are a paid plan's allowances and prices until the catalog exists?
 
@@ -14,7 +14,7 @@ What the design and the contracts left open while building `modules/billing/limi
 
 **Reading.** On the account: `plan_allowances` (the managed allowances' shape), `overage_prices` (minor units, in the account's currency) and `call_limit_seconds`, which holds the operator's limit on a managed account and the plan's own on a paid one (null: PLAN_CALL_LIMIT_SECONDS). W4 may replace them with a lookup by `price_id`. Nothing writes a paid plan in wave 1: only the tests do.
 
-### Q3. What do the spec's other `billing_periods` columns hold?
+### Q3. What do the spec's other `billing.periods` columns hold?
 
 **Reading.** `used_seconds` is the seconds counted against the allowance (`allowanceSeconds`), never overage. `included_seconds` is the included seconds of the allowances that applied at the last count; answers compute it afresh from the allowances that apply now, since changeManagedTerms and a past-due grace change it mid-cycle. `reserved_seconds` is the outbound reservations of calls not yet counted. `overage_minor` is the cycle's overage priced as the spending cap counts it (contracts Q130). `inbound_blocked` and `outbound_blocked` are left false in wave 1: refusals are answers computed at each check, and a read never writes. For W4-RATE to settle.
 
@@ -38,7 +38,7 @@ What the design and the contracts left open while building `modules/billing/limi
 
 **Design.** 14.5: events and an email at "80% and 100% of the allowance".
 
-**Reading.** When counted usage crosses them, in countCall and countTextSegments, never from a clock reading: the counters move only there. Voice is measured by the seconds counted against the allowance (`allowanceSeconds`), text segments and transfers by their counts. A count that crosses both raises both, 80% first. Each is raised at most once per cycle (`billing_alerts`, unique per cycle and kind). An allowance of 0 raises nothing. Own-key usage never raises one (BL-7). An allowance lowered by the operator below what was used raises its alerts at the next count.
+**Reading.** When counted usage crosses them, in countCall and countTextSegments, never from a clock reading: the counters move only there. Voice is measured by the seconds counted against the allowance (`allowanceSeconds`), text segments and transfers by their counts. A count that crosses both raises both, 80% first. Each is raised at most once per cycle (`billing.alerts`, unique per cycle and kind). An allowance of 0 raises nothing. Own-key usage never raises one (BL-7). An allowance lowered by the operator below what was used raises its alerts at the next count.
 
 ### Q9. When is the spending cap "reached"?
 
