@@ -34,6 +34,7 @@ export interface SmsMessagesTable {
   credential_id: string | null;
   sent_by_kind: string | null;
   sent_by_id: string | null;
+  purpose: string | null;
   source_module: string | null;
   source_id: string | null;
   paid_by: string | null;

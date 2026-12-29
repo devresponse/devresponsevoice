@@ -4,8 +4,11 @@
 -- into core.phone_numbers. Nothing outside sms points in here. Other modules ask for a text (a
 -- verification code, an appointment reminder) with a command event and get sms.message.* back.
 --
--- Events (sms.outbox): sms.thread.updated.v1 (contact linked), sms.message.received.v1,
--- sms.message.queued.v1, sms.message.updated.v1 (sent, delivered, failed), sms.message.deleted.v1.
+-- Events (sms.outbox): sms.thread.updated.v1 (made, contact linked, opted out or back in),
+-- sms.message.received.v1, sms.message.queued.v1, sms.message.updated.v1 (sending, sent, delivered,
+-- failed), sms.message.deleted.v1 (retention). Texts go out through the contracts' SmsService
+-- (modules/sms/service): a verification code at once, in the caller's transaction, anything else
+-- through the `sms.send` job; an inbox reply arrives as inbox.reply.requested.v1.
 
 SELECT voice.create_module('sms');
 
@@ -47,6 +50,9 @@ CREATE TABLE sms.messages (
   credential_id text,
   sent_by_kind text CHECK (sent_by_kind IN ('staff', 'agent', 'system')),
   sent_by_id text,
+  -- Why an outgoing text went: a caller's verification code (its body stored with the code
+  -- masked), a reply from the team, or a notice. Null for an incoming text.
+  purpose text CHECK (purpose IN ('verification', 'reply', 'notice')),
   source_module text,
   source_id text,
   paid_by text CHECK (paid_by IN ('deployment', 'org')),
@@ -58,11 +64,16 @@ CREATE TABLE sms.messages (
   UNIQUE (org_id, id),
   FOREIGN KEY (org_id, thread_id) REFERENCES sms.threads (org_id, id) ON DELETE CASCADE,
   CONSTRAINT messages_direction_status CHECK ((direction = 'inbound') = (status = 'received')),
-  CONSTRAINT messages_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL))
+  CONSTRAINT messages_source_pair CHECK ((source_module IS NULL) = (source_id IS NULL)),
+  CONSTRAINT messages_purpose_outbound CHECK ((purpose IS NULL) = (direction = 'inbound'))
 );
 CREATE UNIQUE INDEX messages_carrier ON sms.messages (carrier, carrier_message_id) WHERE carrier_message_id IS NOT NULL;
 CREATE INDEX messages_thread ON sms.messages (org_id, thread_id, occurred_at);
 CREATE INDEX messages_pending ON sms.messages (status_at) WHERE status IN ('queued', 'sending');
+-- The retention purge, per organization, oldest first.
+CREATE INDEX messages_org_occurred ON sms.messages (org_id, occurred_at);
+-- One text per inbox reply.
+CREATE UNIQUE INDEX messages_inbox_reply ON sms.messages (org_id, source_id) WHERE source_module = 'inbox';
 SELECT voice.track_updated_at('sms.messages');
 SELECT voice.track_version('sms.messages');
 SELECT voice.org_table('sms.messages');
