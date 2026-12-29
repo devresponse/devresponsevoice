@@ -17,6 +17,7 @@ export interface ThreadJson {
   number: string | null;
   other_number: string;
   contact_id: string | null;
+  person_name: string | null;
   last_message_at: string;
   opted_out_at: string | null;
   created_at: string;
@@ -48,12 +49,16 @@ export async function pageThreads(
       .leftJoin('core.phone_numbers as n', (join) =>
         join.onRef('n.org_id', '=', 't.org_id').onRef('n.id', '=', 't.phone_number_id'),
       )
+      .leftJoin('core.contacts as k', (join) =>
+        join.onRef('k.org_id', '=', 't.org_id').onRef('k.id', '=', 't.contact_id'),
+      )
       .select([
         't.id',
         't.phone_number_id',
         'n.e164 as number',
         't.other_e164',
         't.contact_id',
+        'k.display_name',
         't.last_message_at',
         't.opted_out_at',
         't.created_at',
@@ -81,6 +86,7 @@ export async function pageThreads(
       number: row.number,
       other_number: row.other_e164,
       contact_id: row.contact_id,
+      person_name: row.display_name?.trim() || null,
       last_message_at: row.last_message_at.toISOString(),
       opted_out_at: row.opted_out_at?.toISOString() ?? null,
       created_at: row.created_at.toISOString(),

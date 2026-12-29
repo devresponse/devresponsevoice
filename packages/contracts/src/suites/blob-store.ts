@@ -9,7 +9,7 @@
 
 import { describe, expect } from '@devresponse/voice-testing';
 import { UPLOAD_LIMITS } from '../constants.ts';
-import { type BlobStore, BlobTooLargeError } from '../vendors/blob-store.ts';
+import { attachmentDisposition, type BlobStore, BlobTooLargeError } from '../vendors/blob-store.ts';
 import { VENDOR_FAILURE_KINDS, type VendorFailureKind } from '../vendors/errors.ts';
 import { type CreateInstance, driverMethod, type SkipOption, type SuiteInstance, testOrSkip } from './instance.ts';
 
@@ -488,6 +488,21 @@ export function blobStoreContract(name: string, options: BlobStoreContractOption
         expect(served === null ? null : new Uint8Array(served.body)).toEqual(PDF);
         expect(served?.contentType).toBe('application/pdf');
         expect(served?.disposition).toMatch(/^attachment/);
+      },
+      'signed-urls',
+    );
+
+    test(
+      'a signed GET URL serves the object under the name it is given, whatever is in it (Q279)',
+      async (create) => {
+        const { subject: store, driver } = await create();
+        const download = driverMethod(driver, 'downloadThroughSignedUrl');
+        const key = `${fresh()}orgs/org_a/files/upl_1/original`;
+        await store.put(key, streamOf(PDF), { contentType: 'application/pdf' });
+        for (const name of ['plan.pdf', "L'été 100% (à lire) + d*tail.pdf"]) {
+          const served = await download(await store.signGet(key, DOWNLOAD_TTL_SECONDS, name));
+          expect(served?.disposition).toBe(attachmentDisposition(name));
+        }
       },
       'signed-urls',
     );

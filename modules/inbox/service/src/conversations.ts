@@ -49,6 +49,7 @@ export interface ConversationJson {
   id: string;
   contact_id: string | null;
   identity: string | null;
+  person_name: string | null;
   status: Status;
   assignee_id: string | null;
   snoozed_until: string | null;
@@ -73,11 +74,17 @@ interface ReadState {
   starred: boolean;
 }
 
-export function conversationJson(row: ConversationRow, read: ReadState | null, labelIds: string[]): ConversationJson {
+export function conversationJson(
+  row: ConversationRow,
+  read: ReadState | null,
+  labelIds: string[],
+  personName: string | null,
+): ConversationJson {
   return {
     id: row.id,
     contact_id: row.contact_id,
     identity: row.contact_id === null ? row.identity_key : null,
+    person_name: personName,
     status: row.status as Status,
     assignee_id: row.assignee_id,
     snoozed_until: iso(row.snoozed_until),
@@ -98,7 +105,31 @@ export function conversationJson(row: ConversationRow, read: ReadState | null, l
   };
 }
 
-/** One page's labels and read state, for the caller. */
+/**
+ * Who each conversation is with: the contact's name, else the name the person gave on the latest item of
+ * theirs that has one (an email's From, a chat's form).
+ */
+async function personNames(trx: InboxTrx, ids: string[]): Promise<Map<string, string | null>> {
+  const rows = await trx
+    .selectFrom('inbox.conversations as c')
+    .leftJoin('core.contacts as k', (join) =>
+      join.onRef('k.org_id', '=', 'c.org_id').onRef('k.id', '=', 'c.contact_id'),
+    )
+    .select([
+      'c.id',
+      sql<string | null>`coalesce(nullif(btrim(k.display_name), ''), (
+        select btrim(i.author_name) from inbox.items i
+         where i.org_id = c.org_id and i.conversation_id = c.id
+           and i.author_kind = 'contact' and btrim(i.author_name) <> ''
+         order by i.occurred_at desc, i.id desc limit 1
+      ))`.as('name'),
+    ])
+    .where('c.id', 'in', ids)
+    .execute();
+  return new Map(rows.map((row) => [row.id, row.name]));
+}
+
+/** One page's names, labels and read state, for the caller. */
 async function decorate(trx: InboxTrx, userId: string, rows: ConversationRow[]): Promise<ConversationJson[]> {
   if (rows.length === 0) return [];
   const ids = rows.map((row) => row.id);
@@ -118,6 +149,7 @@ async function decorate(trx: InboxTrx, userId: string, rows: ConversationRow[]):
     .where('user_id', '=', userId)
     .where('conversation_id', 'in', ids)
     .execute();
+  const names = await personNames(trx, ids);
   const byConversation = new Map<string, string[]>();
   for (const one of labels) {
     const list = byConversation.get(one.conversation_id) ?? [];
@@ -125,7 +157,9 @@ async function decorate(trx: InboxTrx, userId: string, rows: ConversationRow[]):
     byConversation.set(one.conversation_id, list);
   }
   const readOf = new Map(reads.map((one) => [one.conversation_id, one]));
-  return rows.map((row) => conversationJson(row, readOf.get(row.id) ?? null, byConversation.get(row.id) ?? []));
+  return rows.map((row) =>
+    conversationJson(row, readOf.get(row.id) ?? null, byConversation.get(row.id) ?? [], names.get(row.id) ?? null),
+  );
 }
 
 async function findConversation(trx: InboxTrx, id: string, lock = false): Promise<ConversationRow | null> {
@@ -269,6 +303,7 @@ export interface ItemJson {
   author_name: string | null;
   subject: string | null;
   preview: string | null;
+  note_text: string | null;
   body_ref: string | null;
   attachments: unknown[];
   delivery: Delivery | null;
@@ -299,6 +334,9 @@ const ITEM_COLUMNS = [
   'updated_at',
 ] as const;
 
+/** A note's whole text, which its row keeps to be searched (`addOwnItem`). */
+const NOTE_TEXT = sql<string | null>`case when kind = 'note' then coalesce(search_text, preview) end`.as('note_text');
+
 type ItemRow = {
   id: string;
   conversation_id: string;
@@ -313,6 +351,7 @@ type ItemRow = {
   author_name: string | null;
   subject: string | null;
   preview: string | null;
+  note_text: string | null;
   body_ref: string | null;
   attachments: unknown;
   delivery: string | null;
@@ -354,6 +393,7 @@ export async function getConversationDetail(
     let select = trx
       .selectFrom('inbox.items')
       .select(ITEM_COLUMNS)
+      .select(NOTE_TEXT)
       .select(sql<string>`to_char(occurred_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as('position'))
       .where('conversation_id', '=', id);
     const before = page.before;
@@ -527,6 +567,7 @@ export async function addNote(
     const row = await trx
       .selectFrom('inbox.items')
       .select(ITEM_COLUMNS)
+      .select(NOTE_TEXT)
       .where('id', '=', itemId)
       .executeTakeFirstOrThrow();
     return itemJson(row as ItemRow);

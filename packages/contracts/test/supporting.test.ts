@@ -28,8 +28,9 @@ import type { SuiteInstance } from '../src/suites/instance.ts';
 import { type KeyWrapperDriver, keyWrapperContract } from '../src/suites/key-wrapper.ts';
 import { type MailerDriver, mailerContract } from '../src/suites/mailer.ts';
 import { type SearchIndexDriver, searchIndexContract } from '../src/suites/search-index.ts';
+
 import { type TextModelDriver, textModelContract } from '../src/suites/text-model.ts';
-import { BlobTooLargeError } from '../src/vendors/blob-store.ts';
+import { attachmentDisposition, BlobTooLargeError } from '../src/vendors/blob-store.ts';
 import {
   type Credential,
   type CredentialOf,
@@ -860,6 +861,20 @@ describe('FakeBlobStore controls', () => {
       { key: 'p/Ａ', at: '2026-12-04T09:00:00.000Z' },
       { key: 'p/\u{1F600}', at: '2026-12-04T09:00:00.000Z' },
     ]);
+  });
+
+  it('names a download by its last part only, and never lets a name change what it is (Q279)', () => {
+    expect(attachmentDisposition()).toBe('attachment');
+    expect(attachmentDisposition(' \u202E\n ')).toBe('attachment');
+    expect(attachmentDisposition('../../etc/a "b";x=1\r\n.txt')).toBe(
+      `attachment;filename="a__b__x_1.txt";filename*=UTF-8''a%20%22b%22%3Bx%3D1.txt`,
+    );
+    expect(attachmentDisposition('C:\\tmp\\bill\u202Efdp.exe')).toBe(
+      `attachment;filename="billfdp.exe";filename*=UTF-8''billfdp.exe`,
+    );
+    const long = attachmentDisposition(`${'é'.repeat(400)}.pdf`);
+    expect(long).toContain(`${'_'.repeat(146)}.pdf"`);
+    expect(attachmentDisposition('\uD800.pdf')).toContain('%EF%BF%BD.pdf');
   });
 
   it('seeds objects, and reads back their bytes, keys and disposition', async () => {

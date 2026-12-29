@@ -19,6 +19,39 @@ export class BlobTooLargeError extends Error {
   }
 }
 
+/** The longest file name `attachmentDisposition` writes, in characters. */
+const FILE_NAME_MAX_CHARS = 150;
+
+/**
+ * The Content-Disposition of a download (10.9): always `attachment`, with the name to save the file as
+ * when there is one (QUESTIONS.md Q279). The name may come from a stranger, such as an email's
+ * attachment, so it is only ever a name: folders before it, control characters and the invisible
+ * characters that can make `exe.pdf` read as `pdf.exe` are left out. It holds no space, which a signed
+ * URL's query could carry in two ways.
+ */
+export function attachmentDisposition(fileName?: string): string {
+  const base = (fileName ?? '').split(/[\\/]/).at(-1) ?? '';
+  const clean = Array.from(
+    base
+      .toWellFormed()
+      .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '')
+      .trim(),
+  );
+  if (clean.length === 0) return 'attachment';
+  const dot = clean.lastIndexOf('.');
+  const ending = dot > 0 && clean.length - dot <= 20 ? clean.slice(dot) : [];
+  const name =
+    clean.length <= FILE_NAME_MAX_CHARS
+      ? clean.join('')
+      : [...clean.slice(0, FILE_NAME_MAX_CHARS - ending.length), ...ending].join('');
+  const plain = name.replace(/[^A-Za-z0-9._-]/g, '_');
+  const encoded = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (one) => `%${one.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment;filename="${plain}";filename*=UTF-8''${encoded}`;
+}
+
 export interface BlobStore {
   readonly id: 'r2' | 's3';
   put(key: string, body: ReadableStream<Uint8Array>, meta?: { contentType: string }): Promise<void>;
@@ -41,8 +74,11 @@ export interface BlobStore {
   list(prefix: string): AsyncIterable<{ key: string; size: number; at: Date }>;
   /** A signed PUT URL that fixes the content type (10.9, step 2). */
   signPut(key: string, contentType: string, ttlSeconds: number): Promise<string>;
-  /** A signed GET URL, served as an attachment (10.9, downloads). */
-  signGet(key: string, ttlSeconds: number): Promise<string>;
+  /**
+   * A signed GET URL, served as an attachment (10.9, downloads), under `fileName` when given
+   * (`attachmentDisposition`), else under the key's last part.
+   */
+  signGet(key: string, ttlSeconds: number, fileName?: string): Promise<string>;
   /** A read-only API check (13.4). Throws a VendorError. */
   check(): Promise<void>;
 }

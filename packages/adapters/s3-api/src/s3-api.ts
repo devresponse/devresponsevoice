@@ -16,12 +16,19 @@
 //   errors inside a 200 answer become `failedKeys` (7.7 deletion step 4; Q14).
 // - `list`: ListObjectsV2, following continuation tokens.
 // - `signPut`: a presigned PutObject that signs the content type, so another type is refused (10.9).
-// - `signGet`: a presigned GetObject that asks for `Content-Disposition: attachment` (10.9, downloads).
+// - `signGet`: a presigned GetObject that asks for `Content-Disposition: attachment`, with the file's name
+//   when one is given (10.9, downloads; contracts Q279).
 // - `check`: a ListObjectsV2 of at most one key: read-only (13.4; Q13).
 
 import { createHash } from 'node:crypto';
 import type { Secret, VendorFailureKind } from '@devresponse/voice-contracts';
-import { type BlobStore, BlobTooLargeError, failureKindForStatus, VendorError } from '@devresponse/voice-contracts';
+import {
+  attachmentDisposition,
+  type BlobStore,
+  BlobTooLargeError,
+  failureKindForStatus,
+  VendorError,
+} from '@devresponse/voice-contracts';
 import { AwsV4Signer } from 'aws4fetch';
 
 /** The `fetch` the store sends its requests with; tests pass their vendor fake's. */
@@ -223,9 +230,15 @@ export class S3ApiStore implements BlobStore {
     return this.#presign('PUT', key, ttlSeconds, { 'content-type': contentType }, {});
   }
 
-  async signGet(key: string, ttlSeconds: number): Promise<string> {
+  async signGet(key: string, ttlSeconds: number, fileName?: string): Promise<string> {
     this.#checkKey(key);
-    return this.#presign('GET', key, ttlSeconds, {}, { 'response-content-disposition': 'attachment' });
+    return this.#presign(
+      'GET',
+      key,
+      ttlSeconds,
+      {},
+      { 'response-content-disposition': attachmentDisposition(fileName) },
+    );
   }
 
   async check(): Promise<void> {

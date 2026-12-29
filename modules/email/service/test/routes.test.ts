@@ -4,7 +4,19 @@
 
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { asEmail, type Harness, harness, mailbox, ORG_A, ORG_B, reset, send, tokenOf } from './helpers.ts';
+import {
+  addContact,
+  asCore,
+  asEmail,
+  type Harness,
+  harness,
+  mailbox,
+  ORG_A,
+  ORG_B,
+  reset,
+  send,
+  tokenOf,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 let h: Harness;
@@ -139,6 +151,65 @@ describe('/v1/email/threads', () => {
     expect(body.body).toEqual({ id: answer.messageId, text: 'Yes.' });
     expect((await h.as(ORG_A, 'GET', '/v1/email/threads/emt_none/messages')).status).toBe(404);
     expect((await h.as(ORG_A, 'GET', '/v1/email/messages/eml_none/body')).status).toBe(404);
+  });
+
+  it('names who a thread is with: the contact, else the name on their latest mail', async () => {
+    const box = await mailbox(h, ORG_A, 'hello@mail.maple.test');
+    const names = async () =>
+      (await h.as(ORG_A, 'GET', '/v1/email/threads')).body.items.map((one: { person_name: string }) => one.person_name);
+    await send(h, ORG_A, { to: 'zoe@example.com', subject: 'Hi', bodyText: 'x' });
+    expect(await names()).toEqual([null]);
+    h.clock.advance(60_000);
+    await h.inbound(tokenOf(box), { from: 'Ana R <ana@example.com>', subject: 'Q', text: 'Open?' });
+    expect(await names()).toEqual(['Ana R', null]);
+    await addContact(database, ORG_A, 'con_zoe', ['zoe@example.com']);
+    await asCore(database, (trx) =>
+      trx.updateTable('core.contacts').set({ display_name: 'Zoe Lind' }).where('id', '=', 'con_zoe').execute(),
+    );
+    await asEmail(database, (trx) =>
+      trx
+        .updateTable('email.threads')
+        .set({ contact_id: 'con_zoe' })
+        .where('counterpart', '=', 'zoe@example.com')
+        .execute(),
+    );
+    expect(await names()).toEqual(['Ana R', 'Zoe Lind']);
+  });
+
+  it('reads one mail, and gives a link to an attached file under its own name', async () => {
+    const box = await mailbox(h, ORG_A, 'hello@mail.maple.test');
+    const mail = await h.inbound(tokenOf(box), {
+      from: 'ana@example.com',
+      subject: 'Plan',
+      text: 'Attached',
+      attachments: [
+        { name: 'plan été.pdf', type: 'application/pdf', content: Buffer.from('%PDF-1').toString('base64') },
+      ],
+    });
+    const path = `/v1/email/messages/${mail.body.message_id}`;
+    const read = await h.as(`${ORG_A}:read`, 'GET', path);
+    expect(read.body).toMatchObject({ id: mail.body.message_id, attachments: [{ file_name: 'plan été.pdf' }] });
+    const file = `${path}/attachments/${read.body.attachments[0].id}/file`;
+
+    const link = await h.as(`${ORG_A}:read`, 'GET', file, undefined, { accept: 'application/json' });
+    expect(link.status).toBe(200);
+    expect(link.body.expires_at).toBe(new Date(h.clock.now().getTime() + 300_000).toISOString());
+    const served = await h.r2.downloadThroughSignedUrl(link.body.url);
+    if (served.status !== 200) throw new Error('the link does not work');
+    expect(new TextDecoder().decode(served.body)).toBe('%PDF-1');
+    expect(served.contentType).toBe('application/pdf');
+    expect(served.disposition).toBe(`attachment;filename="plan__t_.pdf";filename*=UTF-8''plan%20%C3%A9t%C3%A9.pdf`);
+    const redirect = await h.request('GET', file, { token: ORG_A });
+    expect(redirect.status).toBe(302);
+
+    // Another organization, another mail's file, no permission, and a file retention deleted.
+    expect((await h.as(ORG_B, 'GET', path)).status).toBe(404);
+    expect((await h.as(ORG_B, 'GET', file)).status).toBe(404);
+    const second = await h.inbound(tokenOf(box), { from: 'ana@example.com', subject: 'Other', text: 'x' });
+    expect((await h.as(ORG_A, 'GET', file.replace(mail.body.message_id, second.body.message_id))).status).toBe(404);
+    expect((await h.request('GET', file)).status).toBe(401);
+    for (const key of h.r2.keys()) await h.r2.delete(key);
+    expect((await h.as(ORG_A, 'GET', file)).status).toBe(404);
   });
 
   it('reads a text from the store that held it before a switch', async () => {

@@ -4,8 +4,17 @@
 
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
-import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
-import { Id, IdParams, Stamps, Timestamp, text } from '../shared.ts';
+import { defineRoute, emptyResponse, jsonResponse, redirectResponse } from '../../route.ts';
+import {
+  Id,
+  IdParams,
+  PersonName,
+  SIGNED_URL_DESCRIPTION,
+  SignedUrlSchema,
+  Stamps,
+  Timestamp,
+  text,
+} from '../shared.ts';
 
 const tags = ['Email'];
 
@@ -131,6 +140,7 @@ export const EmailThreadSchema = z
     counterpart: z.string().meta({ description: 'The address the organization writes with in this thread.' }),
     subject: z.string().nullable(),
     contact_id: Id.nullable().meta({ description: 'The contact the counterpart is, when one is known.' }),
+    person_name: PersonName,
     message_count: z.number().int().nonnegative(),
     last_message_at: Timestamp,
     ...Stamps,
@@ -210,6 +220,38 @@ export const listEmailThreadMessages = defineRoute(
   },
 );
 
+export const getEmailMessage = defineRoute(
+  { group: 'email.threads' },
+  {
+    method: 'get',
+    path: '/v1/email/messages/{id}',
+    operationId: 'getEmailMessage',
+    tags,
+    summary: 'One mail with its attachments',
+    request: { params: IdParams },
+    responses: { 200: jsonResponse(EmailMessageSchema, 'The mail.') },
+  },
+);
+
+export const getEmailAttachmentFile = defineRoute(
+  { group: 'email.threads' },
+  {
+    method: 'get',
+    path: '/v1/email/messages/{id}/attachments/{attachment_id}/file',
+    operationId: 'getEmailAttachmentFile',
+    tags,
+    summary: 'An attached file: a redirect to a signed URL valid 5 minutes, as an attachment',
+    description: `${SIGNED_URL_DESCRIPTION} The file is as the sender sent it: nothing has checked it for malware. Answers 404 once retention deleted it.`,
+    request: {
+      params: IdParams.extend({ attachment_id: Id.meta({ param: { name: 'attachment_id', in: 'path' } }) }),
+    },
+    responses: {
+      200: jsonResponse(SignedUrlSchema, 'The signed URL, when asked with `Accept: application/json`.'),
+      302: redirectResponse('Redirect to the file.'),
+    },
+  },
+);
+
 export const getEmailMessageBody = defineRoute(
   { group: 'email.threads' },
   {
@@ -232,5 +274,7 @@ export const EMAIL_ROUTES = [
   deleteEmailMailbox,
   listEmailThreads,
   listEmailThreadMessages,
+  getEmailMessage,
   getEmailMessageBody,
+  getEmailAttachmentFile,
 ] as const;

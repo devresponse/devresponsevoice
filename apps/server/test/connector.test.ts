@@ -478,7 +478,13 @@ describe("an organization's connector", () => {
       await run('work_inbox', 'patchInboxConversation', { id, status: 'done' });
       await run('delete_record', 'deleteInboxLabel', { id: label.data.id });
       await refusal(run('read_inbox', 'getEmailMessageBody', { id: 'eml_none' }), 'not_found');
-      done.add('getEmailMessageBody');
+      await refusal(run('read_inbox', 'getEmailMessage', { id: 'eml_none' }), 'not_found');
+      await refusal(
+        run('read_inbox', 'getEmailAttachmentFile', { id: 'eml_none', attachment_id: 'ema_none' }),
+        'not_found',
+      );
+      expect((await run('read_inbox', 'listInboxTeammates')).data).toEqual({ items: [] });
+      for (const one of ['getEmailMessageBody', 'getEmailMessage', 'getEmailAttachmentFile']) done.add(one);
     },
     LONG,
   );

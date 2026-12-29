@@ -8,7 +8,7 @@ import { E164Schema } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { CURSOR_MAX_LENGTH, PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
-import { Id, IdParams, Stamps, Timestamp, text } from '../shared.ts';
+import { Id, IdParams, PersonName, Stamps, Timestamp, text } from '../shared.ts';
 
 const tags = ['Inbox'];
 
@@ -71,8 +71,9 @@ export const InboxConversationSchema = z
       description:
         "Before a contact is known, who it is with: `phone:+15145550100`, `email:ana@example.com`, `chat:<chat conversation id>`, `telegram:<account>` or `whatsapp:<account>`. Null when there's a contact.",
     }),
+    person_name: PersonName,
     status: InboxStatusSchema,
-    assignee_id: z.string().nullable(),
+    assignee_id: z.string().nullable().meta({ description: 'A kit user ID; `GET /v1/inbox/teammates` names them.' }),
     snoozed_until: Timestamp.nullable(),
     subject: z.string().nullable(),
     preview: z.string().nullable().meta({ description: "The latest item's first 280 characters." }),
@@ -109,7 +110,11 @@ export const InboxItemSchema = z
     author_id: z.string().nullable(),
     author_name: z.string().nullable(),
     subject: z.string().nullable(),
-    preview: z.string().nullable(),
+    preview: z.string().nullable().meta({ description: 'The first 280 characters.' }),
+    note_text: z
+      .string()
+      .nullable()
+      .meta({ description: "A note's whole text; null for every other item, whose text its own module keeps." }),
     body_ref: z.string().nullable(),
     attachments: z.array(z.unknown()),
     delivery: z.enum(['pending', 'sent', 'delivered', 'failed']).nullable(),
@@ -254,6 +259,16 @@ export const InboxReplySchema = z
     requested_at: Timestamp,
   })
   .meta({ id: 'InboxReply' });
+
+export const InboxTeammateSchema = z
+  .object({
+    id: z
+      .string()
+      .meta({ description: "The person's kit user ID, as `assignee_id` and a note's `author_id` hold it." }),
+    name: z.string().nullable().meta({ description: 'Null when they have set none.' }),
+    email: z.string(),
+  })
+  .meta({ id: 'InboxTeammate' });
 
 const LabelParams = z.object({
   id: Id.meta({ param: { name: 'id', in: 'path' } }),
@@ -414,6 +429,25 @@ export const removeInboxConversationLabel = defineRoute(
   },
 );
 
+export const listInboxTeammates = defineRoute(
+  { group: 'inbox' },
+  {
+    method: 'get',
+    path: '/v1/inbox/teammates',
+    operationId: 'listInboxTeammates',
+    tags,
+    summary: 'The people a conversation can be assigned to',
+    description:
+      "The organization's active members who may read calls, and so the inbox, as the kit names them now or did in the last 10 minutes. Answers 503 while the kit can't be reached.",
+    responses: {
+      200: jsonResponse(
+        z.object({ items: z.array(InboxTeammateSchema) }).meta({ id: 'InboxTeammates' }),
+        'The teammates, all of them.',
+      ),
+    },
+  },
+);
+
 export const listInboxLabels = defineRoute(
   { group: 'inbox' },
   {
@@ -534,6 +568,7 @@ export const INBOX_ROUTES = [
   markInboxConversationRead,
   addInboxConversationLabel,
   removeInboxConversationLabel,
+  listInboxTeammates,
   listInboxLabels,
   createInboxLabel,
   patchInboxLabel,

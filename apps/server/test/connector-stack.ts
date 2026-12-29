@@ -149,7 +149,9 @@ export class StandInKit {
     if (input === `${KIT}/api/auth/jwks`) return Response.json(await this.jwks('app'));
     const org = input.split('/api/v1/organizations/')[1];
     if (org !== undefined) {
-      const name = this.organizations.get(decodeURIComponent(org));
+      const id = decodeURIComponent(org);
+      const member = [...this.people.values()].flatMap((one) => one.organizations).find((one) => one.id === id);
+      const name = this.organizations.get(id) ?? member?.name;
       if (name === undefined) return new Response(null, { status: 404 });
       return Response.json({
         organization: { id: org, name, status: 'active', owners: [], billing_managers: [], call_readers: [] },

@@ -20,6 +20,9 @@ consistent with them, and it never writes another module's tables. What the team
 - `src/conversations.ts`, `src/labels.ts`, `src/views.ts`, `src/routes.ts`: the `/v1/inbox` routes
   (catalog `packages/api-kit/src/catalog/v1/inbox.ts`, route group `inbox`: reads need
   `voice.calls.read`, changes `voice.calls.manage`).
+  A conversation's `person_name` is its contact's name (read from core), else the name the person gave
+  on their latest item; `GET /v1/inbox/teammates` is the kit's list of members who may read calls
+  (`PeopleDirectory`, cached 10 minutes); a note comes back whole in its item's `note_text`.
 - `src/events.ts`: the inbox's events.
 - `src/jobs.ts`, `src/unsnooze.ts`, `src/rebuild.ts`: `inbox.unsnooze` (every minute),
   `inbox.partitions` (daily), `inbox.rebuild` (on demand).
