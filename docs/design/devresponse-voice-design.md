@@ -83,7 +83,7 @@ Appendices: [A. Bun check](#appendix-a-bun-check) · [B. Facts carried over from
 | Host and database | Railway (Docker) | AWS ca-central-1 (same images), restored from backups at a second provider | Coded by end of phase 3; continuous backups from phase 1 |
 | Embeddings, storage, DNS | One provider each | A second adapter each | Coded by end of phase 3 |
 | Knowledge search index | Postgres (full-text + pgvector) | **turbopuffer, then Kosha** | turbopuffer Ready by end of phase 3; Kosha Coded. When either runs live, Postgres is the automatic fallback |
-| Payments | Polar | **Stripe, then Paddle** | Coded by end of phase 4 (billing) |
+| Payments | Stripe | **Authorize.net** | Coded by end of phase 4 ([billing design](billing-design.md)) |
 
 Every fallback is Coded by the end of phase 3, except payments, which arrive with billing in phase 4. A fallback is made Ready only when it can carry the load it would receive, which is why ElevenLabs (4–40 calls at once below Enterprise) stays Coded until needed. Switching back to a primary is always manual. Existing phone numbers stay with the carrier that holds them, so a carrier switch covers new numbers, outbound calls and SMS.
 
@@ -1424,6 +1424,8 @@ A phone line that fails is the outage customers notice first, so Voice is run to
 
 ## 14. Billing
 
+> **Replaced on December 30, 2026.** Yuri approved [Billing design: tiers, AI credits and payments](billing-design.md), which wins wherever it differs from this section: one balance of AI credits in place of separate allowances and overage, tiers as plan roles, trials and our own promo codes, and Stripe then Authorize.net in place of Polar, Stripe and Paddle. What it doesn't mention stays as written here.
+
 Billing is its own phase (phase 4). Until it ships, organizations run on **managed plans**: the operator sets each organization's allowances, the limits in 14.5 already apply from phase 1, and any charges are invoiced by hand. The design keeps what works in the current product's Polar billing and fixes its three known problems: the allowance resets on the 1st instead of at renewal, edited plans stop matching invoices, and usage is counted in Redis.
 
 ### 14.1 Requirements
@@ -1857,9 +1859,7 @@ devresponsevoice/
     knowledge/service/           W1-KNOW  facts (hours, closures, FAQs; a searchable copy of services), documents (lifecycle, deletion), search, index outbox (and adapters/search-postgres)
     knowledge/parser/            W1-PARSE parser service: file checks, ZIP and XML preflight, extraction, OCR, limits
     billing/limits/              W1-LIM   managed plans and limits (phase 1)
-    billing/catalog/             W4-CAT
-    billing/rating/              W4-RATE
-    billing/api/                 W4-BAPI
+    billing/service/             W4-BILL  catalog, credits, tiers, trials, promo codes, orders and payments (billing-design.md)
     ops/failover/                W1-FAIL
     ops/credentials/             W1-CRED
     ops/observability/           W1-OPS   SLOs, probes, alerts as code
@@ -2052,13 +2052,10 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 
 | ID | Package | Read | Owns | Builds | Size | Done when |
 | --- | --- | --- | --- | --- | --- | --- |
-| **W4-CAT** | Catalog | 14.3, 14.7 | `modules/billing/catalog` | `catalog.json`, plan, apply and verify, versioned prices, daily drift check | ~400 | Editing a sold price creates a version |
-| **W4-RATE** | Rating and ledger | 14.4, 14.7, 14.8 | `modules/billing/rating` | Rating, `billing_ledger`, report job, cycle close, reconciliation, invoice comparison, `cost_ledger` and margins | ~900 | The billing rating tests in section 16 |
-| **W4-POLAR** | Polar adapter | 14.2 | `adapters/billing-polar` | `BillingProvider` for Polar | ~400 | Contract suite; sandbox checkout |
-| **W4-STRIPE** | Stripe adapter (Coded) | 14.2 | `adapters/billing-stripe` | `BillingProvider` for Stripe with billing meters; the tax-registration runbook | ~400 | Contract suite |
-| **W4-PADDLE** | Paddle adapter (Coded) | 14.2 | `adapters/billing-paddle` | `BillingProvider` for Paddle, with charges at cycle close | ~300 | Contract suite |
-| **W4-BAPI** | Billing API and states | 14.5, 14.6, 14.9 | `modules/billing/api` | `/v1/billing/*`, `/v1/ops/billing/*`, provider webhooks, account states and the past-due grace period | ~600 | Webhooks replayed, duplicated and out of order |
-| **W4-UI** | Plan and billing screens | 14.6 | `app-voice` billing screens | Plans, usage, cap, invoices, portal link; operator accounts, credits, margins | ~700 | End-to-end on staging with the Polar sandbox |
+| **W4-BILL** | Billing service | [Billing design](billing-design.md) | `modules/billing/service` | The catalog and its rates; credit lots, holds and the ledger; entitlements per tier; trials, promo codes and gifts; orders, subscriptions and payment messages; `/v1/billing/*`, `/v1/ops/billing/*`; the nightly check | ~5,000 | Concurrent uses never overspend, and balances match their rows after forced crashes |
+| **W4-STRIPE** | Stripe adapter (live) | [Billing design](billing-design.md), 6 | `adapters/billing-stripe` | `BillingProvider` for Stripe | ~600 | Contract suite; test cards |
+| **W4-ANET** | Authorize.net adapter (Coded) | [Billing design](billing-design.md), 6 | `adapters/billing-authorizenet` | `BillingProvider` for Authorize.net: saved cards, with our own renewals | ~600 | Contract suite |
+| **W4-UI** | Plan and billing screens | 14.6 | `app-voice` billing screens | Plan and billing, credit history, locked features, invoices; operator accounts, gifts, promo campaigns, margins | ~1,500 | End-to-end on staging with Stripe's test mode |
 
 #### Wave 5: API, screens and campaigns (release 5)
 
@@ -2103,7 +2100,7 @@ The integrator runs these on `main` after a wave's packages merge. The next wave
 | **Check 1 (inbound)** | A full inbound call: webhook → accept → sideband → a tool call that books an appointment → transcript turns → `call.turn` on the events stream → the call shows live in the Voice UI. Also: a document with a scanned page is uploaded, processed and found by a call's search, then deleted with every store verified; an organization out of minutes goes to the safety net; a runner killed mid-call is taken over; a drained deploy keeps the call; an organization's bad key falls back to the default; a callback a caller asks for is held for the staff, and "stop calling me" puts the number on the do-not-call list; a restore drill that replays deletions; a load test and 24-hour soak. **Then the pilot** |
 | **Check 2 (outbound)** | A callback task dials on Out-A; an injected pre-ring failure moves to Out-B; voicemail is detected; opt-out writes do-not-call; 100 team calls |
 | **Check 3 (fallbacks)** | An OpenAI outage drill moves inbound to Ultravox within capacity and the rest to the safety net; carrier drill to Telnyx; a search index switch to turbopuffer and back; switch-back by command; restore into AWS |
-| **Check 4 (billing)** | Checkout on the Polar sandbox; usage → ledger → provider; an invoice matches the ledger; past-due grace; Stripe and Paddle pass the contract suite |
+| **Check 4 (billing)** | Checkout in Stripe's test mode; usage → credits; a payment matches its order; past-due grace; Stripe and Authorize.net pass the contract suite |
 | **Check 5** | Campaign on staging with pacing; CLI against staging; every endpoint implemented |
 
 

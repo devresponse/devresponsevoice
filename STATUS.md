@@ -120,12 +120,9 @@ The adapters W3-UV, W3-EL, W3-TX, W3-TPUF and W3-KOSHA can start any time after 
 
 | ID | Package | Owner | Branch | State | Blockers and change requests |
 | --- | --- | --- | --- | --- | --- |
-| W4-CAT | Catalog | | | Not started | Prices wait for H2 |
-| W4-RATE | Rating and ledger | | | Not started | |
-| W4-POLAR | Polar adapter | | | Not started | |
-| W4-STRIPE | Stripe adapter (Coded) | | | Not started | |
-| W4-PADDLE | Paddle adapter (Coded) | | | Not started | |
-| W4-BAPI | Billing API and states | | | Not started | |
+| W4-BILL | Billing service: credits, tiers, trials, promo codes, orders | Integrator | `wp/integrator-billing-*` | In progress | Design approved December 30, 2026; steps in `docs/briefs/W4-BILL.md` |
+| W4-STRIPE | Stripe adapter (live) | | | Not started | |
+| W4-ANET | Authorize.net adapter (Coded) | | | Not started | |
 | W4-UI | Plan and billing screens, in `devresponse/devresponseapps` | | | Not started | |
 
 ## Wave 5: API, screens and campaigns (release 5)

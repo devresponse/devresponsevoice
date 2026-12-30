@@ -362,23 +362,11 @@
       "kind": "domain"
     },
     {
-      "path": "modules/billing/catalog",
-      "name": "@devresponse/voice-billing-catalog",
-      "owner": "W4-CAT",
+      "path": "modules/billing/service",
+      "name": "@devresponse/voice-billing-service",
+      "owner": "W4-BILL",
       "kind": "domain",
-      "note": "Holds billing/catalog.json (design 14.3). See QUESTIONS.md."
-    },
-    {
-      "path": "modules/billing/rating",
-      "name": "@devresponse/voice-billing-rating",
-      "owner": "W4-RATE",
-      "kind": "domain"
-    },
-    {
-      "path": "modules/billing/api",
-      "name": "@devresponse/voice-billing-api",
-      "owner": "W4-BAPI",
-      "kind": "domain"
+      "note": "Catalog, credits, tiers, trials, promo codes, orders and payments (docs/design/billing-design.md)."
     },
     {
       "path": "modules/ops/drills",
@@ -524,21 +512,15 @@
       "kind": "adapter"
     },
     {
-      "path": "packages/adapters/billing-polar",
-      "name": "@devresponse/voice-adapter-billing-polar",
-      "owner": "W4-POLAR",
-      "kind": "adapter"
-    },
-    {
       "path": "packages/adapters/billing-stripe",
       "name": "@devresponse/voice-adapter-billing-stripe",
       "owner": "W4-STRIPE",
       "kind": "adapter"
     },
     {
-      "path": "packages/adapters/billing-paddle",
-      "name": "@devresponse/voice-adapter-billing-paddle",
-      "owner": "W4-PADDLE",
+      "path": "packages/adapters/billing-authorizenet",
+      "name": "@devresponse/voice-adapter-billing-authorizenet",
+      "owner": "W4-ANET",
       "kind": "adapter"
     },
     {
