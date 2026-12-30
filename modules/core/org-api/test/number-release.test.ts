@@ -229,6 +229,43 @@ describe('phone numbers beyond the plan', () => {
     expect(await numbers()).toEqual([[A, null]]);
   });
 
+  it('keep their last week, and get the last warning again, after a suspension that went past their date', async () => {
+    await buys(A);
+    onFree();
+    await look();
+    await days(24);
+    expect(mailer.sent).toHaveLength(2);
+    // Nothing can be bought meanwhile.
+    limits.seedAccount(ORG, { state: 'free', suspended: true });
+    expect(await days(20)).toBe('suspended');
+    onFree();
+    expect(await days(1)).toEqual({ warned: 1, released: 0 });
+    expect(mailer.sent.at(-1)?.subject).toBe('Last reminder: your phone number will be released on January 29, 2027');
+    expect(mailer.sent).toHaveLength(3);
+    expect(await days(5)).toEqual({ warned: 0, released: 0 });
+    expect(await days(1)).toEqual({ warned: 0, released: 1 });
+  });
+
+  it('stay when a plan is bought while the one before them is released', async () => {
+    await buys(A, B);
+    onFree();
+    await look();
+    await days(29);
+    const bound = carrier.bound.bind(carrier);
+    carrier.bound = (binding) => {
+      const one = bound(binding);
+      const release = one.releaseNumber.bind(one);
+      one.releaseNumber = async (id) => {
+        await release(id);
+        onPlan('starter');
+      };
+      return one;
+    };
+    expect(await days(1)).toEqual({ warned: 0, released: 1 });
+    expect(await days(1)).toEqual({ warned: 0, released: 0 });
+    expect(await numbers()).toEqual([[B, null]]);
+  });
+
   it('are not the ones in the organization’s own account at the carrier', async () => {
     await buys(A);
     credentials.save(

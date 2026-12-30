@@ -178,6 +178,7 @@ export type FreeReason =
   | 'unanswered'
   | 'under_10_seconds'
   | 'verification_code'
+  | 'broken_off'
   | 'not_priced';
 
 /** A row of billing.usage to write and charge. */
@@ -749,6 +750,8 @@ export class BillingLimitsService implements BillingLimits {
       if (milli !== null) {
         if (!lock) return this.#load(db, tx, true);
         await this.#bringMonth(db, tx.orgId, account, milli, now);
+      } else if (account.state !== 'trial' && (await this.#keepsMonth(db, tx.orgId, account, effect, lock))) {
+        return this.#load(db, tx, true);
       }
     }
     let month = await selectMonth(db, tx.orgId, account.cycleStart);
@@ -758,6 +761,44 @@ export class BillingLimitsService implements BillingLimits {
       if (month === undefined) throw new Error('unreachable: the month was just written');
     }
     return { account, month: parseMonth(month), effect, terms, timeZone: org.timezone, orgName: org.name, now };
+  }
+
+  /**
+   * A paid month that waits for its payment: what is left of the last one stays until the payment comes,
+   * or until the days of grace are over. Answers whether that takes the lock.
+   */
+  async #keepsMonth(
+    db: BillingTransaction,
+    orgId: OrgId,
+    account: LimitsAccount,
+    effect: BillingAccountEffect,
+    lock: boolean,
+  ): Promise<boolean> {
+    if (account.creditedCycle === null) return false;
+    const until = effect.graceEndsAt ?? monthLotEnd(account);
+    const rows = await db
+      .selectFrom('billing.credit_lots')
+      .select('id')
+      .where('org_id', '=', orgId)
+      .where('kind', '=', 'plan')
+      .where('remaining', '>', '0')
+      .where('starts_at', '>=', account.creditedCycle)
+      .where('starts_at', '<', account.cycleStart)
+      .where('expires_at', '<>', until)
+      .execute();
+    if (rows.length === 0) return false;
+    if (!lock) return true;
+    await db
+      .updateTable('billing.credit_lots')
+      .set({ expires_at: until })
+      .where('org_id', '=', orgId)
+      .where(
+        'id',
+        'in',
+        rows.map((row) => row.id),
+      )
+      .execute();
+    return false;
   }
 
   /** Grants the month's credits, once, and writes off what is left of the months before it. */

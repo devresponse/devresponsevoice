@@ -477,8 +477,8 @@ export const BILLING_CREDITS = {
   /** How long a hold lasts without news of what holds it: a process that died gives its credits back. */
   HOLD_MS: 900_000,
   /**
-   * How long a month's unused credits outlive it, until the next month's come: minutes, for the job that
-   * opens it, or a day at most, for a payment on its way.
+   * How long a month's unused credits outlive it, for the job that opens the next one. While that one
+   * waits for its payment they stay, until it is paid or the days of grace end.
    */
   LATE_PAYMENT_MS: 86_400_000,
   /** "Staff emails (fair-use limit)": the most an organization sends in 24 hours. */

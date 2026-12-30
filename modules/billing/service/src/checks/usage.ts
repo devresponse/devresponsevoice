@@ -53,10 +53,11 @@ const SOURCES: readonly Source[] = [
   {
     module: 'chat',
     kind: 'reply_not_counted',
+    // An instant answer, or the line that a request was sent, never costs anything.
     uses: (from, to, last) => sql<Use>`
       select id, org_id, created_at as at from chat.messages
        where created_at >= ${from} and created_at < ${to} and id > ${last}
-         and answered_by in ('ai', 'instant') order by id limit ${PAGE}`,
+         and answered_by = 'ai' order by id limit ${PAGE}`,
     counted: inUsage('chat'),
   },
 ];

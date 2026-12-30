@@ -253,6 +253,8 @@ async function decide(
     started_at: now,
   };
   const callId = newId('call');
+  const limits = domain(s, 'limits');
+  const paidBy = paidByOf(hook.credential);
   const refuse = async (status: 503 | 603, outcome: 'blocked' | InboundLimitReason): Promise<Decision> => {
     const id = callId;
     await scoped(tx, async (db) => {
@@ -265,22 +267,19 @@ async function decide(
         data: { call_id: id, agent_id: agentId, direction: 'inbound', task_id: null, outcome, billed_seconds: 0 },
       });
     });
+    // Recorded and free. It gives back what the call holds.
+    await limits.countCall(tx, unansweredCall(id, call.engine, paidBy));
     s.logger.info('call_setup.refused', { call_id: id, outcome, sip_status: status });
     return { kind: 'refused', status };
   };
 
   if (contact?.blockedAt != null) return refuse(SIP_REJECT_STATUS.BLOCKED_CALLER, 'blocked');
-  const limits = domain(s, 'limits');
-  const paidBy = paidByOf(hook.credential);
   const check = await limits.checkInbound(tx, { paidBy });
   if (!check.allowed) return refuse(SIP_REJECT_STATUS.PASS_ON, check.reason);
   // The credits of the call's first minutes are held with the call's row, so calls that arrive together
   // can't all count on the same ones. The runner's clock goes on from here, and the finish settles it.
   const hold = await limits.clock(tx, { callId, direction: 'inbound', paidBy, connectedSeconds: 0 });
-  if (hold.secondsLeft <= 0) {
-    await limits.countCall(tx, unansweredCall(callId, call.engine, paidBy));
-    return refuse(SIP_REJECT_STATUS.PASS_ON, 'out_of_minutes');
-  }
+  if (hold.secondsLeft <= 0) return refuse(SIP_REJECT_STATUS.PASS_ON, 'out_of_minutes');
   const effect = await limits.effect(tx);
 
   const hours = referenceOpeningAt(await domain(s, 'knowledge').openingHours(tx), now);

@@ -453,6 +453,33 @@ describe('an inbound call that is refused', () => {
     expect(row?.outcome).toBe('suspended');
   });
 
+  it('counts each refused call as free, so the nightly check of billing misses none', async () => {
+    setup.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 0 });
+    await ring();
+    setup.limits.updateAccount(ORG_A, { suspended: true });
+    await ring();
+    await seedCaller(database, setup, ORG_A, { blocked: true });
+    await ring();
+    const rows = await callsOf(database, ORG_A);
+    expect(rows.map((row) => row.outcome).sort()).toEqual(['blocked', 'out_of_minutes', 'suspended']);
+    for (const { id } of rows) {
+      // Counting a call again answers how it was counted first.
+      const counted = await withOrg(database.db, ORG_A, (tx) =>
+        setup.limits.countCall(tx, {
+          callId: id,
+          direction: 'inbound',
+          vendor: 'openai',
+          paidBy: 'deployment',
+          answered: true,
+          rejected: false,
+          billedSeconds: 60,
+          transfersConnected: 0,
+        }),
+      );
+      expect(counted).toMatchObject({ free: 'rejected', billedSeconds: 0, chargedMilli: 0 });
+    }
+  });
+
   it('ends the row as engine_failed and passes the call on when the engine refuses the answer', async () => {
     setup.engine.failNext('answer', 'unavailable');
     const { engineCallId } = await ring();

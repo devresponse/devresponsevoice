@@ -7,6 +7,7 @@
 // the account to Free, tells the other modules, and sends the two reminders before that.
 
 import {
+  BILLING_CREDITS,
   DomainError,
   type EventSink,
   type OrgId,
@@ -20,6 +21,7 @@ import type { LimitsAccount } from './account.ts';
 import { ensureCatalog } from './catalog/apply.ts';
 import { milliOf } from './catalog/catalog.ts';
 import { closeEndedLots, grantCredits } from './credits/ledger.ts';
+import { needsSecondOperator } from './gifts.ts';
 import { localDate } from './months.ts';
 import { addNotice } from './notices.ts';
 import { useCode } from './promos/codes.ts';
@@ -33,11 +35,17 @@ export const TRIAL_LAST_DAY_MS = DAY_MS;
 /** The most organizations one run of `billing.trials` sends; the rest wait for the next run. */
 export const TRIALS_PER_RUN = 1_000;
 
-/** The trial an organization may have, and until when its business's claim holds it back. */
+/** The trial an organization may have, and what its business's claim holds back. */
 export interface TrialState {
   trial: TrialOffer;
+  /** When the claim is final; null once it is, or without one. */
   heldUntil: Date | null;
+  /** The business left this organization for good: nothing is sold or given to it any more. */
+  businessLeft: boolean;
 }
+
+/** Why an organization that its business left gets nothing new. */
+export const BUSINESS_LEFT = 'The business left this organization, so nothing new can be started for it.';
 
 /** What `account` may do about a trial at `now`. */
 export async function trialState(
@@ -48,18 +56,22 @@ export async function trialState(
 ): Promise<TrialState> {
   const enrolment = await db
     .selectFrom('billing.enrolments')
-    .select(['claim_final_at', 'trial_used'])
+    .select(['claim_final_at', 'trial_used', 'ended_at'])
     .where('org_id', '=', orgId)
     .executeTakeFirst();
+  const businessLeft = enrolment?.ended_at != null;
   const heldUntil =
     enrolment?.claim_final_at != null && enrolment.claim_final_at > now ? enrolment.claim_final_at : null;
   const offer = (status: TrialOffer['status'], dates: Partial<TrialOffer> = {}): TrialState => ({
     trial: { status, availableFrom: null, endsAt: null, ...dates },
     heldUntil,
+    businessLeft,
   });
   if (account.state === 'trial' && account.trialEndsAt !== null && account.trialEndsAt > now) {
     return offer('running', { endsAt: account.trialEndsAt });
   }
+  // The business may have its trial in the organization it is in now: not in this one.
+  if (businessLeft) return offer('unavailable');
   const own = await db
     .selectFrom('billing.trials')
     .select('id')
@@ -104,13 +116,24 @@ export async function startTrial<T>(
   await ensureCatalog(db, limits.catalog, limits.now());
   const done = await withOrg(db, orgId, async (tx) => {
     const before = await limits.snapshot(tx, { lock: true });
-    const { account, now } = before;
-    const { trial, heldUntil } = await scoped(tx, (trx) => trialState(trx, orgId, account, now));
+    const { account, effect, now } = before;
+    if (effect.suspended) throw new DomainError('not_allowed', 'This organization is suspended.');
+    const { trial, heldUntil, businessLeft } = await scoped(tx, (trx) => trialState(trx, orgId, account, now));
+    if (businessLeft) throw new DomainError('conflict', BUSINESS_LEFT);
     // An operator's trial is one more, so the business's own may be used; everything else holds for it too.
     const status =
       start.given !== undefined && trial.status === 'used' && isOnFree(before) ? 'available' : trial.status;
     if (status !== 'available') throw new DomainError('conflict', REFUSALS[status]);
     if (heldUntil !== null) throw new DomainError('conflict', REFUSALS.waiting);
+    if (start.given !== undefined) {
+      const milli = milliOf(start.given.credits ?? limits.catalog.file.trial.credits);
+      if (await scoped(tx, (trx) => needsSecondOperator(trx, orgId, milli, now))) {
+        throw new DomainError(
+          'not_allowed',
+          `With these credits the organization would get more than ${BILLING_CREDITS.GIFT_ALONE_CREDITS} in ${BILLING_CREDITS.GIFT_WINDOW_DAYS} days from one operator. Start the trial with fewer, and give the rest as credits, which a second operator approves.`,
+        );
+      }
+    }
     const started = await scoped(tx, (trx) => writeTrial(trx, limits, orgId, start, now));
     if (!started) return { taken: true as const };
     const { promo } = start;

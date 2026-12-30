@@ -11,7 +11,7 @@ import { addMonths } from '../months.ts';
 import { liveSubscription, settleMonth, startFreeMonths } from '../payments/subscriptions.ts';
 import type { BillingLimitsService } from '../service.ts';
 import { scoped } from '../tables.ts';
-import { startTrial, trialState } from '../trials.ts';
+import { BUSINESS_LEFT, startTrial, trialState } from '../trials.ts';
 import { countAttempt, holdCode, letGo, readCode, useCode } from './codes.ts';
 import { type CampaignRow, covers, lessDiscount, type RedemptionRow, saleDiscount } from './terms.ts';
 
@@ -70,7 +70,8 @@ export async function redeemCode<T>(
 async function mayRedeem(limits: BillingLimitsService, tx: OrgTransaction): Promise<void> {
   const { account, effect, now } = await limits.snapshot(tx);
   if (effect.suspended) throw new DomainError('not_allowed', 'This organization is suspended.');
-  const { heldUntil } = await scoped(tx, (db) => trialState(db, tx.orgId, account, now));
+  const { heldUntil, businessLeft } = await scoped(tx, (db) => trialState(db, tx.orgId, account, now));
+  if (businessLeft) throw new DomainError('conflict', BUSINESS_LEFT);
   if (heldUntil !== null) {
     throw new DomainError('conflict', "Codes can be used when this business's claim is final.");
   }

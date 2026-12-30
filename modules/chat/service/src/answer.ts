@@ -178,14 +178,17 @@ export async function* answerEvents(
   const words = WORDS[conversation.language];
   const messageId = newId('chatMessage');
   let stored = false;
-  // `vendor` is who made an answer to charge for.
-  const store = async (answer: Omit<StoredAnswer, 'id'> | null, vendor?: string): Promise<void> => {
+  // `by` is who made an AI answer, and whether it broke off.
+  const store = async (
+    answer: Omit<StoredAnswer, 'id'> | null,
+    by?: { vendor: string; brokeOff: boolean },
+  ): Promise<void> => {
     if (stored) return;
     stored = true;
     await withOrg(s.db, orgId, async (tx) => {
       await finishAnswer(tx, session, answer && { id: messageId, ...answer }, s.now());
-      if (answer?.ai != null && vendor !== undefined) {
-        await countReply(s, tx, messageId, { vendor, paidBy: answer.ai.paidBy });
+      if (answer?.ai != null && by !== undefined) {
+        await countReply(s, tx, messageId, { ...by, paidBy: answer.ai.paidBy });
       }
       if (answer?.answeredBy === 'instant') await countInstantAnswer(s, tx, messageId);
     });
@@ -208,11 +211,11 @@ export async function* answerEvents(
         const partial = async () => {
           const said = text.trim() !== '';
           const sources = sourcesOf(text, opened.facts.passages);
-          await store(
-            said ? { text, answeredBy: 'ai', sources, ai: { ...ai, usage } } : null,
-            failed ? undefined : opened.vendor,
-          );
-          if (!said || failed) await releaseReply(s, orgId, messageId);
+          await store(said ? { text, answeredBy: 'ai', sources, ai: { ...ai, usage } } : null, {
+            vendor: opened.vendor,
+            brokeOff: failed,
+          });
+          if (!said) await releaseReply(s, orgId, messageId);
         };
         try {
           for await (const event of opened.answer.events) {

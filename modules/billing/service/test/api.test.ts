@@ -178,6 +178,31 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
     expect(fresh.status).toBe(200);
   });
 
+  it('takes the ETag of a GET although a call came in between, and not after a change of the terms', async () => {
+    const api = app();
+    await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
+    const read = (headers = {}) =>
+      api.app.request(request('GET', PATH.replace('/managed', ''), 'operator', undefined, headers));
+    const etag = (await read()).headers.get('etag') ?? '';
+    expect((await read({ 'if-none-match': etag })).status).toBe(304);
+    const call = {
+      direction: 'inbound' as const,
+      paidBy: 'deployment' as const,
+      vendor: 'fake',
+      answered: true,
+      rejected: false,
+      billedSeconds: 60,
+      transfersConnected: 0,
+    };
+    await database.driver.inTransaction(ORG, (tx) => h.limits.countCall(tx, { callId: 'call_between', ...call }));
+    // Its credits changed, so nobody goes on seeing the old ones.
+    expect((await read({ 'if-none-match': etag })).status).toBe(200);
+    const more = { allowances: { ...PUT_BODY.allowances, voice_minutes: 1_500 } };
+    expect((await api.app.request(request('PUT', PATH, 'operator', more, { 'if-match': etag }))).status).toBe(200);
+    // Somebody else changed the terms since this page was read.
+    expect((await api.app.request(request('PUT', PATH, 'operator', PUT_BODY, { 'if-match': etag }))).status).toBe(412);
+  });
+
   it('refuses an organization with a paid subscription (409), one not enabled for Voice (404), and bad input (422)', async () => {
     const api = app();
     await seedAccount(database, ORG, accountSeed());
@@ -189,6 +214,11 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
     const negative = { allowances: { ...PUT_BODY.allowances, voice_minutes: -1 } };
     expect(
       (await api.app.request(request('PUT', `/v1/ops/billing/accounts/${OTHER}/managed`, 'operator', negative))).status,
+    ).toBe(422);
+    // More than a month's credits can be counted in.
+    const enormous = { allowances: { ...PUT_BODY.allowances, voice_minutes: Number.MAX_SAFE_INTEGER } };
+    expect(
+      (await api.app.request(request('PUT', `/v1/ops/billing/accounts/${OTHER}/managed`, 'operator', enormous))).status,
     ).toBe(422);
   });
 

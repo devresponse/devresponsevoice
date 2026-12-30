@@ -300,6 +300,17 @@ describe('buying a tier', () => {
     expect((await buy(PRO)).status).toBe(200);
   });
 
+  it('sells and gives nothing to an organization that its business left', async () => {
+    const enrolments = new EnrolmentService({ db: database.db, limits: shop.h.limits });
+    await enrolments.enrol(ORG, { productOrgId: OTHER, business: 'biz_1', version: 1, claimFinalAt: null });
+    await enrolments.end(ORG, OTHER);
+    const left = [409, 'The business left this organization, so nothing new can be started for it.'];
+    expect(detail(await buy(PRO))).toEqual(left);
+    expect(detail(await shop.call('POST', '/v1/billing/promo-codes/redeem', 'owner', { code: 'ANYCODE' }))).toEqual(
+      left,
+    );
+  });
+
   it('is closed while no provider is set up, and says so', async () => {
     expect((await shop.call('GET', '/v1/billing/plans', 'owner')).body.payments_open).toBe(true);
     openShop((now) => fakeProvider({ mode: null, now }));
@@ -403,6 +414,21 @@ describe('a renewal', () => {
 });
 
 describe('a payment that fails', () => {
+  it("leaves the last month's credits usable until the tier ends", async () => {
+    await bought(PRO);
+    await shop.leaveCredits(1_200);
+    await shop.driver.cards('card');
+    await renews();
+    for (const hours of [25, 5 * 24]) {
+      shop.h.clock.advance(hours * HOUR_MS);
+      await shop.sweep();
+      expect(await seen()).toEqual(['past_due', 'pro', 'plan 1200']);
+    }
+    shop.h.clock.advance(DAY_MS);
+    await shop.sweep();
+    expect(await seen()).toEqual(['free', 'free', 'plan 300']);
+  });
+
   it('keeps the tier for a week with outbound paused, reminds, and brings it back when it is paid', async () => {
     await bought(PRO);
     await spend();
@@ -723,9 +749,9 @@ describe('a lower tier, and canceling', () => {
     await shop.sweep();
     // On Free, but a late payment could still bring the tier back.
     expect((await account()).state).toBe('free');
-    const { etagOf } = await import('@devresponse/voice-api-kit');
     const now = await shop.call('GET', `/v1/ops/billing/accounts/${ORG}`, 'operator');
-    const answer = await shop.put(`/v1/ops/billing/accounts/${ORG}/managed`, 'operator', etagOf(now.body), {
+    expect(now.body.has_subscription).toBe(true);
+    const answer = await shop.call('PUT', `/v1/ops/billing/accounts/${ORG}/managed`, 'operator', {
       allowances: { voice_minutes: 0, text_segments: 0, transfers: 0, phone_numbers: 1, ai_credits: 100 },
     });
     expect(answer.status).toBe(409);

@@ -94,9 +94,11 @@ function checkedTerms(catalog: Catalog, input: CampaignInput): PromoTerms {
       throw invalid(`${key} is no plan that is on sale.`);
     }
   }
-  if ((input.credits ?? 0) > BILLING_CREDITS.GIFT_ALONE_CREDITS) {
+  if ((input.credits ?? 0) * input.usesPerOrg > BILLING_CREDITS.GIFT_ALONE_CREDITS) {
     // More is a gift, which a second operator approves.
-    throw invalid(`One code gives at most ${BILLING_CREDITS.GIFT_ALONE_CREDITS} credits.`);
+    throw invalid(
+      `A campaign gives one organization at most ${BILLING_CREDITS.GIFT_ALONE_CREDITS} credits, all its uses together.`,
+    );
   }
   if (input.kind === 'trial') {
     const usual = catalog.file.trial.days;

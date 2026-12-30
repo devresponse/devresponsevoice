@@ -239,6 +239,13 @@ export function managedMilli(catalog: Catalog, allowances: ManagedAllowances): n
   return managedCreditsMilli(allowances, (event) => catalog.rate(event));
 }
 
+/** Refuses allowances whose credits are more than a month can hold (`invalid_input`). */
+export function checkManagedCredits(catalog: Catalog, allowances: ManagedAllowances): void {
+  const counts = Number.isSafeInteger(allowances.voiceMinutes * 60) || allowances.aiCredits != null;
+  if (counts && Number.isSafeInteger(managedMilli(catalog, allowances))) return;
+  throw new DomainError('invalid_input', 'These allowances come to more AI credits than a month can hold.');
+}
+
 /**
  * The credits the account's month brings now, or null while it brings none: a trial has its own, once,
  * and a paid month waits for its payment.

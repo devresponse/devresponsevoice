@@ -81,8 +81,13 @@ export const OpsBillingAccountSchema = z
   .object({
     org_id: Id,
     org_name: z.string(),
+    time_zone: z.string().meta({ description: "The organization's time zone (IANA), which its emails' dates use." }),
     state: BillingAccountStateSchema,
     suspended: z.boolean(),
+    has_subscription: z.boolean().meta({
+      description:
+        'It has a paid plan that an operator can end. An organization on Free can have one too, while its last payment is late; it goes on a managed plan only without one.',
+    }),
     plan_key: z.string().nullable().meta({ description: 'The tier whose terms apply now.' }),
     plan_name: z.string(),
     plan_version: z.number().int().positive(),

@@ -28,6 +28,7 @@ import {
   seedAccount,
   servicesFor,
   silentLogger,
+  suspendOrg,
 } from './helpers.ts';
 
 type Json = Record<string, unknown>;
@@ -296,6 +297,29 @@ describe('POST /v1/billing/trial', () => {
     expect(await enrolments.enrol(OTHER, enrolment())).toMatchObject({ trial: { status: 'used' } });
   });
 
+  it('stays for the organization the business is in now when its claim was lost in this one', async () => {
+    await enrolments.enrol(ORG, enrolment({ claimFinalAt: new Date(at(7)) }));
+    await enrolments.end(ORG, PRODUCT);
+    h.clock.set(at(8));
+    const lost = await startTrial();
+    expect([lost.status, message(lost)]).toEqual([
+      409,
+      'The business left this organization, so nothing new can be started for it.',
+    ]);
+    expect((await account()).trial).toMatchObject({ status: 'unavailable' });
+    const given = await call('POST', `/v1/ops/billing/accounts/${ORG}/trial`, 'operator', { reason: 'Pilot' });
+    expect(given.status).toBe(409);
+    await enrolments.enrol(OTHER, enrolment());
+    expect((await startTrial('other')).status).toBe(200);
+  });
+
+  it('is refused while the organization is suspended, when its days would run unused', async () => {
+    await suspendOrg(database, ORG);
+    expect((await startTrial()).status).toBe(403);
+    await suspendOrg(database, ORG, false);
+    expect((await startTrial()).status).toBe(200);
+  });
+
   it('is refused by the record itself when the other organization was never told', async () => {
     await enrolments.enrol(ORG, enrolment());
     expect((await startTrial()).status).toBe(200);
@@ -359,6 +383,22 @@ describe('POST /v1/ops/billing/accounts/{org}/trial', () => {
     h.clock.set(at(9));
     await lookAtTrials();
     expect(await account()).toMatchObject({ state: 'free', trial: { status: 'available' } });
+  });
+
+  it('counts with the gifts and the codes of 30 days towards what one operator gives alone', async () => {
+    const gifts = `/v1/ops/billing/accounts/${ORG}/credits`;
+    expect((await call('POST', path, 'operator', { reason: 'Pilot', days: 1, credits: 3_000 })).status).toBe(200);
+    h.clock.set(at(2));
+    await lookAtTrials();
+    const again = await call('POST', path, 'operator', { reason: 'Pilot', days: 1, credits: 2_001 });
+    expect([again.status, message(again)]).toEqual([
+      403,
+      'With these credits the organization would get more than 5000 in 30 days from one operator. Start the trial with fewer, and give the rest as credits, which a second operator approves.',
+    ]);
+    expect((await call('POST', gifts, 'operator', { credits: 2_001, reason: 'Pilot' })).body.status).toBe('waiting');
+    expect((await call('POST', gifts, 'operator', { credits: 1_500, reason: 'Pilot' })).body.status).toBe('given');
+    // The usual trial has 500.
+    expect((await call('POST', path, 'operator', { reason: 'Pilot' })).status).toBe(200);
   });
 
   it("is an operator's, for an organization on Free", async () => {

@@ -567,7 +567,11 @@ export class FakeBillingLimits implements BillingLimits {
   #bringCredits(account: Account, now: number): void {
     if (account.credited) return;
     const effect = effectOf(account, now, this.#catalog);
-    if (effect.limits === 'plan' && (account.state === 'trial' || (account.paidUntil ?? 0) <= account.cycleStart)) {
+    if (effect.limits === 'plan' && account.state === 'trial') return;
+    if (effect.limits === 'plan' && (account.paidUntil ?? 0) <= account.cycleStart) {
+      // Its payment hasn't come: the last month's credits stay until then.
+      const until = effect.graceEndsAt?.getTime() ?? account.cycleEnd + BILLING_CREDITS.LATE_PAYMENT_MS;
+      for (const lot of account.lots) if (lot.month) lot.endsAt = until;
       return;
     }
     account.credited = true;

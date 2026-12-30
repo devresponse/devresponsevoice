@@ -278,9 +278,9 @@ export interface CountableUse extends MeteredUse {
   vendor: string;
   /**
    * Why a use that has a price costs nothing this time: a verification code for AlloPages, whose cost
-   * isn't the new business's to carry.
+   * isn't the new business's to carry, or a reply that broke off after its first words.
    */
-  free?: 'verification_code' | undefined;
+  free?: 'verification_code' | 'broken_off' | undefined;
 }
 
 export interface CountedUse {
@@ -465,8 +465,9 @@ export interface BillingLimits extends Entitlements {
    * month holds the clock's time, so a job that ran late skips the months nobody used, and brings one
    * month's credits, not several. Free, managed, and a plan paid past the new month's start bring their
    * credits now, and the ended month's unused ones go. A plan whose payment hasn't arrived brings its
-   * credits when it does, and until then keeps the unused ones for BILLING_CREDITS.LATE_PAYMENT_MS more.
-   * A trial brings its credits once, for all its days. Calls in progress keep their holds. Calling it again changes nothing. Refuses nothing.
+   * credits when it does, and keeps the unused ones until then, or until its days of grace are over.
+   * A trial brings its credits once, for all its days. Calls in progress keep their holds. Calling it
+   * again changes nothing. Refuses nothing.
    */
   rollCycle(tx: OrgTransaction): Promise<BillingCycleCounters>;
 
