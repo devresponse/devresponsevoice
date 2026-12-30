@@ -443,6 +443,22 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "modules/qr/service": {
+      "name": "@devresponse/voice-qr-service",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-api-kit": "workspace:*",
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "@devresponse/voice-db": "workspace:*",
+        "hono": "4.13.23",
+        "kysely": "0.29.9",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "modules/sms/service": {
       "name": "@devresponse/voice-sms-service",
       "version": "0.0.0",
@@ -987,6 +1003,8 @@
     "@devresponse/voice-parser": ["@devresponse/voice-parser@workspace:modules/knowledge/parser"],
 
     "@devresponse/voice-phase0": ["@devresponse/voice-phase0@workspace:phase0"],
+
+    "@devresponse/voice-qr-service": ["@devresponse/voice-qr-service@workspace:modules/qr/service"],
 
     "@devresponse/voice-safety-net": ["@devresponse/voice-safety-net@workspace:modules/calls/safety-net"],
 
