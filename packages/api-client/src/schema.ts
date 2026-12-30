@@ -505,6 +505,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/auto-top-up": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Buy packs of credits automatically when few are left, or stop that
+         * @description Off until somebody who may buy for the organization switches it on: that is their agreement to charge the plan's card without them. It needs a paid plan.
+         */
+        put: operations["putAutoTopUp"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/cancel": {
         parameters: {
             query?: never;
@@ -3595,6 +3615,16 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /** @description Switching it on needs all of them; switching it off only `enabled`. */
+        AutoTopUpPut: {
+            /** @description Buy when fewer credits than this are left. At most what the pack holds. */
+            below_credits?: number;
+            enabled: boolean;
+            /** @description The most to charge in one month, in cents, before sales tax. At least one pack. */
+            month_max_minor?: number;
+            /** @description The `id` of a pack, as `/v1/billing/plans` lists it. */
+            pack?: string;
+        };
         /** @description A weekly window, in the organization's time zone, that the agent offers appointment slots from (IN-3). Closures close it on their days. */
         AvailabilityRule: {
             /** Format: date-time */
@@ -3672,6 +3702,35 @@ export type components = {
             items: components["schemas"]["AvailableNumber"][];
         };
         BillingAccount: {
+            /** @description Null until somebody has set it up. */
+            auto_top_up: {
+                /** @description It buys when fewer credits than this are left. */
+                below_credits: number;
+                enabled: boolean;
+                /** @description The most it charges in one month of the account, before sales tax. */
+                month_max: {
+                    amount_minor: number;
+                    currency: string;
+                };
+                /** @description What it charged this month. */
+                month_spent: {
+                    amount_minor: number;
+                    currency: string;
+                };
+                /** @description The `id` of the pack it buys. */
+                pack: string;
+                /** @description What each one costs, before sales tax. */
+                pack_amount: {
+                    amount_minor: number;
+                    currency: string;
+                };
+                pack_credits: number;
+                /**
+                 * @description Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `plan`: the plan it was switched on with has ended.
+                 * @enum {string|null}
+                 */
+                stopped: "card" | "pack" | "plan" | null;
+            } | null;
             /** @description The longest one call may last. */
             call_limit_seconds: number;
             credits: components["schemas"]["CreditBalance"];
@@ -9711,6 +9770,75 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description The billing account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccount"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putAutoTopUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AutoTopUpPut"];
+            };
+        };
+        responses: {
+            /** @description The account, with how it works now. */
             200: {
                 headers: {
                     [name: string]: unknown;
