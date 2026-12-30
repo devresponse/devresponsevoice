@@ -1,7 +1,8 @@
 // The role an organization's tier is in AUTH, the DevResponse kit (docs/design/billing-design.md,
-// section 3; QUESTIONS.md Q284). Billing says which tier an organization is on; AUTH leaves out of
-// everybody's tokens what that tier lacks. Voice itself never asks AUTH about a tier: it checks
-// `Entitlements` on every request, so a copy in AUTH that is late lets nobody do more.
+// section 3; QUESTIONS.md Q284). Billing says which tier an organization is on; AUTH leaves what that
+// tier lacks out of the permissions that its own console and other products read (its ADR-0006). A Voice
+// token never depends on the tier, and Voice never asks AUTH about one: it checks `Entitlements` on
+// every request, so a copy in AUTH that is late lets nobody do more.
 //
 // The organization API implements it, as it holds the clients that speak to the kit, and billing's job
 // calls it: a module can't import another one.

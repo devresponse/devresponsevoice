@@ -1,7 +1,8 @@
 // Telling AUTH which tier each organization is on (docs/design/billing-design.md, sections 3 and 13;
-// contracts Q284). AUTH keeps the tier as a role that the organization holds, and leaves out of
-// everybody's tokens what the role lacks. Voice decides on its own terms all the same, so a late copy
-// changes what a screen of another product offers, never what somebody can do here.
+// contracts Q284). AUTH keeps the tier as a role that the organization holds, and leaves what
+// the role lacks out of the permissions it answers with (its ADR-0006), but not out of a Voice token.
+// Voice decides on its own terms, so a late copy changes what a screen of another product offers, never
+// what somebody can do here.
 //
 // `billing.plan_pushes` keeps the last tier sent for each organization. An account that changed, a new
 // catalog, a tier that ran out, or a version AUTH hasn't taken is found within a minute, and every
