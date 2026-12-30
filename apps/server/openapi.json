@@ -14383,10 +14383,14 @@
               "string",
               "null"
             ],
-            "description": "Where a scan leads now. Null when it leads nowhere: the code is off, or it has no public business page to open."
+            "description": "Where a scan leads now. Null when it leads nowhere: the code is off or blocked, or it has no public business page to open."
           },
           "enabled": {
             "type": "boolean"
+          },
+          "blocked": {
+            "type": "boolean",
+            "description": "DevResponse stopped this code, for example because it led to a harmful page. Only DevResponse can lift it."
           },
           "sign": {
             "type": "object",
@@ -14470,6 +14474,7 @@
           "target_url",
           "opens_url",
           "enabled",
+          "blocked",
           "sign",
           "scans",
           "created_at",
@@ -14716,6 +14721,79 @@
             "description": "The organization's public business page, such as its page on AlloPages. Every code whose `target` is `profile` leads there, or nowhere while this is null."
           }
         }
+      },
+      "OpsQrCode": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string"
+          },
+          "scan_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "opens_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address it is set to open, also while it is off, blocked or deleted. Null: it has no public business page to open."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "blocked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "name",
+          "scan_url",
+          "opens_url",
+          "enabled",
+          "blocked_at",
+          "deleted_at",
+          "created_at"
+        ]
+      },
+      "OpsQrCodePatch": {
+        "type": "object",
+        "properties": {
+          "blocked": {
+            "type": "boolean",
+            "description": "Its organization sees the block and cannot lift it."
+          }
+        },
+        "required": [
+          "blocked"
+        ]
       },
       "SmsThreadPage": {
         "type": "object",
@@ -45531,7 +45609,7 @@
           "QR codes"
         ],
         "summary": "Open what a printed QR code leads to",
-        "description": "What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off or deleted, its organization is suspended or it has no public business page, answers a short page that says so.",
+        "description": "What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off, blocked or deleted, its organization is suspended or it has no public business page, answers a short page that says so.",
         "security": [],
         "x-voice-auth": {
           "kind": "none"
@@ -45579,6 +45657,16 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Where the code leads can't be read now; see Retry-After.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -46457,6 +46545,217 @@
           },
           "412": {
             "description": "If-Match names a version that is no longer current.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/qr/codes/{slug}": {
+      "get": {
+        "operationId": "getOpsQrCode",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Whose a printed QR code is, and where it leads",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.qr",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "The last part of the printed code's address."
+            },
+            "required": true,
+            "description": "The last part of the printed code's address.",
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsQrCode"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "patchOpsQrCode",
+        "tags": [
+          "Operator"
+        ],
+        "summary": "Block a printed QR code, or lift the block",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.qr",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "The last part of the printed code's address."
+            },
+            "required": true,
+            "description": "The last part of the printed code's address.",
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpsQrCodePatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The code as changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsQrCode"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {

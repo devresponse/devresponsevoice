@@ -343,7 +343,7 @@ export type paths = {
         };
         /**
          * Open what a printed QR code leads to
-         * @description What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off or deleted, its organization is suspended or it has no public business page, answers a short page that says so.
+         * @description What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off, blocked or deleted, its organization is suspended or it has no public business page, answers a short page that says so.
          */
         get: operations["openQrCode"];
         put?: never;
@@ -3202,6 +3202,24 @@ export type paths = {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/qr/codes/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whose a printed QR code is, and where it leads */
+        get: operations["getOpsQrCode"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Block a printed QR code, or lift the block */
+        patch: operations["patchOpsQrCode"];
         trace?: never;
     };
     "/v1/ops/routes/{route}/test": {
@@ -6930,6 +6948,26 @@ export type components = {
             };
             outbound_allowed?: boolean;
         };
+        OpsQrCode: {
+            /** Format: date-time */
+            blocked_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            deleted_at: string | null;
+            enabled: boolean;
+            id: string;
+            name: string;
+            /** @description The address it is set to open, also while it is off, blocked or deleted. Null: it has no public business page to open. */
+            opens_url: string | null;
+            org_id: string;
+            /** Format: uri */
+            scan_url: string;
+        };
+        OpsQrCodePatch: {
+            /** @description Its organization sees the block and cannot lift it. */
+            blocked: boolean;
+        };
         /** @description One more trial for an organization on Free, whose business had its own. */
         OpsTrialPost: {
             /** @description The usual trial's credits when left out. */
@@ -7365,13 +7403,15 @@ export type components = {
             provider: "stripe" | "authorizenet";
         };
         QrCode: {
+            /** @description DevResponse stopped this code, for example because it led to a harmful page. Only DevResponse can lift it. */
+            blocked: boolean;
             /** Format: date-time */
             created_at: string;
             enabled: boolean;
             id: string;
             /** @description Shown to staff. */
             name: string;
-            /** @description Where a scan leads now. Null when it leads nowhere: the code is off, or it has no public business page to open. */
+            /** @description Where a scan leads now. Null when it leads nowhere: the code is off or blocked, or it has no public business page to open. */
             opens_url: string | null;
             /**
              * Format: uri
@@ -9075,6 +9115,15 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Where the code leads can't be read now; see Retry-After. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/html": string;
                 };
             };
             /** @description Any other error, as problem+json. */
@@ -25113,6 +25162,146 @@ export interface operations {
             };
             /** @description The token lacks the permissions this request needs. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getOpsQrCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The last part of the printed code's address. */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The code. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsQrCode"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchOpsQrCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The last part of the printed code's address. */
+                slug: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsQrCodePatch"];
+            };
+        };
+        responses: {
+            /** @description The code as changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsQrCode"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
