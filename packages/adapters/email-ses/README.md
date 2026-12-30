@@ -1,6 +1,6 @@
 # packages/adapters/email-ses
 
-`@devresponse/voice-adapter-email-ses` (W1-SUPA; design 7.1): Amazon SES, the live mailer, as the contracts' `Mailer`, over the SES v2 API signed with AWS Signature V4 (aws4fetch), registered under the ID `ses`. It sends from the operator's account; no organization holds SES credentials.
+`@devresponse/voice-adapter-email-ses` (W1-SUPA; design 7.1): Amazon SES, a fallback mailer behind Resend, as the contracts' `Mailer`, over the SES v2 API signed with AWS Signature V4 (aws4fetch), registered under the ID `ses`. It sends from the operator's account; no organization holds SES credentials.
 
 | Path | What |
 | --- | --- |

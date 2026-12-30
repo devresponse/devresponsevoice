@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Postmark, the fallback mailer, over Postmark's Email API, from the operator's server (W1-SUPA, design 7.1).",
+  "description": "Postmark, the second fallback mailer, over Postmark's Email API, from the operator's server (W1-SUPA, design 7.1).",
   "exports": {
     ".": "./src/index.ts"
   },

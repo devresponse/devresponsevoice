@@ -28,7 +28,7 @@ H1 checklist (design 20.5):
 
 - [ ] An isolated OpenAI project for testing
 - [ ] A Twilio trunk and test numbers
-- [ ] Amazon SES and Postmark
+- [ ] Resend (live), Amazon SES and Postmark (fallbacks)
 - [ ] Anthropic
 - [ ] Cloudflare R2 and Amazon S3
 - [ ] An AWS KMS key with imported key material

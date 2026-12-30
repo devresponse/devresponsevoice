@@ -1,6 +1,6 @@
 # Runbook: packages/adapters/email-postmark
 
-Postmark is the fallback mailer (7.1). It takes new mail automatically when SES's breaker opens; switching back is manual.
+Postmark is the second fallback mailer (7.1), behind Resend and Amazon SES. It takes new mail automatically when the live mailer's breaker opens and it is the next one Ready; switching back is manual.
 
 ## The API check fails with `auth`
 

@@ -304,9 +304,10 @@ MAILGUN_BASE_URL=
 # documents, greetings and recordings fail, and so does every deletion, which Voice logs first.
 ${voiceLines('storage', false)}
 
-# Optional: Voice's own email, Amazon SES, and Postmark as its fallback (the guide, "Voice's email,
-# alerts and fallbacks"). Their keys go in the secrets file.
+# Optional: Voice's own email, Resend, and its fallbacks, Amazon SES and Postmark (the guide, "Voice's
+# email, alerts and fallbacks"). Their keys go in the secrets file.
 ${voiceLines('email', false)}
+${voiceLines('email-ses', false)}
 ${voiceLines('email-fallback', false)}
 
 # Optional: where Voice's pages and its daily digest go, comma separated. They are sent by Voice's email.
@@ -323,7 +324,8 @@ export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never c
 # runner get placeholders: everything starts and the API works, but no call connects.
 ${VENDOR_KEYS.map((name) => `${name}=`).join('\n')}
 
-# Optional: the API key of the kit's email provider (EMAIL_PROVIDER in the settings file).
+# Optional: the API key of the kit's email provider (EMAIL_PROVIDER in the settings file). Voice's own
+# email is sent with the same Resend key, once RESEND_FROM is in the settings file.
 ${Object.values(EMAIL_KEYS)
   .map((name) => `${name}=`)
   .join('\n')}
@@ -332,8 +334,8 @@ ${Object.values(EMAIL_KEYS)
 # the files bucket's, then the deletion log's.
 ${voiceLines('storage', true)}
 
-# Optional: Voice's email: an IAM user's access key for SES, and a Postmark server token.
-${voiceLines('email', true)}
+# Optional: the fallbacks of Voice's email: an IAM user's access key for SES, and a Postmark server token.
+${voiceLines('email-ses', true)}
 ${voiceLines('email-fallback', true)}
 
 # Optional: the LLM jobs' fallback, an Anthropic API key.
@@ -413,6 +415,8 @@ export function voiceSettingsFrom(settings: Record<string, string>, secrets: Rec
       problems.push(`${setting.name} is a secret: move it to the secrets file, and empty it in the settings file`);
     }
   }
+  // Without Voice's sender, the Resend key is the kit's email alone.
+  if (values.RESEND_FROM === undefined) delete values.RESEND_API_KEY;
   const on: VoicePart[] = [];
   for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {
     const ofPart = VOICE_SETTINGS.filter((s) => s.part === part);
@@ -432,7 +436,7 @@ export function voiceSettingsFrom(settings: Record<string, string>, secrets: Rec
       'R2_BUCKET and R2_DELETION_LOG_BUCKET must be two buckets: the deletion log is kept apart from the files it records the deletion of',
     );
   }
-  for (const name of ['SES_FROM', 'POSTMARK_FROM']) {
+  for (const name of ['RESEND_FROM', 'SES_FROM', 'POSTMARK_FROM']) {
     const sender = values[name];
     const problem = sender === undefined ? null : senderProblem(sender);
     if (problem) problems.push(`${name} ${problem}`);
@@ -1619,13 +1623,14 @@ export class Deployment {
       this.tools.log(`    npx wrangler r2 bucket cors set ${voice.values.R2_BUCKET} --file ${cors}`);
     }
     const senders = [
-      ...(voice.on.includes('email') ? [`SES, from ${voice.values.SES_FROM}`] : []),
-      ...(voice.on.includes('email-fallback') ? [`Postmark, from ${voice.values.POSTMARK_FROM}, as the fallback`] : []),
+      ...(voice.on.includes('email') ? [`Resend, from ${voice.values.RESEND_FROM}`] : []),
+      ...(voice.on.includes('email-ses') ? [`SES, from ${voice.values.SES_FROM}, as a fallback`] : []),
+      ...(voice.on.includes('email-fallback') ? [`Postmark, from ${voice.values.POSTMARK_FROM}, as a fallback`] : []),
     ];
     this.tools.log(
       senders.length
         ? `  Voice email: ${senders.join('; ')}`
-        : `  Voice email: off. Voice's own emails (staff messages, alerts) fail: set SES_* in the two files and run up again.`,
+        : `  Voice email: off. Voice's own emails (staff messages, alerts) fail: set RESEND_FROM and RESEND_API_KEY in the two files and run up again.`,
     );
     const alerts = [
       ...(voice.values.OBSERVABILITY_PAGE_EMAILS ? [`pages to ${voice.values.OBSERVABILITY_PAGE_EMAILS}`] : []),
@@ -1792,7 +1797,8 @@ export class Deployment {
     const v = voice.values;
     const on: Record<VoicePart, string> = {
       storage: `files in ${v.R2_BUCKET}, the deletion log in ${v.R2_DELETION_LOG_BUCKET}`,
-      email: `from ${v.SES_FROM}`,
+      email: `from ${v.RESEND_FROM}`,
+      'email-ses': `from ${v.SES_FROM}`,
       'email-fallback': `from ${v.POSTMARK_FROM}`,
       'llm-fallback': `on${v.ANTHROPIC_TEXT_MODEL ? `, ${v.ANTHROPIC_TEXT_MODEL}` : ''}`,
       alerts: [
@@ -1802,7 +1808,8 @@ export class Deployment {
     };
     const off: Record<VoicePart, string> = {
       storage: 'off, so uploads, documents, greetings and recordings fail, and so does every deletion (R2_*)',
-      email: "off, so Voice's own emails fail (SES_*)",
+      email: "off, so Voice's own emails fail (RESEND_FROM, RESEND_API_KEY)",
+      'email-ses': 'off (SES_*)',
       'email-fallback': 'off (POSTMARK_*)',
       'llm-fallback': 'off (ANTHROPIC_API_KEY)',
       alerts: 'off (OBSERVABILITY_PAGE_EMAILS, OBSERVABILITY_DIGEST_EMAILS)',
@@ -1812,8 +1819,11 @@ export class Deployment {
       if (voice.on.includes(part)) this.tools.log(`ok   ${VOICE_PARTS[part]}: ${on[part]}`);
       else if (!given) this.tools.log(`note ${VOICE_PARTS[part]}: ${off[part]}`);
     }
-    if (voice.on.includes('alerts') && !voice.on.includes('email') && !voice.on.includes('email-fallback')) {
-      this.tools.log(`note ${VOICE_PARTS.alerts} are sent by Voice's email: until SES_* or POSTMARK_* is set, none is`);
+    const senders: VoicePart[] = ['email', 'email-ses', 'email-fallback'];
+    if (voice.on.includes('alerts') && !senders.some((part) => voice.on.includes(part))) {
+      this.tools.log(
+        `note ${VOICE_PARTS.alerts} are sent by Voice's email: until RESEND_FROM and RESEND_API_KEY are set, none is`,
+      );
     }
     let site: Site | null = null;
     try {

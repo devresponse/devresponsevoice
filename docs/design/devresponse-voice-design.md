@@ -75,7 +75,7 @@ Appendices: [A. Bun check](#appendix-a-bun-check) · [B. Facts carried over from
 | Dependency | Live | Fallbacks | Ready from |
 | --- | --- | --- | --- |
 | Outbound method | Out-A | Out-B (same vendors) | **Day one, automatic** |
-| Email | Amazon SES | Postmark | **Day one, automatic** |
+| Email | Resend | Amazon SES, then Postmark | **Day one, automatic** |
 | LLM jobs (summaries, translation) | OpenAI | Anthropic | **Day one, automatic** |
 | Voice engine | OpenAI GPT-Live | **Ultravox, then ElevenLabs** | Ultravox: end of phase 3. ElevenLabs: Coded by end of phase 3, made Ready when an Enterprise plan or a customer needs it |
 | Last resort for inbound calls | Voice | **Safety net at the carrier**: forward to the organization's backup number, else voicemail | **Day one, automatic** |
@@ -463,7 +463,7 @@ Enforcement: the Voice backend's environment holds no kit database URL. A CI che
 | Document text extraction | Our parser service (`local`) | Azure AI Document Intelligence Layout in Canada Central (`azure_di`), coded only if the labelled questions show losses on real files; it then gets only the flagged documents or pages | `local` handles every document and takes over when Azure fails | Yes, once coded | Per document |
 | LLM jobs | OpenAI | Anthropic | Switch; jobs retry | Yes, from day one | Seconds |
 | Text chat answers (`llm.chat`, [21](#21-text-chat)) | OpenAI | Anthropic | Switch; the answer in progress falls back to an instant one | Yes | Seconds |
-| Email | Amazon SES | Postmark | Switch | Yes, from day one | Seconds |
+| Email | Resend | Amazon SES, then Postmark | Switch | Yes, from day one | Seconds |
 | DNS | One provider | A second, with the zone as code | Apply the zone; change NS records | Operator | Hours |
 | Monitoring | One provider | OpenTelemetry export to another | Configuration | Operator | Minutes |
 | Payments | Polar | Stripe, then Paddle | New checkouts go to the fallback; existing subscribers move at renewal (14.2). Stripe needs our own tax registrations first, started only when a switch to Stripe becomes likely | Operator | Minutes for new checkouts (Paddle); Stripe after its registrations |
@@ -1984,7 +1984,7 @@ F1 goes first, alone. Then F2, F3 and F4 run in parallel, and F5 follows. Nothin
 | --- | --- | --- | --- |
 | **P0-1** | Phase 0 scripts | LLM | One script per row of section 19, plus a traffic recorder that saves every webhook and sideband message as fixtures for the fakes |
 | **P0-2** | Phase 0 calls and fixtures | Human runs, LLM folds in | Run P0-1 with real accounts; the integrator updates the fakes in `contracts/` from the recordings. Adapters that pass the updated suites are done; those that fail get a fix task |
-| **H1** | Accounts and credentials | Human | Isolated OpenAI project; Twilio trunk and test numbers; SES and Postmark; Anthropic; R2 and S3; AWS KMS key with imported material; Railway projects; paging tool and status page. Later: Ultravox, ElevenLabs, Telnyx and turbopuffer (before Wave 3); Polar, Stripe and Paddle applications (during Wave 2) |
+| **H1** | Accounts and credentials | Human | Isolated OpenAI project; Twilio trunk and test numbers; Resend, and SES or Postmark; Anthropic; R2 and S3; AWS KMS key with imported material; Railway projects; paging tool and status page. Later: Ultravox, ElevenLabs, Telnyx and turbopuffer (before Wave 3); Polar, Stripe and Paddle applications (during Wave 2) |
 | **H2** | Decisions still open | Human | Prices and grace period (14.10), before Wave 4 |
 
 #### Wave 1: Inbound (release 1)
@@ -1995,7 +1995,7 @@ All packages start together once Wave 0 is merged. Dependencies listed are on **
 | --- | --- | --- | --- | --- | --- | --- |
 | **W1-OA** | GPT-Live engine adapter | 4.1, 9.1, 9.3, 10.2, 19 | `adapters/engine-gptlive` | `VoiceEngine` for GPT-Live: webhook verify, accept with `store: false`, reject, hang up, refer, recording, sideband client, `placeCall` (used in Wave 2), a re-attach attempt | ~700 | Passes the VoiceEngine contract suite against the fake; recorded phase 0 traffic replays cleanly |
 | **W1-TW** | Twilio carrier adapter | 7.1, 7.5, 9.1, 10.2, 11.3 | `adapters/carrier-twilio` | `Carrier` for Twilio: trunks with origination order and the disaster recovery URL; numbers; SMS, only through the account that holds the number; webhook signatures; Calls with AMD (used in Wave 2); verified caller IDs | ~600 | Contract suite green; trunk changes are idempotent |
-| **W1-SUPA** | Email and LLM adapters | 7.1 | `adapters/email-ses`, `email-postmark`, `llm-openai`, `llm-anthropic` | `Mailer` × 2, `TextModel` × 2 | ~200 | Contract suites green; automatic failover between each pair works with the fakes |
+| **W1-SUPA** | Email and LLM adapters | 7.1 | `adapters/email-resend`, `email-ses`, `email-postmark`, `llm-openai`, `llm-anthropic` | `Mailer` × 3, `TextModel` × 2 | ~200 | Contract suites green; automatic failover between each pair works with the fakes |
 | **W1-SUPB** | Embeddings and storage adapters | 7.1, 7.7 (deletion), 10.9 (uploads) | `adapters/embed-openai`, `embed-cohere`, `embed-voyage`, `embed-http`, `storage-r2`, `storage-s3`, `s3-api` | `Embedder` × 3 at 1024 dimensions; `BlobStore` × 2 with signed GET and PUT, head, copy, listing, and prefix deletes that report per-key errors; the code they share, in `embed-http` (requests, failures and batches for the embedders) and `s3-api` (the S3 API client both stores use, with its test fake), which any adapter may import (Dec 9, 2026) | ~250 | Contract suites green |
 | **W1-FAIL** | Failover mechanism | 7.2, 7.3, 7.4, 13.1 | `modules/ops/failover/` | `withFailover`, breakers per adapter and account (rate rule, minimum volume, three failed probes in a row on the platform's account, 429s treated as capacity), the capacity check before switching, automatic switch, an organization's own carrier account that can't be used passing through without a fallback, `/v1/ops/vendors/*`, `vendor.*` events | ~750 with probes | Every rule in 7.3 has a test; one organization's failing account never moves the platform binding |
 | **W1-CRED** | Organization credentials | 7.5, 12 | `modules/ops/credentials/`, `adapters/kms-aws` (with a local fake) | Envelope encryption with KMS wrapping and a data-key cache; `credentialFor`, with no fallback for an organization's own carrier account (7.5 "Resolution"); cache with `NOTIFY credentials_changed`; validate on save and daily; `/v1/credentials*`; `/v1/ops/credentials*`; owner emails | ~1,000 | The test list in section 16 ("Credentials") passes |

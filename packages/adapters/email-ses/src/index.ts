@@ -1,4 +1,4 @@
-// Amazon SES, the live mailer (7.1), as a Mailer (10.6), over the SES v2 API (`SendEmail`,
+// Amazon SES, a fallback mailer (7.1), as a Mailer (10.6), over the SES v2 API (`SendEmail`,
 // `GetAccount`, `GetEmailIdentity`) signed with AWS Signature V4 (aws4fetch). W1-SUPA. It sends from
 // the operator's account and has no `vendor`: no organization holds SES credentials.
 

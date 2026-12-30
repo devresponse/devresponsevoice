@@ -183,7 +183,8 @@ export const KIT_CONNECTION = [
 /** The parts of Voice the operator may turn on in a prototype, each by its own settings. */
 export const VOICE_PARTS = {
   storage: "Voice's file storage and deletion log (Cloudflare R2)",
-  email: "Voice's email (Amazon SES)",
+  email: "Voice's email (Resend)",
+  'email-ses': "Voice's fallback email (Amazon SES)",
   'email-fallback': "Voice's fallback email (Postmark)",
   'llm-fallback': "the LLM jobs' fallback (Anthropic)",
   alerts: "Voice's pages and daily digest",
@@ -216,11 +217,15 @@ export const VOICE_SETTINGS: readonly VoiceSetting[] = [
   { name: 'R2_DELETION_LOG_BUCKET', part: 'storage', secret: false, needed: true },
   { name: 'R2_DELETION_LOG_ACCESS_KEY_ID', part: 'storage', secret: true, needed: true },
   { name: 'R2_DELETION_LOG_SECRET_ACCESS_KEY', part: 'storage', secret: true, needed: true },
-  { name: 'SES_FROM', part: 'email', secret: false, needed: true },
-  { name: 'SES_REGION', part: 'email', secret: false, needed: false },
-  { name: 'SES_CONFIGURATION_SET', part: 'email', secret: false, needed: false },
-  { name: 'SES_ACCESS_KEY_ID', part: 'email', secret: true, needed: true },
-  { name: 'SES_SECRET_ACCESS_KEY', part: 'email', secret: true, needed: true },
+  // The kit's email provider may be Resend too: one key in the secrets file then serves both, and
+  // RESEND_FROM is what turns on Voice's part.
+  { name: 'RESEND_FROM', part: 'email', secret: false, needed: true },
+  { name: 'RESEND_API_KEY', part: 'email', secret: true, needed: true },
+  { name: 'SES_FROM', part: 'email-ses', secret: false, needed: true },
+  { name: 'SES_REGION', part: 'email-ses', secret: false, needed: false },
+  { name: 'SES_CONFIGURATION_SET', part: 'email-ses', secret: false, needed: false },
+  { name: 'SES_ACCESS_KEY_ID', part: 'email-ses', secret: true, needed: true },
+  { name: 'SES_SECRET_ACCESS_KEY', part: 'email-ses', secret: true, needed: true },
   { name: 'POSTMARK_FROM', part: 'email-fallback', secret: false, needed: true },
   { name: 'POSTMARK_MESSAGE_STREAM', part: 'email-fallback', secret: false, needed: false },
   { name: 'POSTMARK_SERVER_TOKEN', part: 'email-fallback', secret: true, needed: true },

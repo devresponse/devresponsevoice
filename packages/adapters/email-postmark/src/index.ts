@@ -1,4 +1,4 @@
-// Postmark, the fallback mailer (7.1), as a Mailer (10.6), over Postmark's Email API (`POST /email`,
+// Postmark, the second fallback mailer (7.1), as a Mailer (10.6), over Postmark's Email API (`POST /email`,
 // `GET /server`). W1-SUPA. It sends from the operator's server and has no `vendor`: no organization
 // holds Postmark credentials.
 

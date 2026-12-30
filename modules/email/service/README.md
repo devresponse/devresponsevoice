@@ -34,7 +34,7 @@ Staff notices (the chat's and appointments' staff email, the voicemail email, cr
 The job `email.send` (stately, keyed by the mail, 6 retries from a minute to an hour) checks the organization's suppression list for every recipient, then sends through `withFailover('email')`:
 
 - From the mailbox itself when it is verified (its domain is in `EMAIL_SENDING_DOMAINS`); otherwise from the adapter's own sender with Reply-To the mailbox, so answers still reach it.
-- With Message-ID, In-Reply-To and References. SES writes its own Message-ID, so the vendor's ID (the Mailer's new `MailReceipt`) is kept as `provider_message_id`, and replies naming `<that-id@…>` thread too.
+- With Message-ID, In-Reply-To and References. Resend and SES write their own Message-ID, so the vendor's ID (the Mailer's new `MailReceipt`) is kept as `provider_message_id`. Replies naming `<that-id@…>`, SES's form, thread too; Resend's Message-ID isn't made from its ID, so replies to its mail thread by sender and subject (packages/adapters/email-resend QUESTIONS.md Q4).
 - Sent: `sent`, the adapter and its ID. A suppressed address, a mailbox that no longer sends or a lost text: `failed` with the reason, without a send. A vendor's refusal (`invalid_request`, `not_found`) fails at once; another failure is retried, and fails on the last attempt. Each end is `email.message.updated.v1`.
 
 `EmailService.sendUnrecorded(orgId, { to, subject, text, tag, idempotencyKey })` sends one mail at once, from the same mailbox and past the same suppressions, and keeps nothing of it: no thread, no text, no event. It is for words nobody on the team may read, such as a one-time link (contracts Q280).

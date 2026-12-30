@@ -4,7 +4,7 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Amazon SES, the live mailer, over the SES v2 API signed with AWS Signature V4, from the operator's account (W1-SUPA, design 7.1).",
+  "description": "Amazon SES, a fallback mailer behind Resend, over the SES v2 API signed with AWS Signature V4, from the operator's account (W1-SUPA, design 7.1).",
   "exports": {
     ".": "./src/index.ts"
   },

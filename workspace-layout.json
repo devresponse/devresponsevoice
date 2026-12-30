@@ -103,6 +103,7 @@
     "@aws-sdk/*",
     "@azure/*",
     "postmark",
+    "resend",
     "cohere-ai",
     "voyageai",
     "@turbopuffer/*",
@@ -407,6 +408,12 @@
     {
       "path": "packages/adapters/email-postmark",
       "name": "@devresponse/voice-adapter-email-postmark",
+      "owner": "W1-SUPA",
+      "kind": "adapter"
+    },
+    {
+      "path": "packages/adapters/email-resend",
+      "name": "@devresponse/voice-adapter-email-resend",
       "owner": "W1-SUPA",
       "kind": "adapter"
     },

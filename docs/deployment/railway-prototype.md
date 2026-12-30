@@ -60,7 +60,7 @@ Always:
 | Calls | An OpenAI project and a Twilio account or subaccount ([Calls](#calls)) |
 | Voice's files and deletions | A Cloudflare account with R2 ([Voice's storage](#voices-storage)) |
 | The kit's email | A Resend or Mailgun account, with a domain verified there ([The kit's email](#the-kits-email)) |
-| Voice's email, alerts and fallbacks | Amazon SES with a verified sender, and optionally a Postmark server and an Anthropic key ([Voice's email, alerts and fallbacks](#voices-email-alerts-and-fallbacks)) |
+| Voice's email, alerts and fallbacks | A Resend account with a verified domain, the same one as the kit's if you like, and optionally Amazon SES, a Postmark server and an Anthropic key ([Voice's email, alerts and fallbacks](#voices-email-alerts-and-fallbacks)) |
 
 Without them every service still starts, and the parts they turn on are off.
 
@@ -90,8 +90,9 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `EMAIL_PROVIDER`, `EMAIL_FROM` | Optional: the kit's email, `resend` or `mailgun`, and its sender on a domain verified with the provider. Empty: the kit keeps each email in its outbox and sends none ([The kit's email](#the-kits-email)) |
 | `MAILGUN_DOMAIN`, `MAILGUN_BASE_URL` | Mailgun only: the sending domain, and `https://api.eu.mailgun.net` for an account in Mailgun's EU region |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_DELETION_LOG_BUCKET` | Optional, with their four tokens in the secrets file: Voice's storage, the Cloudflare account's ID and two buckets, the files' and the deletion log's. Empty: uploads, documents, greetings and recordings fail, and so does every deletion ([Voice's storage](#voices-storage)) |
-| `SES_FROM`, `SES_REGION`, `SES_CONFIGURATION_SET` | Optional, with SES's key in the secrets file: Voice's email, the sender, the region (default `ca-central-1`) and an optional configuration set. Empty: Voice's own emails fail ([Voice's email, alerts and fallbacks](#voices-email-alerts-and-fallbacks)) |
-| `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Optional, with Postmark's token in the secrets file: the email's fallback, its sender and stream (default `outbound`) |
+| `RESEND_FROM` | Optional, with `RESEND_API_KEY` in the secrets file: Voice's email, its sender on a domain verified in Resend. Empty: Voice's own emails fail ([Voice's email, alerts and fallbacks](#voices-email-alerts-and-fallbacks)) |
+| `SES_FROM`, `SES_REGION`, `SES_CONFIGURATION_SET` | Optional, with SES's key in the secrets file: a fallback of Voice's email, its sender, the region (default `ca-central-1`) and an optional configuration set |
+| `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Optional, with Postmark's token in the secrets file: a second fallback, its sender and stream (default `outbound`) |
 | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Optional: where Voice's pages and its daily digest go, comma separated. Empty: neither is sent |
 | `ANTHROPIC_TEXT_MODEL` | Optional: the model of the LLM jobs' fallback (default `claude-haiku-5-5`), with `ANTHROPIC_API_KEY` in the secrets file |
 
@@ -103,7 +104,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | --- | --- |
 | `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET` | The operator's OpenAI project: an API key of the project, its ID (`proj_…`), and the `whsec_` secret of its webhook ([Calls](#calls)). Empty: placeholders, and no call connects |
 | `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | The operator's Twilio account or subaccount: its `AC…` SID, an API key made in it (`SK…` and its secret), and its auth token. Empty: placeholders |
-| `RESEND_API_KEY`, `MAILGUN_API_KEY` | The key of the kit's email provider, the one `EMAIL_PROVIDER` names |
+| `RESEND_API_KEY`, `MAILGUN_API_KEY` | The key of the kit's email provider, the one `EMAIL_PROVIDER` names. Voice's own email uses the same Resend key, once `RESEND_FROM` is set |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` | An R2 API token with Object Read & Write on the files bucket only |
 | `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | A second token, with Object Read & Write on the deletion log's bucket only |
 | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | The access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity` |
@@ -260,16 +261,17 @@ To check it, sign in as the admin and open **Email outbox** (under Communication
 
 ## Voice's email, alerts and fallbacks
 
-Voice sends its own emails, apart from the kit's: an organization's staff hear about the messages, appointments and voicemails a call leaves, its owners about an organization key that stopped working, its billing managers about allowances, and the operator gets Voice's pages and its daily digest. Amazon SES sends them, and Postmark takes over when SES fails. The LLM jobs run on the operator's OpenAI key, with Anthropic as their fallback. Each part is optional and given whole:
+Voice sends its own emails, apart from the kit's: an organization's staff hear about the messages, appointments and voicemails a call leaves, its owners about an organization key that stopped working, its billing managers about allowances, and the operator gets Voice's pages and its daily digest. Resend sends them. Amazon SES and Postmark are its fallbacks: each can take over once its keys are given and an operator has prepared it. The LLM jobs run on the operator's OpenAI key, with Anthropic as their fallback. Each part is optional and given whole:
 
 | Part | Settings file | Secrets file |
 | --- | --- | --- |
-| Email, Amazon SES | `SES_FROM`, a sender on an identity verified in SES; `SES_REGION`, optional (default `ca-central-1`); `SES_CONFIGURATION_SET`, optional | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`: an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity` |
-| Email's fallback, Postmark | `POSTMARK_FROM`, a sender on a confirmed signature or domain; `POSTMARK_MESSAGE_STREAM`, optional (default `outbound`) | `POSTMARK_SERVER_TOKEN` |
+| Email, Resend | `RESEND_FROM`, a sender on a domain verified in Resend | `RESEND_API_KEY`: a key with Sending access is enough. It is the same line the kit's email uses |
+| A fallback, Amazon SES | `SES_FROM`, a sender on an identity verified in SES; `SES_REGION`, optional (default `ca-central-1`); `SES_CONFIGURATION_SET`, optional | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY`: an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity` |
+| A second fallback, Postmark | `POSTMARK_FROM`, a sender on a confirmed signature or domain; `POSTMARK_MESSAGE_STREAM`, optional (default `outbound`) | `POSTMARK_SERVER_TOKEN` |
 | Pages and the daily digest | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS`: addresses, comma separated | none |
 | The LLM jobs' fallback, Anthropic | `ANTHROPIC_TEXT_MODEL`, optional (default `claude-haiku-5-5`) | `ANTHROPIC_API_KEY` |
 
-An SES account still in SES's sandbox sends only to addresses verified in it, which is enough for a prototype: verify the addresses you test with. Pages and the digest go by Voice's email, so they need SES or Postmark. Without either, Voice's emails fail and are tried again, and the rest of Voice works.
+Resend's `onboarding@resend.dev` works as the sender for a first test, but Resend delivers it only to the address of your own Resend account. An SES account still in SES's sandbox sends only to addresses verified in it, which is enough for a prototype: verify the addresses you test with. Pages and the digest go by Voice's email, so they need Resend's settings. Without them, Voice's emails fail and are tried again, and the rest of Voice works.
 
 ## Changing a setting
 
@@ -376,9 +378,11 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `VOICE_PLATFORM_TRUNK_NAME` | `voice-<PROJECT_NAME>`, only with every vendor key | The operator's trunk at the carrier |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_DELETION_LOG_BUCKET` | The settings file | Voice's storage |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_DELETION_LOG_ACCESS_KEY_ID`, `R2_DELETION_LOG_SECRET_ACCESS_KEY` | The secrets file | Its two tokens |
-| `SES_FROM`, `SES_REGION`, `SES_CONFIGURATION_SET` | The settings file | Voice's email |
+| `RESEND_FROM` | The settings file, only for Voice's email | The sender of Voice's email |
+| `RESEND_API_KEY` | The secrets file, only with `RESEND_FROM` | Resend's key |
+| `SES_FROM`, `SES_REGION`, `SES_CONFIGURATION_SET` | The settings file | A fallback of Voice's email |
 | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | The secrets file | SES's key |
-| `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | The settings file | The email's fallback |
+| `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | The settings file | A second fallback |
 | `POSTMARK_SERVER_TOKEN` | The secrets file | Postmark's token |
 | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | The settings file | Where pages and the digest go |
 | `ANTHROPIC_TEXT_MODEL` | The settings file | The LLM jobs' fallback |
