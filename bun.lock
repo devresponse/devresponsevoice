@@ -14,6 +14,7 @@
       "name": "@devresponse/voice-server",
       "version": "0.0.0",
       "dependencies": {
+        "@devresponse/voice-adapter-billing-stripe": "workspace:*",
         "@devresponse/voice-adapter-carrier-twilio": "workspace:*",
         "@devresponse/voice-adapter-email-postmark": "workspace:*",
         "@devresponse/voice-adapter-email-resend": "workspace:*",
@@ -474,6 +475,18 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
+    "packages/adapters/billing-stripe": {
+      "name": "@devresponse/voice-adapter-billing-stripe",
+      "version": "0.0.0",
+      "dependencies": {
+        "@devresponse/voice-contracts": "workspace:*",
+        "@devresponse/voice-core": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@devresponse/voice-testing": "workspace:*",
+      },
+    },
     "packages/adapters/carrier-twilio": {
       "name": "@devresponse/voice-adapter-carrier-twilio",
       "version": "0.0.0",
@@ -865,6 +878,8 @@
     "@biomejs/cli-win32-x64": ["@biomejs/cli-win32-x64@2.6.10", "", { "os": "win32", "cpu": "x64" }, "sha512-JxmB7xWbMJxYhuEh/3E3GuVyp0aU1Yzw2RZDF6IstobKAlpXvh3FjBx1F6g66sETvqPuBzE6l2CNGWdptIILPA=="],
 
     "@breezystack/lamejs": ["@breezystack/lamejs@1.2.7", "", {}, "sha512-6wc7ck65ctA75Hq7FYHTtTvGnYs6msgdxiSUICQ+A01nVOWg6rqouZB8IdyteRlfpYYiFovkf67dIeOgWIUzTA=="],
+
+    "@devresponse/voice-adapter-billing-stripe": ["@devresponse/voice-adapter-billing-stripe@workspace:packages/adapters/billing-stripe"],
 
     "@devresponse/voice-adapter-carrier-twilio": ["@devresponse/voice-adapter-carrier-twilio@workspace:packages/adapters/carrier-twilio"],
 
