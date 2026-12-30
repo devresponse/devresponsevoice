@@ -321,7 +321,8 @@ ${voiceLines('llm-fallback', false)}
 ${voiceLines('payments', false)}
 
 # Optional: Authorize.net as a second payment provider: test (the default) for a sandbox account, and the
-# one currency the account takes (CAD by default). Its three keys go in the secrets file.
+# one currency the account takes (CAD by default). Its three keys go in the secrets file. It adds no sales
+# tax, so BILLING_TAX_RATES has the rates (CA-ON=13,CA-QC=14.975,... with every province), or none.
 ${voiceLines('payments-second', false)}
 
 # Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma

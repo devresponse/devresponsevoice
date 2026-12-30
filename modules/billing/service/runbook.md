@@ -70,14 +70,27 @@ Money came in and nothing was given, because it doesn't fit. The log line and `b
 | `second_subscription` | It has a tier already, bought on another page |
 | `subscription_ended`, `changed_meanwhile` | An upgrade was paid after the plan it was for ended or changed |
 | `no_subscription` | The provider has the payment and no subscription for it |
-| `paid_after_end` | A renewal was paid by hand after its subscription had ended. `subscription_id` names it; there is no order |
+| `paid_after_end` | A renewal was paid after its subscription had ended. `subscription_id` names it. There is an order only when the renewal was ours (Authorize.net) |
+| `paid_twice` | Two pages of one order were paid, or two tries of one renewal. `charge_id` or `subscription_id` names it. What was bought was given once |
 
-`GET /v1/ops/billing/orders?status=review` lists them, except `paid_after_end`. Decide with the customer, then `POST /v1/ops/billing/orders/{id}/resolve` with `{ "decision", "reason" }`:
+`GET /v1/ops/billing/orders?status=review` lists those that have an order of their own. Decide with the customer, then `POST /v1/ops/billing/orders/{id}/resolve` with `{ "decision", "reason" }`:
 
 - `refund` pays all of it back.
 - `close` keeps the money. Give what they bought another way first: credits as a gift, a tier as a managed plan.
 
-Both end at the provider a subscription that the payment started and nothing here holds, so it never renews. A renewal paid after its end (`paid_after_end`) is refunded by its invoice (below).
+Both end at the provider a subscription that the payment started and nothing here holds, so it never renews. A payment without an order in review (`paid_after_end` of a renewal by the provider, `paid_twice` of an order that is `paid`) is refunded by its invoice (below).
+
+## Set or change the sales tax at a provider that adds none
+
+Stripe works its tax out itself (`STRIPE_TAX`). For Authorize.net the rates are ours: `BILLING_TAX_RATES` on the edge and the runner, such as `CA-ON=13,CA-QC=14.975,…`, with all 13 provinces and territories. The accountant gives them, and says which taxes DevResponse is registered to collect; a rate that isn't collected is left out of the number. Unset, no tax is added there at all.
+
+- A new rate applies from the next charge on. Nothing charged before changes.
+- A region outside the list, such as `US-NY`, pays no tax.
+- `a payment has no sales tax: nobody said where the customer is`: the organization bought before the rates were set. Its plan went on without tax. Their next checkout asks for it (`tax_region_needed` on the account).
+
+## A renewal at Authorize.net isn't paid
+
+`GET /v1/ops/billing/orders?org_id=…` lists each try (`kind: renewal`), with why it was refused in `reason`. `late.next_try_at` of the account's subscription says when the card is tried next. A customer who changed their card needn't wait: opening the page for the card (`POST /v1/billing/portal`) moves the next try to 10 minutes later, at most once an hour. After the last try, on day 21, only that does.
 
 ## Run a promo campaign
 

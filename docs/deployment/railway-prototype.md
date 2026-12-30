@@ -97,6 +97,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `ANTHROPIC_TEXT_MODEL` | Optional: the model of the LLM jobs' fallback (default `claude-haiku-5-5`), with `ANTHROPIC_API_KEY` in the secrets file |
 | `STRIPE_TAX` | Optional, with Stripe's two keys in the secrets file: `on` once Stripe Tax is set up there. Empty: no sales tax is added ([Payments and other products](#payments-and-other-products)) |
 | `AUTHORIZENET_MODE`, `AUTHORIZENET_CURRENCY` | Optional, with Authorize.net's three keys in the secrets file: `test` (the default) or `live`, and the one currency the account takes (default `CAD`) |
+| `BILLING_TAX_RATES` | Optional, with Authorize.net: the sales tax Voice adds there, in percent for each of the 13 provinces and territories, such as `CA-ON=13,CA-QC=14.975,…`. Empty: none is added |
 | `VOICE_PRODUCT_ORG_IDS` | Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma separated. Empty: no product can open a Voice account |
 
 ### 3. The secrets
@@ -412,6 +413,7 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `STRIPE_TAX` | The settings file | Whether Stripe adds the sales tax |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | The secrets file | Stripe's key and its webhook's secret |
 | `AUTHORIZENET_MODE`, `AUTHORIZENET_CURRENCY` | The settings file | Authorize.net's mode and currency |
+| `BILLING_TAX_RATES` | The settings file | The sales tax of each province, for Authorize.net |
 | `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`, `AUTHORIZENET_SIGNATURE_KEY` | The secrets file | Authorize.net's keys |
 | `VOICE_PRODUCT_ORG_IDS` | The settings file | The products that may open a Voice account |
 

@@ -186,7 +186,13 @@ export const BillingSubscriptionSchema = z
     late: z
       .object({
         since: Timestamp,
-        pay_url: z.url().nullable().meta({ description: "The provider's page to pay it on by hand." }),
+        pay_url: z.url().nullable().meta({
+          description:
+            "The provider's page to pay it on by hand; null where there is none: change the card, and it is tried again.",
+        }),
+        next_try_at: Timestamp.nullable().meta({
+          description: 'When the card is tried again; null when the provider decides that, and after the last try.',
+        }),
       })
       .nullable()
       .meta({ description: "The last payment didn't go through." }),
@@ -245,6 +251,12 @@ export const BillingAccountSchema = z
       description: 'What the organization pays for its tier; null on Free, on a trial and on an agreed tier.',
     }),
     auto_top_up: BillingAutoTopUpSchema.nullable().meta({ description: 'Null until somebody has set it up.' }),
+    tax_region: z.string().nullable().meta({
+      description: 'Where the business said it is, for the sales tax: ISO 3166-2, such as `CA-ON`.',
+    }),
+    tax_region_needed: z.boolean().meta({
+      description: 'Whether a checkout needs `region`: the payment provider adds no sales tax, and nobody has said it.',
+    }),
   })
   .meta({ id: 'BillingAccount' });
 
@@ -301,16 +313,30 @@ export const CheckoutSchema = z
     item: text(100).meta({
       description: "What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it.",
     }),
-    promo_code: text(40).optional().meta({
-      description: 'A code that takes money off a plan. It is held for this purchase while the page is open.',
-    }),
+    promo_code: text(40).optional().meta({ description: 'A code that takes money off a plan.' }),
     return_url: z.url().optional().meta({
-      description: "Where the provider's page sends the person back to. The billing screen when left out.",
+      description: 'Where the person comes back to. The billing screen when left out.',
     }),
+    region: z
+      .string()
+      .regex(/^[A-Z]{2}-[A-Z0-9]{1,3}$/)
+      .optional()
+      .meta({
+        description: 'Where the business is, such as `CA-ON`. Needed when the account says `tax_region_needed`.',
+      }),
   })
   .meta({ id: 'Checkout' });
 
-export const OrderKindSchema = z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number']).meta({ id: 'OrderKind' });
+export const OrderKindSchema = z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number', 'renewal']).meta({
+  id: 'OrderKind',
+  description: "`renewal`: one try to charge a plan's next period, where the payment provider renews nothing.",
+});
+
+/** A page at the payment provider's. */
+const PageFieldsSchema = z.record(z.string(), z.string()).nullable().meta({
+  description:
+    'Null: open `url` as a link. Otherwise the page only opens by posting these fields to `url` as a form, and works for some minutes.',
+});
 
 export const BillingOrderSchema = z
   .object({
@@ -333,6 +359,7 @@ export const CheckoutResultSchema = z
     url: z.url().nullable().meta({
       description: "The provider's page where the person pays; null when nothing is left to pay there.",
     }),
+    fields: PageFieldsSchema,
   })
   .meta({ id: 'CheckoutResult' });
 
@@ -681,6 +708,8 @@ export const cancelPlan = defineRoute(
   },
 );
 
+export const BillingPortalSchema = z.object({ url: z.url(), fields: PageFieldsSchema }).meta({ id: 'BillingPortal' });
+
 export const openBillingPortal = defineRoute(
   { group: 'billing.portal' },
   {
@@ -689,7 +718,7 @@ export const openBillingPortal = defineRoute(
     operationId: 'openBillingPortal',
     tags: ['Billing'],
     summary: "The provider's portal for cards and invoices",
-    responses: { 200: jsonResponse(z.object({ url: z.url() }).meta({ id: 'BillingPortal' }), "The portal's address.") },
+    responses: { 200: jsonResponse(BillingPortalSchema, "The portal's address.") },
   },
 );
 

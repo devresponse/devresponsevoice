@@ -520,6 +520,14 @@ export const BILLING_PAYMENTS = {
   PACK_REFUND_DAYS: 90,
   /** When a renewal nobody told us about is asked for. */
   RENEWAL_LOOK_MS: 7_200_000,
+  /**
+   * At a provider that renews nothing, the days after the first refusal on which we try the card again.
+   * LATE_ENDS_DAYS then ends it.
+   */
+  OWN_TRY_DAYS: [1, 3, 5, 7, 14, 21],
+  /** How long after somebody opened the page for the card we try it, and the least time between two tries. */
+  OWN_TRY_AFTER_CARD_MS: 600_000,
+  OWN_TRY_APART_MS: 3_600_000,
 } as const;
 
 /** Automatic top-up (docs/design/billing-design.md, section 4). */

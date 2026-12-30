@@ -39,9 +39,15 @@ import {
   etagOf,
   opsBilling,
   opsPromos,
+  type Services,
   services,
 } from '@devresponse/voice-api-kit';
-import { DomainError, type OrgTransaction, type ProviderMessage } from '@devresponse/voice-contracts';
+import {
+  DomainError,
+  type OrgTransaction,
+  type ProviderMessage,
+  type ProviderPage,
+} from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
@@ -53,7 +59,7 @@ import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
 import { paymentJob } from './jobs.ts';
 import { cancelPlan, changePlan, previewChange } from './payments/changes.ts';
 import { portal } from './payments/customers.ts';
-import { isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
+import { asksRegion, isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
 import { invoicesPage } from './payments/invoices.ts';
 import { storeMessages, workKey } from './payments/messages.ts';
 import { endPlanOf, opsInvoicesPage, ordersPage, type PagePosition, resolveOrder } from './payments/operator.ts';
@@ -98,36 +104,39 @@ routes.openapi(billing.listBillingPlans, async (c) => {
 });
 
 routes.openapi(billing.getBillingAccount, async (c) => {
-  const limits = limitsOf(services(c));
-  return c.json(await withOrg(services(c).db, c.get('orgId'), (tx) => ownAccount(limits, tx)), 200);
+  return c.json(await withOrg(services(c).db, c.get('orgId'), (tx) => ownAccount(services(c), tx)), 200);
 });
 
 routes.openapi(billing.startTrial, async (c) => {
   const { db } = services(c);
   const limits = limitsOf(services(c));
   const start = { by: c.get('caller').userId };
-  return c.json(await startTrial({ db, limits }, c.get('orgId'), start, (tx) => ownAccount(limits, tx)), 200);
+  return c.json(await startTrial({ db, limits }, c.get('orgId'), start, (tx) => ownAccount(services(c), tx)), 200);
 });
 
 /** The account as the organization's own routes show it. */
-async function ownAccount(limits: BillingLimitsService, tx: OrgTransaction) {
+async function ownAccount(s: Services, tx: OrgTransaction) {
+  const limits = limitsOf(s);
   const { snapshot, balance } = await limits.statement(tx);
   const state = await scoped(tx, (db) => trialState(db, tx.orgId, snapshot.account, snapshot.now));
   const autoTopUp = await topUpView(tx, limits.catalog, snapshot);
-  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog), autoTopUp);
+  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog), autoTopUp, asksRegion(s));
 }
 
 // Buying ----------------------------------------------------------------------------------------------
 
+const copied = (fields: ProviderPage['fields']) => (fields === null ? null : { ...fields });
+
 routes.openapi(billing.checkout, async (c) => {
   const body = c.req.valid('json');
-  const { order, url } = await checkout(paymentDeps(services(c)), c.get('orgId'), {
+  const { order, url, fields } = await checkout(paymentDeps(services(c)), c.get('orgId'), {
     item: body.item,
     returnUrl: returnPage(returnPagesOf(services(c)), body.return_url),
     by: c.get('caller').userId,
     promoCode: body.promo_code,
+    region: body.region,
   });
-  return c.json({ order: orderView(order), url }, 200);
+  return c.json({ order: orderView(order), url, fields: copied(fields) }, 200);
 });
 
 routes.openapi(billing.getBillingOrder, async (c) => {
@@ -151,7 +160,9 @@ routes.openapi(billing.redeemPromoCode, async (c) => {
   const { db } = services(c);
   const limits = limitsOf(services(c));
   const use = { code: c.req.valid('json').code, by: c.get('caller').userId };
-  const { redemption, answer } = await redeemCode({ db, limits }, c.get('orgId'), use, (tx) => ownAccount(limits, tx));
+  const { redemption, answer } = await redeemCode({ db, limits }, c.get('orgId'), use, (tx) =>
+    ownAccount(services(c), tx),
+  );
   return c.json({ account: answer, given: offerView(redemption, null, null) }, 200);
 });
 
@@ -166,14 +177,14 @@ routes.openapi(billing.changePlan, async (c) => {
   const orgId = c.get('orgId');
   const change = { price: c.req.valid('json').price, by: c.get('caller').userId };
   const { order, url } = await changePlan(paymentDeps(services(c)), orgId, change);
-  const account = await withOrg(services(c).db, orgId, (tx) => ownAccount(limitsOf(services(c)), tx));
+  const account = await withOrg(services(c).db, orgId, (tx) => ownAccount(services(c), tx));
   return c.json({ account, order: order === null ? null : orderView(order), url }, 200);
 });
 
 routes.openapi(billing.cancelPlan, async (c) => {
   const orgId = c.get('orgId');
   await cancelPlan(paymentDeps(services(c)), orgId);
-  return c.json(await withOrg(services(c).db, orgId, (tx) => ownAccount(limitsOf(services(c)), tx)), 200);
+  return c.json(await withOrg(services(c).db, orgId, (tx) => ownAccount(services(c), tx)), 200);
 });
 
 routes.openapi(billing.putAutoTopUp, async (c) => {
@@ -189,14 +200,15 @@ routes.openapi(billing.putAutoTopUp, async (c) => {
       monthMaxMinor: body.month_max_minor,
       by: c.get('caller').userId,
     });
-    return ownAccount(limits, tx);
+    return ownAccount(services(c), tx);
   });
   return c.json(account, 200);
 });
 
 routes.openapi(billing.openBillingPortal, async (c) => {
   const page = returnPage(returnPagesOf(services(c)), undefined);
-  return c.json(await portal(paymentDeps(services(c)), c.get('orgId'), page), 200);
+  const { url, fields } = await portal(paymentDeps(services(c)), c.get('orgId'), page);
+  return c.json({ url, fields: copied(fields) }, 200);
 });
 
 routes.openapi(billing.listInvoices, async (c) => {

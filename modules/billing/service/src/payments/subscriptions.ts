@@ -26,6 +26,7 @@ import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } 
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { linesAmount, subscriptionLines } from './items.ts';
 import { payBackSoon, refundUnusedTime } from './refunds.ts';
+import { dropRenewal } from './renewals.ts';
 
 const DAY_MS = 86_400_000;
 /** When the first reminder goes before a tier at no charge ends, and the second. */
@@ -299,14 +300,16 @@ export async function finishSubscription(
   return true;
 }
 
-/** Ends it at the provider now, giving up what it owes, and then in our books. */
+/** Ends it at the provider now, or our own renewing of it, giving up what it owes, and then in our books. */
 export async function endSubscription(
   deps: PaymentDeps,
   row: SubscriptionRow,
   reason: EndReason,
   along?: AlongWithEnd,
 ): Promise<void> {
-  if (row.provider_subscription_id !== null) {
+  if (row.provider_subscription_id === null) {
+    await dropRenewal(deps, row);
+  } else {
     const provider = holdingProvider(deps.adapters, row);
     if (provider?.renewals == null) throw new Error(`no provider here can end the subscription ${row.id}`);
     await provider.renewals.end(row.provider_subscription_id);
@@ -365,16 +368,19 @@ export async function sendTerms(deps: PaymentDeps, orgId: OrgId, id: string): Pr
       return { row, ...(await chargeOf(db, deps.limits.catalog, row, nextTerms(row))) };
     }),
   );
-  if (found === null || found.row.provider_subscription_id === null) return false;
+  if (found === null) return false;
   const { row, lines, discount } = found;
-  const provider = holdingProvider(deps.adapters, row);
-  if (provider?.renewals == null) throw new Error(`no provider here renews the subscription ${row.id}`);
-  await provider.renewals.set(found.row.provider_subscription_id, {
-    lines,
-    cancel: row.cancel_at_end,
-    paused: row.paused_at !== null,
-    discount,
-  });
+  // Where we renew it ourselves, nobody has to be told: our next charge reads the terms.
+  if (row.provider_subscription_id !== null) {
+    const provider = holdingProvider(deps.adapters, row);
+    if (provider?.renewals == null) throw new Error(`no provider here renews the subscription ${row.id}`);
+    await provider.renewals.set(row.provider_subscription_id, {
+      lines,
+      cancel: row.cancel_at_end,
+      paused: row.paused_at !== null,
+      discount,
+    });
+  }
   // Changed again meanwhile, perhaps by a copy that has told the provider already: it may now hold these
   // older terms, so they are sent once more.
   const sent = sql<number>`case when terms_version = ${row.terms_version} then terms_version else 0 end`;
@@ -484,7 +490,14 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
     const pause = isSuspended(org) && !row.cancel_at_end;
     if (pause !== (row.paused_at !== null)) {
       await withOrg(deps.db, orgId, (tx) =>
-        scoped(tx, (db) => changeSubscription(db, row, { paused_at: pause ? now : null, ...NEW_TERMS })),
+        scoped(tx, (db) =>
+          changeSubscription(db, row, {
+            paused_at: pause ? now : null,
+            ...NEW_TERMS,
+            // Back after its renewal was due, it pays at once instead of within the hour.
+            ...(!pause && row.period_end <= now ? { next_look_at: now } : {}),
+          }),
+        ),
       );
       await sendTermsSoon(deps, orgId, row.id);
       return pause ? 'paused' : 'resumed';

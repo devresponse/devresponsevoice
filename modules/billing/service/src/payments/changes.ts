@@ -29,6 +29,7 @@ import {
   sendTermsSoon,
   settleMonth,
 } from './subscriptions.ts';
+import { salesTax } from './tax.ts';
 
 /** How far a provider's clock may be from ours when we look for a charge by its time. */
 const CLOCK_SLACK_MS = 5 * 60_000;
@@ -102,7 +103,7 @@ async function changeable(db: BillingTransaction, orgId: OrgId, snapshot: Limits
   if (row.status === 'late') {
     throw new DomainError(
       'conflict',
-      "The last payment of this plan didn't go through. Pay it first; the invoice has a link.",
+      "The last payment of this plan didn't go through. Pay it or change the card first.",
     );
   }
   if (row.period_end <= snapshot.now) {
@@ -188,13 +189,14 @@ export async function changePlan(
   const { order, provider, description } = changed;
   return askProvider(deps.logger, async () => {
     const customerId = await savedCustomer(deps, provider, orgId, input.by);
+    const amount = { amountMinor: Number(order.amount_minor), currency: order.currency };
     const charge = await provider.charge({
       orderId: order.id,
       orgId,
       customerId,
       description,
-      amount: { amountMinor: Number(order.amount_minor), currency: order.currency },
-      tax: null,
+      amount,
+      tax: await salesTax(deps, provider, orgId, amount),
     });
     await settleCharge(deps, provider, charge);
     const after = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => selectOrder(db, orgId, order.id)));
@@ -225,8 +227,9 @@ async function dropUpgrades(deps: PaymentDeps, orgId: OrgId): Promise<void> {
 }
 
 /**
- * Finds what became of an order that charges the card on file: an upgrade, or an automatic top-up. With `drop`, or once its day is over, an unpaid one is given
- * up. `waits`: the provider may still be busy with it.
+ * Finds what became of an order that charges the card on file: an upgrade, an automatic top-up, or a
+ * renewal of ours. With `drop`, or once its time is over, an unpaid one is given up. `waits`: the provider
+ * may still be busy with it.
  */
 export async function lookAtCardOrder(
   deps: PaymentDeps,

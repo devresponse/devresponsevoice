@@ -45,6 +45,8 @@ export interface LimitsAccount {
   freeUntil: Date | null;
   /** The month whose credits have come. */
   creditedCycle: Date | null;
+  /** Where the customer is, for the sales tax we add ourselves. */
+  taxRegion: string | null;
 }
 
 /** What the month has used so far (billing.periods), as numbers. Credits are thousandths. */
@@ -119,6 +121,7 @@ export function parseAccount(row: Selectable<BillingAccountsTable>): LimitsAccou
     paidThrough: row.paid_through,
     freeUntil: row.state === 'canceled' ? row.free_until : null,
     creditedCycle: row.credited_cycle,
+    taxRegion: row.tax_region,
   };
 }
 

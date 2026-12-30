@@ -79,8 +79,7 @@ const AFTERWARDS =
 
 const WITHOUT_CREDITS = 'Without credits, calls go to your safety net, and texts and AI replies wait for more credits.';
 
-const PAY_IT =
-  'To pay, open Plan and billing in DevResponse Voice: the invoice has a link, and you can change the card there.';
+const PAY_IT = 'To pay it or to change the card, open Plan and billing in DevResponse Voice.';
 const PAUSED = 'Outbound calls are paused until then. Incoming calls and chats keep working while you have credits.';
 
 type NoticeMail = Pick<Mail, 'subject' | 'text' | 'tag'>;
@@ -118,7 +117,7 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
     subject: 'Your organization is on the Free plan now',
     text: [
       `The payment for your ${plan} plan didn't go through for a week, so your organization is on the Free plan. Your settings, calls and messages stay.`,
-      `Pay it and the ${plan} plan comes back with this month's credits. ${PAY_IT}`,
+      `Once it is paid, the ${plan} plan comes back with this month's credits. ${PAY_IT}`,
     ].join('\n\n'),
     tag: 'billing.payment_late',
   }),
