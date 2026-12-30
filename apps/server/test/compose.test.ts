@@ -58,6 +58,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'appointments',
   'callTokens',
   'calls',
+  'codeMessages',
   'consent',
   'contacts',
   'credentials',

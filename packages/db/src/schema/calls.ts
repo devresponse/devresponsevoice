@@ -54,6 +54,26 @@ export interface CallsCallsTable {
   updated_at: Generated<Date>;
 }
 
+export interface CallsCodeMessagesTable {
+  id: string;
+  org_id: string;
+  reference: string;
+  channel: string;
+  to_e164: string;
+  language: string;
+  sealed: Uint8Array | null;
+  status: Generated<string>;
+  reason: string | null;
+  reply: string | null;
+  replied_at: Date | null;
+  expires_at: Date;
+  sms_message_id: string | null;
+  credential_id: string | null;
+  carrier_call_id: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface CallsCommandsTable {
   id: string;
   org_id: string;
@@ -317,6 +337,7 @@ export interface CallsVoicemailsTable {
 export interface CallsTables {
   'calls.callback_requests': CallsCallbackRequestsTable;
   'calls.calls': CallsCallsTable;
+  'calls.code_messages': CallsCodeMessagesTable;
   'calls.commands': CallsCommandsTable;
   'calls.consumed_events': CallsConsumedEventsTable;
   'calls.consumed_versions': CallsConsumedVersionsTable;

@@ -5,6 +5,7 @@
 import type {
   Carrier,
   CarrierEvent,
+  CodeCallReply,
   Credential,
   CredentialBinding,
   E164,
@@ -302,6 +303,46 @@ export async function setup(): Promise<TwilioSetup> {
       // Twilio's call resource holds the billed duration, but no SIP code.
       vendor.setCallDuration(input.carrierCallId, input.durationSeconds ?? null);
     },
+    codeCalls: () =>
+      vendor.codeCalls.map((call) => {
+        const asked = codeSteps(call.twiml ?? '');
+        if (asked.length !== 2 || JSON.stringify(asked[0]) !== JSON.stringify(asked[1])) {
+          throw new Error('a code call asks twice, with the same prompt');
+        }
+        const [{ lines, keyUrl }] = asked as [CodeCallReply];
+        return {
+          carrierCallId: call.sid,
+          from: call.from as E164,
+          to: call.to as E164,
+          prompt: lines,
+          keyUrl: keyUrl ?? '',
+          statusUrl: call.statusCallback ?? '',
+          ringSeconds: call.timeout ?? 0,
+          maxDurationSeconds: call.timeLimit ?? 0,
+        };
+      }),
+    async signedCodeKey({ carrierCallId, key }) {
+      const found = vendor.call(carrierCallId);
+      const keyUrl = found === null ? null : (codeSteps(found.call.twiml ?? '')[0]?.keyUrl ?? null);
+      if (found === null || keyUrl === null) throw new Error(`no code call ${carrierCallId}`);
+      vendor.setCallStatus(carrierCallId, 'in-progress');
+      return signed(
+        keyUrl,
+        {
+          CallSid: carrierCallId,
+          AccountSid: found.accountSid,
+          From: found.call.from,
+          To: found.call.to,
+          CallStatus: 'in-progress',
+          Direction: 'outbound-api',
+          Digits: key,
+          FinishedOnKey: '',
+          msg: 'Gather End',
+        },
+        found.accountSid,
+      );
+    },
+    afterCodeKey: (response) => codeSteps(response.body ?? '')[0] as CodeCallReply,
     callIsUp: (sid) => {
       const status = vendor.call(sid)?.call.status;
       return status === 'queued' || status === 'ringing' || status === 'in-progress';
@@ -384,6 +425,28 @@ export function probeSteps(twiml: string): ProbeStep[] {
   }
   if (consumed !== body.length || !body.endsWith('<Hangup/>')) throw new Error('a probe script ends with Hangup');
   return steps;
+}
+
+/** A code call's TwiML read back (contracts Q280): each Gather with its lines, or the lines alone; then Hangup. */
+export function codeSteps(xml: string): CodeCallReply[] {
+  const body = xml.match(/<Response>([\s\S]*)<Hangup\/><\/Response>$/)?.[1];
+  if (body === undefined) throw new Error('a code call ends with Hangup');
+  const lines = (says: string): CodeCallReply['lines'] =>
+    probeSteps(`<Response>${says}<Hangup/></Response>`).map((step) => {
+      if (step.kind !== 'say') throw new Error('a code call only speaks');
+      return { text: step.text, language: step.language };
+    });
+  if (!body.includes('<Gather')) return [{ lines: lines(body), keyUrl: null }];
+  const asked: CodeCallReply[] = [];
+  const rest = body.replace(
+    /<Gather numDigits="1" timeout="\d+" action="([^"]*)" method="POST">([\s\S]*?)<\/Gather>/g,
+    (_all, url: string, says: string) => {
+      asked.push({ lines: lines(says), keyUrl: unescapeXml(url) });
+      return '';
+    },
+  );
+  if (rest !== '') throw new Error(`unexpected TwiML: ${rest}`);
+  return asked;
 }
 
 function unescapeXml(text: string): string {

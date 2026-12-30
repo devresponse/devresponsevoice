@@ -3,6 +3,8 @@
 // of its own: it passes each event to the service that owns it, in the organization the event's call
 // or number names, and returns the adapter's reply.
 // - `call.status`: an Out-B leg's progress to the dialer (DialerProgress.report; contracts Q174).
+// - a code call's key and status (`code` in the URL): to the code messages (contracts Q280), whose answer
+//   to a key says the code.
 // - `amd`: the adapter's own reply, which bridges a human to the engine or plays the voicemail (9.2).
 // - `sms.status`, `sms.received`: to the sms module (contracts SmsService.carrierEvent), which keeps
 //   the text in its thread, counts a status's settled segments (14.4) and turns an opt-out word into a
@@ -13,8 +15,11 @@ import { type ApiEnv, ApiProblem, domain, type Services, services } from '@devre
 import {
   CARRIER_STATUS_URL_PARAMS,
   type CarrierEvent,
+  type CarrierId,
+  type CodeCallEvent,
   type LegProgress,
   type VerifiedHook,
+  type WebhookResponse,
 } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
@@ -32,22 +37,48 @@ export async function handleCarrierHook(c: Context<ApiEnv>, adapterId: string, r
   const hook = await carrier.verifyWebhook(await rawRequest(c, s), routeToken);
   if (hook === null) throw new ApiProblem('unauthorized', { detail: "The signature doesn't match." });
   const { event, response } = await carrier.handleWebhook(hook);
-  if (event !== null) await route(s, carrier.id, hook, event);
-  return toResponse(response);
+  const answer = event === null ? null : await route(s, carrier.id, hook, event);
+  return toResponse(answer ?? response);
 }
 
-async function route(s: Services, carrier: string, hook: VerifiedHook, event: CarrierEvent): Promise<void> {
+/** Hands the event to its owner. Answers what the carrier does next, where the adapter's reply isn't it. */
+async function route(
+  s: Services,
+  carrier: CarrierId,
+  hook: VerifiedHook,
+  event: CarrierEvent,
+): Promise<WebhookResponse | null> {
   switch (event.type) {
+    case 'code.key':
+      return codeCall(s, carrier, hook, event);
     case 'call.status':
-      return callStatus(s, carrier, hook, event);
+      if (hook.query[CARRIER_STATUS_URL_PARAMS.code] !== undefined) return codeCall(s, carrier, hook, event);
+      await callStatus(s, carrier, hook, event);
+      return null;
     case 'amd':
       // The adapter's reply does the work (9.2 steps 2 and 4); the leg's statuses tell the dialer.
       s.logger.info('call_setup.amd', { adapter: carrier, event_id: hook.eventId, result: event.result });
-      return;
+      return null;
     case 'sms.status':
     case 'sms.received':
-      return textEvent(s, carrier, hook, event);
+      await textEvent(s, carrier, hook, event);
+      return null;
   }
+}
+
+/** A code call's key or status (contracts Q280), to the service that placed it. */
+async function codeCall(
+  s: Services,
+  carrier: CarrierId,
+  hook: VerifiedHook,
+  event: CodeCallEvent,
+): Promise<WebhookResponse | null> {
+  const codes = s.domains.codeMessages;
+  if (codes === undefined) {
+    s.logger.error('call_setup.code_messages_not_wired', { adapter: carrier, event_id: hook.eventId });
+    return null;
+  }
+  return codes.carrierEvent({ carrier, hook, event });
 }
 
 /**

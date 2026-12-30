@@ -10,6 +10,7 @@ export * from './domains/appointments.ts';
 export * from './domains/billing-limits.ts';
 export * from './domains/call-handoff.ts';
 export * from './domains/calls.ts';
+export * from './domains/code-messages.ts';
 export * from './domains/consent.ts';
 export * from './domains/contacts.ts';
 export * from './domains/deletion-log.ts';

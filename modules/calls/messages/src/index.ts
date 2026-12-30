@@ -8,6 +8,7 @@ export {
   handoffEvent as chatHandoffEvent,
 } from './chat-handoffs.ts';
 export * from './code-cap.ts';
+export * from './code-messages.ts';
 export * from './deps.ts';
 export * from './factories.ts';
 export * from './message-api.ts';

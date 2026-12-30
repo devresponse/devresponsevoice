@@ -20,6 +20,7 @@ export const ID_PREFIXES = {
   deletion: 'del',
   message: 'msg',
   callTask: 'task',
+  codeMessage: 'cdm',
   campaign: 'cmp',
   consent: 'cns',
   credential: 'cred',

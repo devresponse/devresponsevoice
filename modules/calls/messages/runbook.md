@@ -25,3 +25,17 @@ Each voicemail the safety net recorded and imported is a `calls.voicemails` row 
 ## The nightly purge
 
 `calls.messages_retention` runs at 03:27 UTC. It deletes messages taken on calls, safety-net voicemails with no recording kept, and chat hand-offs, and clears the proof words of `confirm_subject`, older than each organization's transcript retention (`calls.org_settings.transcript_retention_days`, 1 calendar year by default). It is safe to run again.
+
+## A code of another system didn't arrive
+
+`GET /v1/code-messages/{id}` (or the row in `calls.code_messages`) gives its `status` and `reason`. Nothing here is sent again: the asking system sends a new one.
+
+- `no_sender`: the organization has no number of its own that can text or call. Give it one.
+- `carrier_unavailable`: the carrier or its account can't be used, or, for a call, the server has no `VOICE_PUBLIC_ORIGIN`.
+- `carrier_error`, `undelivered`, `call_failed`: the carrier refused or lost it; the log line `code_message.call_failed` or the sms module's `sms.send_failed` has the carrier's error code.
+- `not_heard`: the call was answered and nobody pressed 1, as when a voicemail answers.
+- `unknown_outcome`: the runner stopped while sending, so it may have gone out.
+- Stuck in `queued`: the job `calls.code_message_send` isn't running (`/v1/ops/jobs`).
+- A burst of 429s: 5 messages to one number or 500 of the organization in 24 hours.
+
+A webhook that names a message it doesn't belong to logs `code_message.webhook_not_ours` and does nothing.
