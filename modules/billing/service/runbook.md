@@ -40,13 +40,53 @@ One of our own organizations can meet this too. An organization that sends one-t
 
 `billing.plan_pushes` has the last tier sent for each organization, when AUTH took it (`accepted_at`), the tries that failed and `last_error`. `plan taken by AUTH, which has no permission for some features` means AUTH is an older release than Voice: update it, and the tier is sent again within a day.
 
+## Buying answers 503: "Buying isn't open here yet"
+
+No payment provider is set up on this server. Set the live provider's keys on the edge and the runner (packages/adapters/billing-stripe runbook). Trials, gifts and managed plans work without one. `payments_open` in `GET /v1/billing/plans` says the same to the screens.
+
+`The payment provider doesn't answer now` is another matter: `the payment provider failed` in the log has its `kind`. `auth` means the key is wrong or revoked. For the others wait, or switch new purchases to the other provider (modules/ops/failover runbook).
+
+## A customer paid and has nothing
+
+`GET /v1/billing/orders/{id}` with `DR-Act-As`, or their last row in `billing.orders`:
+
+- `open`: the provider hasn't told us. `billing.payments` asks it each minute at first, and every 30 minutes after two hours. If messages don't arrive at all, compare `STRIPE_WEBHOOK_SECRET` with the endpoint's signing secret: a wrong one answers 401 to every message, and the provider's own page lists the refusals. Nothing is lost meanwhile, only late.
+- `review`: see below.
+- `expired` or `canceled`: nobody paid it. Look the payment up at the provider by the order's ID; it may be for another order.
+
+## `a payment needs an operator`
+
+Money came in and nothing was given, because it doesn't fit. The log line and `billing.orders.reason` say why:
+
+| `reason` | Means |
+| --- | --- |
+| `another_amount` | The charge isn't what the order asked for |
+| `another_organization` | The customer at the provider belongs to another organization |
+| `managed` | The operator put the organization on a managed plan while its page was open |
+| `second_subscription` | It has a tier already, bought on another page |
+| `subscription_ended`, `changed_meanwhile` | An upgrade was paid after the plan it was for ended or changed |
+| `no_subscription` | The provider has the payment and no subscription for it |
+| `paid_after_end` | A renewal was paid by hand after its subscription had ended. `subscription_id` names it; there is no order |
+
+Decide with the customer. Pay the money back at the provider, or give what they bought as a gift or a managed plan, and end at the provider any subscription that nothing here holds, so it doesn't renew.
+
+## `payments wait for an operator or for a provider`
+
+Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `review`: the payments above.
+
+`this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
+
+## An organization went to Free though it has a plan
+
+`billing.accounts.state` was `past_due` for 7 days: the renewal's card was refused, and the billing managers had three emails. `GET /v1/billing/invoices` with `DR-Act-As` has the open invoice and its `pay_url`. Paid within 30 days of the first refusal, the tier comes back at once; later, the organization buys it again.
+
 ## `no billing managers to tell`
 
 The kit lists nobody with `voice.billing.manage` for the organization. What the email was about (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.
 
 ## A billing alert email keeps failing
 
-`limits.email_alert` (credits) and `billing.email_notice` (a trial about to end) retry for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. What isn't emailed yet stays in `billing.alerts` or `billing.notices` with `emailed_at` null, and `limits.email_alerts` or `billing.email_notices` sends it again every minute.
+`limits.email_alert` (credits) and `billing.email_notice` (a trial about to end, a payment that failed) retry for about 10 hours, then go to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. What isn't emailed yet stays in `billing.alerts` or `billing.notices` with `emailed_at` null, and `limits.email_alerts` or `billing.email_notices` sends it again every minute.
 
 ## An organization says calls go to its safety net, or texts and AI replies stopped
 

@@ -1,0 +1,247 @@
+// A shop for the payment tests: the billing routes and jobs over the test database, with the contracts'
+// fake payment provider behind them. Its messages go through the real webhook route, and the jobs that
+// the routes and the sweeps send are run as the job runner runs them.
+
+import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
+import type { BillingProvider, KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import {
+  FakeAdapterLookup,
+  FakeBillingProvider,
+  type FakeBillingProviderOptions,
+  FakeFailover,
+  fakeBinding,
+} from '@devresponse/voice-contracts/fakes';
+import type { BillingProviderDriver } from '@devresponse/voice-contracts/suites';
+import type { Logger } from '@devresponse/voice-core';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
+import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
+import type { JobDefinition } from '@devresponse/voice-jobs';
+import {
+  emailNoticeJob,
+  emailNoticesJob,
+  paymentJob,
+  paymentsJob,
+  paymentsStuckJob,
+  planDueJob,
+  plansDueJob,
+  rollCycleJob,
+  rollCyclesJob,
+} from '../src/jobs.ts';
+import { paymentDeps, useReturnPages } from '../src/payments/deps.ts';
+import { routes } from '../src/routes.ts';
+import { type BillingTransaction, scoped } from '../src/tables.ts';
+import { type Harness, harness, memoryLogger, servicesFor } from './helpers.ts';
+
+export type Json = Record<string, unknown>;
+
+export const UI = 'https://voice.example.com';
+export const OUR_SITE = 'https://www.example.org';
+export const NOW = '2026-12-09T15:00:00.000Z';
+export const DAY_MS = 86_400_000;
+export const HOUR_MS = 3_600_000;
+
+const JOBS: readonly JobDefinition[] = [
+  paymentJob,
+  paymentsJob,
+  paymentsStuckJob,
+  planDueJob,
+  plansDueJob,
+  rollCycleJob,
+  rollCyclesJob,
+  emailNoticeJob,
+  emailNoticesJob,
+];
+
+export interface Answer {
+  status: number;
+  body: Json;
+}
+
+/** What the tests make happen at a provider: every part of the contract suite's driver. */
+export type ProviderDriver = Required<BillingProviderDriver>;
+export type CreateProvider = (now: () => Date) => { provider: BillingProvider; driver: ProviderDriver };
+
+export function fakeProvider(options: FakeBillingProviderOptions): ReturnType<CreateProvider> {
+  const provider = new FakeBillingProvider(options);
+  return { provider, driver: provider };
+}
+
+export class Shop {
+  readonly h: Harness;
+  readonly provider: BillingProvider;
+  /** What happens at the provider: its customers, their cards and its clock. */
+  readonly driver: ProviderDriver;
+  readonly services: Services;
+  readonly logs: Array<Record<string, unknown>>;
+  readonly #database: TestDatabaseHandle;
+  readonly #logger: Logger;
+  readonly #callers = new Map<string, KitCaller>();
+  readonly #app: ReturnType<typeof createApiApp>['app'];
+  #sent: Array<{ name: string; data: unknown }> = [];
+  #keys = 0;
+
+  constructor(database: TestDatabaseHandle, create: CreateProvider = (now) => fakeProvider({ now })) {
+    this.#database = database;
+    this.h = harness();
+    this.h.clock.set(NOW);
+    const { logger, lines } = memoryLogger();
+    this.#logger = logger;
+    this.logs = lines;
+    const { now } = this.h.clock;
+    const made = create(now);
+    this.provider = made.provider;
+    this.driver = made.driver;
+    const lookup = new FakeAdapterLookup({
+      bindings: [fakeBinding('payments', ['stripe', 'authorizenet']), fakeBinding('email', ['fake'])],
+      adapters: {
+        payments: {
+          stripe: () => this.provider,
+          authorizenet: () => new FakeBillingProvider({ id: 'authorizenet', mode: null, now }),
+        },
+        email: { fake: () => this.h.mailer },
+      },
+      now,
+    });
+    this.services = servicesFor(database, this.h, {
+      adapters: lookup,
+      logger,
+      send: (async (job: { name: string }, data: unknown) => {
+        this.#sent.push({ name: job.name, data });
+        return 'job_1';
+      }) as never,
+    });
+    this.services.domains = { ...this.services.domains, failover: new FakeFailover({ lookup, now }) };
+    useReturnPages(this.services, { uiOrigin: UI, origins: [OUR_SITE] });
+    const verifier: KitTokenVerifier = {
+      verify: async (token) => {
+        const found = this.#callers.get(token);
+        if (found === undefined) throw new Error('unknown test token');
+        return found;
+      },
+    };
+    this.#app = createApiApp({
+      verifier,
+      routers: [routes],
+      logger,
+      now,
+      services: this.services,
+      rateLimit: { policy: { limit: 10_000, windowMs: 60_000 } },
+    }).app;
+  }
+
+  get deps() {
+    return paymentDeps(this.services, this.#logger);
+  }
+
+  /** Somebody who may sign in, and whether they get the organization's receipts. */
+  person(userId: string, orgId: OrgId, permissions: VoicePermission[] = ['voice.billing.manage']): void {
+    this.#callers.set(userId, {
+      userId,
+      orgId,
+      permissions,
+      source: { kind: 'api_key', id: `key_${userId}` },
+      tokenId: `tok_${userId}`,
+      issuedAt: new Date(0),
+      expiresAt: new Date('2100-01-01T00:00:00Z'),
+    });
+  }
+
+  put(path: string, token: string, etag: string, body: unknown): Promise<Answer> {
+    return this.call('PUT', path, token, body, { 'if-match': etag });
+  }
+
+  async call(
+    method: string,
+    path: string,
+    token: string,
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ): Promise<Answer> {
+    this.#keys += 1;
+    const response = await this.#app.request(
+      new Request(`http://voice.test${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(method === 'GET' ? {} : { 'idempotency-key': `pay-${this.#keys}` }),
+          ...headers,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+    );
+    const text = await response.text();
+    return { status: response.status, body: text === '' ? {} : (JSON.parse(text) as Json) };
+  }
+
+  hook(request: Request): Promise<Response> {
+    return Promise.resolve(this.#app.request(request));
+  }
+
+  /** Runs a job as the runner does, and then what it and the routes sent, until nothing is left. */
+  async run(...jobs: JobDefinition[]): Promise<void> {
+    for (const job of jobs) this.#sent.push({ name: job.name, data: {} });
+    for (let next = this.#sent.shift(); next !== undefined; next = this.#sent.shift()) {
+      const { name, data } = next;
+      const definition = JOBS.find((job) => job.name === name);
+      if (definition === undefined) throw new Error(`no job ${name} in this test`);
+      await definition.run({
+        id: 'job_1',
+        name,
+        data,
+        orgId: null,
+        attempt: 1,
+        signal: new AbortController().signal,
+        logger: this.#logger,
+        db: this.#database.db,
+        send: async (job: { name: string }, work: unknown) => {
+          this.#sent.push({ name: job.name, data: work });
+          return 'sent';
+        },
+        services: this.services,
+      } as never);
+    }
+  }
+
+  /** Forgets the jobs that were sent, as a queue that lost them would. */
+  loseJobs(): void {
+    this.#sent = [];
+  }
+
+  /** The provider sends what happened, in this order and as often as `times` says. */
+  async deliver(options: { reverse?: boolean; times?: number } = {}): Promise<number> {
+    const requests = [...(await this.driver.takeWebhooks())];
+    if (options.reverse === true) requests.reverse();
+    for (const request of requests) {
+      for (let time = 0; time < (options.times ?? 1); time += 1) {
+        const answer = await this.hook(request.clone() as Request);
+        if (answer.status !== 200) throw new Error(`the webhook answered ${answer.status}`);
+        await this.run();
+      }
+    }
+    return requests.length;
+  }
+
+  /** The minute's and the ten minutes' sweeps, and the months that ended. */
+  sweep(): Promise<void> {
+    return this.run(rollCyclesJob, paymentsJob, plansDueJob);
+  }
+
+  /** The subjects of the emails sent so far. */
+  async mails(): Promise<string[]> {
+    await this.run(emailNoticesJob);
+    return this.h.mailer.sent.map((mail) => mail.subject);
+  }
+
+  events(orgId: OrgId): Array<[string, unknown]> {
+    return this.h.events.forOrg(orgId).map((event) => [event.type, event.data]);
+  }
+
+  read<T>(orgId: OrgId, work: (db: BillingTransaction) => Promise<T>): Promise<T> {
+    return withOrg(this.#database.db, orgId, (tx) => scoped(tx, work));
+  }
+
+  asPlatform<T>(work: (db: BillingTransaction) => Promise<T>): Promise<T> {
+    return withPlatform(this.#database.db, (tx) => scoped(tx, work));
+  }
+}

@@ -157,6 +157,33 @@ export interface BillingEventVersionsTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingInvoicesTable {
+  id: string;
+  org_id: string;
+  provider: string;
+  mode: string;
+  charge_id: string;
+  payment_id: string | null;
+  order_id: string | null;
+  subscription_id: string | null;
+  kind: string;
+  description: string;
+  number: string | null;
+  receipt_url: string | null;
+  pay_url: string | null;
+  currency: string;
+  amount_minor: string;
+  tax_minor: string;
+  refunded_minor: Generated<string>;
+  status: string;
+  period_start: Date | null;
+  period_end: Date | null;
+  issued_at: Date;
+  paid_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingLiveCallsTable {
   org_id: string;
   call_id: string;
@@ -177,6 +204,33 @@ export interface BillingNoticesTable {
   data: Json;
   emailed_at: Date | null;
   email_outcome: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingOrdersTable {
+  id: string;
+  org_id: string;
+  kind: string;
+  item_id: string;
+  quantity: Generated<number>;
+  currency: string;
+  amount_minor: string;
+  subscription_id: string | null;
+  from_price_id: string | null;
+  then_price_id: string | null;
+  status: string;
+  reason: string | null;
+  requested_by: string | null;
+  provider: string;
+  mode: string;
+  checkout_id: string | null;
+  charge_id: string | null;
+  page_url: string | null;
+  return_url: string | null;
+  expires_at: Date | null;
+  next_look_at: Date | null;
+  completed_at: Date | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -288,12 +342,65 @@ export interface BillingPricesTable {
   created_at: Generated<Date>;
 }
 
+export interface BillingProviderCustomersTable {
+  org_id: string;
+  provider: string;
+  mode: string;
+  customer_id: string;
+  pages_from: Date | null;
+  pages: Generated<number>;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingProviderMessagesTable {
+  id: string;
+  provider: string;
+  mode: string;
+  message_id: string;
+  type: string;
+  about_kind: string;
+  about_id: string;
+  occurred_at: Date;
+  status: Generated<string>;
+  attempts: Generated<number>;
+  next_look_at: Date | null;
+  done_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingRatesTable {
   version: number;
   event: string;
   milli: string;
   per: number;
   valid_from: Generated<Date>;
+}
+
+export interface BillingSubscriptionsTable {
+  id: string;
+  org_id: string;
+  provider: string;
+  mode: string;
+  provider_subscription_id: string | null;
+  status: string;
+  price_id: string;
+  extra_numbers: Generated<number>;
+  period_start: Date;
+  period_end: Date;
+  next_price_id: string | null;
+  next_extra_numbers: number | null;
+  cancel_at_end: Generated<boolean>;
+  paused_at: Date | null;
+  late_since: Date | null;
+  ended_at: Date | null;
+  end_reason: string | null;
+  terms_version: Generated<number>;
+  terms_sent: Generated<number>;
+  next_look_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
 }
 
 export interface BillingTextCountsTable {
@@ -355,8 +462,10 @@ export interface BillingTables {
   'billing.credit_lots': BillingCreditLotsTable;
   'billing.enrolments': BillingEnrolmentsTable;
   'billing.event_versions': BillingEventVersionsTable;
+  'billing.invoices': BillingInvoicesTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.notices': BillingNoticesTable;
+  'billing.orders': BillingOrdersTable;
   'billing.outbox': BillingOutboxTable;
   'billing.packs': BillingPacksTable;
   'billing.periods': BillingPeriodsTable;
@@ -364,7 +473,10 @@ export interface BillingTables {
   'billing.plan_versions': BillingPlanVersionsTable;
   'billing.plans': BillingPlansTable;
   'billing.prices': BillingPricesTable;
+  'billing.provider_customers': BillingProviderCustomersTable;
+  'billing.provider_messages': BillingProviderMessagesTable;
   'billing.rates': BillingRatesTable;
+  'billing.subscriptions': BillingSubscriptionsTable;
   'billing.text_counts': BillingTextCountsTable;
   'billing.trials': BillingTrialsTable;
   'billing.usage': BillingUsageTable;

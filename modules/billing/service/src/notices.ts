@@ -1,5 +1,5 @@
 // One-time emails to an organization's billing managers (docs/design/billing-design.md, sections 7 and
-// 9): a trial about to end. Each is a `billing.notices` row, written once in the transaction of what it
+// 9): a trial about to end, a payment that didn't go through. Each is a `billing.notices` row, written once in the transaction of what it
 // is about; `billing.email_notices` finds the ones not sent and `billing.email_notice` sends one. The
 // month's two alerts about credits are alerts.ts's, which sends its emails the same way.
 
@@ -17,6 +17,10 @@ export const NOTICES_PER_RUN = 500;
 export interface NoticeData {
   trial_ending: { plan: string; ends_on: string };
   trial_last_day: { plan: string; ends_on: string };
+  /** `until`: the day the tier is kept to. */
+  payment_failed: { plan: string; until: string };
+  payment_late: { plan: string; until: string };
+  payment_moved_to_free: { plan: string };
 }
 export type NoticeKind = keyof NoticeData;
 
@@ -65,6 +69,10 @@ const KEEP_IT = 'To keep these features, choose a plan under Plan and billing in
 const AFTERWARDS =
   'After that your organization moves to the Free plan. Your settings, calls and messages stay, and what the Free plan has keeps working.';
 
+const PAY_IT =
+  'To pay, open Plan and billing in DevResponse Voice: the invoice has a link, and you can change the card there.';
+const PAUSED = 'Outbound calls are paused until then. Incoming calls and chats keep working while you have credits.';
+
 type NoticeMail = Pick<Mail, 'subject' | 'text' | 'tag'>;
 
 const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
@@ -77,6 +85,32 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
     subject: `Last day of your ${plan} trial`,
     text: [`Your free trial of the ${plan} plan ends within a day, on ${ends_on}.`, AFTERWARDS, KEEP_IT].join('\n\n'),
     tag: 'billing.trial_ending',
+  }),
+  payment_failed: ({ plan, until }) => ({
+    subject: `The payment for your ${plan} plan didn't go through`,
+    text: [
+      `We couldn't take the payment for your ${plan} plan. Your organization keeps the plan until ${until}.`,
+      PAUSED,
+      PAY_IT,
+    ].join('\n\n'),
+    tag: 'billing.payment_late',
+  }),
+  payment_late: ({ plan, until }) => ({
+    subject: `Your ${plan} plan is still not paid`,
+    text: [
+      `The payment for your ${plan} plan is still open. On ${until} your organization moves to the Free plan.`,
+      PAUSED,
+      PAY_IT,
+    ].join('\n\n'),
+    tag: 'billing.payment_late',
+  }),
+  payment_moved_to_free: ({ plan }) => ({
+    subject: 'Your organization is on the Free plan now',
+    text: [
+      `The payment for your ${plan} plan didn't go through for a week, so your organization is on the Free plan. Your settings, calls and messages stay.`,
+      `Pay it and the ${plan} plan comes back with this month's credits. ${PAY_IT}`,
+    ].join('\n\n'),
+    tag: 'billing.payment_late',
   }),
 };
 

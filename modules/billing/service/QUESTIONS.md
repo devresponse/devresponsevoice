@@ -129,3 +129,19 @@ What the design and the contracts left open while building the limits and then t
 - A month that starts during a trial brings no credits until the trial is over; then Free's come at once.
 - An operator's trial leaves the business its own, waits for the claim like it, and isn't given while another runs or on a paid or agreed tier. A managed plan ends a trial.
 - The last reminder goes at most 24 hours before the end. A trial of three days or fewer gets only that one.
+
+### Q24. What the design leaves open about buying and renewing
+
+**Design.** Sections 5, 8 and 9: a page of the provider for the first purchase, upgrades at once and downgrades at the renewal, a week's grace for a renewal that fails, and "a renewal is credited once, by its charge".
+
+**Reading.**
+
+- **Packs go with a paid tier.** On Free, in a trial, on a managed plan or while a payment is late, a pack can't be bought. The credits of a pack bought earlier are still used.
+- **One page at a time.** An organization has one open checkout. Asking for another item closes the first, so nobody pays twice in two tabs. A page takes the payment for 23 hours.
+- **What an upgrade costs.** The full difference between the two prices, whatever day of the month it is, because the full difference in credits comes with it. On a yearly plan it is that difference for each month left, the current one included. A higher tier with the other period starts now by the period already paid, and changes period at the renewal.
+- **A refused upgrade** can be paid by hand for a day and then lapses. Until it is paid the tier stays as it was. An upgrade whose answer was lost is looked for and never charged again: another change waits up to 15 minutes for it.
+- **Undoing.** Choosing the present price again drops whatever waits for the renewal, a cancellation too.
+- **What counts as a renewal.** A paid charge for the period after the paid one. A provider also makes charges of nothing when a subscription changes; those move no month.
+- **Late.** Buying a tier after falling to Free ends the subscription that is owed for. Otherwise the open invoice can be paid for 30 days from the first refusal; then the subscription ends at the provider, so a card that starts working again charges nobody by surprise. Canceling while late ends it at once, since nothing paid for is left.
+- **A payment that doesn't fit** (another amount or currency, another organization, a tier for an organization that has one by now) gives nothing. It waits in `review` and an operator is told: guessing would either give away credits or keep money for nothing.
+- **A renewal of an unexpected amount** is honoured, with a warning in the log: the customer paid what the provider asked.

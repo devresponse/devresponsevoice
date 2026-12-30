@@ -173,6 +173,17 @@ export class Catalog {
     return rate;
   }
 
+  /** Where the tier stands among the others, the lowest first; past the last for one this release doesn't know. */
+  rank(planKey: string): number {
+    const at = this.file.plans.findIndex((plan) => plan.key === planKey);
+    return at === -1 ? this.file.plans.length : at;
+  }
+
+  /** What one more phone number costs each month; undefined where none is sold. */
+  extraNumber(currency: string): PriceTerms | undefined {
+    return this.prices.find((price) => price.plan === null && price.onSale && price.currency === currency);
+  }
+
   /** The lowest tier on sale that has the feature: what a refusal names (`plan_required`). */
   lowestWith(feature: PlanFeature): PlanTerms | undefined {
     return this.plans.find((plan) => plan.onSale && plan.features.includes(feature));
@@ -193,6 +204,24 @@ function packTerms(pack: CatalogPack): PackTerms {
     currency: pack.currency,
     amountMinor: pack.amount_minor,
     onSale: pack.on_sale,
+  };
+}
+
+/** One version of a price: from this release's catalog, or from the database when a newer release sold it. */
+export async function priceTerms(db: BillingTransaction, known: Catalog, id: string): Promise<PriceTerms> {
+  const price = known.price(id);
+  if (price !== undefined) return price;
+  const row = await db.selectFrom('billing.prices').selectAll().where('id', '=', id).executeTakeFirst();
+  if (row === undefined) throw new Error(`the catalog has no price ${id}`);
+  return {
+    id,
+    key: row.key,
+    version: row.version,
+    plan: row.plan_key === null || row.plan_version === null ? null : { key: row.plan_key, version: row.plan_version },
+    period: row.period as BillingPeriod,
+    currency: row.currency,
+    amountMinor: Number(row.amount_minor),
+    onSale: row.on_sale,
   };
 }
 

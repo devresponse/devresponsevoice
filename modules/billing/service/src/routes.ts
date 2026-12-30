@@ -2,7 +2,9 @@
 // carry the schemas and the scopes; views.ts shapes the answers.
 //
 // /v1/billing: the tiers on offer, the account, its credits, months and history, and what the tier has.
-// An operator reads them too, acting as the organization.
+// An operator reads them too, acting as the organization. Buying, changing and canceling a tier, the
+// provider's page for cards, and invoices are payments/'s, and /hooks/billing/{provider} takes the
+// provider's signed messages.
 //
 // /v1/ops/billing/accounts/{org}/managed (14.7; 14.3 Enterprise "Set by the operator"; contracts Q196,
 // Q253):
@@ -19,8 +21,10 @@
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 
 import {
+  ApiProblem,
   assertIfMatch,
   billing,
+  billingHook,
   createRouter,
   decodeCursor,
   encodeCursor,
@@ -28,13 +32,22 @@ import {
   opsBilling,
   services,
 } from '@devresponse/voice-api-kit';
-import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
+import { DomainError, type OrgTransaction, type ProviderMessage } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
 import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
 import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
+import { paymentJob } from './jobs.ts';
+import { cancelPlan, changePlan, previewChange } from './payments/changes.ts';
+import { portal } from './payments/customers.ts';
+import { isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
+import { invoicesPage } from './payments/invoices.ts';
+import { storeMessages, workKey } from './payments/messages.ts';
+import { checkout, orderView, selectOrder } from './payments/orders.ts';
+import { liveSubscription } from './payments/subscriptions.ts';
+import { changeView, subscriptionView } from './payments/views.ts';
 import type { BillingLimitsService, LimitsSnapshot } from './service.ts';
 import { scoped } from './tables.ts';
 import { startTrial, trialState } from './trials.ts';
@@ -56,7 +69,7 @@ export const routes = createRouter();
 routes.openapi(billing.listBillingPlans, async (c) => {
   const limits = limitsOf(services(c));
   const snapshot = await withOrg(services(c).db, c.get('orgId'), (tx) => limits.snapshot(tx));
-  return c.json(plansView(limits.catalog, snapshot), 200);
+  return c.json(plansView(limits.catalog, snapshot, paymentsOpen(services(c).adapters)), 200);
 });
 
 routes.openapi(billing.getBillingAccount, async (c) => {
@@ -75,8 +88,92 @@ routes.openapi(billing.startTrial, async (c) => {
 async function ownAccount(limits: BillingLimitsService, tx: OrgTransaction) {
   const { snapshot, balance } = await limits.statement(tx);
   const state = await scoped(tx, (db) => trialState(db, tx.orgId, snapshot.account, snapshot.now));
-  return accountView(snapshot, balance, state);
+  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog));
 }
+
+// Buying ----------------------------------------------------------------------------------------------
+
+routes.openapi(billing.checkout, async (c) => {
+  const body = c.req.valid('json');
+  if (body.promo_code !== undefined) throw new DomainError('invalid_input', "This code can't be used.");
+  const { order, url } = await checkout(paymentDeps(services(c)), c.get('orgId'), {
+    item: body.item,
+    returnUrl: returnPage(returnPagesOf(services(c)), body.return_url),
+    by: c.get('caller').userId,
+  });
+  return c.json({ order: orderView(order), url }, 200);
+});
+
+routes.openapi(billing.getBillingOrder, async (c) => {
+  const { id } = c.req.valid('param');
+  const orgId = c.get('orgId');
+  const row = await withOrg(services(c).db, orgId, (tx) => scoped(tx, (db) => selectOrder(db, orgId, id)));
+  if (row === undefined) throw new DomainError('not_found', 'This organization has no order with this id.');
+  return c.json(orderView(row), 200);
+});
+
+routes.openapi(billing.previewPlanChange, async (c) => {
+  const { db } = services(c);
+  const orgId = c.get('orgId');
+  const preview = await previewChange(paymentDeps(services(c)), orgId, c.req.valid('query').price);
+  return c.json(await withOrg(db, orgId, (tx) => changeView(tx, limitsOf(services(c)).catalog, preview)), 200);
+});
+
+routes.openapi(billing.changePlan, async (c) => {
+  const orgId = c.get('orgId');
+  const change = { price: c.req.valid('json').price, by: c.get('caller').userId };
+  const { order, url } = await changePlan(paymentDeps(services(c)), orgId, change);
+  const account = await withOrg(services(c).db, orgId, (tx) => ownAccount(limitsOf(services(c)), tx));
+  return c.json({ account, order: order === null ? null : orderView(order), url }, 200);
+});
+
+routes.openapi(billing.cancelPlan, async (c) => {
+  const orgId = c.get('orgId');
+  await cancelPlan(paymentDeps(services(c)), orgId);
+  return c.json(await withOrg(services(c).db, orgId, (tx) => ownAccount(limitsOf(services(c)), tx)), 200);
+});
+
+routes.openapi(billing.openBillingPortal, async (c) => {
+  const page = returnPage(returnPagesOf(services(c)), undefined);
+  return c.json(await portal(paymentDeps(services(c)), c.get('orgId'), page), 200);
+});
+
+routes.openapi(billing.listInvoices, async (c) => {
+  const query = c.req.valid('query');
+  const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
+  if (cursor !== undefined && !PG_TIME.test(String(cursor.at))) throw badCursor();
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    invoicesPage(tx, {
+      limit: query.limit,
+      after: cursor === undefined ? undefined : { at: String(cursor.at), id: String(cursor.id) },
+    }),
+  );
+  return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor(page.next) }, 200);
+});
+
+// The provider's messages -------------------------------------------------------------------------------
+
+routes.openapi(billingHook, async (c) => {
+  const s = services(c);
+  const provider = s.adapters.adapter('payments', c.req.valid('param').provider);
+  if (provider === null || !isOpen(provider)) {
+    throw new ApiProblem('not_found', { detail: 'No such payment provider is set up here.' });
+  }
+  let messages: ProviderMessage[];
+  try {
+    messages = await provider.webhook(c.req.raw);
+  } catch (error) {
+    s.logger.warn("a payment provider's message was refused", {
+      provider: provider.id,
+      message: error instanceof Error ? error.message : 'unknown',
+    });
+    throw new ApiProblem('unauthorized', { detail: "The message's signature doesn't match." });
+  }
+  const stored = await storeMessages(s.db, provider, messages, s.now());
+  // The job is only sooner than the next minute's sweep, which finds every message stored.
+  for (const work of stored) await s.jobs.send(paymentJob, work, { singletonKey: workKey(work) });
+  return c.json({ stored: stored.length }, 200);
+});
 
 routes.openapi(billing.getBillingCredits, async (c) => {
   const limits = limitsOf(services(c));
@@ -266,7 +363,8 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
   const view = await withOrg(db, org, async (tx) => {
     const before = await lockedForChange(c, limits, tx);
     const { account } = before;
-    if (account.state !== 'free' && account.state !== 'managed' && account.state !== 'trial') {
+    const paid = await scoped(tx, (db) => liveSubscription(db, org));
+    if (paid !== undefined || !['free', 'managed', 'trial'].includes(account.state)) {
       throw new DomainError(
         'conflict',
         'This organization has a paid subscription. End it first, then put the organization on a managed plan.',

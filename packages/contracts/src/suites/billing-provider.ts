@@ -370,6 +370,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
             cancels: false,
             paused: false,
             endedAt: null,
+            lastChargeId: charge.id,
           });
           expect(monthsIn(subscription.period)).toBe(1);
           expect(await subject.read({ kind: 'subscription', id: subscription.id })).toEqual(subscription);
@@ -395,6 +396,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           expect(await subscriptionRecord(subject, subscription.id)).toMatchObject({
             status: 'active',
             period: paid.period,
+            lastChargeId: paid.id,
           });
           expect((await renewalsOf(subject).collect(waiting.id)).id).toBe(waiting.id);
         },

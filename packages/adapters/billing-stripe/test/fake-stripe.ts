@@ -568,6 +568,7 @@ export class FakeStripe implements BillingProviderDriver {
         subscription_details: { metadata: { ...subscription.metadata }, subscription: subscription.id },
       },
     });
+    subscription.latest_invoice = invoice.id;
     let coupon: Json | null = null;
     if (of.amount === undefined && subscription.coupon !== null) {
       const { duration, duration_in_months } = subscription.coupon;

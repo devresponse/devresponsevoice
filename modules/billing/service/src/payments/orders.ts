@@ -1,0 +1,370 @@
+// What somebody asked to buy (billing.orders), and the provider's page they pay it on
+// (docs/design/billing-design.md, section 5, "Checkout"). An order is written before the provider hears
+// of it, and names the sale there, so a request that is repeated or an answer that is lost never sells
+// twice. Coming back from the page changes nothing: settle.ts does, once the provider says it is paid.
+
+import { ApiProblem } from '@devresponse/voice-api-kit';
+import {
+  BILLING_PAYMENTS,
+  BILLING_RATE_LIMITS,
+  DomainError,
+  type OrgId,
+  type OrgTransaction,
+} from '@devresponse/voice-contracts';
+import { newPrefixedId } from '@devresponse/voice-core';
+import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
+import type { Kysely, Selectable } from 'kysely';
+import { ensureCatalog } from '../catalog/apply.ts';
+import type { PackTerms, PriceTerms } from '../catalog/catalog.ts';
+import type { LimitsSnapshot } from '../service.ts';
+import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
+import { trialState } from '../trials.ts';
+import { savedCustomer } from './customers.ts';
+import {
+  askProvider,
+  type OpenProvider,
+  type PaymentDeps,
+  reachableProvider,
+  sellingProvider,
+  withQuery,
+} from './deps.ts';
+import { linesAmount, soldPack, subscriptionLines } from './items.ts';
+import { lookAt } from './settle.ts';
+import { endSubscription, liveSubscription, type SubscriptionRow } from './subscriptions.ts';
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+/** A page with less than this left is closed for a new one, so nobody is sent to one that ends under them. */
+const REUSE_MARGIN_MS = HOUR_MS;
+
+export type OrderRow = Selectable<BillingDatabase['billing.orders']>;
+export type OrderKind = 'plan' | 'upgrade' | 'pack' | 'top_up' | 'extra_number';
+export type OrderStatus = 'open' | 'review' | 'paid' | 'failed' | 'expired' | 'canceled';
+
+/** The kinds a person pays on a page; the others charge the card on file. */
+export const PAGE_KINDS: readonly OrderKind[] = ['plan', 'pack'];
+export const isOnPage = (order: Pick<OrderRow, 'kind'>): boolean => PAGE_KINDS.includes(order.kind as OrderKind);
+
+export function orderView(row: OrderRow) {
+  return {
+    id: row.id,
+    kind: row.kind as OrderKind,
+    item: row.item_id,
+    status: row.status as OrderStatus,
+    amount: { amount_minor: Number(row.amount_minor), currency: row.currency },
+    created_at: row.created_at.toISOString(),
+    completed_at: row.completed_at?.toISOString() ?? null,
+  };
+}
+
+export function selectOrder(db: BillingTransaction, orgId: OrgId, id: string): Promise<OrderRow | undefined> {
+  return db
+    .selectFrom('billing.orders')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('id', '=', id)
+    .executeTakeFirst();
+}
+
+export function changeOrder(
+  db: BillingTransaction,
+  row: Pick<OrderRow, 'org_id' | 'id'>,
+  set: ChangeOf<'billing.orders'>,
+): Promise<unknown> {
+  return db.updateTable('billing.orders').set(set).where('org_id', '=', row.org_id).where('id', '=', row.id).execute();
+}
+
+export async function insertOrder(
+  db: BillingTransaction,
+  order: {
+    orgId: OrgId;
+    kind: OrderKind;
+    itemId: string;
+    amount: { amountMinor: number; currency: string };
+    by: string | null;
+    provider: OpenProvider;
+    now: Date;
+    returnUrl?: string;
+    expiresAt?: Date;
+    subscriptionId?: string;
+    fromPriceId?: string;
+    thenPriceId?: string | null;
+  },
+): Promise<OrderRow> {
+  return db
+    .insertInto('billing.orders')
+    .values({
+      id: newPrefixedId('order', order.now.getTime()),
+      org_id: order.orgId,
+      kind: order.kind,
+      item_id: order.itemId,
+      currency: order.amount.currency,
+      amount_minor: order.amount.amountMinor,
+      subscription_id: order.subscriptionId ?? null,
+      from_price_id: order.fromPriceId ?? null,
+      then_price_id: order.thenPriceId ?? null,
+      status: 'open',
+      requested_by: order.by,
+      provider: order.provider.id,
+      mode: order.provider.mode,
+      return_url: order.returnUrl ?? null,
+      expires_at: order.expiresAt ?? null,
+      next_look_at: new Date(order.now.getTime() + 60_000),
+      created_at: order.now,
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+}
+
+// What may be bought ---------------------------------------------------------------------------------
+
+type Item = { kind: 'plan'; price: PriceTerms } | { kind: 'pack'; pack: PackTerms };
+
+function itemOnSale(limits: PaymentDeps['limits'], id: string, currency: string): Item {
+  const price = limits.catalog.prices.find((one) => one.id === id && one.onSale && one.currency === currency);
+  if (price !== undefined && price.plan !== null) return { kind: 'plan', price };
+  const pack = limits.catalog.packs.find((one) => one.id === id && one.onSale && one.currency === currency);
+  if (pack !== undefined) return { kind: 'pack', pack };
+  throw new DomainError('invalid_input', "This isn't on sale: pass the id of a price or a pack of /v1/billing/plans.");
+}
+
+/** Refuses what this account can't buy now. */
+async function mayBuy(
+  db: BillingTransaction,
+  orgId: OrgId,
+  { account, effect, now }: LimitsSnapshot,
+  item: Item,
+  subscription: SubscriptionRow | undefined,
+): Promise<void> {
+  if (effect.suspended) throw new DomainError('not_allowed', 'This organization is suspended.');
+  if (account.state === 'managed') {
+    throw new DomainError('conflict', 'This organization has terms agreed with DevResponse. Ask us to change them.');
+  }
+  const { heldUntil } = await trialState(db, orgId, account, now);
+  if (heldUntil !== null) {
+    throw new DomainError('conflict', "Buying opens when this business's claim is final.");
+  }
+  if (item.kind === 'plan') {
+    if (subscription === undefined) return;
+    throw new DomainError(
+      'conflict',
+      subscription.status === 'late'
+        ? "The last payment of this organization's plan didn't go through. Pay it first; the invoice has a link."
+        : 'This organization has a plan already. Change it instead of buying another.',
+    );
+  }
+  if (account.state === 'past_due') {
+    throw new DomainError('conflict', "The last payment of this organization's plan didn't go through. Pay it first.");
+  }
+  if (effect.limits !== 'plan' || account.state === 'trial') {
+    throw new DomainError('conflict', 'Packs of credits go with a paid plan. Choose a plan first.');
+  }
+  await newBuyerLimit(db, orgId, item.pack, now);
+}
+
+/** "A new buyer can spend at most CA$100 on packs in the first 30 days": a stolen card buys little. */
+async function newBuyerLimit(db: BillingTransaction, orgId: OrgId, pack: PackTerms, now: Date): Promise<void> {
+  const since = new Date(now.getTime() - BILLING_PAYMENTS.NEW_BUYER_DAYS * DAY_MS);
+  const first = await db
+    .selectFrom('billing.invoices')
+    .select('paid_at')
+    .where('org_id', '=', orgId)
+    .where('status', '=', 'paid')
+    .where('paid_at', '<=', since)
+    .limit(1)
+    .executeTakeFirst();
+  if (first !== undefined) return;
+  const spent = await db
+    .selectFrom('billing.orders')
+    .select((eb) => eb.fn.sum<string>('amount_minor').as('sum'))
+    .where('org_id', '=', orgId)
+    .where('kind', 'in', ['pack', 'top_up'])
+    .where('status', 'in', ['paid', 'review'])
+    .where('created_at', '>', since)
+    .executeTakeFirst();
+  if (Number(spent?.sum ?? 0) + pack.amountMinor > BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR) {
+    throw new DomainError(
+      'not_allowed',
+      `In the first ${BILLING_PAYMENTS.NEW_BUYER_DAYS} days an organization can buy packs for up to $${BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR / 100}. Ask DevResponse for more.`,
+    );
+  }
+}
+
+/** 10 checkouts an hour for the organization, and 20 for a person across all of theirs. */
+async function atCheckoutLimit(db: Kysely<VoiceDatabase>, orgId: OrgId, by: string, now: Date): Promise<boolean> {
+  const since = new Date(now.getTime() - HOUR_MS);
+  const count = await withPlatform(db, (tx) =>
+    scoped(tx, (trx) =>
+      trx
+        .selectFrom('billing.orders')
+        .select((eb) => [
+          eb.fn.countAll<string>().filterWhere('org_id', '=', orgId).as('org'),
+          eb.fn.countAll<string>().filterWhere('requested_by', '=', by).as('person'),
+        ])
+        .where('kind', 'in', [...PAGE_KINDS])
+        .where('created_at', '>', since)
+        .where((eb) => eb.or([eb('org_id', '=', orgId), eb('requested_by', '=', by)]))
+        .executeTakeFirstOrThrow(),
+    ),
+  );
+  return (
+    Number(count.org) >= BILLING_RATE_LIMITS.CHECKOUTS_PER_HOUR ||
+    Number(count.person) >= BILLING_RATE_LIMITS.CHECKOUTS_PER_PERSON_PER_HOUR
+  );
+}
+
+// The checkout ----------------------------------------------------------------------------------------
+
+export interface CheckoutInput {
+  /** The id of a price or a pack. */
+  item: string;
+  /** Where the person comes back to, on a site of ours. */
+  returnUrl: string;
+  /** The kit user who buys. */
+  by: string;
+}
+
+type Step =
+  | { do: 'open'; order: OrderRow }
+  | { do: 'close'; order: OrderRow }
+  | { do: 'end'; subscription: SubscriptionRow };
+
+/**
+ * The page where the person pays for the item. One page per organization is open at a time: another
+ * item's is closed first, and the same item's is answered again.
+ */
+export async function checkout(
+  deps: PaymentDeps,
+  orgId: OrgId,
+  input: CheckoutInput,
+): Promise<{ order: OrderRow; url: string }> {
+  const provider = sellingProvider(deps.adapters);
+  await ensureCatalog(deps.db, deps.limits.catalog, deps.now());
+  const limited = await atCheckoutLimit(deps.db, orgId, input.by, deps.now());
+  // Each round closes one page or ends one subscription; more than a few means somebody else is buying too.
+  for (let round = 0; round < 5; round += 1) {
+    const step = await withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited }));
+    if (step.do === 'open') return askProvider(deps.logger, () => openPage(deps, provider, step.order));
+    if (step.do === 'end') await askProvider(deps.logger, () => endSubscription(deps, step.subscription, 'replaced'));
+    else await askProvider(deps.logger, () => closePage(deps, step.order));
+  }
+  throw new DomainError('conflict', 'Somebody else is buying for this organization now. Try again in a minute.');
+}
+
+async function nextStep(
+  deps: PaymentDeps,
+  tx: OrgTransaction,
+  provider: OpenProvider,
+  input: CheckoutInput & { limited: boolean },
+): Promise<Step> {
+  const snapshot = await deps.limits.snapshot(tx, { lock: true });
+  const { account, now } = snapshot;
+  const { orgId } = tx;
+  const item = itemOnSale(deps.limits, input.item, account.currency);
+  return scoped(tx, async (db) => {
+    const subscription = await liveSubscription(db, orgId);
+    // A plan that fell to Free because nobody paid: buying a new one ends what is owed for the old.
+    if (item.kind === 'plan' && subscription?.status === 'late' && account.state === 'free') {
+      return { do: 'end', subscription };
+    }
+    await mayBuy(db, orgId, snapshot, item, subscription);
+    const open = await db
+      .selectFrom('billing.orders')
+      .selectAll()
+      .where('org_id', '=', orgId)
+      .where('status', '=', 'open')
+      .where('kind', 'in', [...PAGE_KINDS])
+      .orderBy('created_at')
+      .execute();
+    const same = open.find(
+      (order) =>
+        order.item_id === input.item &&
+        order.provider === provider.id &&
+        order.mode === provider.mode &&
+        order.return_url === input.returnUrl &&
+        (order.expires_at?.getTime() ?? 0) > now.getTime() + REUSE_MARGIN_MS,
+    );
+    if (same === undefined && input.limited) {
+      throw new ApiProblem('rate_limited', {
+        detail: 'Too many checkouts in the last hour. Try again later.',
+        headers: { 'retry-after': '600' },
+      });
+    }
+    const other = open.find((order) => order !== same);
+    if (other !== undefined) return { do: 'close', order: other };
+    if (same !== undefined) return { do: 'open', order: same };
+    const lines =
+      item.kind === 'pack'
+        ? [{ item: soldPack(item.pack), quantity: 1 }]
+        : await subscriptionLines(db, deps.limits.catalog, { priceId: item.price.id, extraNumbers: 0 });
+    const order = await insertOrder(db, {
+      orgId,
+      kind: item.kind,
+      itemId: input.item,
+      amount: linesAmount(lines),
+      by: input.by,
+      provider,
+      now,
+      returnUrl: input.returnUrl,
+      expiresAt: new Date(now.getTime() + BILLING_PAYMENTS.PAGE_OPEN_MS),
+    });
+    return { do: 'open', order };
+  });
+}
+
+/** The order's page at the provider: made now, or the one it had already. */
+async function openPage(
+  deps: PaymentDeps,
+  provider: OpenProvider,
+  order: OrderRow,
+): Promise<{ order: OrderRow; url: string }> {
+  if (order.page_url !== null) return { order, url: order.page_url };
+  if (order.return_url === null || order.expires_at === null) throw new Error(`the order ${order.id} has no page`);
+  const customerId = await savedCustomer(deps, provider, order.org_id, order.requested_by);
+  const lines = await withOrg(deps.db, order.org_id, (tx) =>
+    scoped(tx, async (db) => {
+      if (order.kind === 'plan') {
+        return subscriptionLines(db, deps.limits.catalog, { priceId: order.item_id, extraNumbers: 0 });
+      }
+      const pack = deps.limits.catalog.packs.find((one) => one.id === order.item_id);
+      if (pack === undefined) throw new Error(`the catalog has no pack ${order.item_id}`);
+      return [{ item: soldPack(pack), quantity: 1 }];
+    }),
+  );
+  const page = await provider.checkout({
+    orderId: order.id,
+    orgId: order.org_id,
+    customerId,
+    lines,
+    discount: null,
+    tax: null,
+    keepCard: false,
+    returnUrl: withQuery(order.return_url, { order: order.id }),
+    cancelUrl: withQuery(order.return_url, { order: order.id, canceled: '1' }),
+    expiresAt: order.expires_at,
+  });
+  const changed = { checkout_id: page.checkoutId, page_url: page.url };
+  await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => changeOrder(db, order, changed)));
+  return { order: { ...order, ...changed }, url: page.url };
+}
+
+/** Closes the page of an order nobody needs any more, and looks at what became of it: it may be paid. */
+async function closePage(deps: PaymentDeps, order: OrderRow): Promise<void> {
+  const provider = reachableProvider(deps.adapters, order);
+  if (order.checkout_id !== null) {
+    await provider.closeCheckout(order.checkout_id);
+    await lookAt(deps, provider, { kind: 'checkout', id: order.checkout_id });
+  }
+  // Closed, or never opened: nobody has seen a page whose answer was lost, so nobody can pay on it.
+  await withOrg(deps.db, order.org_id, (tx) =>
+    scoped(tx, (db) =>
+      db
+        .updateTable('billing.orders')
+        .set({ status: 'canceled', reason: 'replaced', next_look_at: null })
+        .where('org_id', '=', order.org_id)
+        .where('id', '=', order.id)
+        .where('status', 'in', ['open', 'expired'])
+        .execute(),
+    ),
+  );
+}

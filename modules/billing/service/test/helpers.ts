@@ -4,7 +4,13 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import type { ManagedTerms, OrgId } from '@devresponse/voice-contracts';
-import { type FakeEventSink, FakeMailer, FakePeopleDirectory, FakePlanRoles } from '@devresponse/voice-contracts/fakes';
+import {
+  FakeBillingProvider,
+  type FakeEventSink,
+  FakeMailer,
+  FakePeopleDirectory,
+  FakePlanRoles,
+} from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsDriver } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
@@ -89,6 +95,11 @@ export async function ensureOrg(
 export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     await scoped(tx, async (db) => {
+      await db.deleteFrom('billing.invoices').execute();
+      await db.deleteFrom('billing.orders').execute();
+      await db.deleteFrom('billing.subscriptions').execute();
+      await db.deleteFrom('billing.provider_customers').execute();
+      await db.deleteFrom('billing.provider_messages').execute();
       await db.deleteFrom('billing.credit_entries').execute();
       await db.deleteFrom('billing.credit_lots').execute();
       await db.deleteFrom('billing.credit_holds').execute();
@@ -298,7 +309,9 @@ export function servicesFor(
     adapters:
       options.adapters ??
       ({
-        adapterFor: () => {
+        adapterFor: (dependency: string) => {
+          // Nothing is for sale, as on a server without a payment provider's keys.
+          if (dependency === 'payments') return new FakeBillingProvider({ mode: null });
           throw new Error('no adapter in this test');
         },
       } as unknown as Services['adapters']),

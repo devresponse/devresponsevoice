@@ -1,0 +1,64 @@
+// How the routes show what an organization pays for its tier (api-kit catalog, v1/billing.ts).
+
+import type { OrgTransaction } from '@devresponse/voice-contracts';
+import type { Catalog, PriceTerms } from '../catalog/catalog.ts';
+import { planTerms, priceTerms } from '../catalog/catalog.ts';
+import { type BillingTransaction, scoped } from '../tables.ts';
+import { planRef, priceView } from '../views.ts';
+import type { PlanChange } from './changes.ts';
+import { openInvoice } from './invoices.ts';
+import { linesAmount, subscriptionLines } from './items.ts';
+import { liveSubscription, nextTerms } from './subscriptions.ts';
+
+async function tierOf(db: BillingTransaction, catalog: Catalog, price: PriceTerms) {
+  if (price.plan === null) throw new Error(`${price.id} buys no tier`);
+  return planRef(await planTerms(db, catalog, price.plan.key, price.plan.version));
+}
+
+/** The organization's subscription; null when it pays for no tier. */
+export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
+  return scoped(tx, async (db) => {
+    const row = await liveSubscription(db, tx.orgId);
+    if (row === undefined) return null;
+    const price = await priceTerms(db, catalog, row.price_id);
+    const goesOn = !row.cancel_at_end;
+    const late = row.status === 'late';
+    const amount = goesOn ? linesAmount(await subscriptionLines(db, catalog, nextTerms(row))) : null;
+    const next = row.next_price_id === null ? null : await priceTerms(db, catalog, row.next_price_id);
+    const end = row.period_end.toISOString();
+    return {
+      price: priceView(price),
+      plan: await tierOf(db, catalog, price),
+      renews_at: goesOn && !late ? end : null,
+      ends_at: goesOn ? null : end,
+      next_amount: amount === null ? null : { amount_minor: amount.amountMinor, currency: amount.currency },
+      next: next === null ? null : { price: priceView(next), plan: await tierOf(db, catalog, next), starts_at: end },
+      late:
+        !late || row.late_since === null
+          ? null
+          : {
+              since: row.late_since.toISOString(),
+              pay_url: (await openInvoice(db, tx.orgId, row.id))?.pay_url ?? null,
+            },
+    };
+  });
+}
+
+export async function changeView(
+  tx: OrgTransaction,
+  catalog: Catalog,
+  { change, startsAt }: { change: PlanChange; startsAt: Date | null },
+) {
+  // An upgrade to another period starts at once by the paid one: the page shows the price asked for.
+  const price = change.when === 'now' ? (change.next ?? change.price) : change.price;
+  return {
+    price: priceView(price),
+    plan: await scoped(tx, (db) => tierOf(db, catalog, price)),
+    when: change.when,
+    starts_at: startsAt?.toISOString() ?? null,
+    amount: {
+      amount_minor: change.when === 'now' ? change.amount.amountMinor : 0,
+      currency: price.currency,
+    },
+  };
+}
