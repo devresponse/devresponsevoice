@@ -18,7 +18,7 @@ The kit lists nobody with `voice.billing.manage` for the organization. The alert
 
 ## An organization says calls go to its safety net, or texts and AI replies stopped
 
-Its credits are used up or held, or it is suspended. Read its account: `GET /v1/ops/billing/accounts` once step 3 of the build plan is live; until then, in the database: `select kind, remaining_milli, expires_at, closed_at from billing.credit_lots where org_id = '…'` and `select * from billing.credit_holds where org_id = '…'` (thousandths of a credit). A refused call has the outcome `out_of_minutes` or `suspended`, a refused text or email the error `allowance` or `allowance_used`, and a refused chat reply is an instant answer. On a managed account, raise the credits with PUT. An own voice key costs credits too, though fewer.
+Its credits are used up or held, or it is suspended. Read its account with `GET /v1/ops/billing/accounts/{org}`: `credits.available` is what new use may take, `credits.held` what running calls hold. With `DR-Act-As`, `GET /v1/billing/credits` lists each lot and `GET /v1/billing/ledger` what used them. A refused call has the outcome `out_of_minutes` or `suspended`, a refused text or email the error `allowance` or `allowance_used`, and a refused chat reply is an instant answer. On a managed account, raise the credits with PUT; any account can be given some ("Give credits" below). An own voice key costs credits too, though fewer.
 
 ## Credits stay held
 

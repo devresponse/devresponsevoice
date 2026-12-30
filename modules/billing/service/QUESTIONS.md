@@ -97,3 +97,9 @@ What the design and the contracts left open while building the limits and then t
 ### Q20. What does an organization on a managed plan get when the operator names no credits?
 
 **Reading.** What its minutes, texts and transfers cost at the price list (`managedCreditsMilli`), so a managed plan made before credits keeps its size. `ai_credits` in the allowances replaces that sum.
+
+### Q21. Who may give an organization credits, and how many?
+
+**Design.** Section 11, question 11: "Who approves gifts above 5,000 credits, and who gets billing alerts? I need a name for each". Yuri answered "YES Business Owner" (30 December 2026), which names no person.
+
+**Reading.** Any operator with `voice.ops.manage` and `voice.billing.manage` gives up to 5,000 credits to one organization in 30 days alone, all gifts given alone counted together, so a large one can't be given as several small ones. A gift past that waits, gives nothing, and needs another operator than the one who asked. Whoever asked may take it back. Each gift is in the audit log and in the organization's own credit history with its reason. The alerts about an organization's credits go to its owner and billing managers, as before.

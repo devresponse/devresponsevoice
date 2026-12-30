@@ -100,6 +100,20 @@ export interface BillingCreditEntriesTable {
   at: Generated<Date>;
 }
 
+export interface BillingCreditGiftsTable {
+  id: string;
+  org_id: string;
+  milli: string;
+  reason: string;
+  ends_at: Date | null;
+  status: string;
+  requested_by: string;
+  decided_by: string | null;
+  decided_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingCreditHoldsTable {
   org_id: string;
   hold_key: string;
@@ -277,6 +291,7 @@ export interface BillingTables {
   'billing.consumed_versions': BillingConsumedVersionsTable;
   'billing.counted_calls': BillingCountedCallsTable;
   'billing.credit_entries': BillingCreditEntriesTable;
+  'billing.credit_gifts': BillingCreditGiftsTable;
   'billing.credit_holds': BillingCreditHoldsTable;
   'billing.credit_lots': BillingCreditLotsTable;
   'billing.event_versions': BillingEventVersionsTable;

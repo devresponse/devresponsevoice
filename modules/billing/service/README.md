@@ -12,13 +12,18 @@
 | `src/account.ts` | An account and its month as read from the database, and the terms they come to |
 | `src/months.ts` | The arithmetic of months (BL-6) |
 | `src/alerts.ts` | The billing managers' emails at 80% and 100% of the month's credits |
-| `src/routes.ts` | `PUT` and `DELETE /v1/ops/billing/accounts/{org}/managed` |
+| `src/routes.ts` | `/v1/billing/plans`, `account`, `credits`, `entitlements`, `cycles` and `ledger`; `/v1/ops/billing/catalog`, `accounts`, managed plans and gifts |
+| `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
+| `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
+| `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
+| `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
 | `db/migrations/20261230120000_billing_credits.sql` | The catalog's tables, `billing.credit_lots`, `billing.credit_entries` and `billing.credit_holds` |
 | `db/migrations/20261230130000_billing_metering.sql` | The tier an account is on, the month's counters in credits, and what each use cost |
+| `db/migrations/20261230140000_billing_gifts.sql` | `billing.credit_gifts` |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -63,6 +68,13 @@ One per process: it holds no state. Call setup, the runner, the tools, the sms, 
 - **Months.** Only `rollCycle` moves an organization to its next month (contracts Q236); `limits.roll_cycles` calls it every 5 minutes for each organization whose month has ended. A month's credits outlive it by up to 24 hours, until the next month's take their place, so nobody is refused while the job or a payment is on its way.
 - **Terms changed.** PUT and DELETE on the managed route and changeManagedTerms publish `billing.limits.changed.v1` with the terms that apply after the change. A change that changes nothing publishes none.
 - **Alerts.** At 80% and 100% of the month's credits the charge emits `billing.allowance_80` or `billing.allowance_exhausted` (allowance `credits`) in its own transaction, at most once a month, and writes the alert to `billing.alerts` with the internal event `billing.alert.raised.v1`. `limits.email_alerts` sends each to the billing managers from a job (`limits.email_alert`), retried while the people lookup or the mail provider can't answer; with nobody to tell, the operator is alerted.
+
+## The API
+
+- **One source.** The Voice UI, the connector for Claude and AlloPages read the same calls, so they show the same numbers. `/v1/billing/entitlements` needs only a valid token; the rest needs `voice.billing.read` or `voice.billing.manage`. An operator reads all of them with `DR-Act-As`.
+- **The history** (`/v1/billing/ledger`) has one line for each `billing.usage` row, free ones and corrections included, and one for each credit entry of no use. A use that took from two lots is one line. Its cursor holds the row's time to the microsecond.
+- **The operator's list** only reads: an account whose next month hasn't been opened yet shows the last one until the organization or the job opens it.
+- **Gifts.** One operator gives an organization up to 5,000 credits in 30 days alone, however many gifts that is. A gift past it is `waiting` until another operator approves it, and gives nothing before (QUESTIONS.md Q21).
 
 ## Tests
 
