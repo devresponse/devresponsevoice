@@ -1066,7 +1066,7 @@ export class FakeCallerVerification implements CallerVerification {
       );
     }
     if (this.#limits !== null) {
-      const check = await this.#limits.checkUse(tx, { kind: 'text_segment', paidBy: this.#textsPaidBy });
+      const check = await this.#limits.checkUse(tx, { kind: 'text_sent', paidBy: this.#textsPaidBy });
       if (!check.allowed) {
         throw new DomainError(
           'unavailable',

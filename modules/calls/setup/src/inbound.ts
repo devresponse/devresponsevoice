@@ -4,7 +4,7 @@
 //    (a number still held, with voice among its capabilities), the only read outside the organization. A number not served (none, no agent, a deleted agent or
 //    organization), or a webhook through another organization's own credential: 404, and no row.
 // 2. In the organization's transaction, in order: a blocked caller (603), then the limits (503 when
-//    out of minutes or suspended). Each refusal leaves an ended row and raises `call.ended` (Q20).
+//    out of credits or suspended; the first minutes' credits are held for the call). Each refusal leaves an ended row and raises `call.ended` (Q20).
 //    Otherwise the call row is written `ringing` and committed before the answer (Q21).
 // 3. The plan: the fixed notice first, the greeting, the instructions with the date, time and hours,
 //    the call token and the plan's call limit. Then `answer`. On `ok`, one transaction records the
@@ -15,6 +15,8 @@
 import { domain } from '@devresponse/voice-api-kit';
 import {
   type AnswerResult,
+  type CallId,
+  type CountableCallUsage,
   checkSessionPlan,
   E164Schema,
   type InboundLimitReason,
@@ -249,8 +251,9 @@ async function decide(
     credential_version: hook.credential.version,
     started_at: now,
   };
+  const callId = newId('call');
   const refuse = async (status: 503 | 603, outcome: 'blocked' | InboundLimitReason): Promise<Decision> => {
-    const id = newId('call');
+    const id = callId;
     await scoped(tx, async (db) => {
       await db
         .insertInto('calls.calls')
@@ -267,8 +270,16 @@ async function decide(
 
   if (contact?.blockedAt != null) return refuse(SIP_REJECT_STATUS.BLOCKED_CALLER, 'blocked');
   const limits = domain(s, 'limits');
-  const check = await limits.checkInbound(tx, { paidBy: paidByOf(hook.credential) });
+  const paidBy = paidByOf(hook.credential);
+  const check = await limits.checkInbound(tx, { paidBy });
   if (!check.allowed) return refuse(SIP_REJECT_STATUS.PASS_ON, check.reason);
+  // The credits of the call's first minutes are held with the call's row, so calls that arrive together
+  // can't all count on the same ones. The runner's clock goes on from here, and the finish settles it.
+  const hold = await limits.clock(tx, { callId, direction: 'inbound', paidBy, connectedSeconds: 0 });
+  if (hold.secondsLeft <= 0) {
+    await limits.countCall(tx, unansweredCall(callId, call.engine, paidBy));
+    return refuse(SIP_REJECT_STATUS.PASS_ON, 'out_of_minutes');
+  }
   const effect = await limits.effect(tx);
 
   const hours = referenceOpeningAt(await domain(s, 'knowledge').openingHours(tx), now);
@@ -276,7 +287,6 @@ async function decide(
   const tasks = s.domains.tasks;
   const openTasks = from !== null && tasks !== undefined ? await tasks.listOpenForNumber(tx, from) : [];
 
-  const callId = newId('call');
   await scoped(tx, (db) =>
     db
       .insertInto('calls.calls')
@@ -309,9 +319,23 @@ async function decide(
   };
 }
 
+/** A call that was never answered, as the billing module settles it: no credits, and none held any more. */
+function unansweredCall(callId: CallId, vendor: string, paidBy: PaidBy): CountableCallUsage {
+  return {
+    callId,
+    direction: 'inbound',
+    vendor,
+    paidBy,
+    answered: false,
+    rejected: true,
+    billedSeconds: 0,
+    transfersConnected: 0,
+  };
+}
+
 /**
- * Ends a call row that couldn't be answered (`failed`, `engine_failed`), raises `call.ended`, and passes
- * the call on (contracts Q7; briefs QUESTIONS.md Q21). A call a fallback engine then answers is a new row.
+ * Ends a call row that couldn't be answered (`failed`, `engine_failed`), raises `call.ended`, gives the
+ * credits held for it back, and passes the call on (contracts Q7; briefs QUESTIONS.md Q21). A call a fallback engine then answers is a new row.
  */
 async function failCall(
   ctx: EngineHook,
@@ -322,15 +346,15 @@ async function failCall(
 ): Promise<WebhookResponse> {
   const { services: s } = ctx;
   try {
-    await withOrg(s.db, orgId, (tx) =>
-      scoped(tx, async (db) => {
+    await withOrg(s.db, orgId, async (tx) => {
+      const failed = await scoped(tx, async (db) => {
         const ended = await db
           .updateTable('calls.calls')
           .set({ status: 'failed', outcome: 'engine_failed', ended_at: s.now() })
           .where('id', '=', callId)
           .where('ended_at', 'is', null)
           .executeTakeFirst();
-        if (ended.numUpdatedRows === 0n) return;
+        if (ended.numUpdatedRows === 0n) return false;
         await domain(s, 'events').emit(tx, {
           type: 'call.ended',
           data: {
@@ -342,8 +366,12 @@ async function failCall(
             billed_seconds: 0,
           },
         });
-      }),
-    );
+        return true;
+      });
+      if (failed) {
+        await domain(s, 'limits').countCall(tx, unansweredCall(callId, call.engine, paidByOf(ctx.hook.credential)));
+      }
+    });
   } catch (error) {
     s.logger.error('call_setup.end_failed', { call_id: callId, ...errorFields(error) });
   }

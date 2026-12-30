@@ -1,19 +1,16 @@
 # Runbook: text chat
 
-## Change the number of free AI replies
+## An organization's AI replies stop
 
-As an operator with `voice.ops.manage` and `voice.billing.manage`. Both apply from the next reply.
+Each AI reply costs an AI credit, from the balance that calls and texts use too. With none left, visitors get instant answers and the form for the team. `GET /v1/chat/usage` shows how many replies the month still pays for; the runbook of `modules/billing/service` says how to read and raise the credits.
 
-- Everybody's default: `PATCH /v1/ops/chat/settings` with `{ "monthly_ai_replies": 500 }`.
-- One organization's own: `PUT /v1/ops/chat/orgs/{id}` with `{ "monthly_ai_replies": 1000 }`, or `null` for the default again. `GET` shows this month's use.
-
-An organization that has used its replies up still gets instant answers.
+An operator with `voice.ops.manage` and `voice.billing.manage` can also set a monthly limit for one organization, whatever its credits: `PUT /v1/ops/chat/orgs/{id}` with `{ "monthly_ai_replies": 1000 }`, or `null` for none. It applies from the next reply. The setting `monthly_ai_replies` of `/v1/ops/chat/settings` limits nothing any more.
 
 ## The AI bill rises, or the chat is abused
 
 1. Lower the platform's daily limit: `PATCH /v1/ops/chat/settings` with `{ "daily_ai_replies": 0 }` turns AI answers off everywhere at once; instant answers go on. `GET` shows today's count.
 2. Find who: `select org_id, ai_replies from chat.usage where month = '2027-01' order by ai_replies desc limit 20;` as `voice_chat_platform`.
-3. For one organization, set its own allowance to 0.
+3. For one organization, set its monthly limit to 0.
 4. Turn on the human check (below).
 
 The daily count is per UTC day and starts at 2,000 (QUESTIONS.md Q3).
@@ -104,6 +101,6 @@ For a site such as allopages.com, where each business has a page. Each business 
 1. **Create its widget once.** From the site's server, never a page: `POST /v1/chat/widgets` with a kit token of the organization, or a token of the operator's with `DR-Act-As: <org id>`, and an `Idempotency-Key` made from the business's ID. Put the site's origins in `websites` (`https://www.allopages.com`). Keep the answer's `key` with the business. It is public: it only opens that business's chat.
 2. **Give it something to answer with.** `PUT /v1/hours`, `POST /v1/services`, `POST /v1/faqs` and documents (`/v1/knowledge/documents`), the same facts the phone agent uses.
 3. **Show the chat.** The script tag above on the business's page, with its key. Or draw your own panel over `/chat/v1` (README, "Using the API from another client"); it speaks AG-UI, and any site may call it.
-4. **Set its allowance.** 300 AI replies a month, unless `PATCH /v1/ops/chat/settings` changes it for everyone or `PUT /v1/ops/chat/orgs/{id}` for one organization ("Change the number of free AI replies"). Past it, the chat still answers from the business's facts, without a model.
+4. **Its credits.** AI replies use the business's AI credits: 300 a month on Free. Past them, the chat still answers from the business's facts, without a model.
 
 The operator's token stays on the site's server. A page that calls `/v1` itself needs its origin in `API_BROWSER_ORIGINS` and a kit token of the signed-in person.

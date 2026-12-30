@@ -1,5 +1,6 @@
 import { EventSchemas, RunAgentInputSchema } from '@ag-ui/core/schemas';
 import type { ChatSession, ChatStreamEvent } from '@devresponse/voice-contracts';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { humanCheckFrom } from '../src/human-check.ts';
@@ -350,6 +351,7 @@ describe('limits', () => {
 });
 
 describe('the allowance', () => {
+  const credits = () => withOrg(database.db, ORG_A, (tx) => h.limits.counters(tx));
   const answeredBy = async (session: ChatSession) => infoOf(await h.say(session, 'Is there parking?'))?.answeredBy;
 
   it('answers instantly once the month is used up, and with AI again in the next, in the time zone of the organization', async () => {
@@ -363,13 +365,31 @@ describe('the allowance', () => {
     expect(await answeredBy(session)).toBe('ai');
   });
 
-  it('applies a change of the default from the next reply', async () => {
+  it('charges a credit for each AI reply, none for an instant answer, and stops at the last credit', async () => {
+    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 2_500 });
     const session = await chat();
-    const set = (body: unknown) => h.as('org_devresponse', 'PATCH', '/v1/ops/chat/settings', body);
-    await set({ monthly_ai_replies: 0 });
+    expect(infoOf(await h.say(session, 'Hello'))?.answeredBy).toBe('instant');
+    expect(await credits()).toMatchObject({ remainingMilli: 2_500, instantAnswers: 1 });
+    expect([await answeredBy(session), await answeredBy(session), await answeredBy(session)]).toEqual([
+      'ai',
+      'ai',
+      'instant',
+    ]);
+    expect(await credits()).toMatchObject({ remainingMilli: 500, heldMilli: 0, aiChatReplies: 2 });
+    // A reply the credits don't pay for isn't counted, and the model isn't asked.
+    expect(await used()).toMatchObject([{ ai_replies: 2 }]);
+    expect(h.model.requests).toHaveLength(2);
+  });
+
+  it('gives the credit back when the model fails before its first word or breaks off', async () => {
+    const session = await chat();
+    const start = (await credits()).remainingMilli;
+    h.model.failNext('unavailable');
     expect(await answeredBy(session)).toBe('instant');
-    await set({ monthly_ai_replies: 5 });
-    expect(await answeredBy(session)).toBe('ai');
+    expect(await credits()).toMatchObject({ remainingMilli: start, heldMilli: 0, aiChatReplies: 0 });
+    h.model.answer({ text: 'Yes, behind the', breaksWith: 'unavailable' });
+    expect((await h.say(session, 'Is there parking?')).at(-1)?.type).toBe('RUN_ERROR');
+    expect(await credits()).toMatchObject({ remainingMilli: start, heldMilli: 0, aiChatReplies: 0 });
   });
 
   it('stops at the platform day limit without spending the month of the organization', async () => {

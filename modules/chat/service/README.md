@@ -1,6 +1,6 @@
 # modules/chat/service
 
-`@devresponse/voice-chat` (W2-CHAT; design 21): the text chat an organization puts on its website and in messaging apps (Telegram so far). It answers from the same hours, services, FAQs and documents as the phone agent, instantly from Postgres or with a streamed AI answer within a monthly allowance. The panel visitors see is `modules/chat/widget`.
+`@devresponse/voice-chat` (W2-CHAT; design 21): the text chat an organization puts on its website and in messaging apps (Telegram so far). It answers from the same hours, services, FAQs and documents as the phone agent, instantly from Postgres or with a streamed AI answer that costs an AI credit. The panel visitors see is `modules/chat/widget`.
 
 ## What's here
 
@@ -13,7 +13,7 @@
 | `src/team.ts` | The team: a visitor's message or appointment request, replies, who answers, and the staff email (contracts Q276) |
 | `src/channels.ts`, `src/channels/telegram.ts` | An organization's accounts in messaging apps, and the adapter of each app (contracts Q277) |
 | `src/app-chats.ts` | What people write there: the webhook stores it, and the job `chat.app` answers it and sends what waits |
-| `src/allowance.ts` | The free AI replies per month and per day: counted, given back, read and set |
+| `src/allowance.ts` | What bounds AI replies: the organization's credits (held, charged, given back), the platform's day, and an operator's monthly limit |
 | `src/conversations.ts` | Sessions, conversations and messages |
 | `src/widgets.ts` | Widgets, and what a visitor sees of one |
 | `src/assets.ts` | The website widget's files (`modules/chat/widget`): the loader, the panel's page and its security policy |
@@ -31,9 +31,9 @@
 1. The session token's hash finds the conversation. The message is stored, and the conversation is held for this answer, so it has one at a time.
    While the team answers the conversation, it goes no further: the run ends without an answer, and staff get an email if the message still waits 5 minutes later.
 2. A greeting, thanks, or a wish to reach a person is answered at once, the last with the form for it (`offer`).
-3. On an `ai` widget a reply is counted, the hours, services and best passages are read, and the model is asked through `withFailover('llm.chat', …)`. Its words are passed on as they come.
-4. If the allowance or the day's limit is used up, or the model fails before its first word (the reply is then given back), the answer is an instant one: the hours, the list of services, or the passage that has at least half of the question's words. Otherwise the chat says it found nothing.
-5. The answer is stored with its sources, model and tokens before the stream ends. A visitor who leaves stops the model, and what was written is kept.
+3. On an `ai` widget a reply is counted and its credit held, the hours, services and best passages are read, and the model is asked through `withFailover('llm.chat', …)`. Its words are passed on as they come.
+4. If the credits, the day's limit or the operator's monthly limit is used up, or the model fails before its first word (the reply and its credit are then given back), the answer is an instant one: the hours, the list of services, or the passage that has at least half of the question's words. Otherwise the chat says it found nothing.
+5. The answer is stored with its sources, model and tokens before the stream ends, and an AI reply is charged with it; one that broke off costs nothing. A visitor who leaves stops the model, and what was written is kept.
 
 No transaction is open while an answer streams.
 

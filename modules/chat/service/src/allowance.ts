@@ -1,10 +1,14 @@
-// The free AI replies (design 21.1): each organization's in a calendar month of its own time zone, and
-// the whole platform's in a UTC day. Both limits are stored settings, read at every reply, so a change
-// applies from the next one. A reply is counted before the model is asked, by one statement that counts
-// only while the count is under the limit, so replies at the same moment can't pass it together.
+// What bounds AI replies (design 21.1; docs/design/billing-design.md): the organization's AI credits, the
+// whole platform's replies in a UTC day, and a monthly number the operator may set for one organization
+// on top. The last two are stored settings, read at every reply, so a change applies from the next one.
+//
+// A reply is counted before the model is asked, by one statement that counts only while the count is
+// under the limit, so replies at the same moment can't pass it together. Then its credit is held, and
+// charged with the answer that is stored (conversations.ts), or given back when there is none.
 
-import type { OrgId } from '@devresponse/voice-contracts';
-import { type PlatformTransaction, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
+import { domain, type Services } from '@devresponse/voice-api-kit';
+import { type MeteredUse, type OrgId, type OrgTransaction, type PaidBy, paidBy } from '@devresponse/voice-contracts';
+import { type PlatformTransaction, type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, sql } from 'kysely';
 import { type ChatTrx, scoped } from './scope.ts';
 
@@ -33,30 +37,28 @@ async function limits(trx: ChatTrx, orgId: string) {
     .innerJoin('chat.platform_settings as p', (join) => join.on('p.id', '=', true))
     .leftJoin('chat.org_settings as o', 'o.org_id', 'orgs.id')
     .where('orgs.id', '=', orgId)
-    .select(['orgs.timezone', 'p.monthly_ai_replies', 'p.daily_ai_replies', 'o.monthly_ai_replies as own'])
+    .select(['orgs.timezone', 'p.daily_ai_replies', 'o.monthly_ai_replies as own'])
     .executeTakeFirst();
 }
 
-/** Counts one AI reply, or null when the month's allowance or the day's limit is used up. */
+/** Counts one AI reply, or null when the organization's own number or the platform's day is used up. */
 export async function reserveReply(db: Kysely<VoiceDatabase>, orgId: OrgId, now: Date): Promise<Reservation | null> {
   try {
     return await withPlatform(db, (tx) =>
       scoped(tx, async (trx) => {
         const found = await limits(trx, orgId);
         if (found === undefined) return null;
-        const monthly = found.own ?? found.monthly_ai_replies;
+        const { own } = found;
         // An insert would pass a limit of 0.
-        if (monthly < 1 || found.daily_ai_replies < 1) return null;
+        if (own === 0 || found.daily_ai_replies < 1) return null;
         const reservation = { orgId, month: monthIn(now, found.timezone), day: dayOf(now) };
         const forOrg = await trx
           .insertInto('chat.usage')
           .values({ org_id: orgId, month: reservation.month, ai_replies: 1 })
-          .onConflict((oc) =>
-            oc
-              .columns(['org_id', 'month'])
-              .doUpdateSet({ ai_replies: sql`chat.usage.ai_replies + 1` })
-              .where('chat.usage.ai_replies', '<', monthly),
-          )
+          .onConflict((oc) => {
+            const more = oc.columns(['org_id', 'month']).doUpdateSet({ ai_replies: sql`chat.usage.ai_replies + 1` });
+            return own === null ? more : more.where('chat.usage.ai_replies', '<', own);
+          })
           .returning('ai_replies')
           .executeTakeFirst();
         if (forOrg === undefined) return null;
@@ -101,12 +103,56 @@ export async function giveBackReply(db: Kysely<VoiceDatabase>, reservation: Rese
   );
 }
 
-/** This month's use and limit, and the organization's own allowance; null for no such organization. */
-export async function orgAllowance(tx: PlatformTransaction, orgId: string, now: Date) {
-  return scoped(tx, (trx) => orgAllowanceIn(trx, orgId, now));
+/** The AI reply `messageId` as the billing module knows it. */
+function replyUse(messageId: string, payer: PaidBy): MeteredUse {
+  return { kind: 'ai_chat_reply', source: { module: 'chat', id: messageId }, quantity: 1, paidBy: payer };
 }
 
-async function orgAllowanceIn(trx: ChatTrx, orgId: string, now: Date) {
+/**
+ * Whose account the organization's next AI reply runs on: a reply on its own costs it no credits, so
+ * none have to be left for it.
+ */
+async function replyPayer(s: Services, orgId: OrgId): Promise<PaidBy> {
+  const { vendor } = s.adapters.adapterFor('llm.chat', { orgId });
+  return vendor === null ? 'deployment' : paidBy(await domain(s, 'credentials').credentialFor(orgId, vendor));
+}
+
+/** Holds the credit of the reply `messageId`; false when the credits left don't pay for it. */
+export async function holdReply(s: Services, orgId: OrgId, messageId: string): Promise<boolean> {
+  const use = replyUse(messageId, await replyPayer(s, orgId));
+  return (await withOrg(s.db, orgId, (tx) => domain(s, 'limits').holdUse(tx, use))).allowed;
+}
+
+/** Gives the credit held for `messageId` back: there was no answer to charge for. */
+export async function releaseReply(s: Services, orgId: OrgId, messageId: string): Promise<void> {
+  await withOrg(s.db, orgId, (tx) => domain(s, 'limits').releaseUse(tx, replyUse(messageId, 'deployment')));
+}
+
+/** Charges the AI reply stored as `messageId`, in the transaction that stores it. */
+export async function countReply(
+  s: Services,
+  tx: OrgTransaction,
+  messageId: string,
+  ai: { vendor: string; paidBy: PaidBy },
+): Promise<void> {
+  await domain(s, 'limits').countUse(tx, { ...replyUse(messageId, ai.paidBy), vendor: ai.vendor });
+}
+
+/** Records an answer from the saved facts, which costs nothing. */
+export async function countInstantAnswer(s: Services, tx: OrgTransaction, messageId: string): Promise<void> {
+  const use = { ...replyUse(messageId, 'deployment'), kind: 'instant_answer' as const, vendor: 'instant' };
+  await domain(s, 'limits').countUse(tx, use);
+}
+
+/**
+ * This month's use, and the organization's own number; null for no such organization. `creditReplies` is
+ * how many more replies its credits pay for.
+ */
+export async function orgAllowance(tx: PlatformTransaction, orgId: string, now: Date, creditReplies: number) {
+  return scoped(tx, (trx) => orgAllowanceIn(trx, orgId, now, creditReplies));
+}
+
+async function orgAllowanceIn(trx: ChatTrx, orgId: string, now: Date, creditReplies: number) {
   const found = await limits(trx, orgId);
   if (found === undefined) return null;
   const month = monthIn(now, found.timezone);
@@ -116,10 +162,16 @@ async function orgAllowanceIn(trx: ChatTrx, orgId: string, now: Date) {
     .where('org_id', '=', orgId)
     .where('month', '=', month)
     .executeTakeFirst();
+  const replies = used?.ai_replies ?? 0;
+  const onCredits = replies + creditReplies;
   return {
     org_id: orgId,
     monthly_ai_replies: found.own,
-    usage: { month, ai_replies: used?.ai_replies ?? 0, monthly_limit: found.own ?? found.monthly_ai_replies },
+    usage: {
+      month,
+      ai_replies: replies,
+      monthly_limit: found.own === null ? onCredits : Math.min(found.own, onCredits),
+    },
   };
 }
 

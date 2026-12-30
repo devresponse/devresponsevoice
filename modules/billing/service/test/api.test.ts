@@ -10,7 +10,17 @@ import { sql } from 'kysely';
 import { routes } from '../src/routes.ts';
 import { LIMITS_CHANGED_EVENT, limitsChanged } from '../src/service.ts';
 import { scoped } from '../src/tables.ts';
-import { clearLimits, ensureOrg, type Harness, harness, outboxEvents, servicesFor, silentLogger } from './helpers.ts';
+import {
+  accountSeed,
+  clearLimits,
+  ensureOrg,
+  type Harness,
+  harness,
+  outboxEvents,
+  seedAccount,
+  servicesFor,
+  silentLogger,
+} from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_managed_a';
@@ -104,7 +114,8 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
       call_limit_seconds: 1_800,
       allowances: PUT_BODY.allowances,
       usage: {
-        included_seconds: 60_000,
+        // 1,000 minutes, 500 texts and 100 transfers cost 11,200 credits.
+        included_seconds: 67_200,
         used_seconds: 0,
         outbound_seconds: 0,
         overage_amount: { amount_minor: 0, currency: 'CAD' },
@@ -118,7 +129,7 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
       outboundAllowed: true,
     });
     const effect = await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
-    expect(effect).toMatchObject({ state: 'managed', limits: 'managed', outbound: 'all', overageAllowed: false });
+    expect(effect).toMatchObject({ state: 'managed', limits: 'managed', outbound: 'all' });
     // Another organization's account is untouched.
     expect((await database.driver.inTransaction(OTHER, (tx) => h.limits.effect(tx))).state).toBe('free');
   });
@@ -139,6 +150,24 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
     });
   });
 
+  it('gives the credits the terms bring, or the ones the operator names, and moves the month by the difference', async () => {
+    const api = app();
+    const left = async () => (await database.driver.inTransaction(ORG, (tx) => h.limits.counters(tx))).remainingMilli;
+    expect(await left()).toBe(300_000);
+    await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
+    expect(await left()).toBe(11_200_000);
+    const named = await api.app.request(
+      request('PUT', PATH, 'operator', { allowances: { ...PUT_BODY.allowances, ai_credits: 20_000 } }),
+    );
+    expect(((await named.json()) as { allowances: unknown }).allowances).toEqual({
+      ...PUT_BODY.allowances,
+      ai_credits: 20_000,
+    });
+    expect(await left()).toBe(20_000_000);
+    await api.app.request(request('DELETE', PATH, 'operator'));
+    expect(await left()).toBe(300_000);
+  });
+
   it('answers 412 when If-Match names another version, and goes ahead with the current ETag', async () => {
     const api = app();
     const first = await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
@@ -151,25 +180,7 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
 
   it('refuses an organization with a paid subscription (409), one not enabled for Voice (404), and bad input (422)', async () => {
     const api = app();
-    await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
-    await withPlatform(database.db, (tx) =>
-      inModule(tx, 'billing', (trx) =>
-        trx
-          .updateTable('billing.accounts')
-          .set({
-            state: 'active',
-            plan_allowances: JSON.stringify({
-              voice_minutes: 500,
-              text_segments: 200,
-              transfers: 100,
-              phone_numbers: 1,
-            }),
-            outbound: 'all',
-          })
-          .where('org_id', '=', ORG)
-          .execute(),
-      ),
-    );
+    await seedAccount(database, ORG, accountSeed());
     expect((await api.app.request(request('PUT', PATH, 'operator', PUT_BODY))).status).toBe(409);
     expect(
       (await api.app.request(request('PUT', '/v1/ops/billing/accounts/org_not_enabled/managed', 'operator', PUT_BODY)))
@@ -189,7 +200,7 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
 });
 
 describe('DELETE /v1/ops/billing/accounts/{org}/managed', () => {
-  it('ends the managed plan: Free limits and outbound off, the cycle and counters kept', async () => {
+  it('ends the managed plan: Free limits and outbound off, the month and its use kept', async () => {
     const api = app();
     await api.app.request(request('PUT', PATH, 'operator', PUT_BODY));
     await database.driver.inTransaction(ORG, (tx) =>
@@ -197,6 +208,7 @@ describe('DELETE /v1/ops/billing/accounts/{org}/managed', () => {
         callId: 'call_managed_1',
         direction: 'inbound',
         paidBy: 'deployment',
+        vendor: 'fake',
         answered: true,
         rejected: false,
         billedSeconds: 120,
@@ -208,7 +220,7 @@ describe('DELETE /v1/ops/billing/accounts/{org}/managed', () => {
     const effect = await database.driver.inTransaction(ORG, (tx) => h.limits.effect(tx));
     expect(effect).toMatchObject({ state: 'free', limits: 'free', outbound: 'off' });
     expect(await database.driver.inTransaction(ORG, (tx) => h.limits.managedTerms(tx))).toBeNull();
-    expect((await database.driver.inTransaction(ORG, (tx) => h.limits.counters(tx))).allowanceSeconds).toBe(120);
+    expect((await database.driver.inTransaction(ORG, (tx) => h.limits.counters(tx))).callSeconds).toBe(120);
   });
 
   it("answers 409 for an account that isn't managed", async () => {
@@ -238,7 +250,7 @@ describe('The internal event billing.limits.changed.v1', () => {
       state: 'managed',
       limits: 'managed',
       outbound: 'all',
-      overage_allowed: false,
+      plan: { key: 'enterprise', version: 1 },
       call_limit_seconds: 900,
       allowances: PUT_BODY.allowances,
     });
@@ -249,7 +261,8 @@ describe('The internal event billing.limits.changed.v1', () => {
       limits: 'free',
       outbound: 'off',
       call_limit_seconds: 1_800,
-      allowances: { voice_minutes: 30, text_segments: 10, transfers: 2, phone_numbers: 0 },
+      plan: { key: 'free', version: 1 },
+      allowances: null,
     });
     const versions = await outboxVersions();
     expect(versions[0]).toBeLessThan(versions[1] ?? 0);

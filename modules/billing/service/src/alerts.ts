@@ -1,5 +1,5 @@
-// The billing managers' emails about allowances and the spending cap (design 14.5; contracts Q35,
-// Q209, Q243).
+// The billing managers' emails about the month's AI credits (docs/design/billing-design.md, section 5;
+// contracts Q35, Q209, Q243).
 //
 // The service writes each alert as a `billing.alerts` row in the transaction of the count that
 // caused it, with its event (service.ts). The emails go from jobs, never inside the organization's
@@ -45,62 +45,44 @@ export async function pendingAlerts(
   return rows.map((row) => ({ id: row.id, orgId: row.org_id, kind: row.kind }));
 }
 
-/** The alert's payload, as its event carried it (contracts Q35). */
-type AlertData =
-  | { cycle: string; allowance: 'voice' | 'text_segments' | 'transfers'; used: number; included: number }
-  | {
-      cycle: string;
-      cap: { amount_minor: number; currency: string };
-      overage: { amount_minor: number; currency: string };
-    };
-
-const ALLOWANCE_NAMES = {
-  voice: 'voice minutes',
-  text_segments: 'text segments',
-  transfers: 'call transfers',
-} as const;
-
-/** Whole minutes, rounded down, for an email: the counters keep seconds (14.7). */
-function minutes(seconds: number): string {
-  const whole = Math.floor(seconds / 60);
-  return `${whole.toLocaleString('en-CA')} minute${whole === 1 ? '' : 's'}`;
+/** The alert's payload, as its event carried it, in whole credits. */
+interface AlertData {
+  /** The month's first day, YYYY-MM-DD. */
+  cycle: string;
+  allowance: string;
+  used: number;
+  included: number;
 }
 
-function amount(money: { amount_minor: number; currency: string }): string {
-  return new Intl.NumberFormat('en-CA', { style: 'currency', currency: money.currency }).format(
-    money.amount_minor / 100,
-  );
-}
+const count = (credits: number): string => credits.toLocaleString('en-CA');
 
-/** The email for one alert (no caller data; 12 "Staff emails"). */
-export function alertMail(kind: string, data: AlertData): Pick<Mail, 'subject' | 'text' | 'tag'> {
-  if ('cap' in data) {
+/**
+ * The email for one alert (no caller data; 12 "Staff emails"), or null for one raised before credits
+ * replaced allowances: what it warned of doesn't exist any more.
+ */
+export function alertMail(kind: string, data: AlertData): Pick<Mail, 'subject' | 'text' | 'tag'> | null {
+  if (kind === 'credits_80') {
     return {
-      subject: 'Your organization reached its spending cap',
+      subject: 'Your organization has used 80% of its AI credits',
       text: [
-        `Your organization's usage past its plan's allowance has reached the monthly spending cap of ${amount(data.cap)} for the cycle that started on ${data.cycle}. Overage so far: ${amount(data.overage)}.`,
-        'Until the cycle ends, calls past the allowance go to your safety net, and texts and transfers past it are refused.',
-        'To keep taking calls, raise or remove the cap under Billing in DevResponse Voice.',
+        `Your organization has used ${count(data.used)} of the ${count(data.included)} AI credits for the month that started on ${data.cycle}.`,
+        'Nothing changes yet. You can review what used them, and your plan, under Plan and billing in DevResponse Voice.',
       ].join('\n\n'),
-      tag: 'billing.cap_reached',
+      tag: 'billing.allowance_80',
     };
   }
-  const name = ALLOWANCE_NAMES[data.allowance];
-  const used = data.allowance === 'voice' ? minutes(data.used) : data.used.toLocaleString('en-CA');
-  const included = data.allowance === 'voice' ? minutes(data.included) : data.included.toLocaleString('en-CA');
-  const exhausted = kind.endsWith('_100');
-  return {
-    subject: exhausted
-      ? `Your organization has used all of its ${name}`
-      : `Your organization has used 80% of its ${name}`,
-    text: [
-      `Your organization has used ${used} of the ${included} of ${name} its plan includes in the cycle that started on ${data.cycle}.`,
-      exhausted
-        ? 'What happens next depends on your plan: where it allows usage past the allowance, it is billed as overage up to your spending cap; otherwise calls go to your safety net, and texts and transfers are refused, until the cycle ends.'
-        : 'Nothing changes yet. You can review your usage and your plan under Billing in DevResponse Voice.',
-    ].join('\n\n'),
-    tag: exhausted ? 'billing.allowance_exhausted' : 'billing.allowance_80',
-  };
+  if (kind === 'credits_100') {
+    return {
+      subject: 'Your organization has no AI credits left',
+      text: [
+        `Your organization has used ${count(data.used)} AI credits in the month that started on ${data.cycle}, and none are left.`,
+        'Until there are credits again, calls go to your safety net, and the AI sends no texts and answers no chats or emails. Your staff can still answer emails and chats themselves.',
+        'The next credits come with your next month. For more now, change your plan or add credits under Plan and billing in DevResponse Voice.',
+      ].join('\n\n'),
+      tag: 'billing.allowance_exhausted',
+    };
+  }
+  return null;
 }
 
 export interface EmailAlertDeps {
@@ -124,7 +106,7 @@ export interface EmailAlertDeps {
 export async function emailAlert(
   deps: EmailAlertDeps,
   input: { orgId: OrgId; alertId: string },
-): Promise<'sent' | 'no_billing_managers' | 'already_done' | 'gone'> {
+): Promise<'sent' | 'no_billing_managers' | 'already_done' | 'gone' | 'outdated'> {
   const alert = await withOrg(deps.db, input.orgId, (tx) =>
     scoped(tx, (db) =>
       db
@@ -136,11 +118,16 @@ export async function emailAlert(
   );
   if (alert === undefined) return 'gone';
   if (alert.emailed_at !== null) return 'already_done';
+  const mail = alertMail(alert.kind, alert.data as unknown as AlertData);
+  if (mail === null) {
+    await markDone(deps, input, null);
+    return 'outdated';
+  }
   // A PeopleLookupError propagates: the job retries later (contracts Q243).
   const managers = await deps.people.list(input.orgId, 'billing_managers');
   let outcome: 'sent' | 'no_billing_managers';
   if (managers.length === 0) {
-    deps.logger.error('no billing managers to tell about an allowance or the spending cap', {
+    deps.logger.error('no billing managers to tell about the AI credits', {
       alert: 'billing',
       org_id: input.orgId,
       kind: alert.kind,
@@ -149,11 +136,20 @@ export async function emailAlert(
   } else {
     await deps.sendMail({
       to: managers.map((person) => person.email),
-      ...alertMail(alert.kind, alert.data as AlertData),
+      ...mail,
       idempotencyKey: `limits.email_alert:${input.alertId}`,
     });
     outcome = 'sent';
   }
+  await markDone(deps, input, outcome);
+  return outcome;
+}
+
+async function markDone(
+  deps: EmailAlertDeps,
+  input: { orgId: OrgId; alertId: string },
+  outcome: 'sent' | 'no_billing_managers' | null,
+): Promise<void> {
   await withOrg(deps.db, input.orgId, (tx) =>
     scoped(tx, (db) =>
       db
@@ -164,5 +160,4 @@ export async function emailAlert(
         .execute(),
     ),
   );
-  return outcome;
 }

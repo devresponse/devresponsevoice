@@ -3,9 +3,11 @@
 // hold the organization's number and sets the text sent or failed. A verification code goes at once,
 // in the caller's transaction, and is kept with its digits masked.
 
+import { SMS_CLAIM_CODE_SOURCE } from '@devresponse/voice-contracts';
 import { inModule, withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { estimateSegments } from '../src/credits.ts';
 import { deliverQueued, SEND_RETRY, sendJob } from '../src/deliver.ts';
 import { maskCode, SMS_EVENTS } from '../src/events.ts';
 import { SMS_MAX_BODY_CHARS } from '../src/service.ts';
@@ -308,8 +310,21 @@ describe('the sms.send job', () => {
     expect((await messages(database))[0]).toMatchObject({ status: 'failed', error_code: 'carrier_error' });
   });
 
-  it('fails a text when the allowance is used, sending nothing', async () => {
-    w.limits.seedAccount(ORG_A, { state: 'free', used: { textSegments: 10 } });
+  it('charges the credits a text costs once it went, and gives them back when it did not', async () => {
+    const start = (await counters(ORG_A)).remainingMilli;
+    w.twilio.failNext('sendText', 'invalid_request');
+    expect(await run(ORG_A, await queue())).toBe('failed');
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: start, heldMilli: 0 });
+    w.twilio.failNext('sendText', 'timeout');
+    const id = await queue();
+    await expect(run(ORG_A, id)).rejects.toThrow('trying again later');
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: start, heldMilli: 0 });
+    expect(await run(ORG_A, id)).toBe('sent');
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: start - 2_000, heldMilli: 0 });
+  });
+
+  it('fails a text the credits left do not pay for, sending nothing', async () => {
+    w.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 1_999 });
     const id = await queue();
     expect(await run(ORG_A, id)).toBe('failed');
     expect((await messages(database))[0]).toMatchObject({ status: 'failed', error_code: 'allowance' });
@@ -351,6 +366,22 @@ describe('the sms.send job', () => {
   });
 });
 
+describe('the segments of a text', () => {
+  it('are estimated as a carrier counts them', () => {
+    expect(estimateSegments('a'.repeat(160))).toBe(1);
+    expect(estimateSegments('a'.repeat(161))).toBe(2);
+    expect(estimateSegments('a'.repeat(307))).toBe(3);
+    // The euro sign and brackets take two places in the GSM alphabet.
+    expect(estimateSegments('€'.repeat(80))).toBe(1);
+    expect(estimateSegments('€'.repeat(81))).toBe(2);
+    // One letter outside it makes the whole text the longer kind.
+    expect(estimateSegments(`ж${'a'.repeat(69)}`)).toBe(1);
+    expect(estimateSegments(`ж${'a'.repeat(70)}`)).toBe(2);
+    expect(estimateSegments('🎉'.repeat(35))).toBe(1);
+    expect(estimateSegments('🎉'.repeat(36))).toBe(2);
+  });
+});
+
 describe('a verification code', () => {
   const CODE_TEXT = 'Your verification code is 482913. It expires in 10 minutes.';
 
@@ -382,6 +413,28 @@ describe('a verification code', () => {
     expect(events).toContain('••••••');
     expect((await counters(ORG_A)).textSegments).toBe(1);
     expect(maskCode('٣٤ 12')).toBe('•• ••');
+  });
+
+  it('sends a claim code of AlloPages free, also with no credits left', async () => {
+    w.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 0 });
+    const claim = { module: SMS_CLAIM_CODE_SOURCE, id: 'cmg_1' };
+    const send = (source?: { module: string; id: string }) =>
+      inOrg(database, ORG_A, (tx) =>
+        w.sms.send(tx, {
+          to: OTHER as never,
+          body: CODE_TEXT,
+          kind: 'verification',
+          ...(source === undefined ? {} : { source }),
+        }),
+      );
+    expect(await send()).toMatchObject({ status: 'failed', reason: 'allowance' });
+    const sent = await send(claim);
+    if (sent.status !== 'sent') throw new Error(JSON.stringify(sent));
+    await w.deliver(
+      w.twilio,
+      await w.twilio.signedTextStatus({ messageId: sent.carrierMessageId, status: 'delivered' }),
+    );
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: 0, usedMilli: 0, absorbedMilli: 0, textSegments: 1 });
   });
 
   it("answers failed at once when the carrier refuses, and is gone with the caller's rollback", async () => {

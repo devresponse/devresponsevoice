@@ -3,16 +3,16 @@
 // tools, the dialer and W1-API read it as `domain(services, 'limits')`, the contracts' BillingLimits.
 
 import type { EventSink, OrgTransaction } from '@devresponse/voice-contracts';
-import type { LimitsAllowances } from './plans.ts';
+import type { Catalog } from './catalog/catalog.ts';
 import { BillingLimitsService } from './service.ts';
 
 export interface CreateBillingLimitsOptions {
-  /** W1-EVT's `events` service (`createOrgEventSink()`): the allowance and cap events. */
+  /** W1-EVT's `events` service (`createOrgEventSink()`): the alerts about credits. */
   events: EventSink<OrgTransaction>;
   /** The clock (`Services.now`). Default: the system's. */
   now?: () => Date;
-  /** The Free plan's allowances (14.3). Default FREE_PLAN, until W4-CAT's catalog (QUESTIONS.md Q5). */
-  freePlan?: LimitsAllowances;
+  /** The tiers and credit prices. Default: the catalog this release ships (catalog.json). */
+  catalog?: Catalog;
 }
 
 /**
@@ -23,6 +23,6 @@ export function createBillingLimits(options: CreateBillingLimitsOptions): Billin
   return new BillingLimitsService({
     events: options.events,
     ...(options.now === undefined ? {} : { now: options.now }),
-    ...(options.freePlan === undefined ? {} : { freePlan: options.freePlan }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
 }

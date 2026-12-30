@@ -83,3 +83,17 @@ What the design and the contracts left open while building the limits and then t
 ### Q17. Is the catalog read from the file or the database?
 
 **Reading.** From the file this release ships, in memory, so a call never waits for a price. The database keeps the permanent copy and answers for a version this process doesn't know: during a deploy, an older process can meet a tier a newer one sold. A version may leave the file only when no account holds it; it then goes off sale in the database and stays there.
+
+### Q18. Which earlier readings did credits replace?
+
+**Reading.** Q5 (the Free plan now comes from the catalog), Q8 (the alerts are at 80% and 100% of the month's credits, one pair instead of three), Q9 (there is no spending cap: overage is gone), Q10 (`wrapUpFor` is gone, the runner reads `secondsLeft`), Q12's `overage_amount` (always 0) and Q15 (a correction moves the month that counted the use, not the current one). They stay above because the code's history refers to them.
+
+### Q19. When do a month's unused credits end?
+
+**Design.** Plan credits don't roll over; the month's end is an instant, and the job that opens the next one runs every 5 minutes.
+
+**Reading.** The month's lot lives until the next month's credits come, and at most 24 hours past the month's end. Otherwise every organization would have no credits for up to 5 minutes a month, and a subscriber none until the payment for the next month arrives.
+
+### Q20. What does an organization on a managed plan get when the operator names no credits?
+
+**Reading.** What its minutes, texts and transfers cost at the price list (`managedCreditsMilli`), so a managed plan made before credits keeps its size. `ai_credits` in the allowances replaces that sum.

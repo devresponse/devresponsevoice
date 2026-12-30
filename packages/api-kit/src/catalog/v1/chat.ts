@@ -441,7 +441,10 @@ export const ChatUsageSchema = z
       .regex(/^[0-9]{4}-[0-9]{2}$/)
       .meta({ description: "The calendar month in the organization's time zone, such as 2027-01." }),
     ai_replies: z.number().int().nonnegative(),
-    monthly_limit: z.number().int().nonnegative().meta({ description: 'Free AI replies this month.' }),
+    monthly_limit: z.number().int().nonnegative().meta({
+      description:
+        "The AI replies this month can hold: those sent and the ones the credits left still pay for, or the operator's own number for the organization when that is less.",
+    }),
   })
   .meta({ id: 'ChatUsage' });
 

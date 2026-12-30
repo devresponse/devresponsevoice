@@ -58,6 +58,7 @@ export async function opsOrgJson(s: ServicesOf, row: OrgRow, inTx?: OrgTransacti
             text_segments: terms.allowances.textSegments,
             transfers: terms.allowances.transfers,
             phone_numbers: terms.allowances.phoneNumbers,
+            ...(terms.allowances.aiCredits == null ? {} : { ai_credits: terms.allowances.aiCredits }),
           },
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
@@ -188,6 +189,7 @@ export function registerOpsOrgRoutes(routes: Router): void {
         textSegments: body.allowances.text_segments,
         transfers: body.allowances.transfers,
         phoneNumbers: body.allowances.phone_numbers,
+        ...(body.allowances.ai_credits === undefined ? {} : { aiCredits: body.allowances.ai_credits }),
       };
     }
     await readOpsOrg(s, id);

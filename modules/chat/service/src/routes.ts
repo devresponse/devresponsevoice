@@ -13,6 +13,7 @@ import {
   chatWidget,
   createRouter,
   decodeCursor,
+  domain,
   encodeCursor,
   etagOf,
   listChatMessages,
@@ -24,7 +25,7 @@ import {
   services,
   startChatSession,
 } from '@devresponse/voice-api-kit';
-import { CHAT_LIMITS, chatRunMessage, DomainError, encodeChatEvent } from '@devresponse/voice-contracts';
+import { CHAT_LIMITS, chatRunMessage, DomainError, encodeChatEvent, type OrgId } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Context } from 'hono';
 import { orgAllowance, platformSettings, setOrgAllowance, setPlatformSettings } from './allowance.ts';
@@ -389,13 +390,17 @@ routes.openapi(chat.deleteChatConversation, async (c) => {
 
 async function requireAllowance(s: Services, orgId: string, change?: { replies: number | null }) {
   const found = await withPlatform(s.db, async (tx) => {
-    const before = await orgAllowance(tx, orgId, s.now());
-    if (before === null || change === undefined) return before;
-    await setOrgAllowance(tx, orgId, change.replies);
-    return orgAllowance(tx, orgId, s.now());
+    const before = await orgAllowance(tx, orgId, s.now(), 0);
+    if (before !== null && change !== undefined) await setOrgAllowance(tx, orgId, change.replies);
+    return before;
   });
-  if (found === null) throw new DomainError('not_found', 'No organization with that ID.');
-  return found;
+  if (found !== null) {
+    // Only an organization that exists has credits to read.
+    const left = await withOrg(s.db, orgId as OrgId, (tx) => domain(s, 'limits').usesLeft(tx, 'ai_chat_reply'));
+    const allowance = await withPlatform(s.db, (tx) => orgAllowance(tx, orgId, s.now(), left ?? 0));
+    if (allowance !== null) return allowance;
+  }
+  throw new DomainError('not_found', 'No organization with that ID.');
 }
 
 routes.openapi(chat.getChatUsage, async (c) => {

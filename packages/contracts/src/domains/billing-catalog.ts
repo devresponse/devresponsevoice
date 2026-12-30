@@ -155,6 +155,9 @@ export const BillingCatalogSchema = z
     const freeNow = free?.versions.find((version) => version.on_sale);
     if (free === undefined || freeNow === undefined) issue('a free tier is on sale');
     else if (freeNow.prices.length > 0) issue('the free tier has no price');
+    if (!catalog.plans.some((plan) => plan.agreed && plan.versions.some((version) => version.on_sale))) {
+      issue('an agreed tier is on sale, for the accounts an operator sets up');
+    }
     const trial = catalog.plans.find((plan) => plan.key === catalog.trial.plan);
     if (trial === undefined || trial.agreed || !trial.versions.some((version) => version.on_sale)) {
       issue('the trial is of a tier on sale');

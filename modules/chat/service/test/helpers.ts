@@ -17,6 +17,7 @@ import {
 } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeChatChannel,
   FakeChatModel,
   FakeEventSink,
@@ -66,6 +67,8 @@ export interface Harness {
   app: FakeChatChannel;
   model: FakeChatModel;
   knowledge: FakeKnowledgeService;
+  /** The credits: every organization is on Free with 300. */
+  limits: FakeBillingLimits;
   /** The public events (the event sink), each emitted inside the chat module. */
   events: ChatEventSink;
   people: FakePeopleDirectory;
@@ -149,6 +152,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     adapters: { email: { ses: () => mailer }, 'llm.chat': { openai: (bind) => model.bound(bind) } },
     now: clock.now,
   });
+  const limits = new FakeBillingLimits({ now: clock.now });
   const services: Services = {
     db: database.db,
     notifications: new FakeNotifications(),
@@ -173,6 +177,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     domains: {
       keys: new FakeKeyWrapper(),
       knowledge,
+      limits,
       events,
       people,
       failover: new FakeFailover({ lookup, now: clock.now }),
@@ -203,6 +208,7 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
     app,
     model,
     knowledge,
+    limits,
     events,
     people,
     mailer,

@@ -8,16 +8,17 @@
 | `src/catalog/catalog.ts` | The catalog in memory, and `planTerms` for a version a newer release sold |
 | `src/catalog/apply.ts` | Copies the catalog into the database; refuses to change a version already written |
 | `src/credits/ledger.ts` | Lots, entries and holds: grant, hold, use, give back, close |
-| `src/service.ts` | `BillingLimitsService`: the account state's effect (14.5 table), the counters, call setup's check, the dialer's 5-minute reservations, the running clock, countCall, checkUse, rollCycle, countTextSegments, and a managed account's terms |
-| `src/plans.ts` | `FREE_PLAN` (14.3's draft Free plan, until W4-CAT's catalog), the cycle arithmetic (BL-6) |
-| `src/wrap-up.ts` | `wrapUpFor`: what the runner does with a clock reading (14.5 "During a call") |
-| `src/alerts.ts` | The billing managers' emails about allowances and the cap |
+| `src/service.ts` | `BillingLimitsService`: what an account may do, the balance and the month, holds for calls, texts and replies, the charge once each is final, the monthly credits, and a managed account's terms |
+| `src/account.ts` | An account and its month as read from the database, and the terms they come to |
+| `src/months.ts` | The arithmetic of months (BL-6) |
+| `src/alerts.ts` | The billing managers' emails at 80% and 100% of the month's credits |
 | `src/routes.ts` | `PUT` and `DELETE /v1/ops/billing/accounts/{org}/managed` |
 | `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
 | `db/migrations/20261230120000_billing_credits.sql` | The catalog's tables, `billing.credit_lots`, `billing.credit_entries` and `billing.credit_holds` |
+| `db/migrations/20261230130000_billing_metering.sql` | The tier an account is on, the month's counters in credits, and what each use cost |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -29,7 +30,7 @@ const limits = createBillingLimits({ events, now }); // events: W1-EVT's createO
 services.domains.limits = limits;                    // edge and runner
 ```
 
-One per process: it holds no state. Call setup (W1-SETUP), the runner (W1-RUN), the tools (`CallCommands.transferCall`, `CallerVerification`), the carrier's text-status handler, the dialer (W2-DIAL) and W1-API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (W1-API's PeopleDirectory) and `failover` (W1-FAIL), through which they send on the `email` dependency (7.3).
+One per process: it holds no state. Call setup, the runner, the tools, the sms, chat and email modules, the dialer (W2-DIAL) and the organization API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (the PeopleDirectory) and `failover`, through which they send on the `email` dependency (7.3).
 
 ## Credits
 
@@ -41,21 +42,27 @@ One per process: it holds no state. Call setup (W1-SETUP), the runner (W1-RUN), 
 - **Keys.** A grant's `source_key` and an entry's `entry_key` make a repeated message or a retried job change nothing.
 - **The catalog** is read from memory. The database's copy is the permanent record: only `on_sale` can change on a written version, which the database's own grants enforce.
 
-## How the limits work
+## How metering works
 
-- **Accounts.** An organization the operator has just enabled has no account: the first method that reads it opens one, `free`, its first cycle starting then (contracts Q253). The operator puts it on a managed plan with `PUT /v1/ops/billing/accounts/{org}/managed` and ends it with `DELETE`; W1-API's `PATCH /v1/ops/orgs/{id}` changes a managed account's terms through `changeManagedTerms`. Paid plans arrive with W4's provider webhooks.
-- **The lock.** Every method that writes (reserveOutbound, clock, countCall, countTextSegments, rollCycle, changeManagedTerms) first locks the organization's account row (`SELECT … FOR UPDATE`) in the caller's transaction, so reservations made at the same time are decided one after the other (contracts Q117, Q127). Callers should keep those transactions short: the lock is held until they commit.
-- **Tables.** Every query runs inside `inModule(tx, 'billing')` (`scoped`), on schema-qualified `billing.*` tables; the organization's time zone and suspension are read from `core.orgs`, which every module may read. `billing.usage` (one row per call and kind, written by the call runner) is not read here.
-- **Counters** (`billing.periods`) move only in countCall and countTextSegments, by 14.4 (text segments in `sms_segments` and `own_key_sms_segments`): calls under 10 s, rejected calls and unanswered outbound calls are free; own-key seconds go to their own meter (BL-7); inbound and outbound share the allowance, outbound drawing at most 50% of it measured by every payer's outbound seconds; the rest is overage. Calls in progress (`billing.live_calls`) hold their reservation or their latest reading, whichever is larger, until counted.
-- **Text segments.** Each text's last count is kept in `billing.text_counts`, by carrier message ID: a later status that corrects the count moves the counters by the difference. `billing.usage` can't hold it: it is append-only and has no row to correct.
-- **Terms changed.** PUT and DELETE on the managed route and changeManagedTerms publish `billing.limits.changed.v1` (`change`: `managed_put`, `managed_terms` or `managed_ended`) with the terms that apply after the change: state, whose limits, outbound, overage, call limit and allowances. Its aggregate version is the account's `updated_at` in microseconds. A change that changes nothing, and the account opened as `free`, publish none.
-- **Cycles.** Nothing but `rollCycle` moves an organization to its next cycle (contracts Q236). `limits.roll_cycles` calls it every 5 minutes for every organization whose cycle has ended (review defect 38; QUESTIONS.md Q13).
-- **Alerts.** At 80% and 100% of each allowance (voice, text segments, transfers), and when the overage reaches the spending cap, the count emits `billing.allowance_80`, `billing.allowance_exhausted` or `billing.cap_reached` in its own transaction, at most once per cycle, and writes the alert to `billing.alerts`. With each, it publishes the internal event `billing.alert.raised.v1` to `billing.outbox`, carrying the alert's kind (`voice_80`, `text_segments_100`, `cap_reached` and so on), its allowance (null for the cap) and the event's data. `limits.email_alerts` sends each to the billing managers from a job (`limits.email_alert`), retried while the people lookup or the email vendor can't answer; with nobody to tell, the operator is alerted.
-- **Wrap-up.** `wrapUpFor(reading, now)` tells the runner to warn and end the call within 60 s once the clock reads 0 (14.5).
+- **Accounts.** An organization the operator has just enabled has no account: the first method that reads it opens one, `free`, its first month starting then (contracts Q253), and gives the month's credits. The operator puts it on a managed plan with `PUT /v1/ops/billing/accounts/{org}/managed` and ends it with `DELETE`; `PATCH /v1/ops/orgs/{id}` changes a managed account's terms.
+- **The lock.** Every method that writes first locks the organization's account row (`SELECT … FOR UPDATE`) in the caller's transaction, so two calls or texts never hold the same credits. Keep those transactions short: the lock is held until they commit.
+- **Before, during, after.** Everything that costs credits is held first and charged once it is final:
 
-## Section 16 "Billing rating"
+| Use | Held | Charged | Given back |
+| --- | --- | --- | --- |
+| Call | `clock` at 0 seconds when it is answered, then ahead of each reading; `reserveOutbound` before dialling | `countCall`, by the second | `countCall` with `rejected`, or 15 minutes after the last reading |
+| Text sent | `holdUse`, by its estimated segments | `countUse`, again when the carrier settles the segments | `releaseUse`, or `countUse` with 0 when the carrier says it failed |
+| Text received | not held | `countUse` | |
+| AI reply (chat, email) | `holdUse` before the model or the mail provider is asked | `countUse`, with the reply | `releaseUse` |
+| Staff email, instant chat answer | nothing: free | recorded, at no price | |
 
-`test/rating.test.ts` covers the rows that apply to counters, each table-driven: the 10-second floor, rounding per cycle, the shared allowance and the 50% outbound share, own-key seconds, a key failing mid-cycle, a plan change mid-cycle (managed terms) and cap reached. Left to Wave 4's ledger: credits (`POST /v1/ops/billing/accounts/{org}/credits` is W4-BAPI's, and the counters have no credit field), rated ledger lines and their prices (W4-RATE), and a paid plan changing mid-cycle through the provider's webhooks (W4-BAPI).
+- **`billing.usage`** has one row for each use and kind, with what it cost, the price list's version and why a free one was free. It is append-only: a correction is another row with the next `revision`, and the sum of a source's rows is what it used.
+- **Past the last credit.** A call that ends a little after the credits did is charged what was left; the rest is `absorbed_milli`, which the operator can see.
+- **Own keys.** A call on the organization's own voice key costs less, and a text or reply on its own account nothing. Neither is refused for want of credits it doesn't need.
+- **Outbound's half.** Outbound calls may use at most half of the month's credits (11.2 step 6), measured in credits and shown to the dialer in seconds.
+- **Months.** Only `rollCycle` moves an organization to its next month (contracts Q236); `limits.roll_cycles` calls it every 5 minutes for each organization whose month has ended. A month's credits outlive it by up to 24 hours, until the next month's take their place, so nobody is refused while the job or a payment is on its way.
+- **Terms changed.** PUT and DELETE on the managed route and changeManagedTerms publish `billing.limits.changed.v1` with the terms that apply after the change. A change that changes nothing publishes none.
+- **Alerts.** At 80% and 100% of the month's credits the charge emits `billing.allowance_80` or `billing.allowance_exhausted` (allowance `credits`) in its own transaction, at most once a month, and writes the alert to `billing.alerts` with the internal event `billing.alert.raised.v1`. `limits.email_alerts` sends each to the billing managers from a job (`limits.email_alert`), retried while the people lookup or the mail provider can't answer; with nobody to tell, the operator is alerted.
 
 ## Tests
 

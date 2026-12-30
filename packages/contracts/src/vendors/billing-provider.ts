@@ -17,8 +17,8 @@ import {
 export const BillingProviderIdSchema = z.enum(['polar', 'stripe', 'paddle']);
 export type BillingProviderId = z.infer<typeof BillingProviderIdSchema>;
 
-/** 14.5. */
-export const BillingAccountStateSchema = z.enum(['free', 'managed', 'active', 'past_due', 'canceled']);
+/** 14.5; docs/design/billing-design.md, section 5. */
+export const BillingAccountStateSchema = z.enum(['free', 'trial', 'managed', 'active', 'past_due', 'canceled']);
 export type BillingAccountState = z.infer<typeof BillingAccountStateSchema>;
 
 export const BillingIntervalSchema = z.enum(['month', 'year']);

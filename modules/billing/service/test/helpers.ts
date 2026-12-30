@@ -3,7 +3,7 @@
 // operator would have left them, and clearing W1-LIM's tables between tests.
 
 import type { Services } from '@devresponse/voice-api-kit';
-import type { OrgId } from '@devresponse/voice-contracts';
+import type { ManagedTerms, OrgId } from '@devresponse/voice-contracts';
 import { type FakeEventSink, FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsDriver } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -11,7 +11,11 @@ import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@
 import { inModuleSend, ModuleEventSink, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
 import { type Kysely, sql } from 'kysely';
-import { DEFAULT_CURRENCY, type LimitsAllowances } from '../src/plans.ts';
+import { managedMilli, storedAllowances } from '../src/account.ts';
+import { ensureCatalog } from '../src/catalog/apply.ts';
+import { type Catalog, catalog } from '../src/catalog/catalog.ts';
+import { grantCredits } from '../src/credits/ledger.ts';
+import { DEFAULT_CURRENCY } from '../src/months.ts';
 import { BillingLimitsService } from '../src/service.ts';
 import { scoped } from '../src/tables.ts';
 
@@ -45,13 +49,13 @@ export interface Harness {
   mailer: FakeMailer;
 }
 
-export function harness(options: { freePlan?: LimitsAllowances; clock?: ManualClock } = {}): Harness {
+export function harness(options: { catalog?: Catalog; clock?: ManualClock } = {}): Harness {
   const clock = options.clock ?? new ManualClock();
   const events = new ModuleEventSink({ now: clock.now });
   const limits = new BillingLimitsService({
     events,
     now: clock.now,
-    ...(options.freePlan === undefined ? {} : { freePlan: options.freePlan }),
+    ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
   return { limits, events, clock, people: new FakePeopleDirectory({ now: clock.now }), mailer: new FakeMailer() };
 }
@@ -83,7 +87,6 @@ export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
       await db.deleteFrom('billing.usage').execute();
       await db.deleteFrom('billing.alerts').execute();
       await db.deleteFrom('billing.counted_calls').execute();
-      await db.deleteFrom('billing.text_counts').execute();
       await db.deleteFrom('billing.live_calls').execute();
       await db.deleteFrom('billing.periods').execute();
       await db.deleteFrom('billing.accounts').execute();
@@ -139,31 +142,115 @@ export async function outboxEvents(
   );
 }
 
+/** An `active` Pro account with a month from 15 November, paid until its end, with these changes. */
+export function accountSeed(changes: Partial<BillingLimitsAccountSeed> = {}): BillingLimitsAccountSeed {
+  return {
+    state: 'active',
+    plan: 'pro',
+    managed: null,
+    cycleStart: new Date('2026-11-15T17:00:00Z'),
+    cycleEnd: new Date('2026-12-15T17:00:00Z'),
+    pastDueSince: null,
+    paidUntil: ['active', 'past_due', 'canceled'].includes(changes.state ?? 'active')
+      ? new Date('2026-12-15T17:00:00Z')
+      : null,
+    trialEndsAt: null,
+    suspended: false,
+    remainingMilli: 100_000,
+    usedMilli: 0,
+    outboundMilli: 0,
+    ...changes,
+  };
+}
+
+/** Managed terms that bring `credits` a month, with outbound. */
+export function managedFor(credits: number): ManagedTerms {
+  return {
+    allowances: { voiceMinutes: 0, textSegments: 0, transfers: 0, phoneNumbers: 0, aiCredits: credits },
+    callLimitSeconds: null,
+    outboundAllowed: true,
+  };
+}
+
 /**
- * Writes the organization's account and current cycle as BillingLimitsDriver.seedAccount describes,
+ * Writes the organization's account, month and credits as BillingLimitsDriver.seedAccount describes,
  * replacing what it had, with no call in progress; and its suspension on its `orgs` row (contracts
- * Q255). The cycles are counted from the seeded cycle's end (cycle_anchor).
+ * Q255). Later months are counted from the seeded one's end (cycle_anchor).
  */
 export async function seedAccount(
   database: TestDatabaseHandle,
   orgId: OrgId,
   seed: BillingLimitsAccountSeed,
+  known: Catalog = catalog,
 ): Promise<void> {
   await ensureOrg(database, orgId);
-  const prices = seed.plan?.overage ?? null;
-  const currency = seed.cap?.currency ?? prices?.perMinute.currency ?? DEFAULT_CURRENCY;
-  const allowances =
-    seed.plan === null
-      ? null
-      : JSON.stringify({
-          voice_minutes: seed.plan.voiceMinutes,
-          text_segments: seed.plan.textSegments,
-          transfers: seed.plan.transfers,
-          phone_numbers: seed.plan.phoneNumbers ?? 0,
-        });
-  const managed = seed.state === 'managed';
+  // A paid account names a version of its tier, which has to be in the database.
+  await ensureCatalog(database.db, catalog, new Date('2026-01-01T00:00:00Z'));
+  const onTier = seed.state !== 'free' && seed.state !== 'managed';
+  const plan = onTier ? known.onSale(seed.plan) : undefined;
+  const included =
+    seed.state === 'trial'
+      ? known.file.trial.credits * 1_000
+      : seed.managed !== null
+        ? managedMilli(known, seed.managed.allowances)
+        : ((plan ?? known.free).creditsMilli ?? 0);
   await withPlatform(database.db, async (tx) => {
-    await scoped(tx, (db) => seedRows(db));
+    await scoped(tx, async (db) => {
+      for (const table of [
+        'billing.alerts',
+        'billing.counted_calls',
+        'billing.live_calls',
+        'billing.credit_entries',
+        'billing.usage',
+        'billing.credit_holds',
+        'billing.credit_lots',
+        'billing.periods',
+        'billing.accounts',
+      ] as const) {
+        await db.deleteFrom(table).where('org_id', '=', orgId).execute();
+      }
+      await db
+        .insertInto('billing.accounts')
+        .values({
+          org_id: orgId,
+          state: seed.state,
+          currency: DEFAULT_CURRENCY,
+          cycle_start: seed.cycleStart,
+          cycle_end: seed.cycleEnd,
+          cycle_anchor: seed.cycleEnd,
+          credited_cycle: seed.cycleStart,
+          managed_allowances: seed.managed === null ? null : JSON.stringify(storedAllowances(seed.managed.allowances)),
+          call_limit_seconds: seed.managed?.callLimitSeconds ?? null,
+          outbound: seed.managed?.outboundAllowed === true ? 'all' : 'off',
+          past_due_since: seed.pastDueSince,
+          plan_key: plan?.key ?? null,
+          plan_version: plan?.version ?? null,
+          trial_ends_at: seed.trialEndsAt,
+          paid_through: seed.paidUntil,
+        })
+        .execute();
+      await db
+        .insertInto('billing.periods')
+        .values({
+          org_id: orgId,
+          cycle_start: seed.cycleStart,
+          cycle_end: seed.cycleEnd,
+          included_milli: included,
+          used_milli: seed.usedMilli,
+          outbound_milli: seed.outboundMilli,
+          currency: DEFAULT_CURRENCY,
+        })
+        .execute();
+      await grantCredits(db, {
+        orgId,
+        kind: seed.state === 'trial' ? 'trial' : 'plan',
+        milli: seed.remainingMilli,
+        startsAt: seed.cycleStart,
+        expiresAt: seed.trialEndsAt ?? new Date(seed.cycleEnd.getTime() + 86_400_000),
+        sourceKey: `cycle:${seed.cycleStart.toISOString()}`,
+        now: seed.cycleStart,
+      });
+    });
     await inModule(tx, 'core', (db) =>
       db
         .updateTable('core.orgs')
@@ -172,67 +259,6 @@ export async function seedAccount(
         .execute(),
     );
   });
-
-  async function seedRows(db: Parameters<Parameters<typeof scoped>[1]>[0]): Promise<void> {
-    for (const table of [
-      'billing.alerts',
-      'billing.counted_calls',
-      'billing.text_counts',
-      'billing.live_calls',
-      'billing.periods',
-      'billing.accounts',
-    ] as const) {
-      await db.deleteFrom(table).where('org_id', '=', orgId).execute();
-    }
-    await db
-      .insertInto('billing.accounts')
-      .values({
-        org_id: orgId,
-        state: seed.state,
-        currency,
-        cycle_start: seed.cycleStart,
-        cycle_end: seed.cycleEnd,
-        cycle_anchor: seed.cycleEnd,
-        cap_minor: seed.cap?.amountMinor ?? null,
-        managed_allowances: managed ? allowances : null,
-        plan_allowances: managed ? null : allowances,
-        overage_prices:
-          prices === null
-            ? null
-            : JSON.stringify({
-                per_minute: prices.perMinute.amountMinor,
-                per_text_segment: prices.perTextSegment.amountMinor,
-                per_transfer: prices.perTransfer.amountMinor,
-              }),
-        call_limit_seconds: seed.plan?.callLimitSeconds ?? null,
-        outbound: seed.plan?.outbound ?? 'off',
-        overage_allowed: managed ? seed.overageAllowed : false,
-        past_due_since: seed.state === 'past_due' ? (seed.pastDueSince ?? null) : null,
-        paid_until: seed.state === 'canceled' ? (seed.paidUntil ?? seed.cycleEnd) : null,
-        price_id: null,
-        provider: null,
-        provider_customer_id: null,
-        provider_subscription_id: null,
-      })
-      .execute();
-    await db
-      .insertInto('billing.periods')
-      .values({
-        org_id: orgId,
-        cycle_start: seed.cycleStart,
-        cycle_end: seed.cycleEnd,
-        included_seconds: (seed.plan?.voiceMinutes ?? 0) * 60,
-        used_seconds: seed.used.allowanceSeconds,
-        overage_seconds: seed.used.overageSeconds,
-        own_key_seconds: seed.used.ownKeySeconds,
-        outbound_seconds: seed.used.outboundSeconds,
-        sms_segments: seed.used.textSegments,
-        own_key_sms_segments: seed.used.ownKeyTextSegments,
-        transfers: seed.used.transfers,
-        currency,
-      })
-      .execute();
-  }
 }
 
 /** The suite's driver over the test database (BillingLimitsDriver): each call its own transaction. */
@@ -243,7 +269,7 @@ export function driverFor(database: TestDatabaseHandle, h: Harness): BillingLimi
       return database.driver.inTransaction(orgId, work);
     },
     setNow: (at) => h.clock.set(at),
-    seedAccount: (orgId, seed) => seedAccount(database, orgId, seed),
+    seedAccount: (orgId, seed) => seedAccount(database, orgId, seed, h.limits.catalog),
   };
 }
 

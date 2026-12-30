@@ -22,8 +22,8 @@ export interface SmsDeps {
   adapters(): Pick<AdapterLookup, 'adapter'>;
   /** W1-CRED: the credential of the account that holds the number (`byId`, never `credentialFor`). */
   credentials(): Pick<CredentialResolver, 'byId'>;
-  /** W1-LIM: whether one more text may go, and the segments each one used (14.4, 14.5). */
-  limits(): Pick<BillingLimits, 'checkUse' | 'countTextSegments'>;
+  /** The billing module: whether the credits left pay for a text, and what each one costs (credits.ts). */
+  limits(): Pick<BillingLimits, 'checkUse' | 'holdUse' | 'countUse' | 'releaseUse'>;
   /** W2-CONS: an opt-out word withdraws consent to texts. Null while consent isn't wired. */
   consent(): Pick<ConsentService, 'record'> | null;
   /** The jobs: `sms.send`, sent in the transaction that queued the text. */

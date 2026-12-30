@@ -2,7 +2,7 @@
 // transaction, its text in object storage, its thread and headers, then sent through the active mailer
 // from the mailbox, or refused for a suppressed address, retried on a vendor's failure.
 
-import { DomainError, VendorError } from '@devresponse/voice-contracts';
+import { BILLING_CREDITS, DomainError, VendorError } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -21,6 +21,8 @@ const message = (id: string) =>
   asEmail(database, (trx) =>
     trx.selectFrom('email.messages').selectAll().where('id', '=', id).executeTakeFirstOrThrow(),
   );
+
+const credits = () => withOrg(database.db, ORG_A, (tx) => h.limits.counters(tx));
 
 describe('EmailService.send', () => {
   it('writes a queued mail and its thread, stores the text, emits it and queues its send in the transaction', async () => {
@@ -135,6 +137,47 @@ describe('EmailService.send', () => {
     h.mailer.failNext(new VendorError({ kind: 'invalid_request', adapter: 'ses', message: 'bad address' }));
     expect(await h.runSends(1)).toEqual(['failed']);
     expect((await message(queued.messageId)).error).toBe('invalid_request');
+  });
+
+  it('records a mail from staff as free, and stops at the number a day that is', async () => {
+    await mailbox(h, ORG_A, 'hello@mail.maple.test');
+    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 0 });
+    const mail = { to: 'ana@example.com', subject: 'Hi', bodyText: 'Hello' };
+    await send(h, ORG_A, mail);
+    expect(await h.runSends()).toEqual(['sent']);
+    expect(await credits()).toMatchObject({ emails: 1, usedMilli: 0, absorbedMilli: 0 });
+    await withOrg(database.db, ORG_A, async (tx) => {
+      for (let i = 1; i < BILLING_CREDITS.FREE_EMAILS_PER_DAY; i += 1) {
+        const source = { module: 'email', id: `eml_${i}` };
+        await h.limits.countUse(tx, { kind: 'email', source, quantity: 1, paidBy: 'deployment', vendor: 'ses' });
+      }
+    });
+    const queued = await send(h, ORG_A, mail);
+    expect(await h.runSends()).toEqual(['failed']);
+    expect((await message(queued.messageId)).error).toBe('fair_use');
+    expect(h.mailer.sent).toHaveLength(1);
+  });
+
+  it('charges an answer the AI wrote in a thread, and gives the credits back when it does not go', async () => {
+    await mailbox(h, ORG_A, 'hello@mail.maple.test');
+    const sentBy = { kind: 'agent' as const, id: null };
+    // The first mail starts the thread, so it answers nobody.
+    const first = await send(h, ORG_A, { to: 'ana@example.com', subject: 'Hi', bodyText: 'Hello', sentBy });
+    expect(await h.runSends()).toEqual(['sent']);
+    const start = await credits();
+    expect(start).toMatchObject({ emails: 1, usedMilli: 0 });
+    const answer = { to: '', subject: '', bodyText: 'Of course.', threadId: first.threadId, sentBy };
+    h.mailer.failNext(new VendorError({ kind: 'invalid_request', adapter: 'ses', message: 'bad address' }));
+    await send(h, ORG_A, answer);
+    expect(await h.runSends(1)).toEqual(['failed']);
+    expect(await credits()).toMatchObject({ usedMilli: 0, heldMilli: 0 });
+    await send(h, ORG_A, answer);
+    expect(await h.runSends()).toEqual(['sent']);
+    expect(await credits()).toMatchObject({ aiEmailReplies: 1, usedMilli: 2_000, heldMilli: 0 });
+    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 1_999 });
+    const queued = await send(h, ORG_A, answer);
+    expect(await h.runSends()).toEqual(['failed']);
+    expect((await message(queued.messageId)).error).toBe('allowance_used');
   });
 
   it('marks a mail failed when its mailbox no longer sends', async () => {

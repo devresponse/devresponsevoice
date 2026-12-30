@@ -38,9 +38,9 @@ Caller verification must know at the time whether the code went, and the code it
 
 ### The `sms.send` job
 
-1. In its own transaction: a row found `sending` (an earlier run died after it claimed it) becomes `failed`/`unknown_outcome`, so a text is never sent twice. A number now on the STOP list: `failed`/`opted_out`. The carrier or account can't be used: the job tries again; after the last try `failed`/`carrier_unavailable`. No allowance left: `failed`/`allowance`. Otherwise the row becomes `sending`.
+1. In its own transaction: a row found `sending` (an earlier run died after it claimed it) becomes `failed`/`unknown_outcome`, so a text is never sent twice. A number now on the STOP list: `failed`/`opted_out`. The carrier or account can't be used: the job tries again; after the last try `failed`/`carrier_unavailable`. No credits left for its estimated segments: `failed`/`allowance`. Otherwise they are held and the row becomes `sending`.
 2. The carrier is asked outside any transaction.
-3. Sent: `sent`, with the carrier's ID and segments, which are counted by the limits. A failure worth trying again (down, slow, rate limited) puts the row back to `queued` and the job tries again, up to 8 times over about 4 hours; any other: `failed`/`carrier_error`.
+3. Sent: `sent`, with the carrier's ID and segments (estimated until it counts them), which are charged. A failure gives the held credits back; one worth trying again (down, slow, rate limited) puts the row back to `queued` and the job tries again, up to 8 times over about 4 hours; any other: `failed`/`carrier_error`.
 
 Every status change emits `sms.message.updated.v1`.
 
@@ -52,10 +52,10 @@ A text goes through the carrier that holds the number (`core.phone_numbers.carri
 
 Call setup verifies the signature and passes `sms.received` and `sms.status` to `carrierEvent`. Each is applied in the organization of the business number it names, and only when the webhook's credential is the account that holds that number.
 
-- A text received is kept in its thread (`received`), once per carrier message ID. A sender with no E.164 number is dropped.
+- A text received is kept in its thread (`received`), once per carrier message ID, and its segments are charged, also when no credits are left. A sender with no E.164 number is dropped.
 - A text that is only an opt-out word puts the number on the business number's STOP list (`sms.opt_outs`), marks the thread `opted_out_at`, and records the withdrawal of consent to texts, for every purpose, through the consent service, in the same transaction.
 - START or UNSTOP takes the number off the STOP list. It does not give consent back: consent is given another way (11.3).
-- A status moves a text forward only (`sent` → `delivered`, `undelivered` or `failed`), and its segments are counted by the limits, also for a text this module didn't keep.
+- A status moves a text forward only (`sent` → `delivered`, `undelivered` or `failed`), and what it cost is corrected to the segments the carrier settled. A text that `failed` costs nothing; an `undelivered` one stays charged, as the carrier charges it.
 
 No log line carries a body or a number.
 
@@ -78,7 +78,7 @@ A message event carries the message and thread IDs, contact, `direction` (`incom
 
 ## Other modules
 
-- Billing (contracts `BillingLimits`): `checkUse` before a text, `countTextSegments` after.
+- Billing (contracts `BillingLimits`, `src/credits.ts`): `holdUse` or `checkUse` before a text, `countUse` after and at each correction, `releaseUse` for one that didn't go. A text through the organization's own carrier account costs no credits. A claim code of AlloPages (source module `code_messages`) is free and never refused.
 - Consent (contracts `ConsentService.record`): an opt-out word.
 - Credentials (contracts `CredentialResolver.byId`) and the adapter lookup: the carrier.
 - Calls (`cross-module.ts`, a nested `inModule('calls')`): the transcript retention.

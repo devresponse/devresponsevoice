@@ -18,61 +18,65 @@ export interface StoredAllowances {
   text_segments: number;
   transfers: number;
   phone_numbers: number;
+  /** The month's AI credits, whole; left out, the allowances above say how many. */
+  ai_credits?: number;
 }
 
-/** Unit prices past the allowance, in the account's currency, in minor units. */
-export interface StoredOveragePrices {
-  per_minute: number;
-  per_text_segment: number;
-  per_transfer: number;
-}
-
+/**
+ * The account. The generated type's columns of allowances per kind of use, overage prices and the
+ * spending cap are from before credits: nothing reads or writes them.
+ */
 export interface BillingAccountsTable {
   org_id: string;
   state: string;
-  provider: string | null;
-  provider_customer_id: string | null;
-  provider_subscription_id: string | null;
-  price_id: string | null;
+  provider: ColumnType<string | null, string | null | undefined, string | null>;
+  provider_customer_id: ColumnType<string | null, string | null | undefined, string | null>;
+  provider_subscription_id: ColumnType<string | null, string | null | undefined, string | null>;
+  price_id: ColumnType<string | null, string | null | undefined, string | null>;
   currency: string;
   cycle_start: Date;
   cycle_end: Date;
   cycle_anchor: Date;
-  cap_minor: ColumnType<string | null, number | string | null, number | string | null>;
   managed_allowances: NullableJson<StoredAllowances>;
-  plan_allowances: NullableJson<StoredAllowances>;
-  overage_prices: NullableJson<StoredOveragePrices>;
-  call_limit_seconds: number | null;
+  call_limit_seconds: ColumnType<number | null, number | null | undefined, number | null>;
+  /** A managed account's switch: `off`, or anything else for on. */
   outbound: Generated<string>;
-  overage_allowed: Generated<boolean>;
-  past_due_since: Date | null;
-  paid_until: Date | null;
+  past_due_since: ColumnType<Date | null, Date | null | undefined, Date | null>;
   version: DefaultBigInt;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  plan_key: ColumnType<string | null, string | null | undefined, string | null>;
+  plan_version: ColumnType<number | null, number | null | undefined, number | null>;
+  trial_ends_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  paid_through: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  credited_cycle: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 export interface BillingPeriodsTable {
   org_id: string;
   cycle_start: Date;
   cycle_end: Date;
-  included_seconds: BigInt;
+  /** Call seconds on the deployment's accounts. */
   used_seconds: DefaultBigInt;
-  overage_seconds: DefaultBigInt;
   outbound_seconds: DefaultBigInt;
   own_key_seconds: DefaultBigInt;
   sms_segments: DefaultBigInt;
   own_key_sms_segments: DefaultBigInt;
   emails: DefaultBigInt;
+  emails_received: DefaultBigInt;
   ai_chat_replies: DefaultBigInt;
   transfers: DefaultBigInt;
-  reserved_seconds: DefaultBigInt;
-  overage_minor: DefaultBigInt;
   currency: string;
-  inbound_blocked: Generated<boolean>;
-  outbound_blocked: Generated<boolean>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  included_milli: DefaultBigInt;
+  used_milli: DefaultBigInt;
+  absorbed_milli: DefaultBigInt;
+  outbound_milli: DefaultBigInt;
+  sms_in_segments: DefaultBigInt;
+  ai_email_replies: DefaultBigInt;
+  ai_text_replies: DefaultBigInt;
+  instant_answers: DefaultBigInt;
 }
 
 export interface BillingLiveCallsTable {
@@ -93,22 +97,12 @@ export interface BillingCountedCallsTable {
   cycle_start: Date;
   direction: string;
   paid_by: string;
-  allowance_seconds: number;
-  overage_seconds: number;
-  own_key_seconds: number;
   transfers: number;
   free: string | null;
+  billed_seconds: number;
+  credits_milli: BigInt;
+  absorbed_milli: BigInt;
   counted_at: Generated<Date>;
-}
-
-export interface BillingTextCountsTable {
-  org_id: string;
-  carrier_message_id: string;
-  segments: number;
-  paid_by: string;
-  cycle_start: Date;
-  created_at: Generated<Date>;
-  updated_at: Generated<Date>;
 }
 
 export interface BillingAlertsTable {
@@ -133,12 +127,16 @@ export interface BillingTables {
   'billing.periods': BillingPeriodsTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.counted_calls': BillingCountedCallsTable;
-  'billing.text_counts': BillingTextCountsTable;
   'billing.alerts': BillingAlertsTable;
   'billing.plan_versions': WithNumbers<Generated_['billing.plan_versions'], never, 'credits_milli'>;
   'billing.prices': WithNumbers<Generated_['billing.prices'], 'amount_minor'>;
   'billing.packs': WithNumbers<Generated_['billing.packs'], 'credits_milli' | 'amount_minor'>;
   'billing.rates': WithNumbers<Generated_['billing.rates'], 'milli'>;
+  'billing.usage': Omit<Generated_['billing.usage'], 'quantity' | 'credits_milli' | 'absorbed_milli'> & {
+    quantity: BigInt;
+    credits_milli: DefaultBigInt;
+    absorbed_milli: DefaultBigInt;
+  };
   'billing.credit_lots': WithNumbers<Generated_['billing.credit_lots'], 'granted' | 'remaining'>;
   'billing.credit_entries': WithNumbers<Generated_['billing.credit_entries'], 'amount', 'usage_id'>;
   'billing.credit_holds': WithNumbers<Generated_['billing.credit_holds'], 'milli'>;

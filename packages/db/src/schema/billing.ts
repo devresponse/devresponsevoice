@@ -26,6 +26,11 @@ export interface BillingAccountsTable {
   version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  plan_key: string | null;
+  plan_version: number | null;
+  trial_ends_at: Date | null;
+  paid_through: Date | null;
+  credited_cycle: Date | null;
 }
 
 export interface BillingAlertsTable {
@@ -78,6 +83,9 @@ export interface BillingCountedCallsTable {
   transfers: Generated<number>;
   free: string | null;
   counted_at: Generated<Date>;
+  billed_seconds: Generated<number>;
+  credits_milli: Generated<string>;
+  absorbed_milli: Generated<string>;
 }
 
 export interface BillingCreditEntriesTable {
@@ -181,6 +189,15 @@ export interface BillingPeriodsTable {
   outbound_blocked: Generated<boolean>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  included_milli: Generated<string>;
+  used_milli: Generated<string>;
+  absorbed_milli: Generated<string>;
+  outbound_milli: Generated<string>;
+  sms_in_segments: Generated<string>;
+  ai_email_replies: Generated<string>;
+  ai_text_replies: Generated<string>;
+  emails_received: Generated<string>;
+  instant_answers: Generated<string>;
 }
 
 export interface BillingPlanVersionsTable {
@@ -243,6 +260,12 @@ export interface BillingUsageTable {
   vendor: string;
   paid_by: string;
   at: Generated<Date>;
+  credits_milli: Generated<string>;
+  absorbed_milli: Generated<string>;
+  rate_version: number | null;
+  free_reason: string | null;
+  revision: Generated<number>;
+  cycle_start: Date | null;
 }
 
 /** Every table and view of the billing module, keyed as Kysely takes them. */

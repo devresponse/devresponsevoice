@@ -105,6 +105,8 @@ describe('a text received', () => {
       true,
       false,
     ]);
+    // One credit for each text's segment, once.
+    expect(await counters(ORG_A)).toMatchObject({ textSegmentsReceived: 2, usedMilli: 2_000 });
   });
 
   it("links the number's contact as it stands after a merge", async () => {
@@ -254,7 +256,21 @@ describe('a text status', () => {
     expect((await messages(database))[0]).toMatchObject({ status: 'undelivered', error_code: 'carrier_undelivered' });
   });
 
-  it('counts the segments of a text the sms module never kept', async () => {
+  it('corrects what a text cost to the segments the carrier settled, and frees one that failed', async () => {
+    const start = (await counters(ORG_A)).remainingMilli;
+    const long = await sendOne();
+    const segments = { messageId: long.carrierMessageId, status: 'delivered', segments: 3 } as const;
+    await w.deliver(w.twilio, await w.twilio.signedTextStatus(segments));
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: start - 6_000, textSegments: 3 });
+    const failed = await sendOne();
+    await w.deliver(
+      w.twilio,
+      await w.twilio.signedTextStatus({ messageId: failed.carrierMessageId, status: 'failed' }),
+    );
+    expect(await counters(ORG_A)).toMatchObject({ remainingMilli: start - 6_000, textSegments: 3 });
+  });
+
+  it('charges nothing for a text the sms module never kept', async () => {
     const sent = await w.twilio.sendText({
       from: NUMBER_A as never,
       to: OTHER as never,
@@ -262,7 +278,7 @@ describe('a text status', () => {
       statusUrl: `https://voice.example.test/hooks/twilio/rt_env_twilio/sms?number=${encodeURIComponent(NUMBER_A)}`,
     });
     await w.deliver(w.twilio, await w.twilio.signedTextStatus({ messageId: sent.id, status: 'delivered' }));
-    expect((await counters(ORG_A)).textSegments).toBe(1);
+    expect((await counters(ORG_A)).textSegments).toBe(0);
     expect(await messages(database)).toEqual([]);
   });
 

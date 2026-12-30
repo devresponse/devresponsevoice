@@ -2,7 +2,14 @@
 // reject path through the route, with a webhook signed as the fake engine signs it, and the answer
 // with its plan, call row, token, events and hand-over.
 
-import { CALL_TOKEN_LIMITS, type CallTask, inboundNotice, PLAN_CALL_LIMIT_SECONDS } from '@devresponse/voice-contracts';
+import {
+  BILLING_CREDITS,
+  CALL_TOKEN_LIMITS,
+  type CallTask,
+  inboundNotice,
+  PLAN_CALL_LIMIT_SECONDS,
+} from '@devresponse/voice-contracts';
+import { withOrg } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import {
@@ -123,6 +130,7 @@ describe('an inbound call that is answered', () => {
     const limits = setup.limits;
     setup.services.domains.limits = {
       checkInbound: (tx, input) => limits.checkInbound(tx, input),
+      clock: (tx, input) => limits.clock(tx, input),
       effect: async (tx) => ({ ...(await limits.effect(tx)), callLimitSeconds: 600 }),
     } as typeof limits;
     const { engineCallId } = await ring();
@@ -366,8 +374,34 @@ describe('an inbound call that is refused', () => {
     expect(setup.handoff.fake.handOffCalls).toEqual([]);
   });
 
-  it('passes the call on with 503 when the organization is out of minutes', async () => {
-    setup.limits.seedAccount(ORG_A, { state: 'free', used: { allowanceSeconds: 30 * 60 } });
+  it('holds credits for the call it answers, and gives them back when the engine refuses it', async () => {
+    const month = () => withOrg(database.db, ORG_A, (tx) => setup.limits.counters(tx));
+    await ring();
+    const held = await month();
+    expect(held.heldMilli).toBe(BILLING_CREDITS.CALL_HOLD_AHEAD_MILLI);
+    const [row] = await callsOf(database, ORG_A);
+    expect(setup.limits.callsInProgress(ORG_A).map((call) => call.callId)).toEqual([row?.id]);
+    setup.engine.failNext('answer', 'unavailable');
+    await ring();
+    expect(await month()).toMatchObject({ heldMilli: held.heldMilli, usedMilli: 0 });
+    expect(setup.limits.callsInProgress(ORG_A)).toHaveLength(1);
+  });
+
+  it('passes a call on when other calls hold the last credits', async () => {
+    setup.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: BILLING_CREDITS.CALL_HOLD_AHEAD_MILLI });
+    const first = await ring();
+    expect(setup.engine.call(first.engineCallId)?.state).toBe('answered');
+    const second = await ring();
+    expect(setup.engine.call(second.engineCallId)?.rejectedWith).toBe(503);
+    expect((await callsOf(database, ORG_A)).map((row) => row.outcome ?? 'open').sort()).toEqual([
+      'open',
+      'out_of_minutes',
+    ]);
+    expect(setup.limits.callsInProgress(ORG_A)).toHaveLength(1);
+  });
+
+  it('passes the call on with 503 when the organization has no credits left', async () => {
+    setup.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 0 });
     const { engineCallId } = await ring();
     expect(setup.engine.call(engineCallId)?.rejectedWith).toBe(503);
     const [row] = await callsOf(database, ORG_A);

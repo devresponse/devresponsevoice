@@ -1,11 +1,11 @@
 // The finish (9.1 step 8; IN-8; contracts Q259, Q261): one transaction records the call's end, its
-// outcome and billed seconds, raises `call.ended`, fails every command left, counts the call, writes
-// its usage (one billing.usage row per kind, as the billing module), sends the recording and summary
-// jobs, and drops the call's lease and webhook events. Setting `ended_at` revokes the call's token (Q259).
+// outcome and billed seconds, raises `call.ended`, fails every command left, has the billing module
+// settle the call (its usage rows and the credits it cost, BillingLimits.countCall), sends the recording
+// and summary jobs, and drops the call's lease and webhook events. Setting `ended_at` revokes the call's token (Q259).
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
-import type { CallId, OrgTransaction } from '@devresponse/voice-contracts';
-import { inModule, withOrg } from '@devresponse/voice-db';
+import type { CallId } from '@devresponse/voice-contracts';
+import { withOrg } from '@devresponse/voice-db';
 import { recordingJob, summaryJob } from './jobs.ts';
 import { fence } from './leases.ts';
 import type { CallRunState } from './state.ts';
@@ -69,20 +69,12 @@ export async function finishCall(input: FinishInput & { lease: { holder: string 
     await domain(services, 'limits').countCall(tx, {
       callId: call.id,
       direction: call.direction,
+      vendor: call.engine,
       paidBy: paidBy(call.credentialId),
       answered: call.answeredAtMs !== null,
       rejected: false,
       billedSeconds: billed,
       transfersConnected: state.transfersConnected,
-    });
-    await recordCallUsage(tx, {
-      callId: call.id,
-      direction: call.direction,
-      vendor: call.engine,
-      paidBy: paidBy(call.credentialId),
-      billedSeconds: billed,
-      transfersConnected: state.transfersConnected,
-      at: endedAt,
     });
     await scoped(tx, async (db) => {
       // Jobs carry IDs only (packages/jobs README).
@@ -95,54 +87,6 @@ export async function finishCall(input: FinishInput & { lease: { holder: string 
       await db.deleteFrom('calls.state').where('call_id', '=', call.id).execute();
     });
   });
-}
-
-/** The call's usage as the finish writes it. */
-export interface CallUsage {
-  callId: CallId;
-  direction: 'inbound' | 'outbound';
-  /** The engine that carried the call (billing.usage.vendor). */
-  vendor: string;
-  paidBy: 'deployment' | 'org';
-  billedSeconds: number;
-  transfersConnected: number;
-  at: Date;
-}
-
-/**
- * Writes the call's usage into billing.usage, as the billing module (a cross-module write the calls
- * module makes in a nested `inModule(tx, 'billing')`): one row per kind, source_module 'calls' and
- * source_id the call's ID, so each kind is counted once per call (14.4). The seconds are the call's
- * billed seconds, in or out by its direction; the transfers, those that connected. A kind with nothing
- * to count writes no row. Written again (a retried finish), it changes nothing.
- */
-export async function recordCallUsage(tx: OrgTransaction, usage: CallUsage): Promise<void> {
-  const rows = [
-    {
-      kind: usage.direction === 'inbound' ? 'voice_in_seconds' : 'voice_out_seconds',
-      quantity: usage.billedSeconds,
-    },
-    { kind: 'transfers', quantity: usage.transfersConnected },
-  ].filter((row) => row.quantity > 0);
-  if (rows.length === 0) return;
-  await inModule(tx, 'billing', (db) =>
-    db
-      .insertInto('billing.usage')
-      .values(
-        rows.map((row) => ({
-          org_id: tx.orgId,
-          kind: row.kind,
-          quantity: String(row.quantity),
-          source_module: 'calls',
-          source_id: usage.callId,
-          vendor: usage.vendor,
-          paid_by: usage.paidBy,
-          at: usage.at,
-        })),
-      )
-      .onConflict((oc) => oc.columns(['org_id', 'source_module', 'source_id', 'kind']).doNothing())
-      .execute(),
-  );
 }
 
 /** The end command carried out is `done`; every other command left is `failed` (contracts CallCommandStatus). */

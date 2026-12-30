@@ -1,5 +1,6 @@
-// 21.4 "Operators": the free AI replies of every organization, the platform's daily limit, and one
-// organization's own allowance. Each applies from the next reply (21.1).
+// 21.4 "Operators": the platform's daily limit of AI replies, and a monthly number one organization can't
+// pass whatever credits it has. Each applies from the next reply (21.1). AI credits pay for the replies
+// (docs/design/billing-design.md), so the default monthly number limits nothing any more.
 
 import { z } from '@hono/zod-openapi';
 import { defineRoute, jsonResponse } from '../../route.ts';
@@ -14,7 +15,8 @@ const Replies = z.number().int().min(0).max(100_000_000);
 export const OpsChatSettingsSchema = z
   .object({
     monthly_ai_replies: Replies.meta({
-      description: 'Free AI replies per organization in a calendar month, unless it has its own number.',
+      deprecated: true,
+      description: 'Kept from before AI credits. It limits nothing: the credits an organization has do.',
     }),
     daily_ai_replies: Replies.meta({ description: 'AI replies per UTC day for the whole platform.' }),
     ai_replies_today: z.number().int().nonnegative(),
@@ -30,7 +32,8 @@ export const OpsChatOrgSchema = z
   .object({
     org_id: Id,
     monthly_ai_replies: Replies.nullable().meta({
-      description: "The organization's own number; null for the default.",
+      description:
+        'The most AI replies the organization may use in a month, whatever its credits; null for no such limit.',
     }),
     usage: ChatUsageSchema,
   })
@@ -45,7 +48,7 @@ export const getOpsChatSettings = defineRoute(
     path: '/v1/ops/chat/settings',
     operationId: 'getOpsChatSettings',
     tags,
-    summary: 'The default monthly allowance and the daily limit of AI replies',
+    summary: 'The daily limit of AI replies',
     responses: { 200: jsonResponse(OpsChatSettingsSchema, 'The settings.') },
   },
 );
@@ -57,7 +60,7 @@ export const patchOpsChatSettings = defineRoute(
     path: '/v1/ops/chat/settings',
     operationId: 'patchOpsChatSettings',
     tags,
-    summary: 'Change the default monthly allowance or the daily limit',
+    summary: 'Change the daily limit of AI replies',
     request: { body: { content: { 'application/json': { schema: OpsChatSettingsPatchSchema } }, required: true } },
     responses: { 200: jsonResponse(OpsChatSettingsSchema, 'The settings as changed.') },
   },
@@ -70,7 +73,7 @@ export const getOpsChatOrg = defineRoute(
     path: '/v1/ops/chat/orgs/{id}',
     operationId: 'getOpsChatOrg',
     tags,
-    summary: "One organization's allowance and this month's use",
+    summary: "One organization's monthly limit and this month's use",
     request: { params: IdParams },
     responses: { 200: jsonResponse(OpsChatOrgSchema, 'The allowance.') },
   },
@@ -83,7 +86,7 @@ export const putOpsChatOrg = defineRoute(
     path: '/v1/ops/chat/orgs/{id}',
     operationId: 'putOpsChatOrg',
     tags,
-    summary: "Set one organization's own allowance, or null for the default",
+    summary: "Set one organization's monthly limit, or null for none",
     request: {
       params: IdParams,
       body: { content: { 'application/json': { schema: OpsChatOrgPutSchema } }, required: true },

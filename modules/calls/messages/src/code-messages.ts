@@ -44,6 +44,7 @@ import {
   type OrgTransaction,
   PROBE_CALLS,
   type ProbeLanguage,
+  SMS_CLAIM_CODE_SOURCE,
   VendorError,
   type VerifiedHook,
   type WebhookResponse,
@@ -406,7 +407,7 @@ export class PostgresCodeMessageService implements CodeMessageService {
         to: row.to_e164 as E164,
         body: text,
         kind: 'verification',
-        source: { module: 'calls', id: row.id },
+        source: { module: SMS_CLAIM_CODE_SOURCE, id: row.id },
       });
       const reason = sent.status === 'failed' ? sent.reason : null;
       await scoped(tx, (db) =>

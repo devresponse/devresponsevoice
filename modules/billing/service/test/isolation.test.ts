@@ -1,24 +1,24 @@
 // Tenant isolation (AGENTS.md; design 12): one organization's counting, reservations, readings and
 // alerts never touch another's, and its rows can't be read or written as another organization.
 
-import type { BillingLimitsPlanSeed } from '@devresponse/voice-contracts/suites';
 import { inModule } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
-import { clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
+import { accountSeed, clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_isolation_a';
 const ORG_B = 'org_isolation_b';
-
-const PLAN: BillingLimitsPlanSeed = { voiceMinutes: 10, textSegments: 5, transfers: 2, outbound: 'all', overage: null };
 
 const TABLES = [
   'billing.accounts',
   'billing.periods',
   'billing.live_calls',
   'billing.counted_calls',
-  'billing.text_counts',
+  'billing.usage',
+  'billing.credit_lots',
+  'billing.credit_entries',
+  'billing.credit_holds',
   'billing.alerts',
 ] as const;
 
@@ -29,26 +29,7 @@ beforeEach(async () => {
   await clearLimits(database);
   h = harness();
   for (const org of [ORG_A, ORG_B]) {
-    await seedAccount(database, org, {
-      state: 'managed',
-      plan: PLAN,
-      cycleStart: new Date('2026-11-15T17:00:00Z'),
-      cycleEnd: new Date('2026-12-15T17:00:00Z'),
-      cap: null,
-      pastDueSince: null,
-      paidUntil: null,
-      overageAllowed: false,
-      suspended: false,
-      used: {
-        allowanceSeconds: 0,
-        overageSeconds: 0,
-        ownKeySeconds: 0,
-        outboundSeconds: 0,
-        textSegments: 0,
-        ownKeyTextSegments: 0,
-        transfers: 0,
-      },
-    });
+    await seedAccount(database, org, accountSeed({ remainingMilli: 200_000 }));
   }
 });
 
@@ -71,29 +52,42 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
         callId: 'call_iso_3',
         direction: 'inbound',
         paidBy: 'deployment',
+        vendor: 'fake',
         answered: true,
         rejected: false,
-        billedSeconds: 600,
+        billedSeconds: 1_200,
         transfersConnected: 1,
       }),
     );
     await a((tx) =>
-      h.limits.countTextSegments(tx, { carrierMessageId: 'SM_iso_1', segments: 5, paidBy: 'deployment' }),
+      h.limits.countUse(tx, {
+        kind: 'text_sent',
+        source: { module: 'sms', id: 'msg_iso_1' },
+        quantity: 5,
+        paidBy: 'deployment',
+        vendor: 'fake',
+      }),
     );
 
-    // A used its whole allowance and raised its alerts; B is untouched.
+    // A used all its credits and raised its alerts; B is untouched.
     const counters = await database.driver.inTransaction(ORG_B, (tx) => h.limits.counters(tx));
-    expect(counters).toMatchObject({ allowanceSeconds: 0, textSegments: 0, transfers: 0, heldOutboundSeconds: 0 });
+    expect(counters).toMatchObject({
+      usedMilli: 0,
+      textSegments: 0,
+      transfers: 0,
+      heldMilli: 0,
+      heldOutboundSeconds: 0,
+    });
     expect(h.events.forOrg(ORG_A).length).toBeGreaterThan(0);
     expect(h.events.forOrg(ORG_B)).toEqual([]);
     expect(
       await database.driver.inTransaction(ORG_B, (tx) => h.limits.checkInbound(tx, { paidBy: 'deployment' })),
     ).toEqual({
       allowed: true,
-      secondsLeft: 600,
+      secondsLeft: 1_200,
     });
 
-    // As B, none of A's rows are visible, in any of W1-LIM's tables.
+    // As B, none of A's rows are visible, in any of the module's tables.
     for (const table of TABLES) {
       const seen = await database.driver.inTransaction(ORG_B, (tx) =>
         inModule(tx, 'billing', (trx) => trx.selectFrom(table).select('org_id').where('org_id', '=', ORG_A).execute()),
@@ -123,6 +117,6 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
     );
     expect(Number(changed.numUpdatedRows)).toBe(0);
     const stillA = await database.driver.inTransaction(ORG_A, (tx) => h.limits.counters(tx));
-    expect(stillA.allowanceSeconds).toBe(600);
+    expect(stillA.callSeconds).toBe(1_200);
   });
 });

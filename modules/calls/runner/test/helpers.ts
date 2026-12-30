@@ -186,7 +186,6 @@ export async function clearCalls(database: TestDatabaseHandle): Promise<void> {
       await db.deleteFrom('calls.calls').execute();
       await db.deleteFrom('calls.tasks').execute();
     });
-    await inModule(tx, 'billing', (db) => db.deleteFrom('billing.usage').execute());
     await inModule(tx, 'core', async (db) => {
       await db.deleteFrom('core.contacts').execute();
       await db.deleteFrom('core.agents').execute();
