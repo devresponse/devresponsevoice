@@ -27,6 +27,7 @@ export interface NoticeData {
   card_needed: { plan: string; renews_on: string };
   top_up_off_card: Record<string, never>;
   top_up_off_pack: Record<string, never>;
+  top_up_off_refund: Record<string, never>;
   top_up_month_max: { month_max: string };
   top_up_new_buyer: { month_max: string };
 }
@@ -157,6 +158,15 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
       "The pack of AI credits that your automatic top-up buys isn't sold any more, so automatic top-up is off. Nothing was charged.",
       WITHOUT_CREDITS,
       'To switch it on again, choose another pack under Plan and billing in DevResponse Voice.',
+    ].join('\n\n'),
+    tag: 'billing.top_up',
+  }),
+  top_up_off_refund: () => ({
+    subject: 'Automatic top-up is off: a payment went back',
+    text: [
+      "A payment for your organization was paid back, or your bank took it back. So automatic top-up is off, and your card isn't charged for more AI credits.",
+      WITHOUT_CREDITS,
+      'You can switch it on again under Plan and billing in DevResponse Voice.',
     ].join('\n\n'),
     tag: 'billing.top_up',
   }),

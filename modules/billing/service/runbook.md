@@ -82,6 +82,7 @@ Money came in and nothing was given, because it doesn't fit. The log line and `b
 | `managed` | The operator put the organization on a managed plan while its page was open |
 | `second_subscription` | It has a tier already, bought on another page |
 | `subscription_ended`, `changed_meanwhile` | An upgrade was paid after the plan it was for ended or changed |
+| `period_over`, `renewal_unpaid` | An upgrade or extra numbers were paid after the period they were for, or while the plan's renewal is unpaid |
 | `no_subscription` | The provider has the payment and no subscription for it |
 | `paid_after_end` | A renewal was paid after its subscription had ended. `subscription_id` names it. There is an order only when the renewal was ours (Authorize.net) |
 | `paid_twice` | Two pages of one order were paid, or two tries of one renewal. `charge_id` or `subscription_id` names it. What was bought was given once |
@@ -147,7 +148,7 @@ Whoever used a code keeps what it gave. To end that too, end the plan (below) or
 
 ## A customer says automatic top-up didn't buy
 
-`GET /v1/billing/account` with `DR-Act-As` has `auto_top_up`. `stopped` says why it is off: `card` (refused three times; they change the card and switch it on again), `pack` (not sold any more) or `plan` (they have another plan since). If it is on, look at `month_spent` against `month_max`, at the CA$100 of packs a new buyer may have in the first 30 days, and at the plan: it rests while that is canceled or late, or a payment is disputed. Nobody is topped up while the nightly check has a finding about balances or payments open. `billing.orders` of the kind `top_up` has each try, and `next_try_at` in `billing.auto_top_ups` when the next one may be.
+`GET /v1/billing/account` with `DR-Act-As` has `auto_top_up`. `stopped` says why it is off: `card` (refused three times; they change the card and switch it on again), `pack` (not sold any more), `plan` (they have another plan since) or `refund` (a pack was paid back, or a disputed payment was lost; they switch it on again when they want). If it is on, look at `month_spent` against `month_max`, at the CA$100 of packs a new buyer may have in the first 30 days, and at the plan: it rests while that is canceled or late, or a payment is disputed. Nobody is topped up while the nightly check has a finding about balances or payments open. `billing.orders` of the kind `top_up` has each try, and `next_try_at` in `billing.auto_top_ups` when the next one may be.
 
 ## A customer says their promo code doesn't work
 
@@ -157,7 +158,7 @@ The answer never says why, because it would help somebody who guesses. Look at t
 
 `GET /v1/ops/billing/invoices?org_id=…` has every payment with what is left of it (`refundable`) and what the rules give back of a pack (`refund_offer`: its unused credits' share of the price, for 90 days). `POST /v1/ops/billing/invoices/{id}/refund` with `{ "reason" }` pays the offer back, and with `amount_minor` (cents, before sales tax) that amount instead. The tax goes back in proportion. The customer reads the reason on the credit note.
 
-- Any refund of a pack takes its unused credits, whatever the amount.
+- Any refund of a pack takes its unused credits, whatever the amount, and switches automatic top-up off, or it would buy the same credits again at once. The customer gets an email.
 - A refund of a plan's payment leaves the tier. To end it too, use `POST /v1/ops/billing/accounts/{org}/end-plan` with `{ "refund", "reason" }`: the tier and its credits go at once, packs stay, and `refund: true` pays the unused time back.
 - `waiting` means that the provider hasn't answered or the bank is still paying. The job asks again by itself.
 - A refund made at the provider's own page is copied here within a minute, and also takes a pack's credits. Prefer the calls above: they are in the audit log.
@@ -169,11 +170,11 @@ The answer never says why, because it would help somebody who guesses. Look at t
 The cardholder asked their bank for the money back. The credits it paid for are frozen while the bank decides, and nothing can be refunded meanwhile. Answer the bank on the provider's own page before its deadline, with the receipt and the use of the credits (`GET /v1/billing/ledger` with `DR-Act-As`). `GET /v1/ops/billing/invoices?dispute=open` lists the open ones.
 
 - `won`: the credits are free again.
-- `lost`: they are gone, with the plan if the payment was for its current period. Free's credits come with the next month. Suspend the organization if it looks like fraud (`POST /v1/ops/orgs/{id}/suspend`).
+- `lost`: they are gone, with the plan if the payment was for its current period. If it was only the difference for an upgrade or for more numbers, just that goes: the tier before it stays, which other payments paid for. Automatic top-up goes off. Free's credits come with the next month. Suspend the organization if it looks like fraud (`POST /v1/ops/orgs/{id}/suspend`).
 
 ## `payments wait for an operator or for a provider`
 
-Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above.
+Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above. `paid_twice`: second payments of an order that was carried out for the first, until each is refunded by its invoice.
 
 `this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
 

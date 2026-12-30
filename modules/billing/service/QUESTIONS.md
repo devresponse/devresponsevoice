@@ -156,7 +156,8 @@ What the design and the contracts left open while building the limits and then t
 - **A plan** is refunded only when an operator names an amount, which changes no tier, or when it ends early: then by the time left of what was paid for, an upgrade from the day it was paid. Credits already used don't lower it.
 - **Tax** goes back in proportion.
 - **An early end** (a lost claim, an operator, a lost dispute, a deleted organization) takes the tier and the month's credits at once. Packs stay, because they were paid for by themselves. A deleted organization gets no refund by itself: whoever deletes it is asked in AUTH, and an operator can still refund the invoice.
-- **A dispute** freezes only what its payment brought. Losing one ends the plan only when the payment was for the period that runs now. The organization then has no credits until its next month on Free, so a payment taken back doesn't buy a month of either. While a dispute is open, and after it is lost, the payment can't be refunded: the bank moves that money.
+- **An early end is written down before the provider is asked**, with its reason and whether money goes back. The provider's message of the end can come before its answer, and the answer can be lost: whichever comes first finishes it the same way. It explains an end within three days, as long as a provider repeats its messages.
+- **A dispute** freezes only what its payment brought. Losing one ends the plan only when the payment was for the period that runs now. A lost payment of the difference for an upgrade, or for more numbers, takes only that back. The organization then has no credits until its next month on Free, so a payment taken back doesn't buy a month of either. While a dispute is open, and after it is lost, the payment can't be refunded: the bank moves that money.
 - **Suspended.** Renewals pause, so nobody pays for a service they can't use. A plan that is canceled already runs out as planned. Back after a renewal date that was skipped, the organization has its tier's features, and new credits with the next renewal; an operator can give credits for the days between.
 - **An order in review** that an operator settles is `canceled`, with what was done in `resolution`. Its money goes back in full or is kept in full; a part of it is a refund of its invoice.
 
@@ -190,6 +191,7 @@ What the design and the contracts left open while building the limits and then t
 - **A new buyer's limit** of CA$100 for packs in the first 30 days counts packs of both kinds. A stolen card must not buy more by switching this on.
 - **A refused card** is tried again after 6 hours, so three refusals take half a day: time for a bank's passing trouble, and soon enough to tell the owner. The refused charge is given up at once. Nobody is there to pay it by hand, and two could be paid otherwise.
 - **A paid plan of its own.** The agreement is to charge the card of this plan. After it ended, another plan needs a new yes, so nobody who comes back a year later is charged by surprise. A canceled plan buys nothing more on its last days.
+- **A payment that went back**, a pack's refund or any lost dispute, switches it off. The balance falls below the number at that moment, so the next minute would buy the same pack again from somebody who has just asked for their money.
 - **A pack with a new price** is a new version, so the old one isn't sold any more: it goes off with an email, and the owner agrees to the new price.
 
 ### Q28. What the design leaves open about our own renewals and sales tax

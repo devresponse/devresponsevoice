@@ -30,8 +30,18 @@ export async function lotsOf(db: BillingTransaction, invoice: InvoiceRow): Promi
   const lots = db.selectFrom('billing.credit_lots').selectAll().where('org_id', '=', invoice.org_id);
   switch (invoice.kind) {
     case 'pack':
-    case 'top_up':
+    case 'top_up': {
+      if (invoice.order_id === null) return [];
+      const order = await db
+        .selectFrom('billing.orders')
+        .select('charge_id')
+        .where('org_id', '=', invoice.org_id)
+        .where('id', '=', invoice.order_id)
+        .executeTakeFirst();
+      // An order paid twice brought its credits once: they belong to the first payment.
+      if (order?.charge_id !== invoice.charge_id) return [];
       return lots.where('source_key', '=', `order:${invoice.order_id}`).execute();
+    }
     case 'plan':
     case 'renewal': {
       if (invoice.period_start === null || invoice.period_end === null) return [];

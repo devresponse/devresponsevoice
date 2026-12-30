@@ -6,7 +6,8 @@
 //   lock on the account. One charge at a time: an order of this kind blocks the next until it is settled.
 // - It rests while the plan is canceled or late, the organization is suspended, a payment is disputed, a
 //   month waits to be renewed, or the nightly check found balances or payments that don't agree. It goes on by itself, but never with another plan than the owner said yes to.
-// - A refused charge is given up at once and tried again hours later. After three in a row it goes off.
+// - A refused charge is given up at once and tried again hours later. After three in a row it goes off. It
+//   goes off too when credits are paid back or the bank takes a payment back.
 
 import {
   BILLING_TOP_UPS,
@@ -39,6 +40,8 @@ import { salesTax } from './tax.ts';
 export const TOP_UPS_PER_RUN = 1_000;
 
 type TopUpRow = Selectable<BillingDatabase['billing.auto_top_ups']>;
+/** Why it goes off though nobody switched it off. */
+type StopReason = 'card' | 'pack' | 'refund';
 
 const selectTopUp = (db: BillingTransaction, orgId: OrgId): Promise<TopUpRow | undefined> =>
   db.selectFrom('billing.auto_top_ups').selectAll().where('org_id', '=', orgId).executeTakeFirst();
@@ -140,7 +143,7 @@ export async function topUpView(tx: OrgTransaction, catalog: Catalog, snapshot: 
       below_credits: credits(Number(row.below_milli)),
       month_max: { amount_minor: Number(row.month_max_minor), currency },
       month_spent: { amount_minor: await spentThisMonth(db, snapshot, tx.orgId), currency },
-      stopped: row.enabled && !samePlan ? ('plan' as const) : (row.stopped as 'card' | 'pack' | null),
+      stopped: row.enabled && !samePlan ? ('plan' as const) : (row.stopped as StopReason | null),
     };
   });
 }
@@ -318,8 +321,15 @@ export async function topUpRefused(db: BillingTransaction, orgId: OrgId, now: Da
   if (refused >= BILLING_TOP_UPS.REFUSALS) await stop(db, orgId, 'card', now);
 }
 
-async function stop(db: BillingTransaction, orgId: OrgId, why: 'card' | 'pack', now: Date): Promise<void> {
+/**
+ * Credits were paid back, or the bank took a payment back. Without them the balance may be below the owner's
+ * number, and the same card would be charged again within a minute: it goes off until an owner wants it again.
+ */
+export async function topUpTakenBack(db: BillingTransaction, orgId: OrgId, now: Date): Promise<void> {
+  if ((await selectTopUp(db, orgId))?.enabled === true) await stop(db, orgId, 'refund', now);
+}
+
+async function stop(db: BillingTransaction, orgId: OrgId, why: StopReason, now: Date): Promise<void> {
   await changeTopUp(db, orgId, { enabled: false, stopped: why, next_try_at: null });
-  const kind = why === 'card' ? 'top_up_off_card' : 'top_up_off_pack';
-  await addNotice(db, { orgId, kind, key: `top_up_off:${now.toISOString()}`, data: {}, now });
+  await addNotice(db, { orgId, kind: `top_up_off_${why}`, key: `top_up_off:${now.toISOString()}`, data: {}, now });
 }

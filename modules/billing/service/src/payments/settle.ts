@@ -296,7 +296,7 @@ async function settleOrder(
 /** Why the account can't have what was paid for any more. */
 async function conflictOf(
   db: BillingTransaction,
-  { account }: LimitsSnapshot,
+  { account, now }: LimitsSnapshot,
   order: OrderRow,
 ): Promise<string | null> {
   const org = await db
@@ -313,6 +313,9 @@ async function conflictOf(
     const row = await liveSubscription(db, order.org_id);
     if (row === undefined || row.id !== order.subscription_id) return 'subscription_ended';
     if (row.price_id !== order.from_price_id) return 'changed_meanwhile';
+    // It was priced for a period that is over, or that nobody has paid for.
+    if (order.created_at < row.period_start || row.period_end <= now) return 'period_over';
+    if (row.status === 'late') return 'renewal_unpaid';
   }
   if (order.kind === 'move') {
     const row = await liveSubscription(db, order.org_id);
@@ -516,10 +519,13 @@ async function settleUnpaidOrder(
           next_look_at: null,
         });
       } else if (charge.status === 'failed' && row.status === 'open') {
-        // An upgrade can be paid by hand for a day. Nobody waits for a top-up: it is given up at once.
+        // An upgrade can be paid by hand for a day, within the period it is priced for. Nobody waits for a
+        // top-up: it is given up at once.
         const isTopUp = row.kind === 'top_up';
         if (isTopUp) await topUpRefused(db, order.org_id, now);
-        const expiresAt = isTopUp ? now : new Date(now.getTime() + BILLING_PAYMENTS.UPGRADE_OPEN_MS);
+        const periodEnd = (await liveSubscription(db, order.org_id))?.period_end ?? now;
+        const dayOn = new Date(now.getTime() + BILLING_PAYMENTS.UPGRADE_OPEN_MS);
+        const expiresAt = isTopUp ? now : periodEnd < dayOn ? periodEnd : dayOn;
         await changeOrder(db, row, {
           status: 'failed',
           reason: charge.failure ?? 'card',

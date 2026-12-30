@@ -21,6 +21,7 @@ import { holdingProvider, type OpenProvider, type PaymentDeps, reachableProvider
 import type { InvoiceRow } from './invoices.ts';
 import { disputeOf, freezeLots, idsOf, lotsOf } from './paid-credits.ts';
 import type { SubscriptionRow } from './subscriptions.ts';
+import { topUpTakenBack } from './top-ups.ts';
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -97,8 +98,11 @@ export async function addRefund(
       created_at: refund.now,
     })
     .execute();
-  // Nobody spends credits whose price is on its way back.
-  if (isPack(invoice)) await freezeLots(db, idsOf(await lotsOf(db, invoice)), invoice.org_id, refund.now);
+  // Nobody spends credits whose price is on its way back, and nothing buys them again.
+  if (isPack(invoice)) {
+    await freezeLots(db, idsOf(await lotsOf(db, invoice)), invoice.org_id, refund.now);
+    await topUpTakenBack(db, invoice.org_id, refund.now);
+  }
   return id;
 }
 
@@ -213,6 +217,23 @@ export async function refundUnusedTime(
   });
 }
 
+/**
+ * The sales tax that goes back with this refund: its part of the invoice's, never more than is left of it,
+ * and all that is left with the last part, so that parts which make up the whole bring back the whole tax.
+ */
+function taxOf(invoice: InvoiceRow, refund: RefundRow, others: readonly RefundRow[]): number {
+  const tax = Number(invoice.tax_minor);
+  const share = (one: RefundRow) => Math.round((tax * Number(one.amount_minor)) / Number(invoice.amount_minor));
+  const gone = others.filter((one) => one.id !== refund.id && one.status !== 'failed');
+  const taxGone = gone.reduce(
+    (sum, one) => sum + (one.total_minor === null ? share(one) : Number(one.total_minor) - Number(one.amount_minor)),
+    0,
+  );
+  const left = Math.max(0, tax - taxGone);
+  const amount = gone.reduce((sum, one) => sum + Number(one.amount_minor), Number(refund.amount_minor));
+  return amount >= Number(invoice.amount_minor) ? left : Math.min(left, share(refund));
+}
+
 // At the provider -----------------------------------------------------------------------------------------
 
 /** Pays it back now; when the provider doesn't answer, the job does within minutes. */
@@ -251,11 +272,11 @@ export async function lookAtRefund(deps: PaymentDeps, orgId: OrgId, id: string):
         .where('org_id', '=', orgId)
         .where('id', '=', row.invoice_id)
         .executeTakeFirstOrThrow();
-      return { row, invoice };
+      return { row, invoice, tax: taxOf(invoice, row, await refundsOf(db, invoice)) };
     }),
   );
   if (found === null) return true;
-  const { row, invoice } = found;
+  const { row, invoice, tax } = found;
   const provider = holdingProvider(deps.adapters, row);
   if (provider === null) return false;
   if (row.provider_refund_id !== null) {
@@ -265,7 +286,6 @@ export async function lookAtRefund(deps: PaymentDeps, orgId: OrgId, id: string):
   }
   const { currency } = row;
   const amountMinor = Number(row.amount_minor);
-  const tax = Math.round((Number(invoice.tax_minor) * amountMinor) / Number(invoice.amount_minor));
   try {
     const record = await provider.refund({
       refundId: row.id,
@@ -386,6 +406,7 @@ export async function settleRefund(
             )
           : undefined);
       const row = known ?? (await copyOfHandMade(db, invoice, record));
+      if (known === undefined && isPack(invoice)) await topUpTakenBack(db, orgId, now);
       // An older read says nothing new. A paid one can still fail, when the bank sends it back.
       if (known !== undefined && row.status !== 'waiting' && record.status === 'waiting') return;
       await db
