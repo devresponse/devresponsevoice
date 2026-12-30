@@ -3882,10 +3882,10 @@ export type components = {
                 };
                 pack_credits: number;
                 /**
-                 * @description Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `plan`: the plan it was switched on with has ended.
+                 * @description Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `refund`: credits were paid back, or the bank took a payment back. `plan`: the plan it was switched on with has ended.
                  * @enum {string|null}
                  */
-                stopped: "card" | "pack" | "plan" | null;
+                stopped: "card" | "pack" | "refund" | "plan" | null;
             } | null;
             /** @description The longest one call may last. */
             call_limit_seconds: number;
