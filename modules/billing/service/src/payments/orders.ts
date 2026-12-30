@@ -163,11 +163,20 @@ async function mayBuy(
   if (effect.limits !== 'plan' || account.state === 'trial') {
     throw new DomainError('conflict', 'Packs of credits go with a paid plan. Choose a plan first.');
   }
-  await newBuyerLimit(db, orgId, item.pack, now);
+  const left = await newBuyerLeft(db, orgId, now);
+  if (left !== null && item.pack.amountMinor > left) {
+    throw new DomainError(
+      'not_allowed',
+      `In the first ${BILLING_PAYMENTS.NEW_BUYER_DAYS} days an organization can buy packs for up to $${BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR / 100}. Ask DevResponse for more.`,
+    );
+  }
 }
 
-/** "A new buyer can spend at most CA$100 on packs in the first 30 days": a stolen card buys little. */
-async function newBuyerLimit(db: BillingTransaction, orgId: OrgId, pack: PackTerms, now: Date): Promise<void> {
+/**
+ * "A new buyer can spend at most CA$100 on packs in the first 30 days": a stolen card buys little. What is
+ * left of it, in cents; null for an organization that has paid for longer.
+ */
+export async function newBuyerLeft(db: BillingTransaction, orgId: OrgId, now: Date): Promise<number | null> {
   const since = new Date(now.getTime() - BILLING_PAYMENTS.NEW_BUYER_DAYS * DAY_MS);
   const first = await db
     .selectFrom('billing.invoices')
@@ -177,7 +186,7 @@ async function newBuyerLimit(db: BillingTransaction, orgId: OrgId, pack: PackTer
     .where('paid_at', '<=', since)
     .limit(1)
     .executeTakeFirst();
-  if (first !== undefined) return;
+  if (first !== undefined) return null;
   const spent = await db
     .selectFrom('billing.orders')
     .select((eb) => eb.fn.sum<string>('amount_minor').as('sum'))
@@ -186,12 +195,7 @@ async function newBuyerLimit(db: BillingTransaction, orgId: OrgId, pack: PackTer
     .where('status', 'in', ['paid', 'review'])
     .where('created_at', '>', since)
     .executeTakeFirst();
-  if (Number(spent?.sum ?? 0) + pack.amountMinor > BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR) {
-    throw new DomainError(
-      'not_allowed',
-      `In the first ${BILLING_PAYMENTS.NEW_BUYER_DAYS} days an organization can buy packs for up to $${BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR / 100}. Ask DevResponse for more.`,
-    );
-  }
+  return BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR - Number(spent?.sum ?? 0);
 }
 
 /** 10 checkouts an hour for the organization, and 20 for a person across all of theirs. */

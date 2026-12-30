@@ -10,7 +10,7 @@ import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db
 import { type Kysely, sql } from 'kysely';
 import { z } from 'zod';
 import { scoped } from '../tables.ts';
-import { lookAtUpgrade } from './changes.ts';
+import { lookAtCardOrder } from './changes.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { lookAtRefund } from './refunds.ts';
@@ -156,7 +156,7 @@ async function lookAtOrder(deps: PaymentDeps, orgId: OrgId, id: string): Promise
   if (provider === null) return unreachable(deps, order, { order_id: id });
   try {
     if (!isOnPage(order)) {
-      return (await lookAtUpgrade(deps, provider, order)) === 'waits' ? 'waits' : 'done';
+      return (await lookAtCardOrder(deps, provider, order)) === 'waits' ? 'waits' : 'done';
     }
     if (order.checkout_id !== null) await lookAt(deps, provider, { kind: 'checkout', id: order.checkout_id });
   } catch (error) {

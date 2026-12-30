@@ -74,11 +74,12 @@ export const trialView = (trial: TrialOffer) => ({
   ends_at: trial.endsAt?.toISOString() ?? null,
 });
 
-export function accountView<S>(
+export function accountView<S, T>(
   snapshot: LimitsSnapshot,
   balance: CreditBalance,
   { trial, heldUntil }: TrialState,
   subscription: S,
+  autoTopUp: T,
 ) {
   const { account, effect, month, terms } = snapshot;
   return {
@@ -101,6 +102,7 @@ export function accountView<S>(
     paid_until: effect.paidUntil?.toISOString() ?? null,
     free_until: account.freeUntil?.toISOString() ?? null,
     subscription,
+    auto_top_up: autoTopUp,
   };
 }
 

@@ -522,6 +522,17 @@ export const BILLING_PAYMENTS = {
   RENEWAL_LOOK_MS: 7_200_000,
 } as const;
 
+/** Automatic top-up (docs/design/billing-design.md, section 4). */
+export const BILLING_TOP_UPS = {
+  /** "After three declined payments in a row it turns itself off". */
+  REFUSALS: 3,
+  /** How long after a refused charge the next one is tried. */
+  RETRY_MS: 21_600_000,
+  /** The least and the most an owner can choose: credits below which it buys, and cents a month. */
+  LEAST_BELOW_CREDITS: 10,
+  MOST_MONTH_MINOR: 100_000,
+} as const;
+
 /**
  * Promo codes (docs/design/billing-design.md, section 4). A checkout holds its code while its page is
  * open, which is under the 24 hours the design gives it.

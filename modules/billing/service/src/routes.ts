@@ -24,6 +24,8 @@
 //
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 //
+// /v1/billing/auto-top-up: buying packs without anybody there (payments/top-ups.ts).
+//
 // /v1/billing/promo-codes and /v1/ops/billing/promo-campaigns: promo codes (promos/).
 
 import {
@@ -43,7 +45,7 @@ import { DomainError, type OrgTransaction, type ProviderMessage } from '@devresp
 import { withOrg } from '@devresponse/voice-db';
 import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
-import { type CatalogRun, lastCatalogRun } from './catalog/apply.ts';
+import { type CatalogRun, ensureCatalog, lastCatalogRun } from './catalog/apply.ts';
 import { providersNow, runCatalogEverywhere } from './catalog/providers.ts';
 import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
@@ -58,6 +60,7 @@ import { endPlanOf, opsInvoicesPage, ordersPage, type PagePosition, resolveOrder
 import { checkout, orderView, selectOrder } from './payments/orders.ts';
 import { refundInvoice, refundView } from './payments/refunds.ts';
 import { liveSubscription } from './payments/subscriptions.ts';
+import { setTopUp, topUpView } from './payments/top-ups.ts';
 import { changeView, subscriptionView } from './payments/views.ts';
 import {
   addCodes,
@@ -110,7 +113,8 @@ routes.openapi(billing.startTrial, async (c) => {
 async function ownAccount(limits: BillingLimitsService, tx: OrgTransaction) {
   const { snapshot, balance } = await limits.statement(tx);
   const state = await scoped(tx, (db) => trialState(db, tx.orgId, snapshot.account, snapshot.now));
-  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog));
+  const autoTopUp = await topUpView(tx, limits.catalog, snapshot);
+  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog), autoTopUp);
 }
 
 // Buying ----------------------------------------------------------------------------------------------
@@ -170,6 +174,24 @@ routes.openapi(billing.cancelPlan, async (c) => {
   const orgId = c.get('orgId');
   await cancelPlan(paymentDeps(services(c)), orgId);
   return c.json(await withOrg(services(c).db, orgId, (tx) => ownAccount(limitsOf(services(c)), tx)), 200);
+});
+
+routes.openapi(billing.putAutoTopUp, async (c) => {
+  const body = c.req.valid('json');
+  const { db, now } = services(c);
+  const limits = limitsOf(services(c));
+  await ensureCatalog(db, limits.catalog, now());
+  const account = await withOrg(db, c.get('orgId'), async (tx) => {
+    await setTopUp(limits, tx, {
+      enabled: body.enabled,
+      pack: body.pack,
+      belowCredits: body.below_credits,
+      monthMaxMinor: body.month_max_minor,
+      by: c.get('caller').userId,
+    });
+    return ownAccount(limits, tx);
+  });
+  return c.json(account, 200);
 });
 
 routes.openapi(billing.openBillingPortal, async (c) => {

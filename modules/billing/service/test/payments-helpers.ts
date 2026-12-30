@@ -33,6 +33,8 @@ import {
   promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
+  topUpJob,
+  topUpsJob,
 } from '../src/jobs.ts';
 import { paymentDeps, useReturnPages } from '../src/payments/deps.ts';
 import { routes } from '../src/routes.ts';
@@ -67,6 +69,8 @@ const JOBS: readonly JobDefinition[] = [
   promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
+  topUpJob,
+  topUpsJob,
   emailNoticeJob,
   emailNoticesJob,
 ];
@@ -257,7 +261,7 @@ export class Shop {
 
   /** The minute's and the ten minutes' sweeps, and the months that ended. */
   sweep(): Promise<void> {
-    return this.run(rollCyclesJob, paymentsJob, plansDueJob);
+    return this.run(rollCyclesJob, paymentsJob, plansDueJob, topUpsJob);
   }
 
   /** The subjects of the emails sent so far. */

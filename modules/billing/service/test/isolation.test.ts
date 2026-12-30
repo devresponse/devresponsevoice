@@ -39,6 +39,7 @@ const TABLES = [
   'billing.disputes',
   'billing.promo_redemptions',
   'billing.promo_attempts',
+  'billing.auto_top_ups',
 ] as const;
 
 let h: Harness;
@@ -132,6 +133,18 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
             price_id,
             period_start: now,
             period_end: later,
+          })
+          .execute();
+        const topUp = { pack_id: 'pack-1000-cad@1', below_milli: '1', month_max_minor: '2000', currency: 'CAD' };
+        await trx
+          .insertInto('billing.auto_top_ups')
+          .values({
+            org_id: ORG_A,
+            enabled: false,
+            subscription_id: 'bsub_iso',
+            ...topUp,
+            changed_by: 'usr_a',
+            changed_at: now,
           })
           .execute();
         const money = { currency: 'CAD', amount_minor: '8700' };

@@ -190,6 +190,7 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/billing/credits', 'billing.account'],
   ['GET', '/v1/billing/entitlements', 'billing.entitlements'],
   ['POST', '/v1/billing/checkout', 'billing.checkout'],
+  ['PUT', '/v1/billing/auto-top-up', 'billing.checkout'],
   ['POST', '/v1/billing/promo-codes/check', 'billing.checkout'],
   ['POST', '/v1/billing/promo-codes/redeem', 'billing.checkout'],
   ['GET', '/v1/billing/orders/{id}', 'billing.checkout'],

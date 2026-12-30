@@ -217,7 +217,7 @@ async function dropUpgrades(deps: PaymentDeps, orgId: OrgId): Promise<void> {
   const waiting = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => openUpgrades(db, orgId)));
   for (const order of waiting) {
     await askProvider(deps.logger, async () => {
-      if ((await lookAtUpgrade(deps, reachableProvider(deps.adapters, order), order, { drop: true })) === 'waits') {
+      if ((await lookAtCardOrder(deps, reachableProvider(deps.adapters, order), order, { drop: true })) === 'waits') {
         throw new DomainError('conflict', 'Another change of this plan is being paid. Try again in a few minutes.');
       }
     });
@@ -225,10 +225,10 @@ async function dropUpgrades(deps: PaymentDeps, orgId: OrgId): Promise<void> {
 }
 
 /**
- * Finds what became of an upgrade's charge. With `drop`, or once its day is over, an unpaid one is given
+ * Finds what became of an order that charges the card on file: an upgrade, or an automatic top-up. With `drop`, or once its day is over, an unpaid one is given
  * up. `waits`: the provider may still be busy with it.
  */
-export async function lookAtUpgrade(
+export async function lookAtCardOrder(
   deps: PaymentDeps,
   provider: OpenProvider,
   order: OrderRow,

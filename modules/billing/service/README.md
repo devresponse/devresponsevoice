@@ -22,6 +22,7 @@
 | `src/payments/settle.ts` | What a provider's record changes here: a paid order, a renewal, a refused card |
 | `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
 | `src/payments/changes.ts` | Another tier or period, and canceling |
+| `src/payments/top-ups.ts` | Automatic top-up: how an owner sets it, and charging the card for a pack |
 | `src/payments/invoices.ts` | Our copy of each charge, and the organization's list of them |
 | `src/payments/paid-credits.ts` | Which credits a payment brought, and freezing them |
 | `src/payments/refunds.ts` | Money that goes back: how much, once, and what it takes with it |
@@ -38,7 +39,7 @@
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
-| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
+| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.top_ups` (every minute) and `billing.top_up`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
@@ -50,6 +51,7 @@
 | `db/migrations/20261230180000_billing_payments.sql` | `billing.provider_customers`, `billing.subscriptions`, `billing.orders`, `billing.invoices` and `billing.provider_messages` |
 | `db/migrations/20261230190000_billing_refunds.sql` | `billing.refunds` and `billing.disputes`, what an operator did about an order, and when a business left its organization |
 | `db/migrations/20261230200000_billing_promos.sql` | `billing.promo_campaigns`, `billing.promo_codes`, `billing.promo_redemptions` and `billing.promo_attempts` |
+| `db/migrations/20261230210000_billing_top_ups.sql` | `billing.auto_top_ups` |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -136,6 +138,7 @@ A payment provider is one more vendor behind an interface (contracts Q286, `Bill
 - **Another tier.** A higher one starts at once: the card on file pays the full difference in price, and the difference in credits comes with it. A lower one, or the other period, starts with the renewal and can be undone until then. `GET /v1/billing/change-plan?price=…` says what a change would do and cost.
 - **A renewal that fails.** The tier stays for 7 days, with outbound paused, and emails go out at once and on days 3 and 6. Then the organization is on Free. Paying the invoice in the next 23 days brings the tier back; after 30 days the subscription ends.
 - **Canceled.** The tier runs until the paid period ends. Packs stay.
+- **Automatic top-up** (`PUT /v1/billing/auto-top-up`). Off until somebody who may buy for the organization says which pack, below how many credits, and the most a month. `billing.top_ups` looks each minute, so a balance may go a little below the number before the card is charged. One charge at a time; a refused one is given up at once and tried again 6 hours later, and after three in a row it is off, with an email. It rests while the plan is canceled or late, a payment is disputed or the organization is suspended, and ends with the plan it was switched on with (QUESTIONS.md Q27).
 - **What an operator hears.** A payment that doesn't fit its order gives nothing and waits in `review` (runbook.md).
 - **Refunds.** A refund is a row before the provider hears of it, and names itself there, so it is paid once however often it is asked. A pack's credits freeze when its refund starts and go when it is paid. One made at the provider by hand is copied when its message comes.
 - **Disputes.** While the bank decides, the unused credits of the payment are frozen, and so are those of each month a disputed yearly payment covers. Won, they are free again. Lost, they go, and the plan ends if the payment was for its current period.
