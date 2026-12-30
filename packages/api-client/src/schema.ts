@@ -2438,6 +2438,44 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the nightly check found */
+        get: operations["getBillingChecks"];
+        put?: never;
+        /** Run the nightly check now */
+        post: operations["runBillingChecks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/findings/{id}/accept": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Accept a finding that is explained
+         * @description It alerts nobody until its amounts change.
+         */
+        post: operations["acceptBillingFinding"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/gifts": {
         parameters: {
             query?: never;
@@ -2673,7 +2711,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Stop asking a provider's subscribers to move; who has moved stays where they are */
+        /** Stop asking a provider's subscribers to move */
         post: operations["stayAtBillingProvider"];
         delete?: never;
         options?: never;
@@ -3930,6 +3968,31 @@ export type components = {
             trial_ends_at: string | null;
             usage: components["schemas"]["BillingMonthUsage"];
         };
+        /** @enum {string} */
+        BillingCheckName: "balances" | "usage" | "payments" | "catalog" | "plan_roles";
+        BillingChecks: {
+            /** @description The open ones, the newest 100. */
+            findings: components["schemas"]["BillingFinding"][];
+            /** @description Null until the first check. */
+            last: {
+                checks: {
+                    found: number;
+                    name: components["schemas"]["BillingCheckName"];
+                    /** @description Why it couldn't look at everything; null when it did. */
+                    unfinished: string | null;
+                }[];
+                /** Format: date-time */
+                ended_at: string;
+                id: string;
+                /** @description Null for the nightly one. */
+                requested_by: string | null;
+                /** Format: date-time */
+                started_at: string;
+            } | null;
+            open: number;
+            /** @description No organization is topped up automatically while a finding about balances or payments is open. */
+            top_ups_paused: boolean;
+        };
         BillingCredits: {
             balance: components["schemas"]["CreditBalance"];
             /** @description The credits not used up or ended, in the order they are used: those that end first, first. */
@@ -3948,6 +4011,30 @@ export type components = {
             items: components["schemas"]["BillingCycle"][];
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
+        };
+        BillingFinding: {
+            /** Format: date-time */
+            accepted_at: string | null;
+            accepted_by: string | null;
+            accepted_note: string | null;
+            check: components["schemas"]["BillingCheckName"];
+            /** @description The IDs and amounts that disagree. */
+            detail: {
+                [key: string]: unknown;
+            };
+            /** Format: date-time */
+            found_at: string;
+            id: string;
+            /** @description Such as `lot_differs` or `payment_not_here`. */
+            kind: string;
+            org_id: string | null;
+            /**
+             * Format: date-time
+             * @description When a check last found it.
+             */
+            seen_at: string;
+            /** @description The ID of the credits, call, text, charge or price it's about. */
+            subject: string;
         };
         BillingMonthUsage: {
             ai_chat_replies: number;
@@ -5752,6 +5839,10 @@ export type components = {
         FaqPatch: {
             answer?: string;
             question?: string;
+        };
+        FindingAccept: {
+            /** @description What it was. */
+            note: string;
         };
         /**
          * @description Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price.
@@ -20905,6 +20996,222 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BillingRun"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getBillingChecks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The last check and what is open. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingChecks"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    runBillingChecks: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the last one found; the new one takes minutes. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingChecks"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    acceptBillingFinding: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FindingAccept"];
+            };
+        };
+        responses: {
+            /** @description The finding, accepted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingFinding"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
