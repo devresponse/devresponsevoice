@@ -1961,6 +1961,21 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading (integrator, 29 December 2026).** `BlobStore.signGet` takes an optional `fileName`, and both stores put it in the signed `Content-Disposition` (`attachmentDisposition`), still always `attachment`. The name can come from a stranger, so folders, control characters and invisible characters that reorder what is shown are left out of it. The email module gives it for attachments. Recordings and documents keep their calls as they are.
 
+### Q280. How does a system outside Voice send a one-time code?
+
+**Design.** Nothing. 10.3 has caller verification, which checks a person during a call with an agent, and section 11 covers calls an AI agent makes to an organization's contacts. AlloPages needs a third thing: proving that whoever claims a business can answer its public phone, before the business is a customer (Yuri, 30 December 2026: "verification of a business via SMS or phone call").
+
+**Reading (integrator, 30 December 2026).** `CodeMessageService`, `POST /v1/code-messages`, and two optional carrier methods, `placeCodeCall` and `codeCallReply`.
+
+- The system that asks makes the code and checks it. Voice delivers it from the organization's own number and says what became of it, so no second place decides who proved what.
+- A text goes through `SmsService` as a verification text: at once, digits masked where it is stored, the STOP list and the text allowance respected.
+- A call is a recording-like script, not an AI agent: who calls and why, then "press 1 to hear the code, 9 if this is not for you". Only a keypress gets the code, so a voicemail or an answering machine never records it. The code is in no request that places the call; it is only in the answer to the signed keypress webhook, and in the row only encrypted, until the call is over.
+- A message is sent at most once per `reference`. One that may have gone when a process stopped fails as `unknown_outcome` rather than going twice.
+- It asks the number guard, the do-not-call list and the opt-outs first, and allows 5 messages to a number and 500 per organization in 24 hours. These two numbers are ours.
+- It doesn't ask consent, the calling hours or the outbound minutes of section 11: somebody just asked for this one code and waits for it. **For Yuri:** whether code calls should wait for a calling window, and whether their minutes count toward an allowance. Today neither is so.
+- **Email** (added the same day, Yuri: "Build #4", claiming by email). Channel `email` takes a subject, an address and a text with a one-time link, and no code. It goes from the organization's mailbox that sends (the deployment's sender with Reply-To the mailbox, while its domain isn't verified), through `EmailService.sendUnrecorded`, which keeps no thread and no text: anybody on the team could otherwise open the link. An email may expire after up to 7 days, and has its own limits, 10 to an address and 2,000 per organization in 24 hours, so notices don't use up the texts and calls. A provider that is away is tried again for about five hours: unlike a text or a call, an email that comes twice does no harm. `sent` is the last status an email gets; a bounce puts the address on the suppression list, and the next email to it fails as `suppressed`.
+- Telnyx's adapter (W3-TX) adds both methods or lists `code-calls` as skipped.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

@@ -77,9 +77,10 @@ export interface TrunkRef {
  * The query parameters a sender adds to a carrier status URL, which the carrier's signature covers
  * (10.1), so call setup can tell whose status it is: `call`, the call's ID, on an Out-B leg's
  * (DialAndBridgeInput.statusUrl; QUESTIONS.md Q174), and `number`, the sending number, on a text's
- * (Carrier.sendText; Q265).
+ * (Carrier.sendText; Q265), and `code`, the code message's ID, on both of a code call's URLs
+ * (CodeCallInput; Q280).
  */
-export const CARRIER_STATUS_URL_PARAMS = { call: 'call', number: 'number' } as const;
+export const CARRIER_STATUS_URL_PARAMS = { call: 'call', number: 'number', code: 'code' } as const;
 
 export interface DialAndBridgeInput {
   to: E164;
@@ -186,6 +187,37 @@ export interface ProbeCallStatus {
   sipCode: number | null;
 }
 
+/** The limits of a code call (Carrier.placeCodeCall; QUESTIONS.md Q280). */
+export const CODE_CALLS = { MAX_LINES: 8, RING_SECONDS: 30, MAX_DURATION_SECONDS: 120, KEY_WAIT_SECONDS: 8 } as const;
+
+/** What a code call says: lines in order, as a probe's (ProbeLineSchema), so no line can add a command. */
+export const CodeCallLinesSchema = z
+  .array(z.strictObject({ text: ProbeLineSchema, language: z.enum(PROBE_LANGUAGES) }))
+  .min(1)
+  .max(CODE_CALLS.MAX_LINES);
+export type CodeCallLines = z.infer<typeof CodeCallLinesSchema>;
+
+/** What `placeCodeCall` takes (QUESTIONS.md Q280). */
+export const CodeCallInputSchema = z.strictObject({
+  /** A number the bound credential's account holds or has verified (as dialAndBridge). */
+  from: E164Schema,
+  to: E164Schema,
+  /** Said once the call is answered, and once more when no key was pressed; then the carrier hangs up. */
+  prompt: CodeCallLinesSchema,
+  /** The keypress webhook: `/hooks/{carrier}/{routeToken}/code-key`, with the message's ID as `code`. */
+  keyUrl: z.url(),
+  /** Status webhooks: `/hooks/{carrier}/{routeToken}/call-status`, with the message's ID as `code`. */
+  statusUrl: z.url(),
+});
+export type CodeCallInput = z.infer<typeof CodeCallInputSchema>;
+
+/** What a code call does after a keypress: says the lines, then hangs up or waits for one more key. */
+export interface CodeCallReply {
+  lines: CodeCallLines;
+  /** Where the next keypress goes; null hangs up after the lines. */
+  keyUrl: string | null;
+}
+
 /** What a carrier webhook says, in vendor-neutral terms (10.1). */
 export type CarrierEvent =
   | {
@@ -202,6 +234,12 @@ export type CarrierEvent =
       type: 'amd';
       carrierCallId: string;
       result: 'human' | 'machine' | 'unknown';
+    }
+  | {
+      /** The callee pressed a key on a code call (Carrier.placeCodeCall): `0` to `9`, `*` or `#`. */
+      type: 'code.key';
+      carrierCallId: string;
+      key: string;
     }
   | {
       type: 'sms.received';
@@ -325,6 +363,21 @@ export interface Carrier {
    */
   probeCallStatus?(carrierCallId: string): Promise<ProbeCallStatus>;
   /**
+   * A code call (QUESTIONS.md Q280): the carrier rings `to` from `from`, says the prompt and waits for
+   * one key, which it sends to `keyUrl` (`code.key`); the edge answers with what codeCallReply makes.
+   * The code is never in the input: whoever places the call says it only in that answer, so a
+   * voicemail, which presses nothing, never records it. The carrier's statuses go to `statusUrl`.
+   *
+   * An input CodeCallInputSchema refuses throws a VendorError `invalid_request` before any request.
+   * `from` is a number the bound credential's account holds or has verified as caller ID, as for
+   * dialAndBridge: for any other it throws `invalid_request` and dials nothing (Q199).
+   *
+   * Optional, with codeCallReply: a carrier has both or neither. Without them a code goes by text only.
+   */
+  placeCodeCall?(input: CodeCallInput): Promise<{ carrierCallId: string }>;
+  /** The answer to a `code-key` webhook, in the carrier's own form. Makes no request. */
+  codeCallReply?(reply: CodeCallReply): WebhookResponse;
+  /**
    * Checks a webhook's signature with the secret of the credential its route token names (10.1, 7.5).
    * Null when the token is unknown, the credential has no webhook secret yet (never a check with an
    * empty key), the signature fails, or the time the vendor signed is more than
@@ -332,7 +385,7 @@ export interface Carrier {
    */
   verifyWebhook(req: RawRequest, routeToken: string): Promise<VerifiedHook | null>;
   /**
-   * Reads a verified webhook: `sms`, `call-status`, `amd` (10.1). Keeps no state. Any request it makes
+   * Reads a verified webhook: `sms`, `call-status`, `amd`, `code-key` (10.1). Keeps no state. Any request it makes
    * (the commands of a carrier that takes commands, such as Telnyx Call Control) uses the webhook's
    * credential, `hook.credential`, whatever the instance is bound to: the call lives in the account
    * that dialled it (7.5 "Per call", 10.1).

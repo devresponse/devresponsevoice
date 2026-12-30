@@ -4,7 +4,7 @@
 // Node 24, which is F5's evidence for design 19's "pg-boss on Bun" (QUESTIONS.md Q7).
 
 import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import { createLogger } from '@devresponse/voice-core';
+import { createLogger, type LogFields } from '@devresponse/voice-core';
 import { inModule, orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
@@ -24,7 +24,8 @@ import {
 } from '../src/runner.ts';
 
 const database = useTestDatabase();
-const logger = createLogger({ level: 'error', write: () => undefined });
+const lines: LogFields[] = [];
+const logger = createLogger({ level: 'warn', write: (line) => lines.push(JSON.parse(line) as LogFields) });
 const events = new ModuleEventSink<PlatformTransaction>();
 
 const ORG: OrgId = 'org_jobs_a';
@@ -80,7 +81,7 @@ const doomed = defineJob({
   retry: { limit: 1, delaySeconds: 0, backoff: false },
   async run() {
     seen.doomed += 1;
-    if (doomedFails) throw new Error('always');
+    if (doomedFails) throw new Error('twilio: 400 +16045550123 is not valid');
   },
 });
 
@@ -147,7 +148,21 @@ const unique = defineJob({
   async run() {},
 });
 
-const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless, unique];
+/** At most one waits, one retries and one runs per key (policy `stately`); fails while `outage` is on. */
+let outage = true;
+const outageRuns: Array<{ id: string; ref: string; attempt: number }> = [];
+const refill = defineJob({
+  name: 'sample.refill',
+  data: IdData,
+  policy: 'stately',
+  retry: { limit: 3, delaySeconds: 4, backoff: false },
+  async run(job) {
+    outageRuns.push({ id: job.id, ref: job.data.ref, attempt: job.attempt });
+    if (outage) throw new Error('the vendor is down');
+  },
+});
+
+const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless, unique, refill];
 
 let runner: Jobs;
 let edge: Jobs;
@@ -240,6 +255,13 @@ describe('jobs on pg-boss', () => {
       expect(dead?.org_id).toBeNull();
       expect(dead?.data).toEqual({ job_id: id, job_name: 'sample.doomed', org_id: ORG, attempts: 2 });
       expect(seen.doomed).toBe(2);
+      // The log says why, without the number, and not under `message`, which Railway overwrites.
+      const failures = lines.filter((line) => String(line.msg).startsWith('job failed') && line.job_id === id);
+      expect(failures.map((line) => line.msg)).toEqual(['job failed; will retry', 'job failed; no retries left']);
+      for (const line of failures) {
+        expect(line.error_message).toBe('twilio: 400 [number] is not valid');
+        expect(line).not.toHaveProperty('message');
+      }
       const metrics = await runner.metrics();
       // Counts come from pg-boss's monitor pass, so only the queues' presence is checked here.
       expect(metrics.some((queue) => queue.name === 'sample.doomed')).toBe(true);
@@ -267,6 +289,44 @@ describe('jobs on pg-boss', () => {
       releaseSlow();
     },
     { timeout: 30_000 },
+  );
+
+  it(
+    'leaves a failed stately job to the same job already waiting for its retry, instead of dead-lettering it (Q11)',
+    async () => {
+      const dead = () => events.ofType('job.dead').filter((event) => event.data.job_name === 'sample.refill');
+      const send = async (ref: string) => {
+        const id = await runner.send(refill, { orgId: ORG, ref }, { singletonKey: ORG });
+        if (id === null) throw new Error('not sent');
+        await until(`the run of ${id}`, () => outageRuns.some((run) => run.id === id));
+        return id;
+      };
+      const status = async (id: string, wanted: JobStatus) => {
+        const start = Date.now();
+        while ((await runner.get(id))?.status !== wanted) {
+          if (Date.now() - start > 10_000) throw new Error(`${id} is ${(await runner.get(id))?.status}, not ${wanted}`);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      };
+      const first = await send('same');
+      await status(first, 'retry');
+      // The same work sent again meanwhile fails too: the first one's retry covers it.
+      const second = await send('same');
+      await status(second, 'completed');
+      expect((await runner.get(first))?.status).toBe('retry');
+      expect(dead()).toEqual([]);
+      // Other data under the same key is other work, which the waiting retry doesn't do: it is reported.
+      const other = await send('other');
+      await status(other, 'failed');
+      await until('its dead letter', () => dead().length === 1);
+      expect(dead()[0]?.data.job_id).toBe(other);
+
+      outage = false;
+      await status(first, 'completed');
+      expect(outageRuns.filter((run) => run.id === second)).toHaveLength(1);
+      expect(dead()).toHaveLength(1);
+    },
+    { timeout: 45_000 },
   );
 
   it(

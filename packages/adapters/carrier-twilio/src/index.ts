@@ -14,6 +14,11 @@ import {
   type CarrierCallStatus,
   type CarrierEvent,
   type CarrierWebhook,
+  CODE_CALLS,
+  type CodeCallInput,
+  CodeCallInputSchema,
+  type CodeCallLines,
+  type CodeCallReply,
   type Credential,
   type CredentialBinding,
   type CredentialResolver,
@@ -55,7 +60,7 @@ export { twilioSignature } from './signature.ts';
 export const TWILIO_CARRIER_ID = ADAPTER_ID;
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-const HOOK_KINDS = new Set(['sms', 'call-status', 'amd']);
+const HOOK_KINDS = new Set(['sms', 'call-status', 'amd', 'code-key']);
 /** Twilio's limit on a FriendlyName (Trunk, CredentialList). */
 const FRIENDLY_NAME_MAX = 64;
 /** Separates the credentialRef from the fingerprint in a credential list's FriendlyName (QUESTIONS.md Q4). */
@@ -369,6 +374,39 @@ export class TwilioCarrier implements Carrier {
     };
   }
 
+  // Code calls (contracts Q280) --------------------------------------------------------------------
+
+  async placeCodeCall(input: CodeCallInput): Promise<{ carrierCallId: string }> {
+    const parsed = CodeCallInputSchema.safeParse(input);
+    if (!parsed.success)
+      throw vendorError('invalid_request', `the code call is invalid: ${parsed.error.issues[0]?.message ?? ''}`);
+    const code = parsed.data;
+    checkUrl(code.keyUrl, 'the key URL');
+    checkUrl(code.statusUrl, 'the status URL');
+    const api = await this.#client();
+    if (!(await heldNumber(api, code.from)) && !(await verifiedCallerId(api, code.from))) {
+      throw vendorError('invalid_request', 'the caller ID is neither held nor verified by this account (11.3; Q199)');
+    }
+    // The prompt rides inline and says no code. With no key pressed, Twilio goes on to the next verb:
+    // the prompt once more, then the hang-up, so a voicemail is left with the prompt alone.
+    const prompt = gather(code.prompt, code.keyUrl);
+    const call = await api.post(`${api.account}/Calls.json`, {
+      To: code.to,
+      From: code.from,
+      Twiml: `<?xml version="1.0" encoding="UTF-8"?><Response>${prompt}${prompt}<Hangup/></Response>`,
+      Timeout: CODE_CALLS.RING_SECONDS,
+      TimeLimit: CODE_CALLS.MAX_DURATION_SECONDS,
+      StatusCallback: code.statusUrl,
+      StatusCallbackMethod: 'POST',
+      StatusCallbackEvent: ['completed'],
+    });
+    return { carrierCallId: requiredString(call, 'sid', 'the code call') };
+  }
+
+  codeCallReply(reply: CodeCallReply): WebhookResponse {
+    return twiml(`${reply.keyUrl === null ? says(reply.lines) : gather(reply.lines, reply.keyUrl)}<Hangup/>`);
+  }
+
   async hangUp(carrierCallId: string): Promise<void> {
     checkSid(carrierCallId, 'the call ID');
     const api = await this.#client();
@@ -428,6 +466,8 @@ export class TwilioCarrier implements Carrier {
         return { event: callStatusEvent(payload), response: emptyReply() };
       case 'amd':
         return amdWebhook(payload, hook.query);
+      case 'code-key':
+        return { event: codeKeyEvent(payload), response: twiml('<Hangup/>') };
       case 'sms':
         return { event: await this.#smsEvent(payload, hook.credential), response: emptyReply() };
       default:
@@ -816,13 +856,33 @@ const PROBE_SAY: Readonly<Record<ProbeLanguage, { language: string; voice: strin
   fr: { language: 'fr-CA', voice: 'Polly.Gabrielle-Neural' },
 };
 
+function codeKeyEvent(payload: Record<string, string>): CarrierEvent | null {
+  const { CallSid: carrierCallId, Digits: key } = payload;
+  if (carrierCallId === undefined || key === undefined || !/^[0-9*#]$/.test(key)) return null;
+  return { type: 'code.key', carrierCallId, key };
+}
+
+function sayLine(step: { text: string; language: ProbeLanguage }): string {
+  const say = PROBE_SAY[step.language];
+  const voice = say.voice === null ? '' : ` voice="${escapeXml(say.voice)}"`;
+  return `<Say language="${say.language}"${voice}>${escapeXml(step.text)}</Say>`;
+}
+
+function says(lines: CodeCallLines): string {
+  return lines.map(sayLine).join('');
+}
+
+/** The lines, while waiting for one key, which Twilio posts to `keyUrl` as `Digits`. */
+function gather(lines: CodeCallLines, keyUrl: string): string {
+  const wait = `numDigits="1" timeout="${CODE_CALLS.KEY_WAIT_SECONDS}" action="${escapeXml(keyUrl)}" method="POST"`;
+  return `<Gather ${wait}>${says(lines)}</Gather>`;
+}
+
 /** A probe's script as TwiML: each pause and line in order, then a hang-up. Every line is escaped. */
 function probeTwiml(script: readonly ProbeStep[]): string {
   const steps = script.map((step) => {
     if (step.kind === 'pause') return `<Pause length="${step.seconds}"/>`;
-    const say = PROBE_SAY[step.language];
-    const voice = say.voice === null ? '' : ` voice="${escapeXml(say.voice)}"`;
-    return `<Say language="${say.language}"${voice}>${escapeXml(step.text)}</Say>`;
+    return sayLine(step);
   });
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${steps.join('')}<Hangup/></Response>`;
 }

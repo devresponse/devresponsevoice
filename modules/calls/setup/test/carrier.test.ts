@@ -296,3 +296,55 @@ describe('carrier webhooks: texts, passed to the sms module', () => {
     expect(logged()).not.toContain(CALLER);
   });
 });
+
+describe("carrier webhooks: a code call's key and status", () => {
+  const CODE = 'cdm_carrier_1';
+
+  async function codeCall(): Promise<string> {
+    const { carrierCallId } = await setup.carrier.placeCodeCall({
+      from: NUMBER_A,
+      to: CALLER,
+      prompt: [{ text: 'Press 1 to hear the code.', language: 'en' }],
+      keyUrl: `${HOOKS}/code-key?code=${CODE}`,
+      statusUrl: `${HOOKS}/call-status?code=${CODE}`,
+    });
+    return carrierCallId;
+  }
+
+  it('answers a key with what the code messages say next', async () => {
+    const carrierCallId = await codeCall();
+    const said = { lines: [{ text: 'The code is 1, 2, 3, 4.', language: 'en' as const }], keyUrl: null };
+    setup.codes.answer = setup.carrier.codeCallReply(said);
+    const response = await setup.send(await setup.carrier.signedCodeKey({ carrierCallId, key: '1' }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ lines: said.lines, key_url: null });
+    expect(setup.codes.events).toEqual([
+      { carrier: 'twilio', code: CODE, event: { type: 'code.key', carrierCallId, key: '1' } },
+    ]);
+  });
+
+  it('passes on its status, and nothing of it to the dialer', async () => {
+    const carrierCallId = await codeCall();
+    const response = await setup.send(await setup.carrier.signedCallStatus({ carrierCallId, status: 'completed' }));
+    expect(response.status).toBe(200);
+    expect(setup.codes.events).toMatchObject([
+      { carrier: 'twilio', code: CODE, event: { type: 'call.status', carrierCallId, status: 'completed' } },
+    ]);
+    expect(setup.dialer.reportsOf(ORG_A)).toEqual([]);
+  });
+
+  it('refuses a key whose signature does not match', async () => {
+    const request = await setup.carrier.signedCodeKey({ carrierCallId: await codeCall(), key: '9' });
+    const response = await setup.send({ ...request, url: request.url.replace(CODE, 'cdm_other') });
+    expect(response.status).toBe(401);
+    expect(setup.codes.events).toEqual([]);
+  });
+
+  it('drops it with a log line when the code messages are not wired', async () => {
+    setup = newSetup(database, { omit: ['codeMessages'] });
+    await setup.carrier.holdNumber(NUMBER_A, `${HOOKS}/sms`);
+    const request = await setup.carrier.signedCodeKey({ carrierCallId: await codeCall(), key: '1' });
+    expect((await setup.send(request)).status).toBe(200);
+    expect(logged()).toContain('call_setup.code_messages_not_wired');
+  });
+});

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { DocumentLang, ExtractedPage, ParseLimits } from '@devresponse/voice-contracts';
 import { LOW_OCR_CONFIDENCE, OCR_MIN_DPI, OCR_RENDER_DPI } from '../limits.ts';
+import { type LayoutItem, layoutLines } from './layout.ts';
 import { normalizeText } from './normalize.ts';
 import { openPdf, PdfRefused } from './pdf.ts';
 
@@ -25,8 +26,27 @@ const TESSERACT_LANG: Readonly<Record<DocumentLang, string>> = { en: 'eng', fr: 
 /** The model folder of @tesseract.js-data: the LSTM integer model tesseract.js loads by default. */
 const MODEL_FOLDER = '4.0.0_best_int';
 
+interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+/** The parts of tesseract.js's answer read here. */
+interface OcrBlocks {
+  confidence: number;
+  blocks: Array<{
+    paragraphs: Array<{ lines: Array<{ words: Array<{ text: string; bbox: Box }>; baseline: Box }> }>;
+  }> | null;
+}
+
 interface Recognizer {
-  recognize(image: Buffer): Promise<{ data: { text: string; confidence: number } }>;
+  recognize(
+    image: Buffer,
+    options: Record<string, never>,
+    output: { text: boolean; blocks: boolean },
+  ): Promise<{ data: OcrBlocks }>;
   terminate(): Promise<unknown>;
 }
 
@@ -69,7 +89,10 @@ export async function ocrPages(
       page.cleanup();
 
       worker ??= await startWorker(data.langs, data.path);
-      const read = await withTimeout(worker.recognize(image), limits.ocrPageTimeoutMs);
+      const read = await withTimeout(
+        worker.recognize(image, {}, { text: false, blocks: true }),
+        limits.ocrPageTimeoutMs,
+      );
       if (read === null) {
         await worker.terminate().catch(() => {});
         worker = null;
@@ -78,7 +101,7 @@ export async function ocrPages(
         continue;
       }
       const confidence = Math.max(0, Math.min(100, Math.round(read.data.confidence)));
-      const text = normalizeText(read.data.text).trim();
+      const text = normalizeText(layoutLines(ocrLines(read.data, canvas.height, scale))).trim();
       if (text === '') warnings.push(`page ${n}: OCR found no text`);
       else if (confidence < LOW_OCR_CONFIDENCE) warnings.push(`page ${n}: low OCR confidence (${confidence})`);
       out.push({ n, text, source: 'ocr', confidence });
@@ -89,6 +112,30 @@ export async function ocrPages(
     await doc.destroy?.().catch(() => {});
     rmSync(data.path, { recursive: true, force: true });
   }
+}
+
+/**
+ * The words OCR found, line by line, in PDF units (`scale` pixels each). A word's bottom is its line's
+ * baseline, unless the word sits above it, as a raised footnote mark does.
+ */
+function ocrLines(page: OcrBlocks, imageHeight: number, scale: number): LayoutItem[][] {
+  const lines = (page.blocks ?? []).flatMap((block) => block.paragraphs.flatMap((paragraph) => paragraph.lines));
+  return lines.map((line) =>
+    line.words.map((word) => {
+      const { x0, y0, x1, y1 } = word.bbox;
+      const { baseline } = line;
+      const run = baseline.x1 - baseline.x0;
+      const slope = run === 0 ? 0 : (baseline.y1 - baseline.y0) / run;
+      const base = baseline.y0 + slope * ((x0 + x1) / 2 - baseline.x0);
+      return {
+        str: word.text,
+        x: x0 / scale,
+        y: (imageHeight - Math.min(y1, base)) / scale,
+        width: (x1 - x0) / scale,
+        height: (y1 - y0) / scale,
+      };
+    }),
+  );
 }
 
 /**

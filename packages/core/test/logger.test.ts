@@ -1,5 +1,5 @@
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { createLogger, type LogFields } from '../src/logger.ts';
+import { createLogger, errorReason, type LogFields } from '../src/logger.ts';
 import { withSpan } from '../src/telemetry.ts';
 
 function collect() {
@@ -69,5 +69,36 @@ describe('withSpan', () => {
   it('returns what the work returns and rethrows what it throws', async () => {
     expect(await withSpan('ok', async () => 42)).toBe(42);
     await expect(withSpan('fails', async () => Promise.reject(new Error('boom')))).rejects.toThrow('boom');
+  });
+});
+
+describe('errorReason', () => {
+  const cases: ReadonlyArray<readonly [message: string, expected: string]> = [
+    [
+      "twilio: POST /v1/Services/ZS0123456789abcdef0123456789abcdef/Builds: 400 Runtime 'node22' is not supported",
+      "twilio: POST /v1/Services/ZS0123456789abcdef0123456789abcdef/Builds: 400 Runtime 'node22' is not supported",
+    ],
+    ["twilio: 400 The 'To' number +16045550123 is not valid", "twilio: 400 The 'To' number [number] is not valid"],
+    ['twilio: POST /v1/Maps/numbers/Items/%2B16045550123: 500', 'twilio: POST /v1/Maps/numbers/Items/[number]: 500'],
+    ['no answer from (604) 555-0123 or 604.555.0123', 'no answer from [number] or [number]'],
+    ['caller +44 20 7946 0958 or 16045550123', 'caller [number] or [number]'],
+    ['no mailbox pat@example.com, nor pat%40example.com', 'no mailbox [email], nor [email]'],
+    ['openai: 401 Incorrect API key provided: sk-proj-ab***wxyz.', 'openai: 401 Incorrect API key provided: [key]'],
+    [`key SK${'0a'.repeat(16)} refused`, 'key [key] refused'],
+    ['refused Bearer eyJhbGciOi.eyJzdWIi.c2ln', 'refused Bearer [redacted]'],
+    [
+      'GET https://user:pw@host.example/a?token=abc&x=1 failed',
+      'GET https://[redacted]@host.example/a?[redacted] failed',
+    ],
+  ];
+  for (const [message, expected] of cases) {
+    it(`cleans: ${message}`, () => {
+      expect(errorReason(new Error(message))).toBe(expected);
+    });
+  }
+
+  it('keeps 500 characters, and takes what is not an error', () => {
+    expect(errorReason('x'.repeat(600))).toBe(`${'x'.repeat(500)}…`);
+    expect(errorReason(undefined)).toBe('undefined');
   });
 });

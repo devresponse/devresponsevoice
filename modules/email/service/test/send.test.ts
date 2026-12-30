@@ -196,3 +196,53 @@ describe('EmailService.send', () => {
     expect(await outbox(database)).toEqual([]);
   });
 });
+
+describe('EmailService.sendUnrecorded', () => {
+  const MAIL = {
+    to: 'Ana@Example.com',
+    subject: 'Is this you?',
+    text: 'Open https://pages.example.test/m/tok-1',
+    tag: 'code_message',
+    idempotencyKey: 'one',
+  };
+  // biome-ignore lint/style/noNonNullAssertion: the harness wires it
+  const go = (orgId = ORG_A, over = {}) => h.services.domains.email!.sendUnrecorded(orgId, { ...MAIL, ...over });
+
+  it("sends from the organization's mailbox and keeps nothing of it", async () => {
+    await mailbox(h, ORG_A, 'hello@mail.maple.test', { display_name: 'Maple Dental' });
+    expect(await go()).toEqual({ status: 'sent' });
+    expect(h.mailer.sent).toEqual([{ ...MAIL, to: ['ana@example.com'], from: 'Maple Dental <hello@mail.maple.test>' }]);
+    for (const table of ['email.messages', 'email.threads'] as const) {
+      expect(await asEmail(database, (trx) => trx.selectFrom(table).select('id').execute())).toEqual([]);
+    }
+    expect(await outbox(database)).toEqual([]);
+    expect(h.jobs).toEqual([]);
+  });
+
+  it("answers why it can't go: no mailbox that sends, a suppressed address, a mail the provider refuses", async () => {
+    expect(await go()).toEqual({ status: 'failed', reason: 'no_sender' });
+    await mailbox(h, ORG_B, 'office@mail.maple.test');
+    expect(await go()).toEqual({ status: 'failed', reason: 'no_sender' });
+    await mailbox(h, ORG_A, 'front@maple.example');
+    await asEmail(database, (trx) =>
+      trx
+        .insertInto('email.suppressions')
+        .values({ org_id: ORG_A, address: 'ana@example.com', reason: 'bounce' })
+        .execute(),
+    );
+    expect(await go()).toEqual({ status: 'failed', reason: 'suppressed' });
+    h.mailer.failNext(new VendorError({ kind: 'invalid_request', adapter: 'ses', message: 'bad address' }));
+    expect(await go(ORG_A, { to: 'bo@example.com' })).toEqual({ status: 'failed', reason: 'refused' });
+    expect(h.mailer.sent).toEqual([]);
+  });
+
+  it('throws a passing failure, and sends one key once', async () => {
+    await mailbox(h, ORG_A, 'front@maple.example');
+    h.mailer.failNext('unavailable');
+    await expect(go()).rejects.toThrow();
+    await go();
+    await go();
+    expect(h.mailer.sent).toHaveLength(1);
+    expect(h.mailer.sent[0]).toMatchObject({ replyTo: 'front@maple.example' });
+  });
+});

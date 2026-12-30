@@ -35,11 +35,12 @@ export const twilioHook = defineCallRoute(
     operationId: 'twilioHook',
     tags: ['Webhooks'],
     summary: 'Twilio webhook',
-    description: "Texts, call status and answering machine detection (10.1), signed with the account's auth token.",
+    description:
+      "Texts, call status, answering machine detection (10.1) and the key pressed on a code call, signed with the account's auth token.",
     request: {
       params: z.object({
         routeToken: RouteTokenParamSchema,
-        kind: z.enum(['sms', 'call-status', 'amd']).meta({ description: 'What the webhook reports.' }),
+        kind: z.enum(['sms', 'call-status', 'amd', 'code-key']).meta({ description: 'What the webhook reports.' }),
       }),
     },
     responses: handled('Handled. The body is TwiML where Twilio expects some, and empty otherwise.'),

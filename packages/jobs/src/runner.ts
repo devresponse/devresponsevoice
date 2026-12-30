@@ -17,7 +17,7 @@
 // `withOrg` or `withPlatform` on the service's pool (QUESTIONS.md Q1, Q2).
 
 import type { EventSink, OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import type { Logger } from '@devresponse/voice-core';
+import { errorReason, type Logger } from '@devresponse/voice-core';
 import {
   createNotifications,
   currentModule,
@@ -331,7 +331,9 @@ export async function startJobs(options: StartJobsOptions): Promise<Jobs> {
           perJobResults: true,
         },
         (batch: JobWithMetadata<unknown>[]) =>
-          runBatch(definition, batch, options.db, send, options.services, logger, wakeCount(definition)),
+          runBatch(definition, batch, options.db, send, options.services, logger, wakeCount(definition), (job) =>
+            coveredByRetry(boss, definition, job),
+          ),
       );
       workers.set(definition.name, worker);
     }
@@ -490,6 +492,30 @@ function openNotifications(options: StartJobsOptions, logger: Logger): Notificat
   });
 }
 
+/**
+ * Whether another job with the same key and the same data already waits for its retry, so that retry
+ * does this job's work too (QUESTIONS.md Q11). A `stately` queue holds one job per key in each state:
+ * pg-boss has no room for a second one waiting to retry and would fail it for good after one attempt.
+ * The answer holds until this job is settled: the waiting one can't start while this one runs.
+ */
+async function coveredByRetry(
+  boss: PgBoss,
+  definition: JobDefinition,
+  job: JobWithMetadata<unknown>,
+): Promise<boolean> {
+  if (definition.policy !== 'stately') return false;
+  const { rows } = await boss.getDb().executeSql(
+    `SELECT 1 FROM ${JOBS_SCHEMA}.job AS mine JOIN ${JOBS_SCHEMA}.job AS other
+        ON other.name = mine.name
+       AND COALESCE(other.singleton_key, '') = COALESCE(mine.singleton_key, '')
+       AND other.data IS NOT DISTINCT FROM mine.data
+     WHERE mine.name = $1 AND mine.id = $2 AND other.id <> mine.id AND other.state = 'retry'
+     LIMIT 1`,
+    [definition.name, job.id],
+  );
+  return rows.length > 0;
+}
+
 /** One attempt of one job: check the data, run it, and report the outcome to pg-boss. */
 async function runBatch(
   definition: JobDefinition,
@@ -499,6 +525,7 @@ async function runBatch(
   services: unknown,
   parent: Logger,
   wakes: (() => number) | undefined,
+  covered: (job: JobWithMetadata<unknown>) => Promise<boolean>,
 ): Promise<JobResult[]> {
   const results: JobResult[] = [];
   for (const job of batch) {
@@ -538,10 +565,19 @@ async function runBatch(
       results.push({ id: job.id, status: 'completed' });
     } catch (error) {
       const last = job.retryCount >= job.retryLimit;
+      if (!last && (await covered(job).catch(() => false))) {
+        logger.warn('job failed; the same job already waits for its retry', {
+          ms: Date.now() - started,
+          error: errorName(error),
+          error_message: errorReason(error),
+        });
+        results.push({ id: job.id, status: 'completed' });
+        continue;
+      }
       logger[last ? 'error' : 'warn'](last ? 'job failed; no retries left' : 'job failed; will retry', {
         ms: Date.now() - started,
         error: errorName(error),
-        message: error instanceof Error ? error.message : String(error),
+        error_message: errorReason(error),
       });
       // The stored output is only the error's name: pg-boss's tables keep no personal data (Q4).
       results.push({ id: job.id, status: 'failed', output: { error: errorName(error) } });

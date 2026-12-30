@@ -7,7 +7,7 @@
 // the organization's own people through the Mailer and `withFailover('email')` directly, and nothing of
 // them is kept as a conversation.
 
-import type { ContactId, OrgTransaction } from '../common.ts';
+import type { ContactId, OrgId, OrgTransaction } from '../common.ts';
 
 /** Who writes a mail the organization sends: a person on its team, its AI agent, or Voice itself. */
 export type EmailSenderKind = 'staff' | 'agent' | 'system';
@@ -16,6 +16,14 @@ export type EmailSenderKind = 'staff' | 'agent' | 'system';
 export const EMAIL_SUBJECT_MAX_CHARS = 998;
 /** The longest text a mail takes, in characters. */
 export const EMAIL_BODY_MAX_CHARS = 200_000;
+
+const ADDRESS = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
+
+/** An address in lower case, or null when `value` isn't one (`name@example.com`, at most 254 characters). */
+export function normalizeEmailAddress(value: string): string | null {
+  const address = value.trim().toLowerCase();
+  return address.length <= 254 && ADDRESS.test(address) ? address : null;
+}
 
 export interface EmailSendInput {
   /**
@@ -60,6 +68,25 @@ export interface EmailQueued {
   status: string;
 }
 
+/** A mail that is sent and not kept, such as one with a secret link in it. */
+export interface UnrecordedEmail {
+  /** One recipient. */
+  to: string;
+  subject: string;
+  text: string;
+  /** The same key is sent once, where the mail provider supports it. */
+  idempotencyKey: string;
+  tag: string;
+}
+
+/**
+ * What became of it. `no_sender`: the organization has no mailbox that sends. `suppressed`: an earlier
+ * mail to this address came back or was reported. `refused`: the mail provider won't take this mail.
+ */
+export type UnrecordedEmailResult =
+  | { status: 'sent' }
+  | { status: 'failed'; reason: 'no_sender' | 'suppressed' | 'refused' };
+
 /** Implemented by W2-EMAIL (modules/email/service); reached with `domain(services, 'email')`. */
 export interface EmailService {
   /**
@@ -74,4 +101,11 @@ export interface EmailService {
    * has no mailbox that sends (an organization adds one at /v1/email/mailboxes).
    */
   send(tx: OrgTransaction, input: EmailSendInput): Promise<EmailQueued>;
+  /**
+   * Sends a mail now, from the organization's mailbox and past its suppressions as `send` does, and keeps
+   * nothing of it: no thread, no text, no event (QUESTIONS.md Q280). For words nobody on the team may
+   * read, such as a one-time link. Not inside a transaction: it waits for the mail provider. Throws the
+   * provider's failure when trying again may help.
+   */
+  sendUnrecorded(orgId: OrgId, input: UnrecordedEmail): Promise<UnrecordedEmailResult>;
 }

@@ -5,7 +5,9 @@
 // Secrets and personal data. Values under a key that names a secret (`password`, `token`, `secret`,
 // `authorization`, `api_key`, `cookie`…) are written as `[redacted]`, at any depth. Contracts'
 // `Secret` prints as `[secret]` by itself. Log IDs, never a caller's number, name or words: a log line
-// outlives the retention rules the database follows (12).
+// outlives the retention rules the database follows (12). A vendor's error text may quote any of them, so
+// log it as `error_message: errorReason(error)`. Never under `message`: Railway keeps the line's own text
+// (`msg`) there, and the field is lost.
 
 import { trace } from '@opentelemetry/api';
 import { z } from 'zod';
@@ -66,6 +68,33 @@ function clean(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown
     out[key] = SECRET_KEY.test(key) ? '[redacted]' : clean(item, depth + 1, seen);
   }
   return out;
+}
+
+const REASON_MAX = 500;
+const NOT_FOR_LOGS: ReadonlyArray<readonly [RegExp, string]> = [
+  // A URL's login and query string, which may carry a token.
+  [/\/\/[^\s/@]+@/g, '//[redacted]@'],
+  [/\?[^\s"']*=[^\s"']*/g, '?[redacted]'],
+  [/\b(Bearer|Basic)\s+[^\s"',]+/gi, '$1 [redacted]'],
+  // Vendors' keys (`sk-…`, `whsec_…`, Twilio's `SK…`), also half hidden by the vendor, and signed tokens.
+  [/\b(?:sk|rk|whsec|xox[a-z])[-_][\w*.-]+/gi, '[key]'],
+  [/\bSK[0-9a-f]{32}\b/gi, '[key]'],
+  [/\beyJ[\w-]+(?:\.[\w-]*)*/g, '[key]'],
+  [/[^\s@"'<>/[\]]+(?:@|%40)[^\s@"'<>/]+\.[a-z]{2,}/gi, '[email]'],
+  // Phone numbers: international, also in a path (`%2B1604…`), then as people write them, then bare digits.
+  [/(?:\+|%2B)\d(?:[\s().-]*\d){6,14}/gi, '[number]'],
+  [/(?<![\w-])\(?\d{3}\)?[\s.-]?\d{3}[\s.-]\d{4}(?![\w-])/g, '[number]'],
+  [/(?<![\w-])\d{10,15}(?![\w-])/g, '[number]'],
+];
+
+/**
+ * Why something failed, for a log line: the error's message without keys, phone numbers and email
+ * addresses, which vendors quote in theirs, and at most 500 characters.
+ */
+export function errorReason(error: unknown): string {
+  let reason = error instanceof Error ? error.message : String(error);
+  for (const [pattern, instead] of NOT_FOR_LOGS) reason = reason.replace(pattern, instead);
+  return reason.length > REASON_MAX ? `${reason.slice(0, REASON_MAX)}…` : reason;
 }
 
 function traceFields(): LogFields {

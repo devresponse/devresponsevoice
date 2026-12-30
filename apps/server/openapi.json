@@ -2247,6 +2247,198 @@
           "pin"
         ]
       },
+      "CodeMessage": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]+$",
+            "description": "Your own ID for this message. A second request with it answers the first one's message."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "text",
+              "call",
+              "email"
+            ]
+          },
+          "to": {
+            "type": "string",
+            "description": "For a text or a call, a number such as +15145550100. For an email, one address."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "sending",
+              "sent",
+              "delivered",
+              "failed"
+            ],
+            "description": "`sent`: the carrier, or for an email the mail provider, took it. An email goes no further than that. `delivered`: the text arrived, or the person pressed 1 and heard the code."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "expired",
+              "no_sender",
+              "carrier_unavailable",
+              "allowance",
+              "opted_out",
+              "suppressed",
+              "carrier_error",
+              "undelivered",
+              "busy",
+              "no_answer",
+              "call_failed",
+              "not_heard",
+              "refused",
+              "unknown_outcome",
+              null
+            ],
+            "description": "Why it failed; null otherwise."
+          },
+          "reply": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "no",
+              "stop",
+              null
+            ],
+            "description": "`no`: the person said it is not them. `stop`: they opted out of texts from this number."
+          },
+          "replied_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "reference",
+          "channel",
+          "to",
+          "status",
+          "reason",
+          "reply",
+          "replied_at",
+          "expires_at",
+          "created_at",
+          "updated_at"
+        ],
+        "description": "The words and the code are never shown."
+      },
+      "CodeMessageCreate": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[\\x21-\\x7E]+$",
+            "description": "Your own ID for this message. A second request with it answers the first one's message."
+          },
+          "channel": {
+            "type": "string",
+            "enum": [
+              "text",
+              "call",
+              "email"
+            ]
+          },
+          "to": {
+            "type": "string",
+            "description": "For a text or a call, a number such as +15145550100. For an email, one address."
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^\\d{4,8}$",
+            "description": "The code, 4 to 8 digits. A text and a call need it; an email takes none."
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The subject of an email, which needs one; a text and a call take none."
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "description": "At most 480 characters for a text or a call. For an email: the whole plain text, with your one-time link in it. For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it."
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "fr"
+            ],
+            "description": "What a call speaks; `en` when absent."
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800,
+            "description": "Seconds the code or link works, 600 when absent; at most 3600 for a text or a call. It is not sent or said after that."
+          }
+        },
+        "required": [
+          "reference",
+          "channel",
+          "to",
+          "text"
+        ]
+      },
+      "CodeMessagePage": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CodeMessage"
+            }
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass as `cursor` for the next page; null on the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ]
+      },
       "CallTask": {
         "type": "object",
         "properties": {
@@ -16664,6 +16856,384 @@
         }
       }
     },
+    "/v1/code-messages": {
+      "post": {
+        "operationId": "createCodeMessage",
+        "tags": [
+          "Code messages"
+        ],
+        "summary": "Send a one-time code by text or phone call, or a one-time link by email",
+        "description": "Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 texts and calls to one number or 500 in all within 24 hours, and past 10 emails to one address or 2000 in all. An email goes from the organization's mailbox that sends (/v1/email/mailboxes), and is not kept with its conversations.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "code_messages",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CodeMessageCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The message, queued, or as it is now for a known reference.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listCodeMessages",
+        "tags": [
+          "Code messages"
+        ],
+        "summary": "Code messages, the longest unchanged first",
+        "description": "To follow what becomes of messages, ask again with `updated_since` a minute before the newest `updated_at` you have seen. Messages are kept 30 days.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "code_messages",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "description": "The `next_cursor` of the page before; leave out for the first page."
+            },
+            "required": false,
+            "description": "The `next_cursor` of the page before; leave out for the first page.",
+            "name": "cursor",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "integer",
+              "description": "At most this many items (1 to 200)."
+            },
+            "required": false,
+            "description": "At most this many items (1 to 200).",
+            "name": "limit",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false,
+            "name": "updated_since",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of messages.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeMessagePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/code-messages/{id}": {
+      "get": {
+        "operationId": "getCodeMessage",
+        "tags": [
+          "Code messages"
+        ],
+        "summary": "One code message",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "code_messages",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.outbound.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The message.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CodeMessage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/messages/{id}/recording": {
       "get": {
         "operationId": "getMessageRecording",
@@ -17075,7 +17645,7 @@
           "Webhooks"
         ],
         "summary": "Twilio webhook",
-        "description": "Texts, call status and answering machine detection (10.1), signed with the account's auth token.",
+        "description": "Texts, call status, answering machine detection (10.1) and the key pressed on a code call, signed with the account's auth token.",
         "security": [],
         "x-voice-auth": {
           "kind": "vendor_signature"
@@ -17100,7 +17670,8 @@
               "enum": [
                 "sms",
                 "call-status",
-                "amd"
+                "amd",
+                "code-key"
               ],
               "description": "What the webhook reports."
             },

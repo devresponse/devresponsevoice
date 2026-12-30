@@ -174,6 +174,12 @@ describe('calls messages retention purge', () => {
   });
 
   it('is registered nightly, with the voicemail email job', () => {
-    expect(jobs.map((job) => job.name)).toEqual(['calls.voicemail_email', 'calls.messages_retention']);
+    expect(jobs.map((job) => job.name)).toEqual([
+      'calls.voicemail_email',
+      'calls.messages_retention',
+      'calls.code_message_send',
+      'calls.code_message_email',
+      'calls.code_messages_purge',
+    ]);
   });
 });

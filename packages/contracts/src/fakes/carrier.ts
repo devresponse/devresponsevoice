@@ -42,6 +42,7 @@ import { INBOUND_WEBHOOKS } from '../constants.ts';
 import type {
   CarrierAmdAction,
   CarrierCallStatusInput,
+  CarrierCodeCallRecord,
   CarrierDialRecord,
   CarrierDriver,
   CarrierFailurePoint,
@@ -60,13 +61,15 @@ import type {
   CarrierEvent,
   CarrierId,
   CarrierWebhook,
+  CodeCallInput,
+  CodeCallReply,
   DialAndBridgeInput,
   ProbeCallInput,
   ProbeCallStatus,
   TrunkRef,
   TrunkSpec,
 } from '../vendors/carrier.ts';
-import { ProbeCallInputSchema } from '../vendors/carrier.ts';
+import { CODE_CALLS, CodeCallInputSchema, CodeCallLinesSchema, ProbeCallInputSchema } from '../vendors/carrier.ts';
 import type { Credential, Vendor } from '../vendors/credentials.ts';
 import { credentialRef } from '../vendors/credentials.ts';
 import type { CredentialBinding } from '../vendors/dependency.ts';
@@ -130,6 +133,12 @@ export const FakeCarrierAmdReplySchema = z.discriminatedUnion('action', [
 ]);
 /** A `twilio` fake's AMD reply (9.2): FakeCarrierAmdReplySchema. */
 export type FakeCarrierAmdReply = z.infer<typeof FakeCarrierAmdReplySchema>;
+
+/** The reply the fake expects to a `code-key` webhook (contracts Q280): codeCallReply's, as JSON. */
+export const FakeCarrierCodeReplySchema = z.strictObject({
+  lines: CodeCallLinesSchema,
+  key_url: z.string().nullable(),
+});
 
 interface CarrierStyle {
   body: 'form' | 'json';
@@ -217,6 +226,12 @@ export interface FakeCarrierProbeCall extends CarrierProbeCallRecord, ProbeCallS
   up: boolean;
 }
 
+/** A code call as the fake holds it (Q280): its account and whether it is up. */
+export interface FakeCarrierCodeCall extends CarrierCodeCallRecord {
+  account: Credential['id'];
+  up: boolean;
+}
+
 /** How a FakeCarrier (10.6) is set up. */
 export interface FakeCarrierOptions {
   /** The carrier to imitate (default `twilio`): its id and vendor, its webhook bodies, caller-ID and AMD flows. */
@@ -280,6 +295,8 @@ interface VendorSide {
   outcomes: FakeCarrierDialOutcome[];
   /** Probe calls (13.4), by carrier call ID. */
   probes: Map<string, FakeCarrierProbeCall>;
+  /** Code calls (Q280), by carrier call ID. */
+  codeCalls: Map<string, FakeCarrierCodeCall>;
   /** What the carrier says for a caller ID in any account (setCallerIdStatus). */
   dispositions: Map<E164, CallerIdStatus>;
   /** Verifications in progress, by account and number. */
@@ -607,6 +624,11 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
       probe.up = false;
       return;
     }
+    const code = this.#vendor.codeCalls.get(carrierCallId);
+    if (code !== undefined && code.account === credential.id) {
+      code.up = false;
+      return;
+    }
     this.#dialIn(carrierCallId, credential).up = false;
   }
 
@@ -657,6 +679,37 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     return { status: probe.status, durationSeconds: probe.durationSeconds, sipCode: probe.sipCode };
   }
 
+  /** A code call (Q280) in the bound credential's account, up until hangUp or a status that is over. */
+  async placeCodeCall(input: CodeCallInput): Promise<{ carrierCallId: string }> {
+    const parsed = CodeCallInputSchema.safeParse(input);
+    if (!parsed.success) {
+      const issues = parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`);
+      throw this.#error('invalid_request', `a code call's input: ${issues.join('; ')}`);
+    }
+    const credential = await this.#request('placeCodeCall');
+    if (!this.#mayShow(credential.id, parsed.data.from)) {
+      throw this.#error(
+        'invalid_request',
+        `the account of ${credential.id} neither holds nor has verified ${parsed.data.from} as caller ID`,
+      );
+    }
+    const carrierCallId = `${this.id}-call-${++this.#vendor.counts.calls}`;
+    this.#vendor.codeCalls.set(carrierCallId, {
+      ...parsed.data,
+      carrierCallId,
+      ringSeconds: CODE_CALLS.RING_SECONDS,
+      maxDurationSeconds: CODE_CALLS.MAX_DURATION_SECONDS,
+      account: credential.id,
+      up: true,
+    });
+    return { carrierCallId };
+  }
+
+  /** The reply as JSON (FakeCarrierCodeReplySchema), whichever carrier it imitates. */
+  codeCallReply(reply: CodeCallReply): WebhookResponse {
+    return jsonResponse({ lines: reply.lines, key_url: reply.keyUrl });
+  }
+
   /**
    * Checks the fake signature over URL and body with the secret of the credential the route token
    * names (10.1); a credential with no webhook secret verifies nothing. `telnyx` reads the signed
@@ -691,8 +744,8 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
   }
 
   /**
-   * Reads `sms` (a text received, or a text's status when it carries MessageStatus), `call-status` and
-   * `amd`; anything else has no event. On `amd`, `twilio` replies with what to do; `telnyx` sends the
+   * Reads `sms` (a text received, or a text's status when it carries MessageStatus), `call-status`,
+   * `code-key` and `amd`; anything else has no event. On `amd`, `twilio` replies with what to do; `telnyx` sends the
    * command with the webhook's credential and replies an empty 200. A human is bridged; a machine or
    * an unknown result gets the voicemail.
    */
@@ -704,6 +757,11 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
         return { event: textEvent(fields), response: emptyResponse() };
       case 'call-status':
         return { event: callStatusEvent(fields), response: emptyResponse() };
+      case 'code-key': {
+        const { CallSid: carrierCallId, Digits: key } = fields;
+        if (carrierCallId === undefined || key === undefined) return { event: null, response: emptyResponse() };
+        return { event: { type: 'code.key', carrierCallId, key }, response: emptyResponse() };
+      }
       case 'amd':
         return this.#amd(hook, fields);
       default:
@@ -884,7 +942,7 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
    * it. A status that says the call is over ends it at the carrier.
    */
   async signedCallStatus(input: CarrierCallStatusInput): Promise<RawRequest> {
-    const dial = this.#dial(input.carrierCallId);
+    const dial = this.#vendor.codeCalls.get(input.carrierCallId) ?? this.#dial(input.carrierCallId);
     const fields: Record<string, string> = { CallSid: dial.carrierCallId, CallStatus: WIRE_CALL_STATUS[input.status] };
     if (input.durationSeconds !== undefined) fields.CallDuration = String(input.durationSeconds);
     if (input.sipCode !== undefined) fields.SipResponseCode = String(input.sipCode);
@@ -897,6 +955,26 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
     const dial = this.#dial(input.carrierCallId);
     const fields = { CallSid: dial.carrierCallId, AnsweredBy: WIRE_AMD_RESULT[input.result] };
     return this.#signed(dial.amdUrl, await this.#accountSecret(dial.account), 'amd', fields);
+  }
+
+  /** Test control: the callee of a code call pressed this key (Q280), signed by the account that placed it. */
+  async signedCodeKey(input: { carrierCallId: string; key: string }): Promise<RawRequest> {
+    const call = this.#vendor.codeCalls.get(input.carrierCallId);
+    if (call === undefined) throw new Error(`FakeCarrier: no code call ${input.carrierCallId}`);
+    const fields = { CallSid: call.carrierCallId, Digits: input.key };
+    return this.#signed(call.keyUrl, await this.#accountSecret(call.account), 'code-key', fields);
+  }
+
+  /** Test control: what the call does with the edge's answer to its `code-key` webhook (Q280). */
+  afterCodeKey(response: WebhookResponse): CodeCallReply {
+    const reply = response.body === null ? null : parseJsonText(response.body, FakeCarrierCodeReplySchema);
+    if (reply === null) throw new Error('FakeCarrier: the answer is not a code call reply');
+    return { lines: reply.lines, keyUrl: reply.key_url };
+  }
+
+  /** Test control: every code call, in any account, oldest first (Q280). */
+  codeCalls(): CarrierCodeCallRecord[] {
+    return [...this.#vendor.codeCalls.values()].map(({ account: _account, up: _up, ...record }) => record);
   }
 
   /** Test control: the webhook that reports the dial's scripted outcome (9.2): `amd`, or `call-status` when nobody answered. */
@@ -976,7 +1054,12 @@ export class FakeCarrier implements Carrier, Omit<CarrierDriver, 'credentials' |
 
   /** Test control: whether a call the carrier dialled, an Out-B dial or a probe call, is up. */
   callIsUp(carrierCallId: string): boolean {
-    return this.#vendor.dials.get(carrierCallId)?.up ?? this.#vendor.probes.get(carrierCallId)?.up ?? false;
+    return (
+      this.#vendor.dials.get(carrierCallId)?.up ??
+      this.#vendor.probes.get(carrierCallId)?.up ??
+      this.#vendor.codeCalls.get(carrierCallId)?.up ??
+      false
+    );
   }
 
   /** Test control: every probe call, in any account, oldest first (13.4). */
@@ -1186,6 +1269,7 @@ function newVendorSide(registersOutbound: boolean): VendorSide {
     dials: new Map(),
     outcomes: [],
     probes: new Map(),
+    codeCalls: new Map(),
     dispositions: new Map(),
     verifications: new Map(),
     verified: new Set(),

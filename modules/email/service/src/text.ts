@@ -1,20 +1,16 @@
 // What the email module reads out of a mail's headers and text: addresses, subjects for threading,
 // Message-IDs, the first 280 characters, and the text of an HTML body. Plain functions, no I/O.
 
+import { normalizeEmailAddress } from '@devresponse/voice-contracts';
+
+export const normalizeAddress = normalizeEmailAddress;
+
 /** How much of a text an event and a mail's snippet carry. */
 export const PREVIEW_CHARS = 280;
 /** How much of a mail's text the database keeps for search. */
 export const SEARCH_TEXT_CHARS = 20_000;
 /** The most Message-IDs a mail's References keeps: the thread's first and its latest. */
 export const REFERENCES_MAX = 20;
-
-const ADDRESS = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\]]+\.[^\s@<>()",;:\\[\]]+$/;
-
-/** An address in lower case, or null when `value` isn't one (`name@example.com`, at most 254 characters). */
-export function normalizeAddress(value: string): string | null {
-  const address = value.trim().toLowerCase();
-  return address.length <= 254 && ADDRESS.test(address) ? address : null;
-}
 
 /**
  * The address and display name of `Ana Silva <ana@example.com>`, `"Silva, Ana" <ana@example.com>` or a

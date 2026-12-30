@@ -569,6 +569,9 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   listSmsThreadMessages: 'every text is an item of its inbox conversation, which read_inbox reads',
   listEmailThreads: 'every email thread is an inbox conversation, which read_inbox lists',
   listEmailThreadMessages: 'every email is an item of its inbox conversation, which read_inbox reads',
+  createCodeMessage: 'a system outside Voice sends its own one-time codes; a code must not pass through a chat',
+  listCodeMessages: 'the system that asked for the codes follows them',
+  getCodeMessage: 'the system that asked for the code follows it',
 };
 
 /** Operations besides every DELETE that show a preview and run only when confirmed. */
