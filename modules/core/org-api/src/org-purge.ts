@@ -56,8 +56,17 @@ import { releaseNumber } from './numbers.ts';
 /** Rows deleted per statement, each in its own transaction, so none holds many locks for long. */
 export const ORG_PURGE_BATCH = 1_000;
 
-/** The organization tables the purge keeps: the organization's row, its usage and its deletion records. */
-export const KEPT_TABLES: readonly string[] = ['core.orgs', 'billing.usage', 'core.deletions'];
+/**
+ * The organization tables the purge keeps: the organization's row, its usage and credit records (seven
+ * years, with no names in them) and its deletion records.
+ */
+export const KEPT_TABLES: readonly string[] = [
+  'core.orgs',
+  'billing.usage',
+  'billing.credit_lots',
+  'billing.credit_entries',
+  'core.deletions',
+];
 
 /** The order the modules' rows are purged in: every other module first, then core, which they refer to. */
 export const PURGE_MODULES: readonly ModuleName[] = [...MODULE_NAMES.filter((name) => name !== 'core'), 'core'];

@@ -12,7 +12,7 @@ export function limitsOf(services: Services): BillingLimitsService {
   const found = domain(services, 'limits');
   if (!(found instanceof BillingLimitsService)) {
     throw new ServicesMissingError(
-      'the "limits" service is not BillingLimitsService: wire createBillingLimits (modules/billing/limits README)',
+      'the "limits" service is not BillingLimitsService: wire createBillingLimits (modules/billing/service README)',
     );
   }
   return found;
