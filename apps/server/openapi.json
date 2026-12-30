@@ -2266,12 +2266,13 @@
             "type": "string",
             "enum": [
               "text",
-              "call"
+              "call",
+              "email"
             ]
           },
           "to": {
             "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
+            "description": "For a text or a call, a number such as +15145550100. For an email, one address."
           },
           "status": {
             "type": "string",
@@ -2282,7 +2283,7 @@
               "delivered",
               "failed"
             ],
-            "description": "`sent`: the carrier took it. `delivered`: the text arrived, or the person pressed 1 and heard the code."
+            "description": "`sent`: the carrier, or for an email the mail provider, took it. An email goes no further than that. `delivered`: the text arrived, or the person pressed 1 and heard the code."
           },
           "reason": {
             "type": [
@@ -2295,6 +2296,7 @@
               "carrier_unavailable",
               "allowance",
               "opted_out",
+              "suppressed",
               "carrier_error",
               "undelivered",
               "busy",
@@ -2368,23 +2370,30 @@
             "type": "string",
             "enum": [
               "text",
-              "call"
+              "call",
+              "email"
             ]
           },
           "to": {
             "type": "string",
-            "pattern": "^\\+[1-9]\\d{1,14}$"
+            "description": "For a text or a call, a number such as +15145550100. For an email, one address."
           },
           "code": {
             "type": "string",
             "pattern": "^\\d{4,8}$",
-            "description": "The code, 4 to 8 digits."
+            "description": "The code, 4 to 8 digits. A text and a call need it; an email takes none."
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "The subject of an email, which needs one; a text and a call take none."
           },
           "text": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 480,
-            "description": "For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it."
+            "maxLength": 5000,
+            "description": "At most 480 characters for a text or a call. For an email: the whole plain text, with your one-time link in it. For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it."
           },
           "language": {
             "type": "string",
@@ -2397,15 +2406,14 @@
           "expires_in": {
             "type": "integer",
             "minimum": 60,
-            "maximum": 3600,
-            "description": "Seconds the code works, 600 when absent. It is not sent or said after that."
+            "maximum": 604800,
+            "description": "Seconds the code or link works, 600 when absent; at most 3600 for a text or a call. It is not sent or said after that."
           }
         },
         "required": [
           "reference",
           "channel",
           "to",
-          "code",
           "text"
         ]
       },
@@ -16854,8 +16862,8 @@
         "tags": [
           "Code messages"
         ],
-        "summary": "Send a one-time code by text or phone call",
-        "description": "Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 messages to one number or 500 in all within 24 hours.",
+        "summary": "Send a one-time code by text or phone call, or a one-time link by email",
+        "description": "Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 texts and calls to one number or 500 in all within 24 hours, and past 10 emails to one address or 2000 in all. An email goes from the organization's mailbox that sends (/v1/email/mailboxes), and is not kept with its conversations.",
         "security": [
           {
             "kitToken": []

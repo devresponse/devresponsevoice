@@ -1084,8 +1084,8 @@ export type paths = {
         get: operations["listCodeMessages"];
         put?: never;
         /**
-         * Send a one-time code by text or phone call
-         * @description Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 messages to one number or 500 in all within 24 hours.
+         * Send a one-time code by text or phone call, or a one-time link by email
+         * @description Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 texts and calls to one number or 500 in all within 24 hours, and past 10 emails to one address or 2000 in all. An email goes from the organization's mailbox that sends (/v1/email/mailboxes), and is not kept with its conversations.
          */
         post: operations["createCodeMessage"];
         delete?: never;
@@ -4077,7 +4077,7 @@ export type components = {
         /** @description The words and the code are never shown. */
         CodeMessage: {
             /** @enum {string} */
-            channel: "text" | "call";
+            channel: "text" | "call" | "email";
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
@@ -4087,7 +4087,7 @@ export type components = {
              * @description Why it failed; null otherwise.
              * @enum {string|null}
              */
-            reason: "expired" | "no_sender" | "carrier_unavailable" | "allowance" | "opted_out" | "carrier_error" | "undelivered" | "busy" | "no_answer" | "call_failed" | "not_heard" | "refused" | "unknown_outcome" | null;
+            reason: "expired" | "no_sender" | "carrier_unavailable" | "allowance" | "opted_out" | "suppressed" | "carrier_error" | "undelivered" | "busy" | "no_answer" | "call_failed" | "not_heard" | "refused" | "unknown_outcome" | null;
             /** @description Your own ID for this message. A second request with it answers the first one's message. */
             reference: string;
             /** Format: date-time */
@@ -4098,20 +4098,21 @@ export type components = {
              */
             reply: "no" | "stop" | null;
             /**
-             * @description `sent`: the carrier took it. `delivered`: the text arrived, or the person pressed 1 and heard the code.
+             * @description `sent`: the carrier, or for an email the mail provider, took it. An email goes no further than that. `delivered`: the text arrived, or the person pressed 1 and heard the code.
              * @enum {string}
              */
             status: "queued" | "sending" | "sent" | "delivered" | "failed";
+            /** @description For a text or a call, a number such as +15145550100. For an email, one address. */
             to: string;
             /** Format: date-time */
             updated_at: string;
         };
         CodeMessageCreate: {
             /** @enum {string} */
-            channel: "text" | "call";
-            /** @description The code, 4 to 8 digits. */
-            code: string;
-            /** @description Seconds the code works, 600 when absent. It is not sent or said after that. */
+            channel: "text" | "call" | "email";
+            /** @description The code, 4 to 8 digits. A text and a call need it; an email takes none. */
+            code?: string;
+            /** @description Seconds the code or link works, 600 when absent; at most 3600 for a text or a call. It is not sent or said after that. */
             expires_in?: number;
             /**
              * @description What a call speaks; `en` when absent.
@@ -4120,8 +4121,11 @@ export type components = {
             language?: "en" | "fr";
             /** @description Your own ID for this message. A second request with it answers the first one's message. */
             reference: string;
-            /** @description For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it. */
+            /** @description The subject of an email, which needs one; a text and a call take none. */
+            subject?: string;
+            /** @description At most 480 characters for a text or a call. For an email: the whole plain text, with your one-time link in it. For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it. */
             text: string;
+            /** @description For a text or a call, a number such as +15145550100. For an email, one address. */
             to: string;
         };
         CodeMessagePage: {
