@@ -50,17 +50,21 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Cha
   async function call(key: string, method: string, body: Json = {}): Promise<unknown> {
     if (!TOKEN.test(key)) throw fail('auth', "the key is not a bot's token");
     const signal = AbortSignal.timeout(timeoutMs);
+    const request = new Request(`${baseUrl}/bot${key}/${method}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    // On Node a request follows its signal only weakly: once it is collected, the timeout never
+    // reaches the fetch, which then waits for ever. This listener keeps it until the signal fires or
+    // is dropped with the call.
+    const held = () => void request.signal;
+    signal.addEventListener('abort', held, { once: true });
     let status: number;
     let answer: Json;
     try {
-      const response = await send(
-        new Request(`${baseUrl}/bot${key}/${method}`, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-          signal,
-        }),
-      );
+      const response = await send(request);
       status = response.status;
       const text = await response.text();
       try {
@@ -71,6 +75,8 @@ export function createTelegramChannel(options: TelegramChannelOptions = {}): Cha
     } catch {
       if (signal.aborted) throw fail('timeout', `${method} had no answer within ${timeoutMs} ms`);
       throw fail('unavailable', `${method} failed before an answer`);
+    } finally {
+      signal.removeEventListener('abort', held);
     }
     if (status === 200 && answer.ok === true) return answer.result;
     if (status === 200) throw fail('unavailable', `${method} answered something else than the Bot API`, { status });

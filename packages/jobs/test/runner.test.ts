@@ -147,7 +147,21 @@ const unique = defineJob({
   async run() {},
 });
 
-const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless, unique];
+/** At most one waits, one retries and one runs per key (policy `stately`); fails while `outage` is on. */
+let outage = true;
+const outageRuns: Array<{ id: string; ref: string; attempt: number }> = [];
+const refill = defineJob({
+  name: 'sample.refill',
+  data: IdData,
+  policy: 'stately',
+  retry: { limit: 3, delaySeconds: 4, backoff: false },
+  async run(job) {
+    outageRuns.push({ id: job.id, ref: job.data.ref, attempt: job.attempt });
+    if (outage) throw new Error('the vendor is down');
+  },
+});
+
+const definitions: JobDefinition[] = [echo, flaky, doomed, slow, tick, fanOut, broken, hopeless, unique, refill];
 
 let runner: Jobs;
 let edge: Jobs;
@@ -267,6 +281,44 @@ describe('jobs on pg-boss', () => {
       releaseSlow();
     },
     { timeout: 30_000 },
+  );
+
+  it(
+    'leaves a failed stately job to the same job already waiting for its retry, instead of dead-lettering it (Q11)',
+    async () => {
+      const dead = () => events.ofType('job.dead').filter((event) => event.data.job_name === 'sample.refill');
+      const send = async (ref: string) => {
+        const id = await runner.send(refill, { orgId: ORG, ref }, { singletonKey: ORG });
+        if (id === null) throw new Error('not sent');
+        await until(`the run of ${id}`, () => outageRuns.some((run) => run.id === id));
+        return id;
+      };
+      const status = async (id: string, wanted: JobStatus) => {
+        const start = Date.now();
+        while ((await runner.get(id))?.status !== wanted) {
+          if (Date.now() - start > 10_000) throw new Error(`${id} is ${(await runner.get(id))?.status}, not ${wanted}`);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      };
+      const first = await send('same');
+      await status(first, 'retry');
+      // The same work sent again meanwhile fails too: the first one's retry covers it.
+      const second = await send('same');
+      await status(second, 'completed');
+      expect((await runner.get(first))?.status).toBe('retry');
+      expect(dead()).toEqual([]);
+      // Other data under the same key is other work, which the waiting retry doesn't do: it is reported.
+      const other = await send('other');
+      await status(other, 'failed');
+      await until('its dead letter', () => dead().length === 1);
+      expect(dead()[0]?.data.job_id).toBe(other);
+
+      outage = false;
+      await status(first, 'completed');
+      expect(outageRuns.filter((run) => run.id === second)).toHaveLength(1);
+      expect(dead()).toHaveLength(1);
+    },
+    { timeout: 45_000 },
   );
 
   it(
