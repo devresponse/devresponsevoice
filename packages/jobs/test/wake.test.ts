@@ -65,12 +65,18 @@ afterAll(async () => {
   await runner?.stop();
 });
 
-async function until(what: string, done: () => boolean, ms = 10_000): Promise<void> {
+/** Whether it is done within `ms`. */
+async function within(ms: number, done: () => boolean): Promise<boolean> {
   const start = Date.now();
   while (!done()) {
-    if (Date.now() - start > ms) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() - start > ms) return false;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+  return true;
+}
+
+async function until(what: string, done: () => boolean, ms = 10_000): Promise<void> {
+  if (!(await within(ms, done))) throw new Error(`timed out waiting for ${what}`);
 }
 
 describe('wakeOn', () => {
@@ -93,12 +99,19 @@ describe('wakeOn', () => {
     expect(runs.at(-1)).toBeGreaterThanOrEqual(1);
   });
 
+  // The relay reads only what is older than every transaction still open on the server, and Node runs
+  // other files' transactions beside this one. A pass that meets one leaves the event to the schedule's
+  // next pass (every 5 seconds), which this runner's slow poll doesn't see. So the test writes once more
+  // then: only a write can wake the relay here, so an event delivered in time still shows that it does.
   it('delivers an outbox event at once: the outbox write wakes the relay', async () => {
-    const id = await withOrg(database.db, ORG, (tx) =>
-      inModule(tx, 'calls', () =>
-        emit(tx, { type: 'calls.call.started.v1', aggregateType: 'call', aggregateId: 'call_w', payload: {} }),
-      ),
-    );
+    const write = () =>
+      withOrg(database.db, ORG, (tx) =>
+        inModule(tx, 'calls', () =>
+          emit(tx, { type: 'calls.call.started.v1', aggregateType: 'call', aggregateId: 'call_w', payload: {} }),
+        ),
+      );
+    const id = await write();
+    for (let tries = 1; tries < 20 && !(await within(500, () => delivered.includes(id))); tries += 1) await write();
     await until('the relay', () => delivered.includes(id));
   });
 });
