@@ -44,7 +44,7 @@ Contributions from outside are not accepted for now: pull requests and issues fr
 | 1. Inbound core | Inbound calls, tools, knowledge, safety net, organization credentials, backups, consent and opt-outs, callback requests held for staff, the Voice UI | 13–17 |
 | 2. Outbound | Automatic callbacks, reminders, the rules engine, both outbound routes | 5–6 |
 | 3. Fallback vendors | Ultravox, Telnyx and turbopuffer Ready; every fallback Coded | 6–9 |
-| 4. Billing | Plans, our own ledger, Polar live with Stripe and Paddle coded | 5–7 |
+| 4. Billing | Tiers, AI credits, our own ledger, Stripe live and Authorize.net second | 5–7 |
 | 5. API, screens and campaigns | The full API, the remaining screens, campaigns | 3–4 |
 | 6. Hardening | Load and failure drills | 1 |
 

@@ -1,20 +1,23 @@
-// The payment provider (14.2): Polar live; Stripe, then Paddle, coded as fallbacks. Adapters:
-// W4-POLAR, W4-STRIPE, W4-PADDLE. Our own ledger (14.4) is the record; the provider bills from it.
-// A switch moves new checkouts at once and existing subscribers at renewal (14.2), so work on an
-// existing subscriber uses the provider that holds it (AdapterLookup.adapter with the account's provider).
+// The payment provider (docs/design/billing-design.md, sections 6 and 9): Stripe live, Authorize.net
+// second. "The provider does two things: charge a fixed amount, and tell us what happened. Everything
+// else is ours": tiers, prices, credits, trials and codes never live at the provider, so it can be
+// switched. What a provider can't do by itself (`renewals`, `salesTax`), our own jobs do.
+//
+// - A sale is named by our order: the provider carries `orderId` and answers it with the payment, and
+//   the same order never charges twice.
+// - A webhook is only a hint. `webhook` checks its signature and says which record to look at; `read`
+//   asks the provider for that record as it is now. So a message that is late, repeated or out of order
+//   changes nothing, no personal details are stored with it, and a job that asks by itself, because no
+//   message came, uses the same path.
+// - Amounts are before sales tax unless a name says otherwise.
+//
+// The binding `payments` names the provider of new purchases, and only an operator moves it. Work on a
+// subscription or a payment uses the provider that holds it (AdapterLookup.adapter).
 
 import { z } from 'zod';
-import {
-  type CallId,
-  CurrencySchema,
-  type LocalDate,
-  type Money,
-  MoneySchema,
-  NonNegativeMoneyJsonSchema,
-  type OrgId,
-} from '../common.ts';
+import type { Money, OrgId } from '../common.ts';
 
-export const BillingProviderIdSchema = z.enum(['polar', 'stripe', 'paddle']);
+export const BillingProviderIdSchema = z.enum(['stripe', 'authorizenet']);
 export type BillingProviderId = z.infer<typeof BillingProviderIdSchema>;
 
 /** 14.5; docs/design/billing-design.md, section 5. */
@@ -24,337 +27,288 @@ export type BillingAccountState = z.infer<typeof BillingAccountStateSchema>;
 export const BillingIntervalSchema = z.enum(['month', 'year']);
 export type BillingInterval = z.infer<typeof BillingIntervalSchema>;
 
-// The catalog: `billing/catalog.json`, owned by W4-CAT (14.3). JSON, so snake_case. -----------------
+/** Whether the provider's keys move real money. */
+export const BillingProviderModeSchema = z.enum(['test', 'live']);
+export type BillingProviderMode = z.infer<typeof BillingProviderModeSchema>;
 
-/** Per-unit prices past the allowance (14.3), in the price's own currency. */
-export const CatalogOverageSchema = z.strictObject({
-  per_minute: NonNegativeMoneyJsonSchema,
-  per_text_segment: NonNegativeMoneyJsonSchema,
-  per_transfer: NonNegativeMoneyJsonSchema,
-});
-export type CatalogOverage = z.infer<typeof CatalogOverageSchema>;
+// What is sold ----------------------------------------------------------------------------------------
 
 /**
- * One version of a plan's price. A sold price never changes: editing one, overage included, adds a
- * version, and subscribers keep theirs until they move (BL-5, 14.3). Rating takes the unit prices
- * from the account's price version (14.4).
+ * A price or a pack of our catalog, as a provider sells it. A version's amount never changes, so a
+ * provider that keeps a catalog of its own keeps one entry per `id`.
  */
-export const CatalogPriceSchema = z
-  .strictObject({
-    /** Stable across versions, such as `starter-month-cad`. */
-    key: z.string().min(1),
-    version: z.number().int().positive(),
-    interval: BillingIntervalSchema,
-    currency: CurrencySchema,
-    amount_minor: z.number().int().nonnegative(),
-    /** Null where the plan refuses usage past the allowance (Free, 14.3). */
-    overage: CatalogOverageSchema.nullable(),
-    /**
-     * The extra prices this price version sells (14.3 "Other prices"), by key and version: at most one
-     * of each kind, in the price's own currency. Rating takes own-key minutes and extra numbers from
-     * them, so a subscriber keeps their extras' versions with their plan price version, and 14.7's one
-     * `price_id` is enough (BL-5, 14.4; QUESTIONS.md Q15).
-     */
-    extras: z.array(z.strictObject({ key: z.string().min(1), version: z.number().int().positive() })),
-    retired: z.boolean(),
-  })
-  .superRefine((price, ctx) => {
-    if (price.overage === null) return;
-    for (const [name, money] of Object.entries(price.overage)) {
-      if (money.currency !== price.currency) {
-        ctx.addIssue({ code: 'custom', path: ['overage', name], message: "overage is in the price's own currency" });
-      }
-    }
-  });
-export type CatalogPrice = z.infer<typeof CatalogPriceSchema>;
-
-export const CatalogPlanSchema = z
-  .strictObject({
-    /** Such as `free`, `starter`, `pro`, `enterprise`. */
-    key: z.string().min(1),
-    name: z.string().min(1),
-    /** Allowances and prices set by the operator per organization (Enterprise; `managed` accounts, 14.5). */
-    managed: z.boolean(),
-    /** Per cycle (BL-6); null on a managed plan, whose allowances live on each account (14.7). */
-    allowances: z
-      .strictObject({
-        voice_minutes: z.number().int().nonnegative(),
-        text_segments: z.number().int().nonnegative(),
-        transfers: z.number().int().nonnegative(),
-        phone_numbers: z.number().int().nonnegative(),
-      })
-      .nullable(),
-    outbound: z.enum(['off', 'callbacks_and_reminders', 'all']),
-    /**
-     * The longest one call may last (IN-6), in seconds: PLAN_CALL_LIMIT_SECONDS, 30 minutes, on every
-     * plan unless the operator sets another (Yuri, 8 December 2026, review item 47; QUESTIONS.md Q196).
-     * Null on a managed plan, whose limit lives on each account with its allowances (14.7).
-     * BillingAccountEffect.callLimitSeconds gives the one that applies.
-     */
-    call_limit_seconds: z.number().int().positive().nullable(),
-    prices: z.array(CatalogPriceSchema),
-  })
-  .superRefine((plan, ctx) => {
-    if (plan.managed !== (plan.allowances === null)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['allowances'],
-        message: 'a managed plan has no allowances; any other plan has them',
-      });
-    }
-    if (plan.managed !== (plan.call_limit_seconds === null)) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['call_limit_seconds'],
-        message: 'a managed plan has no call limit, which each account carries; any other plan has one',
-      });
-    }
-  });
-export type CatalogPlan = z.infer<typeof CatalogPlanSchema>;
-
-/** A versioned price outside the plans (14.3 "Other prices"), versioned like plan prices (BL-5). */
-export const CatalogExtraSchema = z.strictObject({
-  /** Stable across versions, such as `extra-number-month-cad`. */
-  key: z.string().min(1),
-  /** `own_key_minute`: the platform rate for minutes on the organization's own keys (BL-7). */
-  kind: z.enum(['extra_phone_number_monthly', 'own_key_minute']),
-  version: z.number().int().positive(),
-  currency: CurrencySchema,
-  amount_minor: z.number().int().nonnegative(),
-  retired: z.boolean(),
-});
-export type CatalogExtra = z.infer<typeof CatalogExtraSchema>;
-
-/** `billing/catalog.json` (14.3). Prices are data, not code (20.1 row 14). */
-export const CatalogSchema = z
-  .strictObject({
-    /** Increases with every applied change. */
-    version: z.number().int().positive(),
-    plans: z.array(CatalogPlanSchema).min(1),
-    extras: z.array(CatalogExtraSchema),
-  })
-  .superRefine((catalog, ctx) => {
-    const planKeys = catalog.plans.map((plan) => plan.key);
-    if (new Set(planKeys).size !== planKeys.length) {
-      ctx.addIssue({ code: 'custom', path: ['plans'], message: 'plan keys are unique' });
-    }
-    const versions = [...catalog.plans.flatMap((plan) => plan.prices), ...catalog.extras].map(
-      (price) => `${price.key}@${price.version}`,
-    );
-    if (new Set(versions).size !== versions.length) {
-      ctx.addIssue({ code: 'custom', message: 'each price key and version appears once' });
-    }
-    catalog.plans.forEach((plan, p) => {
-      plan.prices.forEach((price, i) => {
-        const kinds = new Set<string>();
-        price.extras.forEach((ref, e) => {
-          const path = ['plans', p, 'prices', i, 'extras', e];
-          const extra = catalog.extras.find((x) => x.key === ref.key && x.version === ref.version);
-          if (extra === undefined) {
-            ctx.addIssue({ code: 'custom', path, message: `no extra ${ref.key}@${ref.version} in the catalog` });
-            return;
-          }
-          if (extra.currency !== price.currency) {
-            ctx.addIssue({ code: 'custom', path, message: "an extra is in the price's own currency" });
-          }
-          if (kinds.has(extra.kind)) {
-            ctx.addIssue({ code: 'custom', path, message: `a price sells one ${extra.kind} at most` });
-          }
-          kinds.add(extra.kind);
-        });
-      });
-    });
-  });
-export type Catalog = z.infer<typeof CatalogSchema>;
-
-/**
- * What `syncCatalog` did at the provider, or would do with `dryRun` (`drv ops billing plan` and
- * `apply`, 14.3). It lists every catalog item, unchanged ones included, with the provider's ID, so
- * W4-CAT can store each price version's provider ID (14.7 `billing_prices`).
- */
-export interface CatalogDiff {
-  provider: BillingProviderId;
-  dryRun: boolean;
-  changes: Array<{
-    action: 'create' | 'update' | 'retire' | 'none';
-    kind: 'product' | 'price' | 'meter';
-    key: string;
-    /** The price version; null for products and meters. */
-    version: number | null;
-    /** The provider's ID for it; null for a create on a dry run. */
-    providerId: string | null;
-    detail: string;
-  }>;
-}
-
-// Accounts, usage and events ------------------------------------------------------------------------
-
-/** An organization's billing account (14.7, `billing_accounts`). */
-export interface BillingAccount {
-  orgId: OrgId;
-  state: BillingAccountState;
-  provider: BillingProviderId;
-  providerCustomerId: string | null;
-  providerSubscriptionId: string | null;
-  /** The provider's price ID for the account's price version. */
-  priceId: string | null;
-  currency: string;
-  /** The allowance cycle: monthly from the subscription date, also on yearly plans (BL-6). */
-  cycleStart: Date;
-  cycleEnd: Date;
-  /**
-   * `canceled`: when the paid period ends, the `endsAt` of the provider's `subscription.canceled`
-   * event, which `billing.reconcile` stores with the state (14.7 `billing_accounts`); null in every
-   * other state, and null again once a later `subscription.updated` withdraws the cancellation
-   * (`changePlan`). On a yearly plan it is up to a year after `cycleEnd`. W1-LIM answers it as
-   * BillingAccountEffect.paidUntil, so a canceled account keeps its plan until then (QUESTIONS.md
-   * Q235). No provider call reads it: the provider keeps its own period end.
-   */
-  paidUntil: Date | null;
-  /** The overage cap for the cycle; null for none. */
-  cap: Money | null;
-}
-
-/** The meters and charges usage is rated into (14.4, "What counts"). */
-export type RatedLineKind = 'overage_minutes' | 'own_key_minutes' | 'text_segments' | 'transfers' | 'extra_numbers';
-
-/** One `billing_ledger` line (14.4, 14.7). */
-export interface RatedLine {
-  /** Unique: `org:cycle:kind:source`. Providers take each key once (14.4). */
-  key: string;
-  orgId: OrgId;
-  /** The cycle's start date. */
-  cycle: LocalDate;
-  kind: RatedLineKind;
-  quantity: number;
-  unitPrice: Money;
+export interface SoldItem {
+  /** key@version, such as `starter-month-cad@1`. */
+  id: string;
+  /** What the payment page and the receipt call it, such as `Starter`. */
+  name: string;
+  /** Null: paid once. */
+  interval: BillingInterval | null;
   amount: Money;
-  callId: CallId | null;
-  at: Date;
 }
 
-/** What the provider made of one reported line: `billing_ledger.provider reference` (14.7), for tracing (BL-9). */
-export interface ReportedLine {
-  key: string;
-  /** The provider's meter event or charge ID; null where the provider gives none. */
-  providerRef: string | null;
+export interface SoldLine {
+  item: SoldItem;
+  quantity: number;
 }
 
-const BillingEventBase = {
-  provider: BillingProviderIdSchema,
-  providerEventId: z.string().min(1),
-  occurredAt: z.coerce.date(),
-  /** From the metadata we set at checkout; null when the provider didn't echo it. */
-  orgId: z.string().min(1).nullable(),
-  providerCustomerId: z.string().min(1).nullable(),
-  providerSubscriptionId: z.string().min(1).nullable(),
-};
+/** What a promo code takes off, at a checkout that starts a subscription or sells a pack. */
+export interface SaleDiscount {
+  /** What the receipt calls it, such as the code. */
+  name: string;
+  off: { percent: number } | { amount: Money };
+  /** For how many of a subscription's monthly payments, the first included; null for every payment. */
+  payments: number | null;
+}
 
-/** The provider's own billing period, which on a yearly plan is a year: never the allowance cycle (BL-6). */
-const ProviderPeriod = { periodStart: z.coerce.date(), periodEnd: z.coerce.date() };
+/** What `syncCatalog` found or did about one item; an item that is right as it is isn't listed. */
+export interface CatalogChange {
+  itemId: string;
+  /** `differs`: the provider has it with another amount, which nothing repairs: it is never sold. */
+  action: 'create' | 'retire' | 'differs';
+  detail: string;
+}
 
-/** An invoice's period; null for a charge that has none. */
-const InvoicePeriod = { periodStart: z.coerce.date().nullable(), periodEnd: z.coerce.date().nullable() };
+export interface CheckoutRequest {
+  /** Our order. The provider answers it with the payment; the same order gets the same page again. */
+  orderId: string;
+  orgId: OrgId;
+  /** From `saveCustomer`. */
+  customerId: string;
+  /** Items paid each month or year start a subscription at a provider with `renewals`. */
+  lines: readonly SoldLine[];
+  discount: SaleDiscount | null;
+  /** Null at a provider with `salesTax`, which adds it itself. */
+  tax: Money | null;
+  /** Whether a one-off purchase keeps the card for later charges. A subscription always does. */
+  keepCard: boolean;
+  /** Where the customer goes after paying, and after giving up. Neither says anything about the payment. */
+  returnUrl: string;
+  cancelUrl: string;
+  /** When the page stops taking the payment: 30 minutes to a day from now. */
+  expiresAt: Date;
+}
 
-/**
- * A provider webhook, normalized. Stored once by `providerEventId` (14.7 `billing_provider_events`)
- * and applied in order per subscription by `billing.reconcile` (14.6, 14.8). It never leaves Voice,
- * so it stays camelCase; the schema reads it back from storage, turning its timestamps into Dates.
- */
-export const BillingEventSchema = z.discriminatedUnion('type', [
-  z.strictObject({ ...BillingEventBase, type: z.literal('checkout.completed'), priceId: z.string().min(1) }),
-  z.strictObject({
-    ...BillingEventBase,
-    ...ProviderPeriod,
-    type: z.literal('subscription.active'),
-    priceId: z.string().min(1),
-  }),
-  z.strictObject({
-    ...BillingEventBase,
-    ...ProviderPeriod,
-    type: z.literal('subscription.updated'),
-    priceId: z.string().min(1),
-  }),
-  z.strictObject({ ...BillingEventBase, type: z.literal('subscription.past_due') }),
-  z.strictObject({ ...BillingEventBase, type: z.literal('subscription.canceled'), endsAt: z.coerce.date() }),
-  z.strictObject({
-    ...BillingEventBase,
-    ...InvoicePeriod,
-    type: z.literal('invoice.paid'),
-    invoiceId: z.string().min(1),
-    amount: MoneySchema,
-    tax: MoneySchema,
-    url: z.string().nullable(),
-  }),
-  z.strictObject({
-    ...BillingEventBase,
-    ...InvoicePeriod,
-    type: z.literal('invoice.failed'),
-    invoiceId: z.string().min(1),
-    amount: MoneySchema,
-  }),
-]);
-export type BillingEvent = z.infer<typeof BillingEventSchema>;
-export type BillingEventType = BillingEvent['type'];
+/** A page of the provider's. With `fields`, it is opened by posting them as a form. */
+export interface ProviderPage {
+  url: string;
+  fields: Readonly<Record<string, string>> | null;
+}
+
+export interface CheckoutPage extends ProviderPage {
+  checkoutId: string;
+}
+
+export interface ChargeRequest {
+  /** Our order; the same order is charged once. */
+  orderId: string;
+  orgId: OrgId;
+  customerId: string;
+  /** What the receipt says, such as `Pro instead of Starter`. */
+  description: string;
+  amount: Money;
+  /** Null at a provider with `salesTax`. */
+  tax: Money | null;
+}
+
+export interface RefundRequest {
+  /** Our refund; the same refund is paid once. */
+  refundId: string;
+  chargeId: string;
+  /** What goes back, before tax: no more than what is left of the charge. The tax on it goes back too. */
+  amount: Money;
+  /** Null at a provider with `salesTax`. */
+  tax: Money | null;
+  /** What the credit note says. */
+  reason: string;
+}
+
+// What the provider holds -------------------------------------------------------------------------------
+
+export const PROVIDER_RECORD_KINDS = ['checkout', 'charge', 'subscription', 'refund', 'dispute'] as const;
+export const ProviderRecordKindSchema = z.enum(PROVIDER_RECORD_KINDS);
+export type ProviderRecordKind = z.infer<typeof ProviderRecordKindSchema>;
+
+/** One record at the provider, by the provider's own ID. */
+export interface ProviderRef {
+  kind: ProviderRecordKind;
+  id: string;
+}
+
+export interface CheckoutRecord {
+  kind: 'checkout';
+  id: string;
+  orderId: string | null;
+  orgId: OrgId | null;
+  /** `paid`: the money is there, or nothing was due. `open` also while a slow payment is on its way. */
+  status: 'open' | 'paid' | 'expired';
+  customerId: string | null;
+  /** What it charged; null until then, and when nothing was due. */
+  chargeId: string | null;
+  /** The subscription it started, at a provider with `renewals`. */
+  subscriptionId: string | null;
+}
+
+export interface ChargeRecord {
+  kind: 'charge';
+  id: string;
+  orgId: OrgId | null;
+  /** The order it is for; null for a renewal. */
+  orderId: string | null;
+  /** The subscription whose period it pays, at a provider with `renewals`. */
+  subscriptionId: string | null;
+  customerId: string | null;
+  /**
+   * - `waiting`: not tried yet, such as a renewal the provider announced.
+   * - `failed`: tried and refused; `retryAt` when the provider tries again.
+   * - `void`: given up, by us or by the provider.
+   */
+  status: 'waiting' | 'paid' | 'failed' | 'void';
+  /** Before tax, less any discount. */
+  amount: Money;
+  tax: Money;
+  /** What refunds and disputes name; null until a payment was tried. */
+  paymentId: string | null;
+  /** Why it was refused: `card` for the card, `confirm` when the bank wants its holder to confirm it. */
+  failure: 'card' | 'confirm' | null;
+  retryAt: Date | null;
+  /** Where the customer pays it by hand while it isn't paid. */
+  payUrl: string | null;
+  /** The receipt's number and page. */
+  number: string | null;
+  receiptUrl: string | null;
+  /** What a subscription's charge pays for; null for any other. */
+  period: { start: Date; end: Date } | null;
+  createdAt: Date;
+  paidAt: Date | null;
+}
+
+export interface SubscriptionRecord {
+  kind: 'subscription';
+  id: string;
+  orgId: OrgId | null;
+  /** The order that started it. */
+  orderId: string | null;
+  customerId: string;
+  /** `late`: its last charge isn't paid. */
+  status: 'active' | 'late' | 'ended';
+  /** What the next renewal charges. */
+  lines: ReadonlyArray<{ itemId: string | null; quantity: number }>;
+  period: { start: Date; end: Date };
+  /** It ends at the period's end instead of renewing. */
+  cancels: boolean;
+  paused: boolean;
+  endedAt: Date | null;
+}
+
+export interface RefundRecord {
+  kind: 'refund';
+  id: string;
+  /** Ours; null for one made at the provider by hand. */
+  refundId: string | null;
+  paymentId: string | null;
+  status: 'waiting' | 'paid' | 'failed';
+  /** With the tax that went back. */
+  total: Money;
+  createdAt: Date;
+}
+
+export interface DisputeRecord {
+  kind: 'dispute';
+  id: string;
+  paymentId: string | null;
+  /** `won`: the payment stays. A question from the bank that takes no money is `open`, then `won`. */
+  status: 'open' | 'won' | 'lost';
+  /** With tax. */
+  total: Money;
+  createdAt: Date;
+}
+
+export type ProviderRecord = CheckoutRecord | ChargeRecord | SubscriptionRecord | RefundRecord | DisputeRecord;
+
+/** A webhook, checked: something about this record changed. */
+export interface ProviderMessage {
+  /** The provider's ID of the message, which is the same when it sends it again. */
+  id: string;
+  /** What the provider calls it, for the operator's pages. */
+  type: string;
+  occurredAt: Date;
+  about: ProviderRef;
+}
+
+// The interface -----------------------------------------------------------------------------------------
+
+/** What a subscription does at the end of its paid period, and from then on. */
+export interface RenewalTerms {
+  /** What it charges next. Changing it charges nothing now and keeps the renewal date. */
+  lines: readonly SoldLine[];
+  /** End then, instead of renewing. */
+  cancel: boolean;
+  /** Charge nothing until this is false again. */
+  paused: boolean;
+}
+
+/** Subscriptions the provider renews by itself. */
+export interface ProviderRenewals {
+  /**
+   * Makes the subscription's next renewal as `terms` say, whatever they were: the same terms twice change
+   * nothing, and an earlier choice is dropped. Nothing is charged or credited now, also when the next
+   * period is of another length.
+   */
+  set(subscriptionId: string, terms: RenewalTerms): Promise<SubscriptionRecord>;
+  /** Ends it now. Gives no money back: `refund` does. One that has ended already stays as it is. */
+  end(subscriptionId: string): Promise<void>;
+  /** Tries a renewal's charge that is `waiting` now, instead of when the provider would have. */
+  collect(chargeId: string): Promise<ChargeRecord>;
+}
 
 export interface BillingProvider {
   readonly id: BillingProviderId;
+  /** Null until its keys are set: then every method fails as `auth` and nothing can be bought. */
+  readonly mode: BillingProviderMode | null;
+  /** Whether it works out and adds the sales tax. When false, the caller gives the tax of each charge. */
+  readonly salesTax: boolean;
+  /** Null when the provider can't renew subscriptions: `billing.renewals` charges each period instead. */
+  readonly renewals: ProviderRenewals | null;
+
   /**
-   * When the provider takes usage (14.2): as it happens (Polar, Stripe meter events), or once at the
-   * cycle's close (Paddle's one-time charges). `billing.report` follows it (14.8).
+   * Compares the provider's catalog with ours, and without `dryRun` makes it follow: what is missing is
+   * created, and what isn't in `items` any more is taken off sale. A provider with no catalog of its own
+   * answers no changes. Selling an item the provider doesn't have yet creates it too.
    */
-  readonly usageTiming: 'as_it_happens' | 'cycle_close';
-  syncCatalog(catalog: Catalog, options: { dryRun: boolean }): Promise<CatalogDiff>;
-  /** Returns the provider's customer ID, creating the customer once. */
-  ensureCustomer(account: BillingAccount, contact: { email: string; name: string }): Promise<string>;
+  syncCatalog(items: readonly SoldItem[], options: { dryRun: boolean }): Promise<CatalogChange[]>;
+
+  /** Keeps the customer's name and address for receipts, creating the customer when `customerId` is null. */
+  saveCustomer(customer: { customerId: string | null; orgId: OrgId; name: string; email: string }): Promise<string>;
+
+  /** A page of the provider's where the customer enters the card and pays. No card data ever reaches us. */
+  checkout(request: CheckoutRequest): Promise<CheckoutPage>;
+
   /**
-   * A checkout page for a new subscription, or `changed` when an existing one moved to the price. A
-   * move withdraws a pending cancellation, as `changePlan` with `now` does.
+   * Charges the customer's saved card now, with nobody present. A refused charge isn't an error: it comes
+   * back `failed`, with `payUrl` where the customer can pay it by hand. No card on file is `failed` too.
    */
-  checkout(input: {
-    account: BillingAccount;
-    priceId: string;
-    discountCode?: string;
-    returnUrl: string;
-  }): Promise<{ url: string } | { changed: true }>;
+  charge(request: ChargeRequest): Promise<ChargeRecord>;
+
+  refund(request: RefundRequest): Promise<RefundRecord>;
+
+  /** A page of the provider's where the customer changes the card and finds receipts, and nothing else. */
+  customerPage(input: { customerId: string; returnUrl: string }): Promise<ProviderPage>;
+
+  /** The record as it is now; null when the provider has none with this ID. */
+  read(ref: ProviderRef): Promise<ProviderRecord | null>;
+
+  /** Every charge created in the time from `from` until before `to`, whatever became of it. */
+  charges(from: Date, to: Date): Promise<ChargeRecord[]>;
+
   /**
-   * Upgrades `now`, prorated by the provider; downgrades at `cycle_end` (14.5). `cycle_end`, as 14.2
-   * names it, is the end of the provider's current billing period: the subscription events'
-   * `periodEnd`, a year away on a yearly plan. Never BillingAccount.cycleEnd, the monthly allowance
-   * cycle (BL-6). So the customer keeps what they paid for, every provider does it natively, and no
-   * mid-term proration is needed (QUESTIONS.md Q15).
-   *
-   * The latest choice holds. A change made `now` drops a change scheduled for `cycle_end` and
-   * withdraws a cancellation set for `cycle_end`: the subscription is no longer set to end, and the
-   * provider sends `subscription.updated`. No event names the withdrawal, so `billing.reconcile` reads
-   * a `subscription.updated` that follows a `subscription.canceled` whose `endsAt` has not passed as
-   * the cancellation withdrawn, and the account stays on its plan. A change scheduled for `cycle_end`
-   * withdraws nothing (QUESTIONS.md Q76, Q203).
+   * Checks a webhook's signature with the provider's signing secret and says which records it is about; a
+   * message about anything else is none. Throws on a bad signature, when no secret is set (never a check
+   * with an empty key), and when the time the provider signed is more than
+   * INBOUND_WEBHOOKS.REPLAY_WINDOW_MS from now, where it signs one.
    */
-  changePlan(account: BillingAccount, priceId: string, when: 'now' | 'cycle_end'): Promise<void>;
-  /**
-   * `cycle_end` as in `changePlan`: a canceled account keeps its paid plan until the provider's period
-   * ends (14.5 "Paid plan until the cycle ends", read the same way; Q15). The provider sends
-   * `subscription.canceled` at once, with `endsAt` at that period end. A plan picked `now` before
-   * then withdraws the cancellation (`changePlan`, `checkout`; Q203).
-   */
-  cancel(account: BillingAccount, when: 'now' | 'cycle_end'): Promise<void>;
-  /**
-   * Reports one account's unreported lines of one cycle: the account names the provider's customer and
-   * subscription. Idempotent by `line.key` (14.4). Returns each line's provider reference.
-   */
-  reportUsage(account: BillingAccount, lines: RatedLine[]): Promise<ReportedLine[]>;
-  /** Cards, invoices, cancellation. */
-  portalUrl(account: BillingAccount): Promise<string>;
-  /**
-   * Checks the signature and normalizes the events, for W4-BAPI's `POST /hooks/billing/<provider>`,
-   * which passes the provider's webhook signing secret (14.6). Throws when `secret` is empty, without
-   * checking anything: never a check with an empty key, which a forger can sign with too, so a
-   * provider with no secret set takes no webhook (14.9; QUESTIONS.md Q2). Throws on a bad signature,
-   * and when the time the provider signed is more than INBOUND_WEBHOOKS.REPLAY_WINDOW_MS before or
-   * after now (12 "5-minute replay window").
-   */
-  parseWebhook(req: Request, secret: string): Promise<BillingEvent[]>;
+  webhook(request: Request): Promise<ProviderMessage[]>;
+
   /** A read-only API check (13.4). Throws a VendorError. */
   check(): Promise<void>;
 }

@@ -11,7 +11,7 @@ The build plan for the approved [billing design](../design/billing-design.md): t
 | `packages/contracts/src/domains/billing-catalog.ts` | The catalog's schema, the features and the credit events |
 | `packages/contracts/src/domains/billing-limits.ts` | `BillingLimits`: what an organization may still use, holds, and what each use costs. The fake and the suite |
 | `packages/contracts/src/domains/entitlements.ts` | `Entitlements`: what an organization's tier allows now |
-| `packages/contracts/src/vendors/billing-provider.ts` | `BillingProvider`, with `capabilities` |
+| `packages/contracts/src/vendors/billing-provider.ts` | `BillingProvider`: Stripe and Authorize.net, with what each can't do by itself |
 | `modules/billing/service` | `catalog.json`, the credit ledger, the limits, entitlements, trials, promo codes, orders, payment messages, the routes and jobs. `modules/billing/limits` moved here: the limits decide under the ledger's own lock |
 | `packages/adapters/billing-stripe`, `billing-authorizenet` | One provider each |
 

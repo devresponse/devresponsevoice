@@ -150,6 +150,8 @@ Routes (`OutboundRoute`):
 
 ### Q15. What shapes does billing use?
 
+**Superseded** by Q281 to Q286 (the billing design of 30 December 2026): usage is rated in credits and never sent to the provider, and `billing/catalog.json` has a schema of its own.
+
 **Design.** 14.3 makes the catalog a JSON file (`billing/catalog.json`), 14.4 rates usage into our own ledger, and 14.2 has Polar and Stripe take usage as it happens and Paddle at the cycle's close. 14.7 stores each provider event and one `price_id` per account, and BL-5 never changes a sold price. 14.2 and 14.5 apply downgrades and cancellations "at cycle end", while BL-6 makes the allowance cycle monthly, also on yearly plans.
 
 **Reading.**
@@ -627,11 +629,15 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 ### Q75. How does `syncCatalog` map the catalog onto a provider?
 
+**Superseded** by Q286.
+
 **Design.** 14.3 has plan and apply, BL-5 never changes a sold price, and 14.7 stores each price version's provider ID. Nothing maps plans, prices and meters onto a provider's products.
 
 **Reading.** A product per plan; a price per price version, for plan prices and the other prices alike; and a meter per ledger kind, only on providers that take usage as it happens. A catalog that `CatalogSchema` refuses, or that changes a held price version in place, is refused whole before anything changes, on a dry run too, so `drv ops billing plan` shows the error before `apply`; the suite requires a rejection, and the fake throws `invalid_request`. The extras a sold price sells are part of it: changing them in place is refused and needs a new version. Only their set counts, so reordering them is no change (the fake's own tests). `retired` archives a price, and renaming a plan updates its product. The suite's catalog leaves out Free and Enterprise, so it doesn't pin how providers handle them.
 
 ### Q76. What may `checkout`, `changePlan` and `cancel` assume?
+
+**Superseded** by Q286.
 
 **Design.** 14.2: checkout returns a page or `changed`. 14.5: upgrades apply now, downgrades at the cycle's end, and canceled accounts keep the paid plan until the cycle ends.
 
@@ -639,11 +645,15 @@ This replaces the earlier reading (the platform's account only, the binding igno
 
 ### Q77. How is usage grouped at the provider?
 
+**Superseded** by Q286: no usage is reported to a provider.
+
 **Design.** 14.2: Polar and Stripe take usage as it happens, Paddle at the cycle's close. 14.4: reporting is idempotent by line key. BL-9: each line keeps the provider's reference.
 
 **Reading.** One `reportUsage` call carries one organization's lines for one cycle, in the account's currency (`invalid_request` otherwise). Taken as it happens, each new line is one meter event; at the cycle's close, each kind is one charge for the new lines in the call. Lines already taken keep their reference, and every line gets one back.
 
 ### Q78. What signature do the billing fake's webhooks use?
+
+**Superseded** by Q286, except for the signature of the fake, which stays as described.
 
 **Design.** 14.6 and 14.9: `parseWebhook` checks the signature and throws on a bad one; 12 gives a 5-minute replay window. Each provider signs differently, and phase 0 records real traffic (20.1 row 1).
 
@@ -1525,6 +1535,8 @@ The English wording above is Yuri's decision of 8 December 2026. **Decided** (Yu
 
 ### Q203. What happens to a cancellation set for the cycle's end when the customer picks a plan again?
 
+**Superseded** by Q286: `ProviderRenewals.set` says what the next renewal does, so the latest choice holds.
+
 **Design.** 14.5: a canceled account keeps its paid plan until the cycle ends. 14.2: `checkout` on a live subscription answers `changed`. 14.6 names `subscription.canceled` and `subscription.updated`, and no event for a withdrawn cancellation. Q76 says only that a change made now drops a scheduled change.
 
 **Reading.** The latest choice holds, as in Q76. A plan picked now, by `changePlan` with `now` or by `checkout` on a live subscription, withdraws a cancellation set for `cycle_end`: the subscription is no longer set to end, and it renews. The provider sends `subscription.updated`, after the `subscription.canceled` it sent when the cancellation was made. No event names the withdrawal, so `billing.reconcile` (W4-BAPI) reads a `subscription.updated` that follows a `subscription.canceled` whose `endsAt` has not passed as the cancellation withdrawn, and keeps the account on its plan. A change only scheduled for `cycle_end` withdraws nothing, and the subscription still ends. `BillingProvider.changePlan`, `checkout` and `cancel` say so. The billing provider suite tests the withdrawal for both ways of picking a plan, the event, and the renewal, so every adapter does the same: an adapter whose provider keeps the cancellation flag through a price change clears it in the same call. The scheduled case is the fake's own behaviour and binds no adapter.
@@ -2017,6 +2029,21 @@ A managed account whose operator switched outbound off is sent as a tier of its 
 `Enrolments` (`src/domains/enrolments.ts`) is billing's: the organization API reads the kit, writes the organization's row and calls it. The product sends its own ID of the business, a version that grows, and when the claim is final. An older version, or the same again, changes nothing, so a message may come twice or late. One organization stands for one business; another business or another product for it is a `conflict`. A lost claim is the kit's business: AlloPages suspends the organization there.
 
 The answer has the tier, its limits (AlloPages counts `directory_posts`) and the trial, so the product reads one call. `GET` answers the same later.
+
+### Q286. What does Voice ask of a payment provider?
+
+**Design.** docs/design/billing-design.md, section 9: "The provider does two things: charge a fixed amount, and tell us what happened. Everything else is ours." Stripe is live and Authorize.net second.
+
+**Reading.** `BillingProvider` (`src/vendors/billing-provider.ts`) sells the items we name: a price per key and version, paid once, each month or each year. Tiers, credits, codes, trials and the account's state stay in our tables.
+
+- **Our order names the sale.** `checkout`, `charge` and `refund` carry our ID, and the same ID is never charged or paid back twice. The provider answers our ID with its record.
+- **A webhook is a hint.** `webhook` checks the signature and says which record to look at (`ProviderMessage.about`), and `read` answers that record as it is now. So a late, repeated or reordered message does no harm, no personal details are stored with it, and the job that asks by itself when no message came shares the code.
+- **What a provider can't do is said, not hidden.** `renewals` is null where we must charge every period ourselves, and `salesTax` false where we must work out the tax. Authorize.net has neither: its recurring billing can't charge taxes that change or take part in our upgrades.
+- **An upgrade is a charge of ours** (`charge`), and then `renewals.set` with what the subscription charges from the next period on. A provider's own proration is never used, so a second provider gives the customer the same price.
+- **A refused card is an answer, not an error.** `charge` comes back `failed` with a page where the customer can pay by hand, and doesn't count toward the provider's breaker.
+- **`mode` is null until the keys are set.** Every method then fails as `auth`, and Voice says that payments aren't set up yet.
+
+The suite has four optional features: `renewals`, `disputes`, `failures` and `signed-time` (Authorize.net signs no time).
 
 ## Open items
 

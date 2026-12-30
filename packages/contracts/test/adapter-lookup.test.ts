@@ -294,11 +294,11 @@ describe('FakeAdapterLookup test controls', () => {
 
   it('makes payments manual too: only an operator moves new checkouts (7.1 "Payments: Operator")', () => {
     expect(MANUAL_ONLY_DEPENDENCIES).toEqual(['carrier.numbers', 'payments']);
-    expect(fakeBinding('payments', ['polar', 'paddle']).mode).toBe('manual');
-    expect(() => fakeBinding('payments', ['polar', 'paddle'], { mode: 'auto' })).toThrow();
-    const manual = fakeBinding('payments', ['polar', 'paddle']);
+    expect(fakeBinding('payments', ['stripe', 'authorizenet']).mode).toBe('manual');
+    expect(() => fakeBinding('payments', ['stripe', 'authorizenet'], { mode: 'auto' })).toThrow();
+    const manual = fakeBinding('payments', ['stripe', 'authorizenet']);
     expect(BindingSchema.safeParse({ ...manual, mode: 'auto' }).success).toBe(false);
-    expect(autoSwitchAllowed('payments', 'paddle')).toBe(false);
+    expect(autoSwitchAllowed('payments', 'authorizenet')).toBe(false);
     expect(autoSwitchAllowed('carrier.numbers', 'telnyx')).toBe(false);
   });
 
@@ -312,7 +312,7 @@ describe('FakeAdapterLookup test controls', () => {
     expect(autoSwitchCandidates(search, 'turbopuffer')).toEqual(['postgres']);
     expect(autoSwitchCandidates(search, 'kosha')).toEqual(['postgres']);
     expect(autoSwitchCandidates(search, 'postgres')).toEqual([]);
-    expect(autoSwitchCandidates({ dependency: 'payments', order: ['polar', 'paddle'] }, 'polar')).toEqual([]);
+    expect(autoSwitchCandidates({ dependency: 'payments', order: ['stripe', 'authorizenet'] }, 'stripe')).toEqual([]);
     expect(autoSwitchCandidates({ dependency: 'carrier.numbers', order: ['twilio', 'telnyx'] }, 'twilio')).toEqual([]);
   });
 

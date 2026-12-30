@@ -225,18 +225,22 @@ export const CheckoutSchema = z
       description: "What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it.",
     }),
     promo_code: text(40).optional(),
-    return_url: z.url().optional().meta({ description: "Where the provider's page sends the person back to." }),
+    return_url: z.url().optional().meta({
+      description: "Where the provider's page sends the person back to. The billing screen when left out.",
+    }),
   })
   .meta({ id: 'Checkout' });
+
+export const OrderKindSchema = z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number']).meta({ id: 'OrderKind' });
 
 export const BillingOrderSchema = z
   .object({
     id: Id,
-    kind: z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number']),
+    kind: OrderKindSchema,
     item: z.string().meta({ description: 'What it buys, as in `Checkout`.' }),
-    status: z.enum(['open', 'paid', 'failed', 'expired', 'canceled']).meta({
+    status: z.enum(['open', 'review', 'paid', 'failed', 'expired', 'canceled']).meta({
       description:
-        '`open` until the provider confirms the payment. Coming back from its page changes nothing by itself.',
+        "`open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it.",
     }),
     amount: Money.meta({ description: 'Before sales tax, after any promo code.' }),
     created_at: Timestamp,
@@ -277,11 +281,19 @@ export const BillingCycleSchema = z
 export const InvoiceSchema = z
   .object({
     id: Id,
-    amount: Money,
+    number: z.string().nullable().meta({ description: "The receipt's number; null until it has one." }),
+    kind: z.union([OrderKindSchema, z.literal('renewal')]).meta({ description: 'What it is for.' }),
+    description: z.string().meta({ description: 'Such as `Pro, each month`.' }),
+    amount: Money.meta({ description: 'Before sales tax, after any promo code.' }),
     tax: Money,
-    status: z.enum(['draft', 'open', 'paid', 'void', 'uncollectible']),
-    url: z.url().nullable().meta({ description: "The provider's page for the invoice." }),
+    refunded: Money.meta({ description: 'What went back, with its tax.' }),
+    status: z.enum(['open', 'paid', 'void']).meta({
+      description: '`open`: not paid yet, also when a card was refused. `void`: given up; nothing is owed.',
+    }),
+    pay_url: z.url().nullable().meta({ description: "The provider's page to pay an open one by hand." }),
+    url: z.url().nullable().meta({ description: "The provider's page for the receipt." }),
     issued_at: Timestamp,
+    paid_at: Timestamp.nullable(),
   })
   .meta({ id: 'Invoice' });
 
