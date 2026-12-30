@@ -4,7 +4,7 @@
 // Node 24, which is F5's evidence for design 19's "pg-boss on Bun" (QUESTIONS.md Q7).
 
 import type { OrgId, OrgTransaction } from '@devresponse/voice-contracts';
-import { createLogger } from '@devresponse/voice-core';
+import { createLogger, type LogFields } from '@devresponse/voice-core';
 import { inModule, orgDb, type PlatformTransaction, platformDb, withOrg, withPlatform } from '@devresponse/voice-db';
 import { ModuleEventSink, useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterAll, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
@@ -24,7 +24,8 @@ import {
 } from '../src/runner.ts';
 
 const database = useTestDatabase();
-const logger = createLogger({ level: 'error', write: () => undefined });
+const lines: LogFields[] = [];
+const logger = createLogger({ level: 'warn', write: (line) => lines.push(JSON.parse(line) as LogFields) });
 const events = new ModuleEventSink<PlatformTransaction>();
 
 const ORG: OrgId = 'org_jobs_a';
@@ -80,7 +81,7 @@ const doomed = defineJob({
   retry: { limit: 1, delaySeconds: 0, backoff: false },
   async run() {
     seen.doomed += 1;
-    if (doomedFails) throw new Error('always');
+    if (doomedFails) throw new Error('twilio: 400 +16045550123 is not valid');
   },
 });
 
@@ -254,6 +255,13 @@ describe('jobs on pg-boss', () => {
       expect(dead?.org_id).toBeNull();
       expect(dead?.data).toEqual({ job_id: id, job_name: 'sample.doomed', org_id: ORG, attempts: 2 });
       expect(seen.doomed).toBe(2);
+      // The log says why, without the number, and not under `message`, which Railway overwrites.
+      const failures = lines.filter((line) => String(line.msg).startsWith('job failed') && line.job_id === id);
+      expect(failures.map((line) => line.msg)).toEqual(['job failed; will retry', 'job failed; no retries left']);
+      for (const line of failures) {
+        expect(line.error_message).toBe('twilio: 400 [number] is not valid');
+        expect(line).not.toHaveProperty('message');
+      }
       const metrics = await runner.metrics();
       // Counts come from pg-boss's monitor pass, so only the queues' presence is checked here.
       expect(metrics.some((queue) => queue.name === 'sample.doomed')).toBe(true);
