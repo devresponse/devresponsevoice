@@ -1664,6 +1664,17 @@
                 ],
                 "description": "Another tier or period that starts with the next payment. It can be undone until then."
               },
+              "extra_numbers": {
+                "type": "integer",
+                "description": "Phone numbers bought beside the ones the tier includes."
+              },
+              "next_extra_numbers": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "How many there are from the next payment on; null while that stays the same."
+              },
               "discount": {
                 "type": [
                   "object",
@@ -1768,6 +1779,8 @@
               "ends_at",
               "next_amount",
               "next",
+              "extra_numbers",
+              "next_extra_numbers",
               "discount",
               "late",
               "new_card_by"
@@ -2618,6 +2631,90 @@
         },
         "required": [
           "price"
+        ]
+      },
+      "ExtraNumbersPreview": {
+        "type": "object",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000
+          },
+          "when": {
+            "type": "string",
+            "enum": [
+              "now",
+              "renewal",
+              "stays"
+            ],
+            "description": "`now`: more of them, at once. `renewal`: fewer, from the next payment. `stays`: as many as now; choosing it undoes a change that waits."
+          },
+          "starts_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When fewer start; null for the others."
+          },
+          "amount": {
+            "type": "object",
+            "properties": {
+              "amount_minor": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "What it charges now, before sales tax."
+          },
+          "each": {
+            "type": "object",
+            "properties": {
+              "amount_minor": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "What each one costs with every payment of the plan."
+          }
+        },
+        "required": [
+          "quantity",
+          "when",
+          "starts_at",
+          "amount",
+          "each"
+        ]
+      },
+      "ExtraNumbersPut": {
+        "type": "object",
+        "properties": {
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000,
+            "description": "How many the plan has, beside the ones it includes."
+          }
+        },
+        "required": [
+          "quantity"
         ]
       },
       "AutoTopUpPut": {
@@ -18812,6 +18909,221 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/extra-numbers": {
+      "get": {
+        "operationId": "previewExtraNumbers",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "What having this many extra phone numbers would do and charge, without doing it",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.checkout",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.billing.read",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "required": false,
+            "name": "quantity",
+            "in": "query"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtraNumbersPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "putExtraNumbers",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Set how many extra phone numbers the plan has: more at once, fewer from the next payment",
+        "description": "The added ones are charged to the plan's card now. Then there is room for them: `POST /v1/numbers` takes the number itself.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.checkout",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtraNumbersPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account, and what is charged now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangePlanResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {

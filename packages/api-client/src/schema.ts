@@ -628,6 +628,27 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/extra-numbers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What having this many extra phone numbers would do and charge, without doing it */
+        get: operations["previewExtraNumbers"];
+        /**
+         * Set how many extra phone numbers the plan has: more at once, fewer from the next payment
+         * @description The added ones are charged to the plan's card now. Then there is room for them: `POST /v1/numbers` takes the number itself.
+         */
+        put: operations["putExtraNumbers"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/invoices": {
         parameters: {
             query?: never;
@@ -3839,6 +3860,8 @@ export type components = {
                  * @description When a canceled plan ends; null otherwise.
                  */
                 ends_at: string | null;
+                /** @description Phone numbers bought beside the ones the tier includes. */
+                extra_numbers: number;
                 /** @description The last payment didn't go through. */
                 late: {
                     /**
@@ -3871,6 +3894,8 @@ export type components = {
                     amount_minor: number;
                     currency: string;
                 } | null;
+                /** @description How many there are from the next payment on; null while that stays the same. */
+                next_extra_numbers: number | null;
                 /** @description The tier it pays for, also while a late payment put the account on Free. */
                 plan: {
                     key: string;
@@ -5678,6 +5703,33 @@ export type components = {
             /** @enum {string} */
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             suspended: boolean;
+        };
+        ExtraNumbersPreview: {
+            /** @description What it charges now, before sales tax. */
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** @description What each one costs with every payment of the plan. */
+            each: {
+                amount_minor: number;
+                currency: string;
+            };
+            quantity: number;
+            /**
+             * Format: date-time
+             * @description When fewer start; null for the others.
+             */
+            starts_at: string | null;
+            /**
+             * @description `now`: more of them, at once. `renewal`: fewer, from the next payment. `stays`: as many as now; choosing it undoes a change that waits.
+             * @enum {string}
+             */
+            when: "now" | "renewal" | "stays";
+        };
+        ExtraNumbersPut: {
+            /** @description How many the plan has, beside the ones it includes. */
+            quantity: number;
         };
         Faq: {
             answer: string;
@@ -10449,6 +10501,145 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Entitlements"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    previewExtraNumbers: {
+        parameters: {
+            query?: {
+                quantity?: number | null;
+            };
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtraNumbersPreview"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putExtraNumbers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtraNumbersPut"];
+            };
+        };
+        responses: {
+            /** @description The account, and what is charged now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangePlanResult"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
