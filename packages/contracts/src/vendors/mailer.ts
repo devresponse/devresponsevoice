@@ -1,4 +1,4 @@
-// Email (7.1): Amazon SES live, Postmark the fallback, switched automatically from day one.
+// Email (7.1): Resend live, Amazon SES and Postmark behind it, switched automatically from day one.
 // Adapters: W1-SUPA. The sender address is the deployment's, set by configuration.
 
 export interface Mail {
@@ -17,7 +17,7 @@ export interface Mail {
   replyTo?: string;
   /**
    * The mail's own Message-ID, with its angle brackets, such as `<eml_1@maple.example>`, where the
-   * vendor lets the sender choose it (Postmark does; SES makes its own and answers its ID instead).
+   * vendor lets the sender choose it (Postmark does; Resend and SES make their own and answer an ID instead).
    */
   messageId?: string;
   /** In-Reply-To: the Message-ID the mail answers, so the recipient's mail client threads it. */

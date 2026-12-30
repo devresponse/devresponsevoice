@@ -1,6 +1,6 @@
 # Runbook: packages/adapters/email-ses
 
-Amazon SES is the live mailer (7.1), with Postmark as the automatic fallback. Switching back is manual.
+Amazon SES is the first fallback mailer (7.1), behind Resend and before Postmark. It takes new mail when Resend's breaker opens, once it is Ready. Switching back is manual.
 
 ## The API check fails with `auth`
 
@@ -10,7 +10,7 @@ Amazon SES is the live mailer (7.1), with Postmark as the automatic fallback. Sw
 
 ## `quota`
 
-Sending is paused, the account is suspended or shut down, or the 24-hour quota is used up. It counts toward the breaker, which moves new mail to Postmark (7.3). Read the account's status in the SES console (reputation, enforcement), fix the cause or ask AWS for a higher quota; switching back is manual.
+Sending is paused, the account is suspended or shut down, or the 24-hour quota is used up. It counts toward the breaker, which moves new mail to the next Ready mailer (7.3). Read the account's status in the SES console (reputation, enforcement), fix the cause or ask AWS for a higher quota; switching back is manual.
 
 ## `rate_limited`
 

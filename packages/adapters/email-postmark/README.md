@@ -1,6 +1,6 @@
 # packages/adapters/email-postmark
 
-`@devresponse/voice-adapter-email-postmark` (W1-SUPA; design 7.1): Postmark, the fallback mailer, as the contracts' `Mailer`, over Postmark's Email API, registered under the ID `postmark`. It sends from the operator's server; no organization holds Postmark credentials.
+`@devresponse/voice-adapter-email-postmark` (W1-SUPA; design 7.1): Postmark, the second fallback mailer, as the contracts' `Mailer`, over Postmark's Email API, registered under the ID `postmark`. It sends from the operator's server; no organization holds Postmark credentials.
 
 | Path | What |
 | --- | --- |

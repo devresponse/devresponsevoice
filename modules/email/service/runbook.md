@@ -10,7 +10,7 @@ A 401 means the secret is missing or different; a 404, a route token no mailbox 
 
 ## Send from the organization's own address
 
-Mail goes from the mailbox itself only when its domain is one the vendors may send from: verify the domain in SES (and Postmark, the fallback), then add it to `EMAIL_SENDING_DOMAINS` on the runner and the edge. Mailboxes added after that are verified; one added before is verified by deleting and adding it again (a mailbox with mail is disabled, and adding the address again enables it). Until then mail goes from the adapter's sender (`SES_FROM`) with Reply-To the mailbox.
+Mail goes from the mailbox itself only when its domain is one the vendors may send from: verify the domain in Resend (and in SES or Postmark, where one is set up as the fallback), then add it to `EMAIL_SENDING_DOMAINS` on the runner and the edge. Mailboxes added after that are verified; one added before is verified by deleting and adding it again (a mailbox with mail is disabled, and adding the address again enables it). Until then mail goes from the adapter's sender (`RESEND_FROM`) with Reply-To the mailbox.
 
 ## Bounces and complaints
 

@@ -66,6 +66,7 @@ import {
   stateFile,
   type Tools,
   uiStateFrom,
+  voiceSettingsFrom,
 } from '../src/prototype-deploy.ts';
 import { childEnv, commandFor, installHint } from '../src/run-program.ts';
 import { PLATFORM_VARIABLES } from '../src/topology.ts';
@@ -279,10 +280,15 @@ describe("the kit's email", () => {
   // share the prefix but are Voice's, declared by modules/email/service and never read by the kit.
   const VOICE_EMAIL = new Set(['EMAIL_INBOUND_SECRET', 'EMAIL_SENDING_DOMAINS']);
   const isEmail = (name: string) => /^(EMAIL_|RESEND_|MAILGUN_)/.test(name) && !VOICE_EMAIL.has(name);
+  // Voice's Resend adapter reads its own RESEND_* on the edge and the runner, which name them, unset.
+  const onService = (name: string, node: { variables?: Record<string, unknown> | null }) =>
+    Object.keys(node.variables ?? {}).filter(
+      (variable) => isEmail(variable) && !(name !== 'kit' && VOICE_FILE_SETTINGS.includes(variable)),
+    );
 
   it('is off without a provider: no service has an email variable, which the kit would refuse empty', async () => {
     for (const [name, node] of await definition()) {
-      expect({ name, email: Object.keys(node.variables ?? {}).filter(isEmail) }).toEqual({ name, email: [] });
+      expect({ name, email: onService(name, node) }).toEqual({ name, email: [] });
     }
   });
 
@@ -301,8 +307,7 @@ describe("the kit's email", () => {
         .sort(),
     ).toEqual(['EMAIL_FROM', 'EMAIL_PROVIDER', 'RESEND_API_KEY']);
     for (const [name, node] of resend) {
-      if (name !== 'kit')
-        expect({ name, email: Object.keys(node.variables ?? {}).filter(isEmail) }).toEqual({ name, email: [] });
+      if (name !== 'kit') expect({ name, email: onService(name, node) }).toEqual({ name, email: [] });
     }
     const mailgun = await definition(
       false,
@@ -623,6 +628,8 @@ const VOICE_FILE_SETTINGS = [
   'R2_DELETION_LOG_BUCKET',
   'R2_DELETION_LOG_ACCESS_KEY_ID',
   'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+  'RESEND_FROM',
+  'RESEND_API_KEY',
   'SES_FROM',
   'SES_REGION',
   'SES_CONFIGURATION_SET',
@@ -2411,13 +2418,15 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
     R2_DELETION_LOG_ACCESS_KEY_ID: 'made-up-log-key-id',
     R2_DELETION_LOG_SECRET_ACCESS_KEY: 'made-up-log-secret',
   };
-  const SES = { SES_FROM: 'DevResponse <alerts@devresponse.com>' };
+  const SENDER = 'DevResponse <alerts@devresponse.com>';
+  const SES = { SES_FROM: SENDER };
   const SES_KEYS = { SES_ACCESS_KEY_ID: 'made-up-ses-key-id', SES_SECRET_ACCESS_KEY: 'made-up-ses-secret' };
   const SECRET_SETTINGS = [
     'R2_ACCESS_KEY_ID',
     'R2_SECRET_ACCESS_KEY',
     'R2_DELETION_LOG_ACCESS_KEY_ID',
     'R2_DELETION_LOG_SECRET_ACCESS_KEY',
+    'RESEND_API_KEY',
     'SES_ACCESS_KEY_ID',
     'SES_SECRET_ACCESS_KEY',
     'POSTMARK_SERVER_TOKEN',
@@ -2517,6 +2526,12 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
         STORAGE_KEYS,
         /R2_SECRET_ACCESS_KEY is a secret: move it to the secrets file/,
       ],
+      [{ RESEND_FROM: SENDER }, {}, /RESEND_FROM is set, but RESEND_API_KEY is empty/],
+      [
+        { RESEND_FROM: 'alerts@example.com' },
+        { RESEND_API_KEY: RESEND_KEY },
+        /RESEND_FROM must be on a domain verified/,
+      ],
       [{ SES_FROM: 'alerts@example.com' }, SES_KEYS, /SES_FROM must be on a domain verified/],
       [{ ...SES, SES_REGION: 'Canada' }, SES_KEYS, /SES_REGION: an AWS region/],
       [{ OBSERVABILITY_PAGE_EMAILS: 'not an address' }, {}, /OBSERVABILITY_PAGE_EMAILS: item 1 is not valid/],
@@ -2532,6 +2547,25 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
     }
   });
 
+  it("shares one Resend key between the kit's email and Voice's, and leaves Voice's off without its sender", async () => {
+    const { files } = await initialised();
+    // The key is on one line of the secrets file, whoever uses it.
+    expect(readFileSync(secretsFile(files), 'utf8').match(/^RESEND_API_KEY=/gm)).toHaveLength(1);
+    expect(voiceSettingsFrom(RESEND, { RESEND_API_KEY: RESEND_KEY })).toEqual({ values: {}, on: [], problems: [] });
+    setLines(settingsFile(files), { ...HOSTS, ...RESEND, RESEND_FROM: SENDER });
+    setLines(secretsFile(files), { RESEND_API_KEY: RESEND_KEY });
+    const { tools, calls, lines } = fakeTools({ responses: uiKitResponses() });
+    await new Deployment(files, tools).up();
+    const values = JSON.parse(appliesIn(calls)[0]?.env?.PROTOTYPE_VALUES ?? '{}') as Record<string, string>;
+    expect(values).toMatchObject({
+      'kit.RESEND_API_KEY': RESEND_KEY,
+      'edge.RESEND_API_KEY': RESEND_KEY,
+      'edge.RESEND_FROM': SENDER,
+    });
+    for (const call of calls) expect(call.args.join(' ')).not.toContain(RESEND_KEY);
+    expect(lines).toContain(`  Voice email: Resend, from ${SENDER}`);
+  });
+
   it("doctor names what to fix in them, and says which of Voice's parts are off", async () => {
     const { files } = await initialised();
     setLines(settingsFile(files), { ...HOSTS, R2_BUCKET: 'voice-files-demo', ...SES });
@@ -2543,7 +2577,8 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
         /^FIX +Voice's file storage and deletion log \(Cloudflare R2\): R2_BUCKET is set, but /.test(l),
       ),
     ).toBe(true);
-    expect(fake.lines).toContain("ok   Voice's email (Amazon SES): from DevResponse <alerts@devresponse.com>");
+    expect(fake.lines).toContain("ok   Voice's fallback email (Amazon SES): from DevResponse <alerts@devresponse.com>");
+    expect(fake.lines.some((l) => /^note +Voice's email \(Resend\): off/.test(l))).toBe(true);
     expect(fake.lines.some((l) => /^note +Voice's fallback email \(Postmark\): off/.test(l))).toBe(true);
     expect(fake.lines.some((l) => /^note +Voice's pages and daily digest: off/.test(l))).toBe(true);
   });

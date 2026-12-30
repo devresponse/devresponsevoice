@@ -5,11 +5,12 @@
 // instance per process serves every lookup. No adapter needs its settings to be built: a missing
 // setting fails the adapter's calls, naming it (each adapter's README).
 //
-// The binding of each dependency (`ops.vendor_bindings`, seeded by the ops baseline in db/migrations)
+// The binding of each dependency (`ops.vendor_bindings`, seeded by the ops migrations in db/migrations)
 // names which of these is live.
 
 import { twilioCarrierFactory } from '@devresponse/voice-adapter-carrier-twilio';
 import { createPostmarkMailer } from '@devresponse/voice-adapter-email-postmark';
+import { createResendMailer } from '@devresponse/voice-adapter-email-resend';
 import { createSesMailer } from '@devresponse/voice-adapter-email-ses';
 import { createCohereEmbedder } from '@devresponse/voice-adapter-embed-cohere';
 import { openAiEmbedderFactory } from '@devresponse/voice-adapter-embed-openai';
@@ -45,6 +46,7 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
   const { credentials, logger, now } = options;
   const engine = gptLiveFactory({ credentials, now });
   const carrier = twilioCarrierFactory({ credentials, now });
+  const resend = createResendMailer();
   const ses = createSesMailer();
   const postmark = createPostmarkMailer();
   const anthropic = createAnthropicTextModel({ ...anthropicSettingsFromEnv(), logger });
@@ -60,7 +62,7 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
     'voice.outbound': { 'gpt-live': engine },
     carrier: { twilio: carrier },
     'carrier.numbers': { twilio: carrier },
-    email: { ses: () => ses, postmark: () => postmark },
+    email: { resend: () => resend, ses: () => ses, postmark: () => postmark },
     'llm.jobs': { openai: openAiTextModelFactory({ credentials, logger }), anthropic: () => anthropic },
     'llm.chat': { openai: openAiChatModelFactory({ credentials }), anthropic: () => anthropicChat },
     embeddings: { openai: openAiEmbedderFactory({ credentials }), cohere: () => cohere, voyage: () => voyage },

@@ -17,6 +17,7 @@
   "dependencies": {
     "@devresponse/voice-adapter-carrier-twilio": "workspace:*",
     "@devresponse/voice-adapter-email-postmark": "workspace:*",
+    "@devresponse/voice-adapter-email-resend": "workspace:*",
     "@devresponse/voice-adapter-email-ses": "workspace:*",
     "@devresponse/voice-adapter-embed-cohere": "workspace:*",
     "@devresponse/voice-adapter-embed-openai": "workspace:*",

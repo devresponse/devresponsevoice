@@ -280,7 +280,7 @@ export async function startConnectorStack(
       'voice.outbound': { 'gpt-live': (bind) => engine.bound(bind) },
       carrier: { twilio: (bind) => numbers.bound(bind) },
       'carrier.numbers': { twilio: (bind) => numbers.bound(bind) },
-      email: { ses: () => new FakeMailer({ id: 'ses' }), second: () => new FakeMailer({ id: 'second' }) },
+      email: { resend: () => new FakeMailer({ id: 'resend' }), second: () => new FakeMailer({ id: 'second' }) },
       'llm.jobs': { openai: (bind) => new FakeTextModel({ id: 'openai', vendor: 'openai', credentials }).bound(bind) },
       'llm.chat': { openai: (bind) => new FakeChatModel({ id: 'openai', vendor: 'openai' }).bound(bind) },
       embeddings: { openai: (bind) => new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials }).bound(bind) },

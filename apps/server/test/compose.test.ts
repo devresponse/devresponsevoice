@@ -90,7 +90,7 @@ const FIRST_BINDINGS: Readonly<Record<string, string>> = {
   'voice.outbound': 'gpt-live',
   carrier: 'twilio',
   'carrier.numbers': 'twilio',
-  email: 'ses',
+  email: 'resend',
   'llm.jobs': 'openai',
   'llm.chat': 'openai',
   embeddings: 'openai',

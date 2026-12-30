@@ -642,7 +642,10 @@ async function twoMailers(): Promise<void> {
     inModule(tx, 'ops', (trx) =>
       trx
         .updateTable('ops.vendor_bindings')
-        .set({ adapter_order: ['ses', 'second'], levels: JSON.stringify({ ses: 'live', second: 'coded' }) as never })
+        .set({
+          adapter_order: ['resend', 'second'],
+          levels: JSON.stringify({ resend: 'live', second: 'coded' }) as never,
+        })
         .where('dependency', '=', 'email')
         .execute(),
     ),
@@ -743,7 +746,7 @@ describe("the operator's connector", () => {
         steps: [{ action: 'failoverVendor', dependency: 'email', reason: 'A drill.' }],
         idempotency_key: 'switch-mail-001',
       });
-      expect(asked.steps[0].now).toMatchObject({ dependency: 'email', active_adapter: 'ses' });
+      expect(asked.steps[0].now).toMatchObject({ dependency: 'email', active_adapter: 'resend' });
       const switched = await run('switch_vendor', 'failoverVendor', { dependency: 'email', reason: 'A drill.' });
       expect(switched.data.active_adapter).toBe('second');
       // Back only once the first vendor has been healthy for 15 minutes (7.3): Claude reads that.
