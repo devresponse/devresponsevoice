@@ -1755,6 +1755,108 @@
               "late"
             ],
             "description": "What the organization pays for its tier; null on Free, on a trial and on an agreed tier."
+          },
+          "auto_top_up": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "pack": {
+                "type": "string",
+                "description": "The `id` of the pack it buys."
+              },
+              "pack_credits": {
+                "type": "number",
+                "minimum": 0
+              },
+              "pack_amount": {
+                "type": "object",
+                "properties": {
+                  "amount_minor": {
+                    "type": "integer"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount_minor",
+                  "currency"
+                ],
+                "additionalProperties": false,
+                "description": "What each one costs, before sales tax."
+              },
+              "below_credits": {
+                "type": "number",
+                "minimum": 0,
+                "description": "It buys when fewer credits than this are left."
+              },
+              "month_max": {
+                "type": "object",
+                "properties": {
+                  "amount_minor": {
+                    "type": "integer"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount_minor",
+                  "currency"
+                ],
+                "additionalProperties": false,
+                "description": "The most it charges in one month of the account, before sales tax."
+              },
+              "month_spent": {
+                "type": "object",
+                "properties": {
+                  "amount_minor": {
+                    "type": "integer"
+                  },
+                  "currency": {
+                    "type": "string",
+                    "pattern": "^[A-Z]{3}$"
+                  }
+                },
+                "required": [
+                  "amount_minor",
+                  "currency"
+                ],
+                "additionalProperties": false,
+                "description": "What it charged this month."
+              },
+              "stopped": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "card",
+                  "pack",
+                  "plan",
+                  null
+                ],
+                "description": "Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `plan`: the plan it was switched on with has ended."
+              }
+            },
+            "required": [
+              "enabled",
+              "pack",
+              "pack_credits",
+              "pack_amount",
+              "below_credits",
+              "month_max",
+              "month_spent",
+              "stopped"
+            ],
+            "description": "Null until somebody has set it up."
           }
         },
         "required": [
@@ -1776,7 +1878,8 @@
           "grace_ends_at",
           "paid_until",
           "free_until",
-          "subscription"
+          "subscription",
+          "auto_top_up"
         ]
       },
       "CreditBalance": {
@@ -2466,6 +2569,35 @@
         "required": [
           "price"
         ]
+      },
+      "AutoTopUpPut": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "pack": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100,
+            "description": "The `id` of a pack, as `/v1/billing/plans` lists it."
+          },
+          "below_credits": {
+            "type": "integer",
+            "minimum": 10,
+            "description": "Buy when fewer credits than this are left. At most what the pack holds."
+          },
+          "month_max_minor": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "maximum": 100000,
+            "description": "The most to charge in one month, in cents, before sales tax. At least one pack."
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "description": "Switching it on needs all of them; switching it off only `enabled`."
       },
       "BillingPortal": {
         "type": "object",
@@ -18654,6 +18786,104 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/auto-top-up": {
+      "put": {
+        "operationId": "putAutoTopUp",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Buy packs of credits automatically when few are left, or stop that",
+        "description": "Off until somebody who may buy for the organization switches it on: that is their agreement to charge the plan's card without them. It needs a paid plan.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.checkout",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoTopUpPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account, with how it works now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
