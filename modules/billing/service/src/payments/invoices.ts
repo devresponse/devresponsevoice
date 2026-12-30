@@ -25,13 +25,14 @@ export interface InvoiceOf {
 
 /**
  * Writes the charge down, or what changed on it. Answers the row, and whether this is the first news that
- * it is paid. A paid one stays paid: a record read a moment earlier may come after it.
+ * it is paid. A paid one stays paid: a record read a moment earlier may come after it. A refused charge
+ * that nobody can pay any more is no invoice: null.
  */
 export async function copyCharge(
   db: BillingTransaction,
   charge: ChargeRecord,
   of: InvoiceOf,
-): Promise<{ invoice: InvoiceRow; newlyPaid: boolean }> {
+): Promise<{ invoice: InvoiceRow | null; newlyPaid: boolean }> {
   const { provider } = of;
   const before = await db
     .selectFrom('billing.invoices')
@@ -54,6 +55,8 @@ export async function copyCharge(
     paid_at: paid ? (charge.paidAt ?? of.now) : null,
   };
   if (before === undefined) {
+    const isOver = (charge.status === 'failed' || charge.status === 'void') && charge.payUrl === null;
+    if (isOver) return { invoice: null, newlyPaid: false };
     const invoice = await db
       .insertInto('billing.invoices')
       .values({

@@ -191,3 +191,20 @@ What the design and the contracts left open while building the limits and then t
 - **A refused card** is tried again after 6 hours, so three refusals take half a day: time for a bank's passing trouble, and soon enough to tell the owner. The refused charge is given up at once. Nobody is there to pay it by hand, and two could be paid otherwise.
 - **A paid plan of its own.** The agreement is to charge the card of this plan. After it ended, another plan needs a new yes, so nobody who comes back a year later is charged by surprise. A canceled plan buys nothing more on its last days.
 - **A pack with a new price** is a new version, so the old one isn't sold any more: it goes off with an email, and the owner agrees to the new price.
+
+### Q28. What the design leaves open about our own renewals and sales tax
+
+**Design.** Section 6: Authorize.net is the second provider, with "our own renewals" and the sales tax ours to work out. Section 5: a failed payment keeps the tier for 7 days and ends the subscription after 30; "Sales tax" is added by the provider where it can, with rates the accountant confirms.
+
+**Reading.**
+
+- **When it is tried.** At the end of the paid period, then 1, 3, 5, 7, 14 and 21 days after the first refusal. Card networks limit how often a refused card may be tried; seven tries in 30 days are well inside that. The owner can only pay by entering a card that works, so opening that page brings the next try forward: 10 minutes later, at most once an hour.
+- **Each try is an order**, and one that was refused is given up before the next is made. So at most one can be paid, and one that turns out paid after all is found first. A refused try is no invoice: nobody can pay it any more.
+- **The period** is counted from the account's first day, so a plan of the 31st is back on the 31st after February. The one that is paid late is still the one that was due.
+- **Suspended.** Whole months that passed meanwhile are left out. The plan goes on with the month it comes back in.
+- **A payment the provider's filters hold** is neither paid nor refused. The try waits, and so does the tier, until somebody decides at the provider.
+- **A payment of nothing**, with a code that takes all of it off, renews without asking the provider.
+- **Tax by region.** A rate is one number for each province or territory, its taxes added together. All 13 must be in the setting or none: the federal tax is owed in all of them, and a forgotten one would sell without it. Elsewhere there is none. The customer says where they are; nobody checks it against the card.
+- **Without a region** a renewal still goes through, without tax and with a warning in the log. A plan must not stop because we never asked.
+- **Moving.** A new region applies from the next charge. Refunds go by the tax that was paid.
+- **On the receipt.** Authorize.net's own receipt shows one line of tax and no registration number. If the accountant wants ours on it, that is a setting of the merchant account.

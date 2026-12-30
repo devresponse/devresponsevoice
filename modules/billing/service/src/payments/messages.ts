@@ -2,7 +2,7 @@
 // sections 8 and 10). A message is stored once and answered at once; the `billing.payment` job then reads
 // the record it names and settles it (settle.ts). `billing.payments` finds, each minute, what is still to
 // be looked at: messages whose job was lost or whose provider didn't answer, orders nobody has told us
-// about, and subscriptions past their renewal or with terms the provider doesn't have.
+// about, and subscriptions to renew, past their renewal, or with terms the provider doesn't have.
 
 import { isVendorError, type OrgId, type ProviderMessage, type ProviderRecordKind } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
@@ -14,6 +14,7 @@ import { lookAtCardOrder } from './changes.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { lookAtRefund } from './refunds.ts';
+import { isOurs, renew } from './renewals.ts';
 import { lookAt } from './settle.ts';
 import { changeSubscription, sendTerms, subscriptionById } from './subscriptions.ts';
 
@@ -202,6 +203,7 @@ async function lookAtSubscription(deps: PaymentDeps, orgId: OrgId, id: string): 
   if (provider === null) return unreachable(deps, row, { subscription_id: id });
   try {
     await sendTerms(deps, orgId, id);
+    if (row.due && isOurs(row)) return await renew(deps, provider, orgId, id);
     if (row.due && row.provider_subscription_id !== null) {
       return await lookAt(deps, provider, { kind: 'subscription', id: row.provider_subscription_id });
     }

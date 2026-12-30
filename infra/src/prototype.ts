@@ -243,6 +243,7 @@ export const VOICE_SETTINGS: readonly VoiceSetting[] = [
   { name: 'STRIPE_WEBHOOK_SECRET', part: 'payments', secret: true, needed: true },
   { name: 'AUTHORIZENET_MODE', part: 'payments-second', secret: false, needed: false },
   { name: 'AUTHORIZENET_CURRENCY', part: 'payments-second', secret: false, needed: false },
+  { name: 'BILLING_TAX_RATES', part: 'payments-second', secret: false, needed: false },
   { name: 'AUTHORIZENET_API_LOGIN_ID', part: 'payments-second', secret: true, needed: true },
   { name: 'AUTHORIZENET_TRANSACTION_KEY', part: 'payments-second', secret: true, needed: true },
   { name: 'AUTHORIZENET_SIGNATURE_KEY', part: 'payments-second', secret: true, needed: true },

@@ -2,11 +2,18 @@
 // provider keeps the card; we keep the provider's ID of the customer (billing.provider_customers).
 
 import { ApiProblem } from '@devresponse/voice-api-kit';
-import { BILLING_RATE_LIMITS, DomainError, type OrgId, PeopleLookupError } from '@devresponse/voice-contracts';
+import {
+  BILLING_RATE_LIMITS,
+  DomainError,
+  type OrgId,
+  PeopleLookupError,
+  type ProviderPage,
+} from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import { askProvider, type OpenProvider, type PaymentDeps, reachableProvider, sellingProvider } from './deps.ts';
+import { tryNewCard } from './renewals.ts';
 import { liveSubscription } from './subscriptions.ts';
 
 const HOUR_MS = 3_600_000;
@@ -40,6 +47,13 @@ function customerRow(db: BillingTransaction, orgId: OrgId, provider: Held) {
     .executeTakeFirst();
 }
 
+/** The provider's ID of the organization's customer; null before its first purchase there. */
+export const knownCustomer = (deps: PaymentDeps, provider: Held, orgId: OrgId): Promise<string | null> =>
+  withOrg(deps.db, orgId, async (tx) => {
+    const row = await scoped(tx, (db) => customerRow(db, orgId, provider));
+    return row?.customer_id ?? null;
+  });
+
 /** The organization's customer at the provider, made on its first purchase. */
 export async function savedCustomer(
   deps: PaymentDeps,
@@ -68,9 +82,10 @@ export async function savedCustomer(
 
 /**
  * The provider's page for the card and the receipts: at the provider that renews the plan, or else at
- * the one of new purchases.
+ * the one of new purchases. Where we renew the plan and its payment is late, the card is tried soon after:
+ * nobody tells us that it was changed.
  */
-export async function portal(deps: PaymentDeps, orgId: OrgId, returnUrl: string): Promise<{ url: string }> {
+export async function portal(deps: PaymentDeps, orgId: OrgId, returnUrl: string): Promise<ProviderPage> {
   const subscription = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => liveSubscription(db, orgId)));
   const provider =
     subscription === undefined ? sellingProvider(deps.adapters) : reachableProvider(deps.adapters, subscription);
@@ -103,5 +118,6 @@ export async function portal(deps: PaymentDeps, orgId: OrgId, returnUrl: string)
     }),
   );
   const page = await askProvider(deps.logger, () => provider.customerPage({ customerId, returnUrl }));
-  return { url: page.url };
+  if (subscription !== undefined) await tryNewCard(deps, orgId, subscription.id);
+  return page;
 }

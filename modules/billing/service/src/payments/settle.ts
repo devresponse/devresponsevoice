@@ -25,7 +25,7 @@ import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { ensureCatalog } from '../catalog/apply.ts';
 import { priceTerms } from '../catalog/catalog.ts';
 import { grantCredits } from '../credits/ledger.ts';
-import { localDate, PERIOD_SLACK_MS } from '../months.ts';
+import { addMonths, localDate, PERIOD_SLACK_MS } from '../months.ts';
 import { addNotice } from '../notices.ts';
 import { selectRedemption, useCode } from '../promos/codes.ts';
 import { covers } from '../promos/terms.ts';
@@ -37,6 +37,7 @@ import { copyCharge, type InvoiceKind, type InvoiceRow } from './invoices.ts';
 import { packName, priceName } from './items.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { settleRefund } from './refunds.ts';
+import { isOurs, nextTry } from './renewals.ts';
 import {
   changeAccount,
   changeSubscription,
@@ -138,6 +139,7 @@ export async function settleCharge(deps: PaymentDeps, provider: OpenProvider, ch
   if (charge.orderId !== null) {
     const order = await namedOrder(deps, provider, charge);
     if (order === null) return 'ignored';
+    if (order.kind === 'renewal') return settleOwnRenewal(deps, provider, order, charge);
     if (charge.status !== 'paid') return isOnPage(order) ? 'done' : settleUnpaidOrder(deps, provider, order, charge);
     const subscription =
       charge.subscriptionId === null ? null : await provider.read({ kind: 'subscription', id: charge.subscriptionId });
@@ -190,12 +192,12 @@ interface Payment {
 }
 
 /** What the money doesn't fit; null when the order may be carried out. */
-function mismatch(order: OrderRow, { charge, subscription }: Payment): string | null {
+function mismatch(order: OrderRow, { charge, subscription }: Payment, provider: OpenProvider): string | null {
   if (charge !== null && charge.status !== 'paid') return 'not_paid';
   if (charge?.orgId != null && charge.orgId !== order.org_id) return 'another_organization';
   const paid = charge?.amount ?? { amountMinor: 0, currency: order.currency };
   if (paid.currency !== order.currency || paid.amountMinor !== Number(order.amount_minor)) return 'another_amount';
-  if (order.kind === 'plan' && subscription === null) return 'no_subscription';
+  if (order.kind === 'plan' && subscription === null && provider.renewals !== null) return 'no_subscription';
   return null;
 }
 
@@ -216,12 +218,24 @@ async function settleOrder(
     if (row === undefined) throw new Error(`the order ${order.id} is gone`);
     // An order an operator resolved stays resolved.
     if (row.status === 'paid' || row.status === 'review' || row.resolution !== null) {
-      if (payment.charge !== null) {
-        await scoped(tx, (db) => copyOrderCharge(db, deps, provider, row, payment.charge as ChargeRecord, now));
+      const { charge } = payment;
+      if (charge !== null) {
+        const { newlyPaid } = await scoped(tx, (db) => copyOrderCharge(db, deps, provider, row, charge, now));
+        // Two pages of one order can both be paid at a provider that can't close the first.
+        if (newlyPaid && charge.id !== row.charge_id) {
+          deps.logger.error('a payment needs an operator', {
+            alert: 'billing',
+            org_id: orgId,
+            order_id: row.id,
+            charge_id: charge.id,
+            reason: 'paid_twice',
+          });
+          return { outcome: 'review' as const, subscriptionId: null };
+        }
       }
       return { outcome: row.status === 'review' ? ('review' as const) : ('done' as const), subscriptionId: null };
     }
-    const problem = mismatch(row, payment) ?? (await scoped(tx, (db) => conflictOf(db, before, row)));
+    const problem = mismatch(row, payment, provider) ?? (await scoped(tx, (db) => conflictOf(db, before, row)));
     const { invoice, newlyPaid } = await scoped(tx, async (db) =>
       payment.charge === null
         ? { invoice: null, newlyPaid: false }
@@ -240,7 +254,7 @@ async function settleOrder(
       });
       return { outcome: 'review' as const, subscriptionId: null };
     }
-    const subscriptionId = await carryOut(deps, tx, before, row, payment, provider);
+    const { subscriptionId, period } = await carryOut(deps, tx, before, row, payment, provider);
     await scoped(tx, async (db) => {
       await changeOrder(db, row, {
         status: 'paid',
@@ -253,7 +267,12 @@ async function settleOrder(
       if (invoice !== null && subscriptionId !== null && invoice.subscription_id === null) {
         await db
           .updateTable('billing.invoices')
-          .set({ subscription_id: subscriptionId })
+          .set({
+            subscription_id: subscriptionId,
+            ...(period !== null && invoice.period_end === null
+              ? { period_start: period.start, period_end: period.end }
+              : {}),
+          })
           .where('org_id', '=', orgId)
           .where('id', '=', invoice.id)
           .execute();
@@ -298,7 +317,7 @@ async function copyOrderCharge(
   order: OrderRow,
   charge: ChargeRecord,
   now: Date,
-): Promise<{ invoice: InvoiceRow; newlyPaid: boolean }> {
+): Promise<{ invoice: InvoiceRow | null; newlyPaid: boolean }> {
   return copyCharge(db, charge, {
     orgId: order.org_id,
     provider,
@@ -329,15 +348,22 @@ export async function orderDescription(
   return `${await priceName(db, catalog, price)}, each ${price.period}`;
 }
 
-/** Gives what was bought. Answers the subscription it is about, if any. */
+interface CarriedOut {
+  /** What it is about, if any. */
+  subscriptionId: string | null;
+  /** What a first payment pays for. */
+  period: { start: Date; end: Date } | null;
+}
+
+/** Gives what was bought. */
 async function carryOut(
   deps: PaymentDeps,
   tx: OrgTransaction,
   before: LimitsSnapshot,
   order: OrderRow,
-  { subscription }: Payment,
+  { charge, subscription }: Payment,
   provider: OpenProvider,
-): Promise<string | null> {
+): Promise<CarriedOut> {
   const { limits } = deps;
   const orgId = tx.orgId;
   const { now } = before;
@@ -359,11 +385,11 @@ async function carryOut(
       });
       if (order.kind === 'top_up') await topUpPaid(db, orgId);
     });
-    return null;
+    return { subscriptionId: null, period: null };
   }
   if (order.kind === 'plan') {
-    if (subscription === null) throw new Error('unreachable: a plan was sold with a subscription');
-    const { period } = subscription;
+    const { period: every } = await scoped(tx, (db) => priceTerms(db, limits.catalog, order.item_id));
+    const period = subscription?.period ?? firstPeriod(charge, every, now);
     const id = newPrefixedId('bsub', now.getTime());
     await scoped(tx, async (db) => {
       const promoId = order.promo_redemption_id;
@@ -376,20 +402,20 @@ async function carryOut(
           org_id: orgId,
           provider: provider.id,
           mode: provider.mode,
-          provider_subscription_id: subscription.id,
+          provider_subscription_id: subscription?.id ?? null,
           status: 'active',
           price_id: order.item_id,
           ...discountAfter(promoId, promo?.payments ?? null),
           period_start: period.start,
           period_end: period.end,
-          next_look_at: new Date(period.end.getTime() + BILLING_PAYMENTS.RENEWAL_LOOK_MS),
+          next_look_at: nextLook(subscription === null, period.end),
         })
         .execute();
       const price = await priceTerms(db, limits.catalog, order.item_id);
       await startPaidMonth(db, before, orgId, { price, period });
     });
     await settleMonth(limits, tx, before, 'plan_started');
-    return id;
+    return { subscriptionId: id, period };
   }
   if (order.kind === 'upgrade') {
     const id = await scoped(tx, async (db) => {
@@ -409,10 +435,21 @@ async function carryOut(
       return row.id;
     });
     await settleMonth(limits, tx, before, 'plan_changed');
-    return id;
+    return { subscriptionId: id, period: null };
   }
   throw new Error(`nothing sells ${order.kind} yet`);
 }
+
+/** Where the provider keeps no period, the first starts with its payment. */
+function firstPeriod(charge: ChargeRecord | null, every: 'month' | 'year', now: Date): { start: Date; end: Date } {
+  const paidAt = charge?.paidAt ?? now;
+  const start = paidAt < now ? paidAt : now;
+  return { start, end: addMonths(start, every === 'year' ? 12 : 1) };
+}
+
+/** When to ask about the next renewal, or to make it when that is our own work. */
+const nextLook = (ours: boolean, periodEnd: Date): Date =>
+  ours ? periodEnd : new Date(periodEnd.getTime() + BILLING_PAYMENTS.RENEWAL_LOOK_MS);
 
 /** A charge to the card on file that isn't paid: refused, waiting for its holder, or given up. */
 async function settleUnpaidOrder(
@@ -427,7 +464,7 @@ async function settleUnpaidOrder(
       const row = await selectOrder(db, order.org_id, order.id);
       if (row === undefined || row.status === 'paid' || row.status === 'review') return;
       const { invoice } = await copyOrderCharge(db, deps, provider, row, charge, now);
-      if (invoice.status === 'paid') return;
+      if (invoice?.status === 'paid') return;
       if (charge.status === 'void') {
         await changeOrder(db, row, {
           status: 'canceled',
@@ -476,6 +513,45 @@ function paysNext(row: SubscriptionRow, charge: ChargeRecord): boolean {
   return period.start.getTime() >= end - PERIOD_SLACK_MS && period.end.getTime() > end + PERIOD_SLACK_MS;
 }
 
+/** A try of ours: the same as a renewal by the provider, for the period its order names. */
+async function settleOwnRenewal(
+  deps: PaymentDeps,
+  provider: OpenProvider,
+  order: OrderRow,
+  charge: ChargeRecord,
+): Promise<Outcome> {
+  const { subscription_id: id, period_start: start, period_end: end } = order;
+  if (id === null || start === null || end === null) throw new Error(`the order ${order.id} renews nothing`);
+  const row = await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => subscriptionById(db, order.org_id, id)));
+  if (row === undefined) throw new Error(`the subscription ${id} is gone`);
+  return settleRenewal(deps, provider, row, { ...charge, subscriptionId: id, period: { start, end } }, order);
+}
+
+/** What became of the order of a try, and whether that is news. One an operator settled, or that is paid already, stays. */
+async function closeTry(
+  db: BillingTransaction,
+  order: OrderRow | null,
+  charge: ChargeRecord,
+  now: Date,
+  how: { status: 'paid' | 'canceled' } | { status: 'review'; reason: string } | { status: 'failed'; until: Date },
+): Promise<boolean> {
+  const row = order === null ? undefined : await selectOrder(db, order.org_id, order.id);
+  if (row === undefined || row.status === 'paid' || row.status === 'review' || row.resolution !== null) return false;
+  if (how.status === 'failed' && row.status !== 'open') return false;
+  const until = how.status === 'failed' ? how.until : null;
+  await changeOrder(db, row, {
+    status: how.status,
+    charge_id: charge.id,
+    completed_at: how.status === 'paid' ? now : null,
+    next_look_at: until,
+    ...(until === null ? {} : { expires_at: until, reason: charge.failure ?? 'card' }),
+    ...(how.status === 'paid' ? { reason: null } : {}),
+    ...(how.status === 'review' ? { reason: how.reason } : {}),
+    ...(how.status === 'canceled' ? { reason: row.reason ?? 'given_up' } : {}),
+  });
+  return true;
+}
+
 type RenewalStep = { outcome: Outcome; next: 'nothing' | 'collect' | 'give_up' | 'send_terms' };
 
 async function settleRenewal(
@@ -483,6 +559,8 @@ async function settleRenewal(
   provider: OpenProvider,
   found: SubscriptionRow,
   charge: ChargeRecord,
+  /** The order of a try of ours. */
+  order: OrderRow | null = null,
 ): Promise<Outcome> {
   const orgId = found.org_id;
   const step = await withOrg(deps.db, orgId, async (tx): Promise<RenewalStep> => {
@@ -490,6 +568,7 @@ async function settleRenewal(
     const row = await scoped(tx, (db) => subscriptionById(db, orgId, found.id));
     if (row === undefined) throw new Error(`the subscription ${found.id} is gone`);
     if (charge.amount.amountMinor === 0 && !paysNext(row, charge)) return { outcome: 'done', next: 'nothing' };
+    const { now } = before;
     const { invoice, newlyPaid } = await scoped(tx, async (db) => {
       const price = await priceTerms(db, deps.limits.catalog, nextTerms(row).priceId);
       return copyCharge(db, charge, {
@@ -497,30 +576,49 @@ async function settleRenewal(
         provider,
         kind: 'renewal',
         description: `${await priceName(db, deps.limits.catalog, price)}, each ${price.period}`,
-        orderId: null,
+        orderId: order?.id ?? null,
         subscriptionId: row.id,
-        now: before.now,
+        now,
       });
     });
     // An older read of a charge that is paid by now says nothing new.
-    if (invoice.status === 'paid' && charge.status !== 'paid') return { outcome: 'done', next: 'nothing' };
-    if (invoice.status === 'paid' && newlyPaid) await tellPaid(deps, tx, invoice);
-    if (row.status === 'ended') {
-      if (charge.status === 'paid') return paidAfterEnd(deps, row, newlyPaid);
-      return { outcome: 'done', next: charge.status === 'void' ? 'nothing' : 'give_up' };
+    if (invoice?.status === 'paid' && charge.status !== 'paid') return { outcome: 'done', next: 'nothing' };
+    if (invoice?.status === 'paid' && newlyPaid) await tellPaid(deps, tx, invoice);
+    const close = (how: Parameters<typeof closeTry>[4]) => scoped(tx, (db) => closeTry(db, order, charge, now, how));
+    if (charge.status === 'void') {
+      await close({ status: 'canceled' });
+      return { outcome: 'done', next: 'nothing' };
     }
-    if (!paysNext(row, charge)) return { outcome: 'done', next: 'nothing' };
+    if (row.status === 'ended' || !paysNext(row, charge)) {
+      if (charge.status === 'paid') {
+        const reason = row.status === 'ended' ? 'paid_after_end' : 'paid_twice';
+        // A provider's own charge for a past period is an older one, read again.
+        if (!newlyPaid || (order === null && reason === 'paid_twice')) return { outcome: 'done', next: 'nothing' };
+        await close({ status: 'review', reason });
+        return needsOperator(deps, row, reason);
+      }
+      return { outcome: 'done', next: row.status === 'ended' || order !== null ? 'give_up' : 'nothing' };
+    }
+    const rests = row.cancel_at_end || row.paused_at !== null;
     switch (charge.status) {
       case 'paid':
+        await close({ status: 'paid' });
         return renewalPaid(deps, tx, before, row, charge);
       case 'waiting':
-        return { outcome: 'done', next: row.cancel_at_end || row.paused_at !== null ? 'give_up' : 'collect' };
-      case 'failed':
-        if (row.cancel_at_end || row.paused_at !== null) return { outcome: 'done', next: 'give_up' };
+        return { outcome: 'done', next: rests ? 'give_up' : 'collect' };
+      case 'failed': {
+        if (rests) return { outcome: 'done', next: 'give_up' };
         await renewalFailed(deps, tx, before, row);
+        if (order === null) return { outcome: 'done', next: 'nothing' };
+        const since = row.late_since ?? now;
+        const again = nextTry(since, now);
+        const ends = new Date(since.getTime() + BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS);
+        // Reading the same refusal again, as when the next try is due, puts that try off no further.
+        if (await close({ status: 'failed', until: again ?? ends })) {
+          await scoped(tx, (db) => changeSubscription(db, row, { next_look_at: again }));
+        }
         return { outcome: 'done', next: 'nothing' };
-      case 'void':
-        return { outcome: 'done', next: 'nothing' };
+      }
     }
   });
   switch (step.next) {
@@ -529,8 +627,13 @@ async function settleRenewal(
       const tried = (await provider.renewals?.collect(charge.id)) ?? charge;
       return tried.status === 'waiting' ? step.outcome : settleRenewal(deps, provider, found, tried);
     }
-    case 'give_up':
-      return settleRenewal(deps, provider, found, await provider.giveUp(charge.id));
+    case 'give_up': {
+      const given = await provider.giveUp(charge.id);
+      if (given.status !== 'paid' && given.status !== 'void') return step.outcome;
+      return order === null
+        ? settleRenewal(deps, provider, found, given)
+        : settleOwnRenewal(deps, provider, order, given);
+    }
     case 'send_terms':
       await sendTermsSoon(deps, orgId, found.id);
       return step.outcome;
@@ -539,13 +642,12 @@ async function settleRenewal(
   }
 }
 
-function paidAfterEnd(deps: PaymentDeps, row: SubscriptionRow, newlyPaid: boolean): RenewalStep {
-  if (!newlyPaid) return { outcome: 'done', next: 'nothing' };
+function needsOperator(deps: PaymentDeps, row: SubscriptionRow, reason: string): RenewalStep {
   deps.logger.error('a payment needs an operator', {
     alert: 'billing',
     org_id: row.org_id,
     subscription_id: row.id,
-    reason: 'paid_after_end',
+    reason,
   });
   return { outcome: 'review', next: 'nothing' };
 }
@@ -591,7 +693,7 @@ async function renewalPaid(
       period_start: period.start,
       period_end: period.end,
       late_since: null,
-      next_look_at: new Date(period.end.getTime() + BILLING_PAYMENTS.RENEWAL_LOOK_MS),
+      next_look_at: nextLook(isOurs(row), period.end),
     });
     if (before.account.state === 'managed') return;
     const price = await priceTerms(db, catalog, now.priceId);

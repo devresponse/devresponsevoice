@@ -5,6 +5,7 @@
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import type {
   BillingProvider,
+  BillingProviderId,
   KitCaller,
   OrgId,
   SubscriptionRecord,
@@ -114,12 +115,18 @@ export class Shop {
     const made = create(now);
     this.provider = made.provider;
     this.driver = made.driver;
+    /** The provider whose keys aren't set. */
+    const shut = (id: BillingProviderId) => new FakeBillingProvider({ id, mode: null, now });
     const lookup = new FakeAdapterLookup({
-      bindings: [fakeBinding('payments', ['stripe', 'authorizenet']), fakeBinding('email', ['fake'])],
+      bindings: [
+        fakeBinding('payments', ['stripe', 'authorizenet'], { active: this.provider.id }),
+        fakeBinding('email', ['fake']),
+      ],
       adapters: {
         payments: {
-          stripe: () => this.provider,
-          authorizenet: () => new FakeBillingProvider({ id: 'authorizenet', mode: null, now }),
+          stripe: () => shut('stripe'),
+          authorizenet: () => shut('authorizenet'),
+          [this.provider.id]: () => this.provider,
         },
         email: { fake: () => this.h.mailer },
       },

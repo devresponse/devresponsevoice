@@ -32,6 +32,7 @@ import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts'
 import { insertOrder, newBuyerLeft, type OrderRow } from './orders.ts';
 import { orderDescription, settleCharge } from './settle.ts';
 import { liveSubscription } from './subscriptions.ts';
+import { salesTax } from './tax.ts';
 
 /** The most organizations one run of `billing.top_ups` sends; the rest wait for the next run. */
 export const TOP_UPS_PER_RUN = 1_000;
@@ -214,13 +215,14 @@ export async function topUp(deps: PaymentDeps, orgId: OrgId): Promise<TopUpOutco
   const { order, provider } = next;
   try {
     const customerId = await savedCustomer(deps, provider, orgId, null);
+    const amount = { amountMinor: Number(order.amount_minor), currency: order.currency };
     const charge = await provider.charge({
       orderId: order.id,
       orgId,
       customerId,
       description: next.description,
-      amount: { amountMinor: Number(order.amount_minor), currency: order.currency },
-      tax: null,
+      amount,
+      tax: await salesTax(deps, provider, orgId, amount),
     });
     await settleCharge(deps, provider, charge);
     if (charge.status === 'paid') return 'charged';

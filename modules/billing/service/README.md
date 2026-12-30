@@ -22,6 +22,8 @@
 | `src/payments/settle.ts` | What a provider's record changes here: a paid order, a renewal, a refused card |
 | `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
 | `src/payments/changes.ts` | Another tier or period, and canceling |
+| `src/payments/renewals.ts` | Our own renewals, at a provider that only charges cards: the next period, one try at a time, and when a refused card is tried again |
+| `src/payments/tax.ts` | The sales tax we add ourselves, at a provider that adds none |
 | `src/payments/top-ups.ts` | Automatic top-up: how an owner sets it, and charging the card for a pack |
 | `src/payments/invoices.ts` | Our copy of each charge, and the organization's list of them |
 | `src/payments/paid-credits.ts` | Which credits a payment brought, and freezing them |
@@ -52,6 +54,7 @@
 | `db/migrations/20261230190000_billing_refunds.sql` | `billing.refunds` and `billing.disputes`, what an operator did about an order, and when a business left its organization |
 | `db/migrations/20261230200000_billing_promos.sql` | `billing.promo_campaigns`, `billing.promo_codes`, `billing.promo_redemptions` and `billing.promo_attempts` |
 | `db/migrations/20261230210000_billing_top_ups.sql` | `billing.auto_top_ups` |
+| `db/migrations/20261230220000_billing_own_renewals.sql` | Renewals as orders of ours, and where the customer pays sales tax |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -138,6 +141,10 @@ A payment provider is one more vendor behind an interface (contracts Q286, `Bill
 - **Another tier.** A higher one starts at once: the card on file pays the full difference in price, and the difference in credits comes with it. A lower one, or the other period, starts with the renewal and can be undone until then. `GET /v1/billing/change-plan?price=…` says what a change would do and cost.
 - **A renewal that fails.** The tier stays for 7 days, with outbound paused, and emails go out at once and on days 3 and 6. Then the organization is on Free. Paying the invoice in the next 23 days brings the tier back; after 30 days the subscription ends.
 - **Canceled.** The tier runs until the paid period ends. Packs stay.
+- **A provider that only charges cards** (Authorize.net) renews nothing and adds no tax, so we do both. Everything else in this section is the same at either.
+  - *Renewals.* The subscription has no `provider_subscription_id`. When its period ends, `billing.payment` writes an order of the kind `renewal` and charges the card on file. Only one try is open at a time, and an answer that was lost is looked for before anything else is charged. A refused card is tried again 1, 3, 5, 7, 14 and 21 days after the first time, and soon after somebody opened the page for the card.
+  - *Sales tax.* `BILLING_TAX_RATES` has a rate for each province. The checkout then needs `region`, which the account keeps (`tax_region`), and every charge has that region's tax.
+  - *Pages with fields.* The answer of the checkout and of the page for the card can have `fields`: the browser posts them to `url` as a form. Such a page works for minutes only, so each request makes a new one for the same order.
 - **Automatic top-up** (`PUT /v1/billing/auto-top-up`). Off until somebody who may buy for the organization says which pack, below how many credits, and the most a month. `billing.top_ups` looks each minute, so a balance may go a little below the number before the card is charged. One charge at a time; a refused one is given up at once and tried again 6 hours later, and after three in a row it is off, with an email. It rests while the plan is canceled or late, a payment is disputed or the organization is suspended, and ends with the plan it was switched on with (QUESTIONS.md Q27).
 - **What an operator hears.** A payment that doesn't fit its order gives nothing and waits in `review` (runbook.md).
 - **Refunds.** A refund is a row before the provider hears of it, and names itself there, so it is paid once however often it is asked. A pack's credits freeze when its refund starts and go when it is paid. One made at the provider by hand is copied when its message comes.

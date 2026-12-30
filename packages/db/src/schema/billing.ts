@@ -32,6 +32,7 @@ export interface BillingAccountsTable {
   paid_through: Date | null;
   credited_cycle: Date | null;
   free_until: Date | null;
+  tax_region: string | null;
 }
 
 export interface BillingAlertsTable {
@@ -272,6 +273,8 @@ export interface BillingOrdersTable {
   resolved_by: string | null;
   resolved_note: string | null;
   promo_redemption_id: string | null;
+  period_start: Date | null;
+  period_end: Date | null;
 }
 
 export interface BillingOutboxTable {

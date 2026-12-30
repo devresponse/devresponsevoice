@@ -51,6 +51,7 @@ export interface BillingAccountsTable {
   paid_through: ColumnType<Date | null, Date | null | undefined, Date | null>;
   credited_cycle: ColumnType<Date | null, Date | null | undefined, Date | null>;
   free_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  tax_region: ColumnType<string | null, string | null | undefined, string | null>;
 }
 
 export interface BillingPeriodsTable {

@@ -80,6 +80,7 @@ export function accountView<S, T>(
   { trial, heldUntil }: TrialState,
   subscription: S,
   autoTopUp: T,
+  asksRegion: boolean,
 ) {
   const { account, effect, month, terms } = snapshot;
   return {
@@ -103,6 +104,8 @@ export function accountView<S, T>(
     free_until: account.freeUntil?.toISOString() ?? null,
     subscription,
     auto_top_up: autoTopUp,
+    tax_region: account.taxRegion,
+    tax_region_needed: asksRegion && account.taxRegion === null,
   };
 }
 

@@ -8,6 +8,7 @@ import { type BillingTransaction, scoped } from '../tables.ts';
 import { planRef, priceView } from '../views.ts';
 import type { PlanChange } from './changes.ts';
 import { openInvoice } from './invoices.ts';
+import { isOurs } from './renewals.ts';
 import { chargeOf, discountOn, liveSubscription, nextTerms } from './subscriptions.ts';
 
 async function tierOf(db: BillingTransaction, catalog: Catalog, price: PriceTerms) {
@@ -41,6 +42,7 @@ export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
           : {
               since: row.late_since.toISOString(),
               pay_url: (await openInvoice(db, tx.orgId, row.id))?.pay_url ?? null,
+              next_try_at: isOurs(row) ? (row.next_look_at?.toISOString() ?? null) : null,
             },
     };
   });

@@ -18,6 +18,7 @@ import type { Logger } from '@devresponse/voice-core';
 import type { VoiceDatabase } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { limitsOf } from '../context.ts';
+import { env, type TaxRates } from '../env.ts';
 import type { BillingLimitsService } from '../service.ts';
 
 export interface PaymentDeps {
@@ -28,7 +29,18 @@ export interface PaymentDeps {
   events: EventSink<OrgTransaction>;
   now: () => Date;
   logger: Logger;
+  /** The sales tax we add where the provider adds none. */
+  taxRates: TaxRates;
 }
+
+const taxRates = new WeakMap<Services, TaxRates>();
+
+/** Sets the rates for one `Services` (tests). Without it, BILLING_TAX_RATES is read. */
+export function useTaxRates(services: Services, rates: TaxRates): void {
+  taxRates.set(services, rates);
+}
+
+const taxRatesOf = (services: Services): TaxRates => taxRates.get(services) ?? env.read().BILLING_TAX_RATES;
 
 export function paymentDeps(services: Services, logger: Logger = services.logger): PaymentDeps {
   return {
@@ -39,6 +51,7 @@ export function paymentDeps(services: Services, logger: Logger = services.logger
     events: domain(services, 'events'),
     now: services.now,
     logger,
+    taxRates: taxRatesOf(services),
   };
 }
 
@@ -50,8 +63,13 @@ export const isOpen = (provider: BillingProvider): provider is OpenProvider => p
 /** The provider of new purchases, or null while none is set up here. */
 function openProvider(adapters: AdapterLookup): OpenProvider | null {
   const provider = adapters.adapterFor('payments');
-  // One that can't renew a plan or add sales tax waits for our own renewals and tax.
-  return isOpen(provider) && provider.renewals !== null && provider.salesTax ? provider : null;
+  return isOpen(provider) ? provider : null;
+}
+
+/** Whether a purchase here now needs to know where the customer is: we add its sales tax. */
+export function asksRegion(services: Services): boolean {
+  const provider = openProvider(services.adapters);
+  return provider !== null && !provider.salesTax && taxRatesOf(services).size > 0;
 }
 
 /** Whether anything can be bought here now. */
