@@ -1,3 +1,5 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { chatChannelContract } from '@devresponse/voice-contracts/suites';
 import { describe, expect, it } from '@devresponse/voice-testing';
 import { createTelegramChannel } from '../src/channels/telegram.ts';
@@ -99,6 +101,27 @@ describe('Telegram', () => {
         }),
     });
     await expect(slow.account(new FakeTelegram().token)).rejects.toMatchObject({ kind: 'timeout' });
+  });
+
+  it('gives up even when memory is collected while it waits', async () => {
+    // Node's own collector, without starting it with --expose-gc; Bun has one of its own.
+    setFlagsFromString('--expose-gc');
+    const collect = runInNewContext('typeof gc === "function" ? gc : () => {}') as () => void;
+    const collecting = setInterval(() => collect(), 5);
+    try {
+      const slow = createTelegramChannel({
+        timeoutMs: 100,
+        fetch: (request) =>
+          new Promise((_resolve, reject) => {
+            request.signal.addEventListener('abort', () => reject(request.signal.reason));
+          }),
+      });
+      const waited = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3_000));
+      const outcome = slow.account(new FakeTelegram().token).catch((thrown: unknown) => thrown);
+      expect(await Promise.race([outcome, waited])).toMatchObject({ kind: 'timeout' });
+    } finally {
+      clearInterval(collecting);
+    }
   });
 
   it('refuses a key that is no token without asking Telegram', async () => {
