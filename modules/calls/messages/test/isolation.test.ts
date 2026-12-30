@@ -22,6 +22,7 @@ const TABLES = [
   'calls.verified_contacts',
   'calls.verification_codes',
   'calls.staff_notices',
+  'calls.code_messages',
 ] as const;
 
 beforeAll(async () => {
@@ -52,6 +53,18 @@ beforeAll(async () => {
       await db
         .insertInto('calls.contact_pins')
         .values({ org_id: ORG_A, contact_id: contact, pin_hash: 'scrypt$x', set_by: 'usr_a' })
+        .execute();
+      await db
+        .insertInto('calls.code_messages')
+        .values({
+          id: 'cdm_iso_a',
+          org_id: ORG_A,
+          reference: 'iso',
+          channel: 'text',
+          to_e164: '+15145550141',
+          language: 'en',
+          expires_at: new Date(),
+        })
         .execute();
       await db.insertInto('calls.verifications').values({ org_id: ORG_A, call_id: CALL, attempts_left: 3 }).execute();
       await db

@@ -178,6 +178,7 @@ export const ROUTE_GROUPS = [
   'do_not_call',
   'calls',
   'call_tasks',
+  'code_messages',
   'campaigns',
   'appointments',
   'messages',
@@ -338,6 +339,11 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: OUTBOUND,
     actAs: 'listed_writes',
   },
+  /**
+   * One-time codes sent for a system outside Voice (QUESTIONS.md Q280). Each reaches a person's phone, so
+   * it is `voice.outbound.manage`, and an operator acting for an organization only reads them.
+   */
+  code_messages: { api: 'v1', paths: ['/v1/code-messages'], read: OUTBOUND, write: OUTBOUND, actAs: 'read_only' },
   /** 10.4 "Campaigns" (OUT-3). Acting, an operator may only pause or cancel one (review item 45). */
   campaigns: { api: 'v1', paths: ['/v1/campaigns'], read: OUTBOUND, write: OUTBOUND, actAs: 'listed_writes' },
   /**

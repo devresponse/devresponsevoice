@@ -27,7 +27,11 @@ import {
 } from '@devresponse/voice-api-kit';
 import { createAppointmentService } from '@devresponse/voice-appointments';
 import { createBillingLimits } from '@devresponse/voice-billing-limits';
-import { createMessageService, createVerificationService } from '@devresponse/voice-calls-messages';
+import {
+  createCodeMessageService,
+  createMessageService,
+  createVerificationService,
+} from '@devresponse/voice-calls-messages';
 import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-runner';
 import {
   type BlobStore,
@@ -271,6 +275,8 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   // W2-SMS: texts out (caller verification's codes, inbox replies) and the carriers' sms webhooks call
   // setup verified. Each text goes through the carrier and account that hold its number.
   domains.sms = createSmsService(services);
+  // One-time codes for a system outside Voice, such as AlloPages (contracts Q280).
+  domains.codeMessages = createCodeMessageService(services);
   domains.tasks = createTaskService(services, {
     callbackDelaySeconds: CALLBACK_DELAY_SECONDS,
     mayCall: outboundDisabledMayCall,

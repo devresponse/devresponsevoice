@@ -334,7 +334,15 @@ export class FakeTwilio {
   get probeCalls(): FakeCall[] {
     return [...this.#accounts.values()]
       .flatMap((account) => [...account.calls.values()])
-      .filter((call) => call.twiml !== null)
+      .filter((call) => call.twiml !== null && !call.twiml.includes('<Gather'))
+      .sort((a, b) => a.order - b.order);
+  }
+
+  /** The calls placed with inline TwiML that waits for a key (code calls), oldest first. */
+  get codeCalls(): FakeCall[] {
+    return [...this.#accounts.values()]
+      .flatMap((account) => [...account.calls.values()])
+      .filter((call) => call.twiml?.includes('<Gather') === true)
       .sort((a, b) => a.order - b.order);
   }
 

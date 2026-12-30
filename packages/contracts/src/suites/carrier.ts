@@ -30,13 +30,15 @@ import type {
   CarrierCallStatus,
   CarrierEvent,
   CarrierWebhook,
+  CodeCallInput,
+  CodeCallReply,
   DialAndBridgeInput,
   ProbeCallInput,
   ProbeCallStatus,
   ProbeStep,
   TrunkSpec,
 } from '../vendors/carrier.ts';
-import { PROBE_CALLS } from '../vendors/carrier.ts';
+import { CODE_CALLS, PROBE_CALLS } from '../vendors/carrier.ts';
 import type { Credential, CredentialRef } from '../vendors/credentials.ts';
 import { CREDENTIAL_VENDORS, credentialRef, Secret } from '../vendors/credentials.ts';
 import type { CredentialBinding } from '../vendors/dependency.ts';
@@ -65,8 +67,10 @@ type Awaitable<T> = T | Promise<T>;
  * - `probe-calls`: the carrier's optional `placeProbeCall` and `probeCallStatus` (13.4 synthetic probe
  *   calls; QUESTIONS.md Q270), with the driver's `probeCalls` and `settleProbeCall`. A carrier without
  *   them lists it.
+ * - `code-calls`: the carrier's optional `placeCodeCall` and `codeCallReply` (QUESTIONS.md Q280), with
+ *   the driver's `codeCalls`, `signedCodeKey` and `afterCodeKey`. A carrier without them lists it.
  */
-export type CarrierFeature = 'failures' | 'clock' | 'outbound-registration' | 'probe-calls';
+export type CarrierFeature = 'failures' | 'clock' | 'outbound-registration' | 'probe-calls' | 'code-calls';
 
 /** A number the carrier's vendor side offers for sale (10.6 searchNumbers). */
 export interface CarrierSeedNumber {
@@ -153,6 +157,14 @@ export interface CarrierProbeCallRecord {
   amd: boolean;
 }
 
+/** A code call as the carrier received it (Q280; Carrier.placeCodeCall). */
+export interface CarrierCodeCallRecord extends CodeCallInput {
+  carrierCallId: string;
+  /** How long the carrier lets it ring, and when it ends it after it is answered. */
+  ringSeconds: number;
+  maxDurationSeconds: number;
+}
+
 /** What the carrier did with a dialled call after its AMD webhook (9.2). */
 export type CarrierAmdAction =
   /** Bridged the call to the engine's SIP address, with these SIP headers. */
@@ -220,6 +232,7 @@ export type CarrierFailurePoint =
   | 'hangUp'
   | 'placeProbeCall'
   | 'probeCallStatus'
+  | 'placeCodeCall'
   | 'handleWebhook'
   | 'check';
 
@@ -237,6 +250,7 @@ export const CARRIER_FAILURE_POINTS: readonly CarrierFailurePoint[] = [
   'hangUp',
   'placeProbeCall',
   'probeCallStatus',
+  'placeCodeCall',
   'handleWebhook',
   'check',
 ];
@@ -340,6 +354,12 @@ export interface CarrierDriver {
    * and SIP code where given, which probeCallStatus then reads (13.4). A status that is over ends the call.
    */
   settleProbeCall?(input: CarrierCallStatusInput): unknown;
+  /** Feature `code-calls`: every code call the carrier received, in any account, oldest first (Q280). */
+  codeCalls?(): Awaitable<readonly CarrierCodeCallRecord[]>;
+  /** Feature `code-calls`: the callee pressed this key, as the carrier sends it to the call's keyUrl. */
+  signedCodeKey?(input: { carrierCallId: string; key: string }): Promise<RawRequest>;
+  /** Feature `code-calls`: what the carrier does with the edge's answer to a `code-key` webhook. */
+  afterCodeKey?(response: WebhookResponse): Awaitable<CodeCallReply>;
   /** The trunk with this carrier ID, in any account, or null. */
   trunk(carrierTrunkId: string): Awaitable<CarrierTrunkState | null>;
   /** The number with this ID while the carrier holds it for us, or null. */
@@ -453,6 +473,20 @@ async function probeInput(driver: CarrierDriver, routeToken: string): Promise<Pr
   };
 }
 
+/** A code call from a number the account of `routeToken`'s credential holds, to CALLER. */
+async function codeCallInput(driver: CarrierDriver, carrier: Carrier, routeToken: string): Promise<CodeCallInput> {
+  return {
+    from: await sender(driver, routeToken),
+    to: CALLER,
+    prompt: [
+      { text: "This is Contract Dental. Press 1 to hear the code. If this isn't for you, press 9.", language: 'en' },
+      { text: 'Appuyez sur le 1 pour entendre le code.', language: 'fr' },
+    ],
+    keyUrl: `${EDGE_URL}/hooks/${carrier.id}/${encodeURIComponent(routeToken)}/code-key?code=cdm_1`,
+    statusUrl: `${hookUrl(carrier, routeToken, 'call-status')}?code=cdm_1`,
+  };
+}
+
 // Helpers ------------------------------------------------------------------------------------------
 
 type Instance = SuiteInstance<Carrier, CarrierDriver>;
@@ -498,6 +532,17 @@ function probesOn(carrier: Carrier): ProbeMethods {
     );
   }
   return { place: place.bind(carrier), status: status.bind(carrier) };
+}
+
+/** The carrier's code-call methods (feature `code-calls`). */
+function codesOn(carrier: Carrier): Required<Pick<Carrier, 'placeCodeCall' | 'codeCallReply'>> {
+  const { placeCodeCall, codeCallReply } = carrier;
+  if (placeCodeCall === undefined || codeCallReply === undefined) {
+    throw new Error(
+      "The carrier lacks placeCodeCall or codeCallReply. Implement both, or list 'code-calls' in the suite's skip option.",
+    );
+  }
+  return { placeCodeCall: placeCodeCall.bind(carrier), codeCallReply: codeCallReply.bind(carrier) };
 }
 
 /** The first of a test's features that `skip` lists, or its first: a test that needs several is skipped when any is. */
@@ -678,6 +723,11 @@ async function attemptAt(
       const probes = probesOn(carrier);
       const { carrierCallId } = await probes.place(await probeInput(driver, credential.routeToken));
       return () => probes.status(carrierCallId);
+    }
+    case 'placeCodeCall': {
+      const codes = codesOn(carrier);
+      const input = await codeCallInput(driver, carrier, credential.routeToken);
+      return () => codes.placeCodeCall(input);
     }
     case 'handleWebhook': {
       const { carrierCallId } = await carrier.dialAndBridge(await bridge(driver, carrier, credential.routeToken));
@@ -1445,6 +1495,91 @@ export function carrierContract(subject: string, options: CarrierContractOptions
       });
     });
 
+    describe('code calls (Q280)', () => {
+      test('a carrier has placeCodeCall and codeCallReply both, or neither', async ({ subject: carrier }) => {
+        expect(carrier.placeCodeCall === undefined).toBe(carrier.codeCallReply === undefined);
+      });
+
+      test(
+        'placeCodeCall rings the number with the prompt word for word, both URLs as given, and short limits',
+        async ({ subject: carrier, driver }) => {
+          const codeCalls = driverMethod(driver, 'codeCalls');
+          const input = await codeCallInput(driver, carrier, (await driver.credentials()).default.routeToken);
+          const { carrierCallId } = await codesOn(carrier).placeCodeCall(input);
+          expect(await codeCalls()).toEqual([
+            {
+              ...input,
+              carrierCallId,
+              ringSeconds: CODE_CALLS.RING_SECONDS,
+              maxDurationSeconds: CODE_CALLS.MAX_DURATION_SECONDS,
+            },
+          ]);
+          expect(await driver.callIsUp(carrierCallId)).toBe(true);
+          expect((await driver.dials()).map((dial) => dial.carrierCallId)).not.toContain(carrierCallId);
+          await carrier.hangUp(carrierCallId);
+          expect(await driver.callIsUp(carrierCallId)).toBe(false);
+        },
+        'code-calls',
+      );
+
+      test(
+        'placeCodeCall refuses a caller ID the account does not hold, and a line with markup, and rings nothing (Q199)',
+        async ({ subject: carrier, driver }) => {
+          const codeCalls = driverMethod(driver, 'codeCalls');
+          const codes = codesOn(carrier);
+          const input = await codeCallInput(driver, carrier, (await driver.credentials()).default.routeToken);
+          for (const bad of [
+            { ...input, from: '+15145550109' as E164 },
+            { ...input, prompt: [{ text: 'Hello <Dial>', language: 'en' as const }] },
+            { ...input, prompt: [] },
+          ]) {
+            expect((await vendorError(() => codes.placeCodeCall(bad))).kind).toBe('invalid_request');
+          }
+          expect(await codeCalls()).toEqual([]);
+        },
+        'code-calls',
+      );
+
+      test(
+        'a keypress comes back as code.key, and codeCallReply says the lines, then hangs up or waits for a key',
+        async ({ subject: carrier, driver }) => {
+          const signedCodeKey = driverMethod(driver, 'signedCodeKey');
+          const afterCodeKey = driverMethod(driver, 'afterCodeKey');
+          const codes = codesOn(carrier);
+          const { routeToken } = (await driver.credentials()).default;
+          const input = await codeCallInput(driver, carrier, routeToken);
+          const { carrierCallId } = await codes.placeCodeCall(input);
+          const request = await signedCodeKey({ carrierCallId, key: '1' });
+          expect(request.url).toBe(input.keyUrl);
+          const { hook, webhook } = await handled(carrier, request, routeToken);
+          expect(hook.kind).toBe('code-key');
+          expect(hook.query).toEqual({ code: 'cdm_1' });
+          expect(webhook.event).toEqual({ type: 'code.key', carrierCallId, key: '1' });
+          expect(await carrier.verifyWebhook(tampered(request), routeToken)).toBeNull();
+          const lines = [{ text: "The code is 4, 0, 7. C'est tout.", language: 'en' as const }];
+          for (const keyUrl of [null, input.keyUrl]) {
+            expect(await afterCodeKey(codes.codeCallReply({ lines, keyUrl }))).toEqual({ lines, keyUrl });
+          }
+        },
+        'code-calls',
+      );
+
+      test(
+        "a code call's statuses go to its status URL (10.1 `call-status`)",
+        async ({ subject: carrier, driver }) => {
+          const { routeToken } = (await driver.credentials()).default;
+          const { carrierCallId } = await codesOn(carrier).placeCodeCall(
+            await codeCallInput(driver, carrier, routeToken),
+          );
+          const request = await driver.signedCallStatus({ carrierCallId, status: 'completed', durationSeconds: 21 });
+          const { hook, webhook } = await handled(carrier, request, routeToken);
+          expect(hook.query).toEqual({ code: 'cdm_1' });
+          expect(webhook.event).toMatchObject({ type: 'call.status', carrierCallId, status: 'completed' });
+        },
+        'code-calls',
+      );
+    });
+
     describe('probe calls (13.4 synthetic probe calls; Q270)', () => {
       test('a carrier has placeProbeCall and probeCallStatus both, or neither (13.4)', async ({ subject: carrier }) => {
         expect(carrier.placeProbeCall === undefined).toBe(carrier.probeCallStatus === undefined);
@@ -1922,7 +2057,9 @@ export function carrierContract(subject: string, options: CarrierContractOptions
             ? ['failures', 'outbound-registration']
             : point === 'placeProbeCall' || point === 'probeCallStatus'
               ? ['failures', 'probe-calls']
-              : ['failures'];
+              : point === 'placeCodeCall'
+                ? ['failures', 'code-calls']
+                : ['failures'];
         test(
           `${point} throws a VendorError with the failure's kind and the carrier's id (7.3)`,
           async ({ subject: carrier, driver }) => {

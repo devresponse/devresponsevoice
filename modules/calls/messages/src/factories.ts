@@ -5,6 +5,7 @@
 // `domain(services, 'verification')`.
 
 import type { Services } from '@devresponse/voice-api-kit';
+import { PostgresCodeMessageService } from './code-messages.ts';
 import { depsFromServices } from './deps.ts';
 import { type CallbackFailureReport, PostgresMessageService } from './messages.ts';
 import { PostgresCallerVerification, type VerificationOptions } from './verification.ts';
@@ -36,4 +37,15 @@ export function createVerificationService(
   options: Omit<VerificationOptions, 'deps'>,
 ): PostgresCallerVerification {
   return new PostgresCallerVerification({ deps: depsFromServices(services), ...options });
+}
+
+/**
+ * The `codeMessages` service (contracts Q280), stateless. It reads `sms`, `consent`, `credentials` and
+ * `keys` from `services` when a message is sent.
+ */
+export function createCodeMessageService(
+  services: Services,
+  options: { publicOrigin?: string | null } = {},
+): PostgresCodeMessageService {
+  return new PostgresCodeMessageService(services, options);
 }
