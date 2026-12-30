@@ -575,7 +575,7 @@ describe("an organization's connector", () => {
   it('shows usage and who changed what, with the approval as the source', async () => {
     await run('get_usage_and_audit', 'getUsage');
     const account = (await run('get_billing', 'getBillingAccount')).data;
-    expect(account).toMatchObject({ state: 'managed', credits: { used: 0 } });
+    expect(account).toMatchObject({ state: 'managed', credits: { held: 0 } });
     expect((await run('get_billing', 'getBillingCredits')).data.lots.length).toBeGreaterThan(0);
     expect((await run('get_billing', 'getEntitlements')).data.features).toContainEqual({
       feature: 'own_keys',
