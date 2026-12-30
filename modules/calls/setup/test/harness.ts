@@ -11,7 +11,15 @@ import {
   parseCallTokenKeys,
   type Services,
 } from '@devresponse/voice-api-kit';
-import type { CallHandoff, OrgId, OrgOpeningHours, OrgTransaction } from '@devresponse/voice-contracts';
+import type {
+  CallHandoff,
+  CodeCallEvent,
+  CodeMessageService,
+  OrgId,
+  OrgOpeningHours,
+  OrgTransaction,
+  WebhookResponse,
+} from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeBillingLimits,
@@ -188,6 +196,21 @@ export const WEEKDAY_HOURS: OrgOpeningHours = {
   closures: [],
 };
 
+/** The code messages (modules/calls/messages), as call setup uses them: what it passed on, and the answer. */
+export class CodeMessagesStub implements CodeMessageService {
+  readonly events: Array<{ carrier: string; code: string | undefined; event: CodeCallEvent }> = [];
+  answer: WebhookResponse | null = null;
+
+  async deliver(): Promise<void> {}
+  async textStatus(): Promise<void> {}
+  async textReceived(): Promise<void> {}
+
+  async carrierEvent(input: Parameters<CodeMessageService['carrierEvent']>[0]): Promise<WebhookResponse | null> {
+    this.events.push({ carrier: input.carrier, code: input.hook.query.code, event: input.event });
+    return this.answer;
+  }
+}
+
 export interface Setup {
   services: Services;
   clock: ManualClock;
@@ -209,6 +232,8 @@ export interface Setup {
   consent: FakeConsentService;
   /** The sms module, which call setup passes the carriers' text webhooks to. */
   sms: FakeSmsService;
+  /** The code messages, which call setup passes a code call's key and status to. */
+  codes: CodeMessagesStub;
   lookup: FakeAdapterLookup;
   lines: Array<Record<string, unknown>>;
   /** Sends a signed webhook to the app, as the vendor would. */
@@ -266,6 +291,7 @@ export function newSetup(
   const dialer = new FakeDialerProgress();
   const consent = new FakeConsentService({ now: clock.now });
   const sms = new FakeSmsService();
+  const codes = new CodeMessagesStub();
   const callTokens = createCallTokens({ keys: parseCallTokenKeys(madeUpKeys()), now: clock.now });
   const domains: Services['domains'] = {
     credentials,
@@ -280,6 +306,7 @@ export function newSetup(
     dialer,
     consent,
     sms,
+    codeMessages: codes,
   };
   for (const key of options.omit ?? []) delete domains[key];
   const { logger, lines } = memoryLogger();
@@ -324,6 +351,7 @@ export function newSetup(
     dialer,
     consent,
     sms,
+    codes,
     lookup,
     lines,
     send: async (request) =>

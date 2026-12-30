@@ -14,6 +14,7 @@ import type {
   AdapterLookup,
   BillingLimits,
   CallHandoff,
+  CodeMessageService,
   ContactService,
   CredentialResolver,
   DeletionLog,
@@ -91,6 +92,11 @@ export interface DomainServices extends ToolServices {
    * setup verified (modules/sms/service; contracts domains/sms.ts).
    */
   sms: SmsService;
+  /**
+   * One-time codes sent for a system outside Voice, by text or automated call, and the webhooks of those
+   * calls that call setup verified (modules/calls/messages; contracts Q280).
+   */
+  codeMessages: CodeMessageService;
   /**
    * The integrator (api-kit's `createCallTokens`, from CALL_TOKEN_KEYS): call setup and the dialer
    * sign each call's token with it (6.3; contracts Q259). The tool routes check tokens with the same

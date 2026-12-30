@@ -41,6 +41,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   do_not_call: 'calls',
   calls: 'calls',
   call_tasks: 'calls',
+  code_messages: 'calls',
   campaigns: 'calls',
   appointments: 'appointments',
   messages: 'calls',

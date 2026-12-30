@@ -18,6 +18,7 @@ The carrier routes run one handler written against `Carrier`, with the adapter t
 | Carrier webhook | What happens |
 | --- | --- |
 | `call-status` | An Out-B leg's progress (QUESTIONS.md Q12) to the dialer (`DialerProgress.report`) in the call's organization, named by the `call` query parameter, only when a leg of that call was placed with the webhook's credential (contracts Q174). |
+| `code-key`, and `call-status` with a `code` query parameter | A code call's key and its status (contracts Q280), passed to the code messages (`CodeMessageService.carrierEvent`, modules/calls/messages) with the verified webhook; what they answer to a key is what the carrier says next. |
 | `amd` | The adapter's reply: a human is bridged to the engine, a machine gets the voicemail (9.2). |
 | `sms`, a status | Passed to the sms module (`SmsService.carrierEvent`, modules/sms/service), which updates the text and counts its settled segments in the organization of the sending number, named by the `number` query parameter (QUESTIONS.md Q11). |
 | `sms`, a text | Passed to the sms module (`SmsService.carrierEvent`), which keeps the text in its thread and, for an opt-out word, puts the number on the STOP list and withdraws consent to texts, in the organization of the number it was sent to (QUESTIONS.md Q13). |
@@ -26,7 +27,7 @@ A retried webhook (the same engine call again) answers an empty 200 and writes n
 
 ## Wiring (apps/server)
 
-The server discovers `routes` (`src/routes.ts`). Call setup reads from `services(c)`: `db`, `adapters` (`voice.inbound`, `voice.outbound`, `outbound.routes`, `storage`), `now` and `logger`, and these domains: `credentials` (W1-CRED), `health` (W1-FAIL), `contacts` (W1-API), `limits` (W1-LIM), `knowledge` (W1-KNOW), `events` (W1-EVT), `callTokens` (api-kit's `createCallTokens`), `handoff` (W1-RUN), and, when wired, `tasks` (W2-TASK; without it the open-tasks line is left out and no Out-B bridge is taken), `dialer` (W2-DIAL) and `sms` (W2-SMS; without them a leg status or a text webhook is dropped with a log line). Adapters also include `carrier`. A missing domain passes the call on (503) and logs the error. The public origin is api-kit's `VOICE_PUBLIC_ORIGIN`; `usePublicOrigin(services, origin)` sets it for one `Services` (QUESTIONS.md Q3). No variable of its own.
+The server discovers `routes` (`src/routes.ts`). Call setup reads from `services(c)`: `db`, `adapters` (`voice.inbound`, `voice.outbound`, `outbound.routes`, `storage`), `now` and `logger`, and these domains: `credentials` (W1-CRED), `health` (W1-FAIL), `contacts` (W1-API), `limits` (W1-LIM), `knowledge` (W1-KNOW), `events` (W1-EVT), `callTokens` (api-kit's `createCallTokens`), `handoff` (W1-RUN), and, when wired, `tasks` (W2-TASK; without it the open-tasks line is left out and no Out-B bridge is taken), `dialer` (W2-DIAL) `sms` (W2-SMS) and `codeMessages` (modules/calls/messages; without them a leg status, a text or a code call's webhook is dropped with a log line). Adapters also include `carrier`. A missing domain passes the call on (503) and logs the error. The public origin is api-kit's `VOICE_PUBLIC_ORIGIN`; `usePublicOrigin(services, origin)` sets it for one `Services` (QUESTIONS.md Q3). No variable of its own.
 
 ## Tests
 
