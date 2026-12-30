@@ -2,14 +2,14 @@
 // - `calls.voicemail_email`: one safety-net voicemail's staff email (voicemail-email.ts; IN-10).
 // - `calls.messages_retention`: nightly at 03:27 UTC, deletes messages and clears proof words older
 //   than each organization's transcript retention (retention.ts; QUESTIONS.md Q14).
-// - `calls.code_message_send`: sends one code by text or call, and `calls.code_messages_purge`, nightly at
-//   03:31 UTC, deletes those older than 30 days (code-messages.ts; contracts Q280).
+// - `calls.code_message_send`: sends one code by text or call; `calls.code_message_email`: one link by email;
+//   and `calls.code_messages_purge`, nightly at 03:31 UTC, deletes those older than 30 days (code-messages.ts; contracts Q280).
 // The first two were `appointments.*` jobs before messages moved to the calls module.
 
 import { jobServices } from '@devresponse/voice-api-kit';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
-import { codeMessageSendJob, purgeCodeMessages } from './code-messages.ts';
+import { codeMessageEmailJob, codeMessageSendJob, purgeCodeMessages } from './code-messages.ts';
 import { purgeExpiredContent } from './retention.ts';
 import { voicemailEmailJob } from './voicemail-email.ts';
 
@@ -39,4 +39,4 @@ export const codeMessagesPurgeJob = defineJob({
   },
 });
 
-export const jobs = [voicemailEmailJob, retentionJob, codeMessageSendJob, codeMessagesPurgeJob];
+export const jobs = [voicemailEmailJob, retentionJob, codeMessageSendJob, codeMessageEmailJob, codeMessagesPurgeJob];

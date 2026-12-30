@@ -59,7 +59,7 @@ export interface CallsCodeMessagesTable {
   org_id: string;
   reference: string;
   channel: string;
-  to_e164: string;
+  to_e164: string | null;
   language: string;
   sealed: Uint8Array | null;
   status: Generated<string>;
@@ -72,6 +72,7 @@ export interface CallsCodeMessagesTable {
   carrier_call_id: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  to_email: string | null;
 }
 
 export interface CallsCommandsTable {

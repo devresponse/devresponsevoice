@@ -22,6 +22,8 @@ import {
   type MailReceipt,
   type OrgId,
   type OrgTransaction,
+  type UnrecordedEmail,
+  type UnrecordedEmailResult,
 } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
 import { withOrg } from '@devresponse/voice-db';
@@ -60,7 +62,10 @@ export const sendJob = defineJob({
 
 /** The EmailService the server wires as `domain(services, 'email')`. */
 export function createEmailService(s: Services): EmailService {
-  return { send: (tx, input) => queueMail(s, tx, input) };
+  return {
+    send: (tx, input) => queueMail(s, tx, input),
+    sendUnrecorded: (orgId, input) => sendUnrecorded(s, orgId, input),
+  };
 }
 
 function checkInput(input: EmailSendInput): { to: string | null; subject: string; text: string } {
@@ -247,6 +252,60 @@ async function finish(
   await emitMessages(tx, trx, EMAIL_EVENTS.messageUpdated, [id]);
 }
 
+/** From the mailbox when the deployment sends from its domain, else from the deployment, answered to the mailbox. */
+function senderOf(mailbox: {
+  address: string;
+  display_name: string | null;
+  verified_at: Date | null;
+}): Pick<Mail, 'from' | 'replyTo'> {
+  return mailbox.verified_at === null
+    ? { replyTo: mailbox.address }
+    : { from: formatMailbox(mailbox.address, mailbox.display_name) };
+}
+
+/** The mail itself was refused, so sending it again changes nothing. */
+const isPermanent = (error: unknown): boolean =>
+  isVendorError(error) && (error.kind === 'invalid_request' || error.kind === 'not_found');
+
+/** EmailService.sendUnrecorded: sends a mail from the organization's mailbox and keeps nothing of it. */
+export async function sendUnrecorded(
+  s: Services,
+  orgId: OrgId,
+  input: UnrecordedEmail,
+): Promise<UnrecordedEmailResult> {
+  const checked = checkInput({ to: input.to, subject: input.subject, bodyText: input.text });
+  const to = checked.to as string;
+  const found = await withOrg(s.db, orgId, (tx) =>
+    scoped(tx, async (trx) => ({
+      mailbox: await sendingMailbox(trx),
+      suppressed: await trx
+        .selectFrom('email.suppressions')
+        .select('address')
+        .where('address', '=', to)
+        .executeTakeFirst(),
+    })),
+  );
+  if (found.suppressed !== undefined) return { status: 'failed', reason: 'suppressed' };
+  const mailbox = found.mailbox;
+  if (mailbox === null) return { status: 'failed', reason: 'no_sender' };
+  try {
+    await domain(s, 'failover').withFailover('email', (mailer) =>
+      mailer.send({
+        to: [to],
+        ...senderOf(mailbox),
+        subject: checked.subject,
+        text: checked.text,
+        tag: input.tag,
+        idempotencyKey: input.idempotencyKey,
+      }),
+    );
+  } catch (error) {
+    if (!isPermanent(error)) throw error;
+    return { status: 'failed', reason: 'refused' };
+  }
+  return { status: 'sent' };
+}
+
 export type SendOutcome = 'sent' | 'failed' | 'suppressed' | 'gone' | 'done';
 
 /**
@@ -314,11 +373,10 @@ export async function sendMail(
     );
     return 'failed';
   }
-  const verified = prepared.verified_at !== null;
   const mail: Mail = {
     to: [...prepared.to_addresses],
     ...(prepared.cc_addresses.length === 0 ? {} : { cc: [...prepared.cc_addresses] }),
-    ...(verified ? { from: formatMailbox(prepared.address, prepared.display_name) } : { replyTo: prepared.address }),
+    ...senderOf(prepared),
     subject: prepared.subject ?? '',
     text,
     messageId: prepared.message_id_header,
@@ -336,8 +394,7 @@ export async function sendMail(
     });
   } catch (error) {
     const kind = isVendorError(error) ? error.kind : null;
-    const permanent = kind === 'invalid_request' || kind === 'not_found';
-    if (!permanent && !options.lastAttempt) throw error;
+    if (!isPermanent(error) && !options.lastAttempt) throw error;
     await withOrg(s.db, orgId, (tx) =>
       scoped(tx, (trx) =>
         finish(tx, trx, prepared.id, {

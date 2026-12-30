@@ -30,12 +30,14 @@ Each voicemail the safety net recorded and imported is a `calls.voicemails` row 
 
 `GET /v1/code-messages/{id}` (or the row in `calls.code_messages`) gives its `status` and `reason`. Nothing here is sent again: the asking system sends a new one.
 
-- `no_sender`: the organization has no number of its own that can text or call. Give it one.
+- `no_sender`: the organization has no number of its own that can text or call, or, for an email, no mailbox that sends. Give it one.
+- `suppressed`: an earlier email to this address came back or was reported as unwanted.
 - `carrier_unavailable`: the carrier or its account can't be used, or, for a call, the server has no `VOICE_PUBLIC_ORIGIN`.
 - `carrier_error`, `undelivered`, `call_failed`: the carrier refused or lost it; the log line `code_message.call_failed` or the sms module's `sms.send_failed` has the carrier's error code.
 - `not_heard`: the call was answered and nobody pressed 1, as when a voicemail answers.
 - `unknown_outcome`: the runner stopped while sending, so it may have gone out.
-- Stuck in `queued`: the job `calls.code_message_send` isn't running (`/v1/ops/jobs`).
-- A burst of 429s: 5 messages to one number or 500 of the organization in 24 hours.
+- An email in `sending`: the mail provider didn't take it, and `calls.code_message_email` tries again for about five hours; then it is `carrier_error`. Check the `email` dependency (`/v1/ops/vendors`).
+- Stuck in `queued`: the job `calls.code_message_send` or `calls.code_message_email` isn't running (`/v1/ops/jobs`).
+- A burst of 429s: 5 texts and calls to one number or 500 of the organization in 24 hours; for emails, 10 to one address or 2,000.
 
 A webhook that names a message it doesn't belong to logs `code_message.webhook_not_ours` and does nothing.

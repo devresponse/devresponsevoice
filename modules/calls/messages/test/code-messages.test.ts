@@ -1,13 +1,15 @@
 // One-time codes for a system outside Voice (src/code-messages.ts; contracts Q280): asking for one,
-// sending it once, the call that says the code only after a key, and what the person answered.
+// sending it once, the call that says the code only after a key, what the person answered, and the
+// one-time link that goes by email.
 
 import type { Services } from '@devresponse/voice-api-kit';
-import type { OrgTransaction, VoicePermission } from '@devresponse/voice-contracts';
+import { CODE_MESSAGES, type OrgTransaction, VendorError, type VoicePermission } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeCarrier,
   FakeConsentService,
   FakeCredentialResolver,
+  FakeEmailService,
   FakeKeyWrapper,
   FakeSmsService,
   fakeBinding,
@@ -37,10 +39,11 @@ let services: Services;
 let service: PostgresCodeMessageService;
 let carrier: FakeCarrier;
 let sms: FakeSmsService;
+let email: FakeEmailService;
 let consent: FakeConsentService;
 let lines: Array<Record<string, unknown>>;
 let api: TestApi;
-let queued: Array<{ orgId: string; messageId: string }>;
+let queued: Array<{ job: string; orgId: string; messageId: string }>;
 let n = 0;
 
 beforeEach(async () => {
@@ -75,16 +78,16 @@ beforeEach(async () => {
   carrier = new FakeCarrier({ carrier: 'twilio', credentials, now: h.clock.now });
   await carrier.holdNumber(FROM);
   sms = new FakeSmsService();
+  email = new FakeEmailService();
   consent = new FakeConsentService({ now: h.clock.now });
   queued = [];
   services = {
     ...servicesFor(database, h, {
       send: async (definition, data) => {
-        expect(definition.name).toBe('calls.code_message_send');
-        queued.push(data as { orgId: string; messageId: string });
+        queued.push({ job: definition.name, ...(data as { orgId: string; messageId: string }) });
         return 'job_1';
       },
-      domains: { credentials, sms, consent, keys: new FakeKeyWrapper() },
+      domains: { credentials, sms, email, consent, keys: new FakeKeyWrapper() },
     }),
     adapters: new FakeAdapterLookup({
       bindings: [fakeBinding('carrier', ['twilio'])],
@@ -175,7 +178,7 @@ describe('POST /v1/code-messages', () => {
     });
     const again = await api.call('POST', '/v1/code-messages', 'owner', asked);
     expect(again.body.id).toBe(first.body.id);
-    expect(queued).toEqual([{ orgId: ORG, messageId: first.body.id }]);
+    expect(queued).toEqual([{ job: 'calls.code_message_send', orgId: ORG, messageId: first.body.id }]);
     const elsewhere = await api.call('POST', '/v1/code-messages', 'owner', { ...asked, to: '+15125550112' });
     expect(elsewhere.status).toBe(409);
   });
@@ -188,6 +191,11 @@ describe('POST /v1/code-messages', () => {
       { code: '12a4' },
       { expires_in: 5 },
       { to: '5125550111' },
+      { to: 'joe@cafe.example.test' },
+      { code: undefined },
+      { subject: 'A text has none' },
+      { text: `${CODE} ${'long '.repeat(100)}` },
+      { expires_in: 3_601 },
     ]) {
       expect((await api.call('POST', '/v1/code-messages', 'owner', body(bad))).status).toBe(422);
     }
@@ -308,6 +316,114 @@ describe('a text', () => {
     const text = (await row(id)).sms_message_id as string;
     await smsEvent('sms.message.updated.v1', { message_id: text, status: 'undelivered', from: FROM });
     expect(await read(id)).toMatchObject({ status: 'failed', reason: 'undelivered' });
+  });
+});
+
+describe('an email', () => {
+  const LINK = 'https://allopages.example.test/claim/message/tok-1';
+  const MAIL = {
+    channel: 'email',
+    to: ' Joe@Cafe.example.test ',
+    code: undefined,
+    subject: "Does Ann S. run Joe's Cafe?",
+    text: `Open this link to say yes or no:\n${LINK}\n\n${'Never forward this email. '.repeat(20)}`,
+    expires_in: 86_400,
+  };
+
+  it('goes once through the email module, which keeps nothing of it, and its words go', async () => {
+    const id = await ask(MAIL);
+    expect(queued).toEqual([{ job: 'calls.code_message_email', orgId: ORG, messageId: id }]);
+    expect(Buffer.from((await row(id)).sealed ?? []).toString('latin1')).not.toContain('tok-1');
+    await deliverAll();
+    await service.deliver(ORG, id);
+    expect(email.unrecorded).toEqual([
+      {
+        orgId: ORG,
+        to: 'joe@cafe.example.test',
+        subject: MAIL.subject,
+        text: MAIL.text,
+        tag: 'code_message',
+        idempotencyKey: `calls.code_message_email:${id}`,
+      },
+    ]);
+    expect(email.sent).toEqual([]);
+    expect(await read(id)).toMatchObject({
+      channel: 'email',
+      to: 'joe@cafe.example.test',
+      status: 'sent',
+      reason: null,
+      expires_at: new Date(h.clock.now().getTime() + 86_400_000).toISOString(),
+    });
+    expect((await row(id)).sealed).toBeNull();
+    expect(JSON.stringify(lines)).not.toMatch(/tok-1|cafe/i);
+  });
+
+  it('is refused without a subject or an address, and with a code', async () => {
+    for (const bad of [
+      { subject: undefined },
+      { subject: ' ' },
+      { to: SHOP },
+      { to: 'joe@cafe.example.test, ann@example.test' },
+      { code: CODE },
+      { expires_in: CODE_MESSAGES.EMAIL_EXPIRES_MAX_SECONDS + 1 },
+      { text: 'x'.repeat(CODE_MESSAGES.EMAIL_MAX_TEXT_CHARS + 1) },
+    ]) {
+      expect((await api.call('POST', '/v1/code-messages', 'owner', body({ ...MAIL, ...bad }))).status).toBe(422);
+    }
+    expect(queued).toEqual([]);
+  });
+
+  it('answers the same reference again, and refuses it for another address', async () => {
+    const asked = body(MAIL);
+    const first = await api.call('POST', '/v1/code-messages', 'owner', asked);
+    expect((await api.call('POST', '/v1/code-messages', 'owner', asked)).body.id).toBe(first.body.id);
+    const other = { ...asked, to: 'ann@cafe.example.test' };
+    expect((await api.call('POST', '/v1/code-messages', 'owner', other)).status).toBe(409);
+    expect(queued).toHaveLength(1);
+  });
+
+  it('is tried again while the provider is away, and fails after the last try or its time', async () => {
+    const away = () => new VendorError({ kind: 'unavailable', adapter: 'ses', message: 'away' });
+    const id = await ask(MAIL);
+    email.planUnrecorded(away());
+    await expect(service.deliver(ORG, id)).rejects.toThrow('away');
+    expect(await read(id)).toMatchObject({ status: 'sending' });
+    await service.deliver(ORG, id);
+    expect(await read(id)).toMatchObject({ status: 'sent' });
+
+    const lost = await ask(MAIL);
+    email.planUnrecorded(away());
+    await service.deliver(ORG, lost, { lastAttempt: true });
+    expect(await read(lost)).toMatchObject({ status: 'failed', reason: 'carrier_error' });
+
+    const late = await ask({ ...MAIL, expires_in: 60 });
+    email.planUnrecorded(away());
+    await expect(service.deliver(ORG, late)).rejects.toThrow('away');
+    h.clock.advance(61_000);
+    await service.deliver(ORG, late);
+    expect(await read(late)).toMatchObject({ status: 'failed', reason: 'expired' });
+    expect(email.unrecorded).toHaveLength(1);
+  });
+
+  it('fails at once with the reason of the email module', async () => {
+    for (const [given, reason] of [
+      ['no_sender', 'no_sender'],
+      ['suppressed', 'suppressed'],
+      ['refused', 'carrier_error'],
+    ] as const) {
+      email.planUnrecorded({ status: 'failed', reason: given });
+      const id = await ask(MAIL);
+      await service.deliver(ORG, id);
+      expect(await read(id)).toMatchObject({ status: 'failed', reason });
+      expect((await row(id)).sealed).toBeNull();
+    }
+  });
+
+  it('allows 10 to an address in 24 hours, apart from texts and calls', async () => {
+    for (let i = 0; i < CODE_MESSAGES.PER_NUMBER_PER_DAY; i += 1) await ask();
+    for (let i = 0; i < CODE_MESSAGES.EMAILS_PER_ADDRESS_PER_DAY; i += 1) await ask(MAIL);
+    expect((await api.call('POST', '/v1/code-messages', 'owner', body(MAIL))).status).toBe(429);
+    await ask({ ...MAIL, to: 'ann@cafe.example.test' });
   });
 });
 

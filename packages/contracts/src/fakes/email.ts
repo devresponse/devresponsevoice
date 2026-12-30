@@ -10,6 +10,8 @@ import {
   type EmailQueued,
   type EmailSendInput,
   type EmailService,
+  type UnrecordedEmail,
+  type UnrecordedEmailResult,
 } from '../domains/email.ts';
 import { DomainError } from '../domains/errors.ts';
 
@@ -19,13 +21,15 @@ export interface FakeEmailSent extends EmailSendInput {
 }
 
 /**
- * Test controls: `sent`, `sentBy(orgId)`, `addThread`, `noMailbox`. Threads are known per organization;
+ * Test controls: `sent`, `sentBy(orgId)`, `addThread`, `noMailbox`, `unrecorded`, `planUnrecorded`. Threads are known per organization;
  * a send to an unknown thread is `not_found`, and with `noMailbox(orgId)` every send there is a `conflict`.
  */
 export class FakeEmailService implements EmailService {
   readonly #sent: FakeEmailSent[] = [];
   readonly #threads = new Map<string, Set<string>>();
   readonly #noMailbox = new Set<string>();
+  readonly #unrecorded: Array<UnrecordedEmail & { orgId: string }> = [];
+  readonly #planned: Array<Error | UnrecordedEmailResult> = [];
   #n = 0;
 
   async send(tx: OrgTransaction, input: EmailSendInput): Promise<EmailQueued> {
@@ -65,6 +69,27 @@ export class FakeEmailService implements EmailService {
     };
     this.#sent.push({ ...input, orgId, queued });
     return { ...queued };
+  }
+
+  async sendUnrecorded(orgId: string, input: UnrecordedEmail): Promise<UnrecordedEmailResult> {
+    const planned = this.#planned.shift();
+    if (planned instanceof Error) throw planned;
+    if (planned !== undefined) return planned;
+    if (this.#noMailbox.has(orgId)) return { status: 'failed', reason: 'no_sender' };
+    if (!this.#unrecorded.some((one) => one.idempotencyKey === input.idempotencyKey)) {
+      this.#unrecorded.push({ ...input, orgId });
+    }
+    return { status: 'sent' };
+  }
+
+  /** Test control: every mail sent without a record, oldest first. */
+  get unrecorded(): Array<UnrecordedEmail & { orgId: string }> {
+    return this.#unrecorded.map((one) => ({ ...one }));
+  }
+
+  /** Test control: what the next `sendUnrecorded` throws or answers, one for each call. */
+  planUnrecorded(...outcomes: Array<Error | UnrecordedEmailResult>): void {
+    this.#planned.push(...outcomes);
   }
 
   /** Test control: every mail queued, oldest first. */
