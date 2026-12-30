@@ -37,6 +37,10 @@ export const PhoneNumberSchema = z
     phone: E164,
     agent_id: Id.nullable().meta({ description: 'The agent that answers it.' }),
     verified_caller_id: z.boolean().meta({ description: 'It may be shown as the caller ID on outbound calls.' }),
+    releases_at: Timestamp.nullable().meta({
+      description:
+        'The plan has no room for it any more: it works until then and is released, unless the plan gets room. Null for a number that stays.',
+    }),
     ...Stamps,
   })
   .meta({ id: 'PhoneNumber' });

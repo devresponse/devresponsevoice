@@ -54,6 +54,7 @@ import {
   type OutboundReservationInput,
   type OutboundReservationRefusal,
   type PaidBy,
+  PHONE_NUMBER_RELEASE,
   type PlanFeature,
   type PlanLimitName,
   type PlanOffer,
@@ -640,6 +641,16 @@ export class BillingLimitsService implements BillingLimits {
     const { terms } = await this.#tier(tx);
     if (terms.features.includes(feature)) return;
     throw featureRequired(feature, terms.name, offerOf(this.#catalog.lowestWith(feature)));
+  }
+
+  async numberKeepDays(tx: OrgTransaction): Promise<number | null> {
+    const { account } = await this.#tier(tx);
+    if (account?.state === 'managed') return null;
+    // Whoever paid once gets the longer time, whatever ended.
+    const paid = await scoped(tx, (db) =>
+      db.selectFrom('billing.subscriptions').select('id').where('org_id', '=', tx.orgId).limit(1).executeTakeFirst(),
+    );
+    return paid === undefined ? PHONE_NUMBER_RELEASE.KEEP_DAYS_AFTER_TRIAL : PHONE_NUMBER_RELEASE.KEEP_DAYS;
   }
 
   async limitOf(tx: OrgTransaction, limit: PlanLimitName): Promise<number | null> {

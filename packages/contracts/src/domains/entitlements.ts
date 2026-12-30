@@ -108,4 +108,10 @@ export interface Entitlements {
 
   /** Throws PlanRequiredError when the tier allows fewer than `wanted`, the count after the change. */
   requireRoom(tx: OrgTransaction, limit: PlanLimitName, wanted: number): Promise<void>;
+
+  /**
+   * How many days a phone number beyond the limit is kept once it is found, before it is released:
+   * PHONE_NUMBER_RELEASE. Null when none is ever released, on terms an operator agreed.
+   */
+  numberKeepDays(tx: OrgTransaction): Promise<number | null>;
 }

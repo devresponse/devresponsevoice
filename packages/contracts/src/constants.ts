@@ -503,6 +503,16 @@ export const BILLING_JOBS = {
   DAILY_CHECK_INTERVAL_MS: 86_400_000,
 } as const;
 
+/** Phone numbers a plan has no room for any more (docs/design/billing-design.md, sections 3 and 4). */
+export const PHONE_NUMBER_RELEASE = {
+  /** "Extra phone numbers keep working for 30 days, then they are released after two warnings." */
+  KEEP_DAYS: 30,
+  /** After a trial "its number is kept for 14 more days in case it subscribes". */
+  KEEP_DAYS_AFTER_TRIAL: 14,
+  /** The first warning goes out at once, the second this many days before. */
+  LAST_WARNING_DAYS: 7,
+} as const;
+
 /** Buying and paying (docs/design/billing-design.md, section 5). */
 export const BILLING_PAYMENTS = {
   /** How long the provider's page takes a payment: under the day a provider allows at most. */

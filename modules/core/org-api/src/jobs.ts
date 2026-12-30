@@ -1,7 +1,8 @@
 // W1-API's jobs (AGENTS.md rule 4; packages/jobs README): the kit organization sync every 5 minutes
 // (6.4; KIT_SYNC.ORG_SYNC_INTERVAL_MS), the conversion of an agent's recorded greeting (10.9 step 5), the
 // nightly retention purge of usage (12), the organization purge (7.7) and the keeper of the
-// organizations' trunks, every minute (7.5 "Trunks"). The deletion of a deleted call's recording and the
+// organizations' trunks, every minute (7.5 "Trunks"), and the daily look at phone numbers a plan has no
+// room for any more. The deletion of a deleted call's recording and the
 // purge of call content past its retention moved with the call history to modules/calls/history.
 
 import { jobServices } from '@devresponse/voice-api-kit';
@@ -10,6 +11,7 @@ import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { convertGreeting } from './greetings.ts';
 import { kitClientFor } from './kit.ts';
+import { lookAtNumbers, orgsWithNumbers } from './number-release.ts';
 import { duePurges, purgeOrg, runningPurges, startPurge } from './org-purge.ts';
 import { syncOrganizations } from './org-sync.ts';
 import { keepOrgTrunks } from './org-trunks.ts';
@@ -148,4 +150,46 @@ export const keepOrgTrunksJob = defineJob({
   },
 });
 
-export const jobs = [syncOrgsJob, convertGreetingJob, purgeRetentionJob, sweepPurgesJob, purgeOrgJob, keepOrgTrunksJob];
+/**
+ * One organization's phone numbers beyond its plan (number-release.ts): the two warnings, and the release.
+ * A failed email or carrier is tried again within the hour, and by the next day's run.
+ */
+export const releaseNumbersJob = defineJob({
+  name: 'numbers.release',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'singleton',
+  retry: { limit: 5, delaySeconds: 60, backoff: true, maxDelaySeconds: 1_800 },
+  timeoutSeconds: 300,
+  async run(job) {
+    const outcome = await lookAtNumbers(jobServices(job), job.data.orgId, job.logger);
+    if (outcome === 'suspended' || outcome.warned + outcome.released === 0) return;
+    job.logger.info('phone numbers beyond a plan', { org: job.data.orgId, ...outcome });
+  },
+});
+
+/** Every day at 15:10 UTC, so the emails arrive during the day in Canada: looks at every organization with a number. */
+export const releaseNumbersDueJob = defineJob({
+  name: 'numbers.release_due',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  retry: { limit: 2, delaySeconds: 900, backoff: false },
+  timeoutSeconds: 300,
+  schedules: [{ cron: '10 15 * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const s = jobServices(job);
+    const orgIds = await orgsWithNumbers(s);
+    for (const orgId of orgIds) await s.jobs.send(releaseNumbersJob, { orgId }, { singletonKey: orgId });
+    job.logger.info('phone numbers looked at', { organizations: orgIds.length });
+  },
+});
+
+export const jobs = [
+  syncOrgsJob,
+  convertGreetingJob,
+  purgeRetentionJob,
+  sweepPurgesJob,
+  purgeOrgJob,
+  keepOrgTrunksJob,
+  releaseNumbersDueJob,
+  releaseNumbersJob,
+];

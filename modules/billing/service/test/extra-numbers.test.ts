@@ -233,6 +233,16 @@ describe('extra phone numbers and the plan', () => {
     expect(await allowed()).toBe(0);
   });
 
+  it('are kept for 30 days once nothing pays for them, or 14 when nothing ever did', async () => {
+    const keepDays = () => withOrg(database.db, ORG, (tx) => shop.h.limits.numberKeepDays(tx));
+    expect(await keepDays()).toBe(14);
+    await shop.bought(STARTER);
+    await shop.call('POST', '/v1/billing/cancel', 'owner');
+    shop.h.clock.advance(32 * DAY_MS);
+    await shop.sweep();
+    expect(await keepDays()).toBe(30);
+  });
+
   it('need a paid plan, a person who may buy, and a number we sell', async () => {
     expect(detail(await set(1))).toEqual([
       409,

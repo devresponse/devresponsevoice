@@ -158,6 +158,8 @@ export interface CorePhoneNumbersTable {
   version: Generated<string>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  release_at: Date | null;
+  release_warnings: Generated<number>;
 }
 
 export interface CoreStaffTable {
