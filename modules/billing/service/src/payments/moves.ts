@@ -296,6 +296,7 @@ export async function carryOver(
       end_reason: 'moved',
       price_id: row.price_id,
       extra_numbers: row.extra_numbers,
+      extra_price_id: row.extra_price_id,
       period_start: row.period_start,
       period_end: row.period_end,
       next_look_at: now,

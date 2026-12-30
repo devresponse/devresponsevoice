@@ -12,6 +12,7 @@ import {
   managedCreditsMilli,
   type OrgTransaction,
   type PlanLimitName,
+  type PlanLimits,
 } from '@devresponse/voice-contracts';
 import type { Selectable } from 'kysely';
 import { type Catalog, type PlanTerms, planTerms } from './catalog/catalog.ts';
@@ -32,6 +33,8 @@ export interface LimitsAccount {
   plan: { key: string; version: number } | null;
   /** The price a subscriber pays; null on Free, on a trial and on a managed account. */
   priceId: string | null;
+  /** Phone numbers bought beside the tier, while it applies. */
+  extraNumbers: number;
   managed: ManagedAllowances | null;
   /** The operator's call limit on a managed account; null for the tier's own. */
   callLimitSeconds: number | null;
@@ -113,6 +116,7 @@ export function parseAccount(row: Selectable<BillingAccountsTable>): LimitsAccou
     cycleAnchor: row.cycle_anchor,
     plan: row.plan_key === null || row.plan_version === null ? null : { key: row.plan_key, version: row.plan_version },
     priceId: row.price_id,
+    extraNumbers: row.extra_numbers,
     managed: row.managed_allowances === null ? null : allowancesFromStored(row.managed_allowances),
     callLimitSeconds: row.call_limit_seconds,
     managedOutbound: row.outbound !== 'off',
@@ -178,9 +182,17 @@ export function planEndsAt(account: LimitsAccount, now: Date): Date | null {
   }
 }
 
-/** How many the terms allow; null when they set no limit. On a managed account the operator said it. */
+/** The tier's limits, with the phone numbers bought beside it; null when they are agreed. */
+export function tierLimits(account: LimitsAccount, terms: PlanTerms): PlanLimits | null {
+  if (terms.limits === null) return null;
+  const extra = account.plan?.key === terms.key ? account.extraNumbers : 0;
+  return { ...terms.limits, phone_numbers: terms.limits.phone_numbers + extra };
+}
+
+/** How many the account may have; null when there is no limit. On a managed account the operator said it. */
 export function limitOf(account: LimitsAccount, terms: PlanTerms, limit: PlanLimitName): number | null {
-  if (terms.limits !== null) return terms.limits[limit];
+  const limits = tierLimits(account, terms);
+  if (limits !== null) return limits[limit];
   return account.managed !== null && limit === 'phone_numbers' ? account.managed.phoneNumbers : null;
 }
 

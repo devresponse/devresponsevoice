@@ -52,6 +52,8 @@ export interface BillingAccountsTable {
   credited_cycle: ColumnType<Date | null, Date | null | undefined, Date | null>;
   free_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
   tax_region: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Phone numbers bought beside the tier. */
+  extra_numbers: Generated<number>;
 }
 
 export interface BillingPeriodsTable {

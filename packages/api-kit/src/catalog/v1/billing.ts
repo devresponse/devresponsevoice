@@ -171,6 +171,10 @@ export const BillingSubscriptionSchema = z
       .object({ price: BillingPriceSchema, plan: PlanRefSchema, starts_at: Timestamp })
       .nullable()
       .meta({ description: 'Another tier or period that starts with the next payment. It can be undone until then.' }),
+    extra_numbers: z.number().int().meta({ description: 'Phone numbers bought beside the ones the tier includes.' }),
+    next_extra_numbers: z.number().int().nullable().meta({
+      description: 'How many there are from the next payment on; null while that stays the same.',
+    }),
     discount: z
       .object({
         ...discountFields,
@@ -463,6 +467,25 @@ export const PlanChangePreviewSchema = z
   })
   .meta({ id: 'PlanChangePreview' });
 
+const ExtraNumbers = z.number().int().min(0).max(1_000);
+
+export const ExtraNumbersPutSchema = z
+  .object({ quantity: ExtraNumbers.meta({ description: 'How many the plan has, beside the ones it includes.' }) })
+  .meta({ id: 'ExtraNumbersPut' });
+
+export const ExtraNumbersPreviewSchema = z
+  .object({
+    quantity: ExtraNumbers,
+    when: z.enum(['now', 'renewal', 'stays']).meta({
+      description:
+        '`now`: more of them, at once. `renewal`: fewer, from the next payment. `stays`: as many as now; choosing it undoes a change that waits.',
+    }),
+    starts_at: Timestamp.nullable().meta({ description: 'When fewer start; null for the others.' }),
+    amount: Money.meta({ description: 'What it charges now, before sales tax.' }),
+    each: Money.meta({ description: 'What each one costs with every payment of the plan.' }),
+  })
+  .meta({ id: 'ExtraNumbersPreview' });
+
 export const BillingCycleSchema = z
   .object({
     month_start: Timestamp,
@@ -667,6 +690,39 @@ export const previewPlanChange = defineRoute(
   },
 );
 
+export const previewExtraNumbers = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'get',
+    path: '/v1/billing/extra-numbers',
+    operationId: 'previewExtraNumbers',
+    tags: ['Billing'],
+    summary: 'What having this many extra phone numbers would do and charge, without doing it',
+    request: { query: z.object({ quantity: z.coerce.number().pipe(ExtraNumbers) }) },
+    responses: { 200: jsonResponse(ExtraNumbersPreviewSchema, 'The change.') },
+  },
+);
+
+export const putExtraNumbers = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'put',
+    path: '/v1/billing/extra-numbers',
+    operationId: 'putExtraNumbers',
+    tags: ['Billing'],
+    summary: 'Set how many extra phone numbers the plan has: more at once, fewer from the next payment',
+    description:
+      "The added ones are charged to the plan's card now. Then there is room for them: `POST /v1/numbers` takes the number itself.",
+    request: {
+      body: {
+        content: { 'application/json': { schema: ExtraNumbersPutSchema } },
+        required: true,
+      },
+    },
+    responses: { 200: jsonResponse(ChangePlanResultSchema, 'The account, and what is charged now.') },
+  },
+);
+
 export const startTrial = defineRoute(
   { group: 'billing.checkout' },
   {
@@ -791,6 +847,8 @@ export const BILLING_ROUTES = [
   putAutoTopUp,
   previewPlanChange,
   changePlan,
+  previewExtraNumbers,
+  putExtraNumbers,
   cancelPlan,
   openBillingPortal,
   listBillingCycles,

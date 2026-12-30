@@ -94,6 +94,7 @@ export async function insertOrder(
     expiresAt?: Date;
     subscriptionId?: string;
     fromPriceId?: string;
+    quantity?: number;
     thenPriceId?: string | null;
     promoRedemptionId?: string | null;
     /** What a renewal pays for. */
@@ -107,6 +108,7 @@ export async function insertOrder(
       org_id: order.orgId,
       kind: order.kind,
       item_id: order.itemId,
+      quantity: order.quantity ?? 1,
       currency: order.amount.currency,
       amount_minor: order.amount.amountMinor,
       subscription_id: order.subscriptionId ?? null,

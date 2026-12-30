@@ -223,3 +223,17 @@ What the design and the contracts left open while building the limits and then t
 - **After the move** we always renew ourselves, also at a provider that could do it. The paid period goes on, and a provider's own subscription would have to start in the middle of it. The customer sees no difference.
 - **The last look.** Before a plan moves, the old provider is asked once more, so a month it has just charged isn't charged again. If it doesn't answer, the plan moves all the same, and a payment that shows up later goes to an operator.
 - **A plan can end without its provider** when we are leaving it: an owner who cancels, or buys anew, needn't wait for one that doesn't answer. It is told later, for up to 30 days.
+
+### Q30. How extra phone numbers are bought
+
+**Design.** Section 2: "An extra phone number costs CA$3 a month." It doesn't say how one is bought.
+
+**Reading.**
+
+- **Room, then the number.** The owner sets how many extra numbers the plan has. Then `POST /v1/numbers` takes one as before. Choosing a number never charges by itself, so a member who may manage numbers can't spend money that way.
+- **More start at once** and cost the whole month, as an upgrade does: "Upgrades take effect at once. The business pays the full difference in price." On a yearly plan they cost the months left, the current one included. They renew with the plan, twelve months at a time on a yearly one.
+- **Fewer start with the next payment** and can be undone until then, like a lower tier. Nothing is paid back for the month.
+- **They go with the plan.** They end when it ends, and a new plan starts without them. A canceled plan can't get more.
+- **Their price stays** as it was sold for as long as the plan has any, also for the ones added later. A new price in the catalog is for new plans.
+- **At most 20** without asking us. Each costs us a number at the phone company, and a stolen card must not buy a hundred.
+- **On an agreed plan** the operator sets how many numbers the organization may have, as before.

@@ -597,6 +597,8 @@ export const UI_ONLY: Readonly<Record<string, { what: string; page: string }>> =
   putContactPin: { what: "a contact's PIN", page: '/app/voice/contacts' },
   previewPlanChange: { what: 'what moving to another plan would cost', page: '/app/voice/billing' },
   changePlan: { what: 'moving to another plan', page: '/app/voice/billing' },
+  previewExtraNumbers: { what: 'what extra phone numbers would cost', page: '/app/voice/billing' },
+  putExtraNumbers: { what: 'buying room for extra phone numbers', page: '/app/voice/billing' },
   getBillingOrder: { what: 'what became of a purchase', page: '/app/voice/billing' },
   cancelPlan: { what: 'cancelling the plan', page: '/app/voice/billing' },
   startTrial: { what: "starting the business's one free trial", page: '/app/voice/billing' },

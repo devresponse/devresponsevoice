@@ -60,6 +60,7 @@ import { paymentJob } from './jobs.ts';
 import { cancelPlan, changePlan, previewChange } from './payments/changes.ts';
 import { portal } from './payments/customers.ts';
 import { asksRegion, isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
+import { previewNumbers, setNumbers } from './payments/extra-numbers.ts';
 import { invoicesPage } from './payments/invoices.ts';
 import { storeMessages, workKey } from './payments/messages.ts';
 import { leaveProvider, stayAtProvider } from './payments/moves.ts';
@@ -68,7 +69,7 @@ import { checkout, orderView, selectOrder } from './payments/orders.ts';
 import { refundInvoice, refundView } from './payments/refunds.ts';
 import { liveSubscription } from './payments/subscriptions.ts';
 import { setTopUp, topUpView } from './payments/top-ups.ts';
-import { changeView, subscriptionView } from './payments/views.ts';
+import { changeView, numbersView, subscriptionView } from './payments/views.ts';
 import {
   addCodes,
   campaignsPage,
@@ -187,6 +188,19 @@ routes.openapi(billing.changePlan, async (c) => {
   const { order, url } = await changePlan(paymentDeps(services(c)), orgId, change);
   const account = await withOrg(services(c).db, orgId, (tx) => ownAccount(services(c), tx));
   return c.json({ account, order: order === null ? null : orderView(order), url }, 200);
+});
+
+routes.openapi(billing.previewExtraNumbers, async (c) => {
+  const { quantity } = c.req.valid('query');
+  return c.json(numbersView(await previewNumbers(paymentDeps(services(c)), c.get('orgId'), quantity)), 200);
+});
+
+routes.openapi(billing.putExtraNumbers, async (c) => {
+  const orgId = c.get('orgId');
+  const wanted = { quantity: c.req.valid('json').quantity, by: c.get('caller').userId };
+  const paid = await setNumbers(paymentDeps(services(c)), orgId, wanted);
+  const account = await withOrg(services(c).db, orgId, (tx) => ownAccount(services(c), tx));
+  return c.json({ account, order: paid === null ? null : orderView(paid.order), url: paid?.url ?? null }, 200);
 });
 
 routes.openapi(billing.cancelPlan, async (c) => {
@@ -647,6 +661,7 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
           state: 'managed',
           plan_key: null,
           plan_version: null,
+          extra_numbers: 0,
           trial_ends_at: null,
           paid_through: null,
           free_until: null,

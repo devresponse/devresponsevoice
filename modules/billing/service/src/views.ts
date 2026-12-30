@@ -11,7 +11,7 @@ import {
   type TrialOffer,
   unitsFor,
 } from '@devresponse/voice-contracts';
-import { type MonthUse, monthBrought, storedAllowances } from './account.ts';
+import { type MonthUse, monthBrought, storedAllowances, tierLimits } from './account.ts';
 import type { Catalog, PlanTerms, PriceTerms } from './catalog/catalog.ts';
 import type { CreditBalance, CreditKind, CreditLot } from './credits/ledger.ts';
 import type { LimitsSnapshot } from './service.ts';
@@ -94,7 +94,7 @@ export function accountView<S, T>(
     credits: balanceView(balance),
     usage: usageView(month),
     features: [...terms.features],
-    limits: limitsView(terms.limits),
+    limits: limitsView(tierLimits(account, terms)),
     call_limit_seconds: effect.callLimitSeconds,
     trial_ends_at: effect.trialEndsAt?.toISOString() ?? null,
     trial: trialView(trial),
@@ -123,7 +123,7 @@ export function entitlementsView(snapshot: LimitsSnapshot, balance: CreditBalanc
         plan: lowest === undefined ? null : { key: lowest.key, name: lowest.name },
       };
     }),
-    limits: limitsView(terms.limits),
+    limits: limitsView(tierLimits(account, terms)),
     call_limit_seconds: effect.callLimitSeconds,
     credits_left: balance.available > 0,
   };

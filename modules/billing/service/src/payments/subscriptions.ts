@@ -24,7 +24,7 @@ import { covers, lessDiscount, type RedemptionRow, saleDiscount } from '../promo
 import type { BillingLimitsService, LimitsChange, LimitsSnapshot } from '../service.ts';
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
-import { linesAmount, subscriptionLines } from './items.ts';
+import { linesAmount, type SubscriptionTerms, subscriptionLines } from './items.ts';
 import { askForCard, openExit } from './moves.ts';
 import { payBackSoon, refundUnusedTime } from './refunds.ts';
 import { dropRenewal } from './renewals.ts';
@@ -116,6 +116,7 @@ type AccountChange = Partial<{
   plan_key: string | null;
   plan_version: number | null;
   price_id: string | null;
+  extra_numbers: number;
   cycle_start: Date;
   cycle_end: Date;
   cycle_anchor: Date;
@@ -158,6 +159,7 @@ export function startPaidMonth(
   return startMonth(db, before, orgId, bought.period, {
     state: 'active',
     ...onPrice(bought.price),
+    extra_numbers: 0,
     paid_through: bought.period.end,
     free_until: null,
   });
@@ -178,6 +180,7 @@ export function startFreeMonths(
     plan_key: given.plan.key,
     plan_version: given.plan.version,
     price_id: null,
+    extra_numbers: 0,
     paid_through: given.period.end,
     free_until: given.period.end,
   });
@@ -215,12 +218,13 @@ export async function goOnPaid(
   db: BillingTransaction,
   before: LimitsSnapshot,
   orgId: OrgId,
-  paid: { price: PriceTerms; until: Date; canceled: boolean },
+  paid: { price: PriceTerms; extraNumbers: number; until: Date; canceled: boolean },
 ): Promise<void> {
   await endTrials(db, orgId, before.now);
   await changeAccount(db, orgId, {
     state: paid.canceled ? 'canceled' : 'active',
     ...onPrice(paid.price),
+    extra_numbers: paid.extraNumbers,
     paid_through: paid.until,
     past_due_since: null,
     trial_ends_at: null,
@@ -253,6 +257,7 @@ const ON_FREE: AccountChange = {
   plan_key: null,
   plan_version: null,
   price_id: null,
+  extra_numbers: 0,
   paid_through: null,
   past_due_since: null,
   free_until: null,
@@ -340,6 +345,7 @@ export const isLeft = (deps: PaymentDeps, held: { org_id: OrgId; provider: strin
 export const nextTerms = (row: SubscriptionRow) => ({
   priceId: row.next_price_id ?? row.price_id,
   extraNumbers: row.next_extra_numbers ?? row.extra_numbers,
+  extraPriceId: row.extra_price_id,
 });
 
 /** The promo code's discount on the subscription; null without one, and once it is over. */
@@ -356,7 +362,7 @@ export async function chargeOf(
   db: BillingTransaction,
   catalog: Catalog,
   row: SubscriptionRow,
-  terms: { priceId: string; extraNumbers: number },
+  terms: SubscriptionTerms,
 ) {
   const lines = await subscriptionLines(db, catalog, terms);
   const promo = await discountOn(db, row);
