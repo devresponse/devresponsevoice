@@ -30,7 +30,7 @@
         "@devresponse/voice-adapter-storage-s3": "workspace:*",
         "@devresponse/voice-api-kit": "workspace:*",
         "@devresponse/voice-appointments": "workspace:*",
-        "@devresponse/voice-billing-limits": "workspace:*",
+        "@devresponse/voice-billing-service": "workspace:*",
         "@devresponse/voice-calls-messages": "workspace:*",
         "@devresponse/voice-calls-runner": "workspace:*",
         "@devresponse/voice-chat": "workspace:*",
@@ -97,8 +97,8 @@
         "@devresponse/voice-testing": "workspace:*",
       },
     },
-    "modules/billing/limits": {
-      "name": "@devresponse/voice-billing-limits",
+    "modules/billing/service": {
+      "name": "@devresponse/voice-billing-service",
       "version": "0.0.0",
       "dependencies": {
         "@devresponse/voice-api-kit": "workspace:*",
@@ -904,7 +904,7 @@
 
     "@devresponse/voice-appointments": ["@devresponse/voice-appointments@workspace:modules/appointments/service"],
 
-    "@devresponse/voice-billing-limits": ["@devresponse/voice-billing-limits@workspace:modules/billing/limits"],
+    "@devresponse/voice-billing-service": ["@devresponse/voice-billing-service@workspace:modules/billing/service"],
 
     "@devresponse/voice-calls-history": ["@devresponse/voice-calls-history@workspace:modules/calls/history"],
 
