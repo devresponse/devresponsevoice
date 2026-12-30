@@ -14,7 +14,14 @@
 
 import { describe, expect, it } from '@devresponse/voice-testing';
 import type { CallId, OrgId, OrgTransaction, PaidBy } from '../common.ts';
-import { BILLING_CREDITS, BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
+import {
+  BILLING_CREDITS,
+  BILLING_LIMITS,
+  BILLING_METERING,
+  OUTBOUND_CAPS,
+  OUTBOUND_DIALING,
+  PHONE_NUMBER_RELEASE,
+} from '../constants.ts';
 import {
   type BillingCatalog,
   type CreditEvent,
@@ -762,6 +769,15 @@ export function billingLimitsContract(name: string, options: BillingLimitsContra
         const wanted = MANAGED.allowances.phoneNumbers + 1;
         const error = await refusal(c.run((s, tx) => s.requireRoom(tx, 'phone_numbers', wanted)));
         expect(error.details).toEqual({ feature: null, limit: 'phone_numbers', plan: null });
+      });
+
+      test('says how long a number beyond the limit is kept, and releases none on agreed terms', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ plan: 'starter' });
+        const days = await c.run((s, tx) => s.numberKeepDays(tx));
+        expect([PHONE_NUMBER_RELEASE.KEEP_DAYS, PHONE_NUMBER_RELEASE.KEEP_DAYS_AFTER_TRIAL]).toContain(days);
+        await c.seed({ state: 'managed' }, ORG_B);
+        expect(await c.run((s, tx) => s.numberKeepDays(tx), ORG_B)).toBe(null);
       });
 
       test('is Free once a trial, the grace of a late payment or the last paid period ends', async (c) => {

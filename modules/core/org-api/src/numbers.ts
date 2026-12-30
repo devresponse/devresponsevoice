@@ -53,6 +53,7 @@ export function numberJson(row: NumberRow) {
     phone: row.e164,
     agent_id: row.agent_id,
     verified_caller_id: verifiedCallerId(row),
+    releases_at: row.release_at?.toISOString() ?? null,
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };

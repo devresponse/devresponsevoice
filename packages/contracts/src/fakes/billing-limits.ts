@@ -9,7 +9,14 @@
 // An organization never seeded is on Free, its month starting when the fake first reads it.
 
 import type { CallId, OrgId, OrgTransaction, PaidBy } from '../common.ts';
-import { BILLING_CREDITS, BILLING_LIMITS, BILLING_METERING, OUTBOUND_CAPS, OUTBOUND_DIALING } from '../constants.ts';
+import {
+  BILLING_CREDITS,
+  BILLING_LIMITS,
+  BILLING_METERING,
+  OUTBOUND_CAPS,
+  OUTBOUND_DIALING,
+  PHONE_NUMBER_RELEASE,
+} from '../constants.ts';
 import {
   type BillingCatalog,
   type CatalogPlanVersion,
@@ -189,6 +196,10 @@ export class FakeBillingLimits implements BillingLimits {
     const { account } = this.#read(tx);
     const offer = account.managed !== null ? null : this.#offer((terms) => (terms.limits?.[limit] ?? 0) >= wanted);
     throw roomRequired(limit, allowed, this.#tierName(account), offer);
+  }
+
+  async numberKeepDays(tx: OrgTransaction): Promise<number | null> {
+    return this.#read(tx).account.managed === null ? PHONE_NUMBER_RELEASE.KEEP_DAYS : null;
   }
 
   async effect(tx: OrgTransaction): Promise<BillingAccountEffect> {

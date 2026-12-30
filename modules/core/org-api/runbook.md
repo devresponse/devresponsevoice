@@ -52,6 +52,16 @@ The job does nothing when the agent no longer holds that upload, so a replaced g
 - `released a number whose carrier account was removed`: the organization removed its own carrier credential first. The number is still in their own carrier account; they release it there.
 - An organization with its own carrier account or OpenAI project gets a trunk named `voice-<org id>` in the account that buys its numbers. In the operator's account it gets the platform trunk's safety net. In the organization's own carrier account it gets none at first, until the safety net's sync points it at that account's own Function (modules/calls/safety-net). From then on, the organization's numbers go on that trunk, even while its key is refused, and the trunk's origination follows the organization's OpenAI key (next section). Numbers already on the platform trunk stay there when the organization adds its own OpenAI project later: moving them is not automatic yet (briefs Q13).
 
+## Numbers a plan has no room for (`numbers.release_due`, daily)
+
+When a plan ends or gets smaller, the organization's newest numbers beyond it are kept for 30 days, or 14 when it never paid, as after a trial. Its billing managers get an email at once and another a week before. Then the job releases the number at the carrier. `releases_at` of `GET /v1/numbers` shows the day.
+
+- **A customer wants to keep the number.** Any plan with room for it clears the day at the next look, which is once a day: a paid plan, an extra number, or terms you agree with them (`PUT /v1/ops/billing/accounts/{org}/managed`). Once it is released, nobody can bring it back for certain: look for it among the numbers on sale and buy it again at once.
+- **`nobody to tell that a phone number is released soon`**: the organization has no member with `voice.billing.manage`. The number is released all the same. Call the business if it is still in use.
+- **`released a phone number beyond the plan`** with the number's ID: done.
+- **Attempts of `numbers.release` fail**: the email service or the carrier doesn't answer. Nothing is released before both emails went out. The next day's run goes on.
+- Numbers in the organization's own carrier account are never touched, and nothing happens while the organization is suspended.
+
 ## Organization trunks (`orgs.keep_trunks`, every minute)
 
 An organization's own trunk (`voice-<org id>`, a `trunks` row with an `org_id`) sends its calls to the project that `credentialFor` answers for the organization. That is its own OpenAI project while its key is `valid` and the breaker on its account is closed, and the operator's project otherwise (7.5 "Trunks"; QUESTIONS.md Q34). Once a minute, the runner's job `orgs.keep_trunks` compares every such trunk with that answer and changes the ones that differ, at the carrier and then in the row. So while an organization's key is refused (its owners and the operator are alerted), its calls ring in the operator's project and are taken with the operator's key. Once a re-check passes, the next pass points the trunk back. A call that rang before the switch went to the safety net. The operator's own trunk (`org_id` null) is kept by the server's `server.platform_trunk` (apps/server runbook), never by this job.

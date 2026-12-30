@@ -233,3 +233,16 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** [Billing design](../../../docs/design/billing-design.md), section 3: agents per tier, and after a downgrade "nothing is deleted".
 
 **Reading.** Creating one more than the tier allows is refused with 403 `plan_required`; two made at once count one after the other, on the organization's row lock. When a tier with fewer agents applies, the oldest ones (by when they were made) keep working and the others answer `paused: true`: they can be read, changed and deleted, and the organization's first agent takes their calls and chats. Deleting a working one brings the next one back. `paused` is part of the ETag, so a change made on a page from before the tier changed answers 412.
+
+### Q39. Which numbers are released after a downgrade, and when?
+
+**Design.** [Billing design](../../../docs/design/billing-design.md), section 3: "Extra phone numbers keep working for 30 days, then they are released after two warnings." Section 4, after a trial: "Its number is kept for 14 more days in case it subscribes."
+
+**Reading.**
+
+- **Which.** The oldest numbers stay, as the oldest agents do (Q38), and the newest beyond the plan go. The emails name them and say how to keep another one: release the one that isn't needed.
+- **Only ours.** A number in the organization's own account at the carrier is theirs. It doesn't count here and is never released.
+- **When.** The days count from the daily look that finds the number, so from the first warning. The second goes out a week before the end. An organization that never paid has 14 days, any other 30.
+- **After two warnings** is meant word for word: while an email can't be sent, the number stays, and a late second email still leaves its week.
+- **When there is room again** in time, the number stays and nothing is left of the countdown.
+- **Suspended** organizations keep their numbers until they are back or deleted. **Agreed plans** release nothing by themselves: an operator who lowers the number has talked to the customer.
