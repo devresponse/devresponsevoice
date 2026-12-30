@@ -131,7 +131,9 @@ describe('the OpenAPI document', () => {
   it('declares every endpoint design 14.6 names', () => {
     const named = designEndpoints('14.6', '14.7');
     expect(named.length).toBeGreaterThan(10);
-    expect(named.filter((endpoint) => !declared.has(endpoint))).toEqual([]);
+    // Credits are paid in advance, so there is no overage to cap (docs/design/billing-design.md, section 12).
+    const gone = new Set(['PUT /v1/billing/cap']);
+    expect(named.filter((endpoint) => !declared.has(endpoint) && !gone.has(endpoint))).toEqual([]);
   });
 
   it('has a route in every route group of the contracts', () => {
