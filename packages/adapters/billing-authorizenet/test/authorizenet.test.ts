@@ -297,6 +297,7 @@ describe('money that goes back', () => {
     const refund = await world.subject.refund(ask);
     expect(refund).toMatchObject({ refundId: 'refund_1', status: 'waiting', total: cad(4_181) });
     world.vendor.settle();
+    world.advance(1_000);
     expect((await recordOf(world, 'refund', refund?.id ?? '')).status).toBe('paid');
     // Asked again after the bank has it, it is found in its batch.
     expect((await world.subject.refund(ask))?.id).toBe(refund?.id);
@@ -368,6 +369,7 @@ describe('the nightly list', () => {
     });
     world.advance(40 * DAY_MS);
     const later = await world.subject.charge(chargeAsk(request.customerId));
+    world.advance(1_000);
     const ids = (found: ChargeRecord[]) => found.map(({ id }) => id).sort();
     const all = await world.subject.charges(new Date(0), new Date(world.now().getTime() + DAY_MS));
     expect(ids(all)).toEqual([charge.id, later.id].sort());
