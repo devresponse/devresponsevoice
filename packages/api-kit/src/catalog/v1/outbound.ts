@@ -60,7 +60,7 @@ export const listContacts = defineRoute(
 );
 
 export const createContact = defineRoute(
-  { group: 'contacts' },
+  { group: 'contacts', planFeature: 'contacts' },
   {
     method: 'post',
     path: '/v1/contacts',
@@ -86,7 +86,7 @@ export const getContact = defineRoute(
 );
 
 export const patchContact = defineRoute(
-  { group: 'contacts', ifMatch: true },
+  { group: 'contacts', ifMatch: true, planFeature: 'contacts' },
   {
     method: 'patch',
     path: '/v1/contacts/{id}',
@@ -151,7 +151,7 @@ export const ContactPinPutSchema = z
   .meta({ id: 'ContactPinPut' });
 
 export const putContactPin = defineRoute(
-  { group: 'contacts' },
+  { group: 'contacts', planFeature: 'contacts' },
   {
     method: 'put',
     path: '/v1/contacts/{id}/pin',
@@ -356,7 +356,7 @@ export const CallTaskCreateSchema = z
   .meta({ id: 'CallTaskCreate' });
 
 export const createCallTask = defineRoute(
-  { group: 'call_tasks' },
+  { group: 'call_tasks', planFeature: 'outbound' },
   {
     method: 'post',
     path: '/v1/call-tasks',
@@ -454,7 +454,7 @@ export const CampaignResultsSchema = z
   .meta({ id: 'CampaignResults' });
 
 export const createCampaign = defineRoute(
-  { group: 'campaigns' },
+  { group: 'campaigns', planFeature: 'campaigns' },
   {
     method: 'post',
     path: '/v1/campaigns',
@@ -480,7 +480,7 @@ export const listCampaigns = defineRoute(
 );
 
 export const addCampaignContacts = defineRoute(
-  { group: 'campaigns' },
+  { group: 'campaigns', planFeature: 'campaigns' },
   {
     method: 'post',
     path: '/v1/campaigns/{id}/contacts',
@@ -504,7 +504,8 @@ export const addCampaignContacts = defineRoute(
 
 function campaignAction(action: 'start' | 'pause' | 'cancel', summary: string) {
   return defineRoute(
-    { group: 'campaigns' },
+    // Pausing and cancelling work on every tier, also after a downgrade.
+    { group: 'campaigns', ...(action === 'start' ? { planFeature: 'campaigns' as const } : {}) },
     {
       method: 'post',
       path: `/v1/campaigns/{id}/${action}`,

@@ -141,6 +141,10 @@ export const AgentSchema = z
     greeting: GreetingSchema,
     instructions: z.string().nullable().meta({ description: "Extra instructions added to the platform's own." }),
     transfer_targets: z.array(TransferTargetSchema),
+    paused: z.boolean().meta({
+      description:
+        "The plan allows fewer agents than there are, and this one is past the limit: the organization's first agent answers in its place. The oldest agents keep working.",
+    }),
     ...Stamps,
   })
   .meta({ id: 'Agent' });

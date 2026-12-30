@@ -36,6 +36,8 @@ import { createCallCommands, createCallHandoff } from '@devresponse/voice-calls-
 import {
   type BlobStore,
   type CredentialResolver,
+  type OrgTransaction,
+  type PlanFeature,
   referenceNumberGuard,
   type ToolServices,
 } from '@devresponse/voice-contracts';
@@ -48,7 +50,7 @@ import {
   type OrgCredentials,
   watchCredentialChanges,
 } from '@devresponse/voice-credentials';
-import { createDatabase, createNotifications } from '@devresponse/voice-db';
+import { createDatabase, createNotifications, withOrg } from '@devresponse/voice-db';
 import { createEmailService } from '@devresponse/voice-email-service';
 import { createOrgEventSink, createPlatformEventSink, stopEventHub } from '@devresponse/voice-events';
 import { createFailoverServices } from '@devresponse/voice-failover';
@@ -182,8 +184,11 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   };
   const send: JobSender = (definition, data, sendOptions) => services.jobs.send(definition, data, sendOptions);
 
+  // W1-LIM's service is wired below; what an organization's tier has is asked of it when work runs.
+  const hasFeature = (tx: OrgTransaction, feature: PlanFeature) => domain(services, 'limits').hasFeature(tx, feature);
+
   // W1-EVT
-  const events = createOrgEventSink();
+  const events = createOrgEventSink({ webhooksAllowed: (tx) => hasFeature(tx, 'webhooks') });
   const platformEvents = createPlatformEventSink();
   domains.events = events;
   domains.platformEvents = platformEvents;
@@ -231,6 +236,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     adapters: lookup,
     events,
     send,
+    mayUseOwnKeys: (orgId) => withOrg(db, orgId, (tx) => hasFeature(tx, 'own_keys')),
     logger,
     now,
   });

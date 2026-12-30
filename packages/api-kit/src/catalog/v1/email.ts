@@ -75,7 +75,7 @@ export const listEmailMailboxes = defineRoute(
 );
 
 export const createEmailMailbox = defineRoute(
-  { group: 'email.mailboxes' },
+  { group: 'email.mailboxes', planFeature: 'email' },
   {
     method: 'post',
     path: '/v1/email/mailboxes',
@@ -103,7 +103,7 @@ export const getEmailMailbox = defineRoute(
 );
 
 export const patchEmailMailbox = defineRoute(
-  { group: 'email.mailboxes', ifMatch: true },
+  { group: 'email.mailboxes', ifMatch: true, planFeature: 'email' },
   {
     method: 'patch',
     path: '/v1/email/mailboxes/{id}',

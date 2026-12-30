@@ -11,6 +11,7 @@ import {
   type ManagedTerms,
   managedCreditsMilli,
   type OrgTransaction,
+  type PlanLimitName,
 } from '@devresponse/voice-contracts';
 import type { Selectable } from 'kysely';
 import { type Catalog, type PlanTerms, planTerms } from './catalog/catalog.ts';
@@ -141,6 +142,12 @@ export async function termsAt(
   if (account.state === 'managed') return catalog.agreed;
   if (account.plan === null || !onPlan(account, now)) return catalog.free;
   return planTerms(db, catalog, account.plan.key, account.plan.version);
+}
+
+/** How many the terms allow; null when they set no limit. On a managed account the operator said it. */
+export function limitOf(account: LimitsAccount, terms: PlanTerms, limit: PlanLimitName): number | null {
+  if (terms.limits !== null) return terms.limits[limit];
+  return account.managed !== null && limit === 'phone_numbers' ? account.managed.phoneNumbers : null;
 }
 
 /** Whether an organization's `orgs` row says it is suspended, by the operator or in the kit. */

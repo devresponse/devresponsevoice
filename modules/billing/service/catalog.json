@@ -91,7 +91,7 @@
           "version": 1,
           "on_sale": true,
           "credits": null,
-          "features": ["texts", "email", "contacts", "webhooks", "outbound", "campaigns", "own_keys"],
+          "features": ["texts", "email", "contacts", "webhooks", "outbound", "campaigns", "own_keys", "one_time_codes"],
           "limits": null,
           "call_limit_seconds": 1800,
           "prices": []

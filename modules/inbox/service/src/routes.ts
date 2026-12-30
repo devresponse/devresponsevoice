@@ -12,7 +12,7 @@ import {
   inbox,
   services,
 } from '@devresponse/voice-api-kit';
-import { DomainError, type KitCaller, PeopleLookupError } from '@devresponse/voice-contracts';
+import { DomainError, type KitCaller, PeopleLookupError, type PlanFeature } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import {
   addLabel,
@@ -159,12 +159,15 @@ routes.openapi(inbox.createInboxNote, async (c) => {
   return c.json(note, 201);
 });
 
+/** What the organization's tier needs for a reply (docs/design/billing-design.md, section 3). */
+const REPLY_FEATURES: Readonly<Partial<Record<string, PlanFeature>>> = { sms: 'texts', email: 'email' };
+
 routes.openapi(inbox.createInboxReply, async (c) => {
   const { id } = c.req.valid('param');
   const body = c.req.valid('json');
   const s = services(c);
-  const reply = await withOrg(s.db, c.get('orgId'), (tx) =>
-    requestReply(
+  const reply = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const requested = await requestReply(
       tx,
       actorOf(c.get('caller')),
       id,
@@ -176,8 +179,12 @@ routes.openapi(inbox.createInboxReply, async (c) => {
         ...(body.subject === undefined ? {} : { subject: body.subject }),
       },
       s.now(),
-    ),
-  );
+    );
+    // The channel is only known now. A refusal undoes the request; an answer in a chat works on every tier.
+    const feature = REPLY_FEATURES[requested.channel];
+    if (feature !== undefined) await domain(s, 'limits').requireFeature(tx, feature);
+    return requested;
+  });
   return c.json(reply, 202);
 });
 

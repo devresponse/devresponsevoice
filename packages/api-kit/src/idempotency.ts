@@ -5,9 +5,10 @@
 //
 // Keys are scoped to the token source, the organization the request works on, the method and the
 // path, so two credentials can't see each other's answers. Server errors (5xx) are not kept, so a
-// client can retry them. The design gives no window: the default is in QUESTIONS.md Q2.
+// client can retry them; nor is a refusal for want of a tier (`plan_required`), which a purchase ends. The design gives no window: the default is in QUESTIONS.md Q2.
 
 import { createHash } from 'node:crypto';
+import { problemStatus } from '@devresponse/voice-core';
 import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
 import { ApiProblem, fieldError } from './problem.ts';
@@ -78,6 +79,15 @@ export class MemoryIdempotencyStore implements IdempotencyStore {
   }
 }
 
+/** The code of a problem's body; undefined for a body that isn't one. */
+function problemCode(body: string): unknown {
+  try {
+    return (JSON.parse(body) as { code?: unknown } | null)?.code;
+  } catch {
+    return undefined;
+  }
+}
+
 function sha256(text: string): string {
   return createHash('sha256').update(text).digest('base64url');
 }
@@ -136,11 +146,16 @@ export function idempotency(options: {
       await options.store.abandon(storeKey);
       return;
     }
+    const body = await res.clone().text();
+    if (res.status === problemStatus('plan_required') && problemCode(body) === 'plan_required') {
+      await options.store.abandon(storeKey);
+      return;
+    }
     const headers: Record<string, string> = {};
     for (const name of KEPT_HEADERS) {
       const value = res.headers.get(name);
       if (value !== null) headers[name] = value;
     }
-    await options.store.complete(storeKey, { status: res.status, headers, body: await res.clone().text() });
+    await options.store.complete(storeKey, { status: res.status, headers, body });
   };
 }

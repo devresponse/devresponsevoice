@@ -17,6 +17,7 @@ import {
   creditPrice,
   FREE_PLAN_KEY,
   MILLI_PER_CREDIT,
+  type PlanFeature,
   unitsFor,
 } from '../domains/billing-catalog.ts';
 import {
@@ -42,11 +43,13 @@ import {
   type OutboundReservation,
   type OutboundReservationInput,
   type OutboundReservationRefusal,
+  USE_FEATURES,
 } from '../domains/billing-limits.ts';
+import { featureRequired, type PlanLimitName, type PlanOffer, roomRequired } from '../domains/entitlements.ts';
 import { DomainError } from '../domains/errors.ts';
 import type { BillingLimitsAccountSeed } from '../suites/billing-limits.ts';
 import { BillingAccountStateSchema } from '../vendors/billing-provider.ts';
-import { FAKE_BILLING_CATALOG, planOnSale, rateOf } from './billing-catalog.ts';
+import { agreedTier, FAKE_BILLING_CATALOG, planOnSale, rateOf } from './billing-catalog.ts';
 import { REFERENCE_MAY_CALL_SHORT_DELAYS_MS } from './rules.ts';
 
 /** Where the fake's default clock stands still: 2026-01-01T00:00:00Z. */
@@ -154,6 +157,31 @@ export class FakeBillingLimits implements BillingLimits {
   constructor(options: FakeBillingLimitsOptions = {}) {
     this.#now = options.now ?? (() => new Date(FAKE_LIMITS_EPOCH_MS));
     this.#catalog = options.catalog ?? FAKE_BILLING_CATALOG;
+  }
+
+  async hasFeature(tx: OrgTransaction, feature: PlanFeature): Promise<boolean> {
+    return this.#hasFeature(this.#read(tx).account, feature);
+  }
+
+  async requireFeature(tx: OrgTransaction, feature: PlanFeature): Promise<void> {
+    const { account } = this.#read(tx);
+    if (this.#hasFeature(account, feature)) return;
+    const offer = this.#offer((terms) => terms.features.includes(feature));
+    throw featureRequired(feature, this.#tierName(account), offer);
+  }
+
+  async limitOf(tx: OrgTransaction, limit: PlanLimitName): Promise<number | null> {
+    const { account } = this.#read(tx);
+    if (account.managed !== null) return limit === 'phone_numbers' ? account.managed.allowances.phoneNumbers : null;
+    return this.#terms(account).limits?.[limit] ?? null;
+  }
+
+  async requireRoom(tx: OrgTransaction, limit: PlanLimitName, wanted: number): Promise<void> {
+    const allowed = await this.limitOf(tx, limit);
+    if (allowed === null || wanted <= allowed) return;
+    const { account } = this.#read(tx);
+    const offer = account.managed !== null ? null : this.#offer((terms) => (terms.limits?.[limit] ?? 0) >= wanted);
+    throw roomRequired(limit, allowed, this.#tierName(account), offer);
   }
 
   async effect(tx: OrgTransaction): Promise<BillingAccountEffect> {
@@ -294,6 +322,7 @@ export class FakeBillingLimits implements BillingLimits {
       const price = creditPrice(rateOf(this.#catalog, 'transfer'), 1);
       return price <= this.#remaining(account) ? { allowed: true } : { allowed: false, reason: 'allowance_used' };
     }
+    if (!this.#mayUse(account, input.kind)) return { allowed: false, reason: 'plan_required' };
     return this.#useCheck(account, input.kind, input.quantity ?? 1, input.paidBy, null);
   }
 
@@ -309,6 +338,7 @@ export class FakeBillingLimits implements BillingLimits {
     if (effect.suspended) return { allowed: false, reason: 'suspended' };
     const key = useKey(use);
     if (account.uses.has(key)) return { allowed: true };
+    if (!this.#mayUse(account, use.kind)) return { allowed: false, reason: 'plan_required' };
     const check = this.#useCheck(account, use.kind, use.quantity, use.paidBy, key);
     if (!check.allowed) return check;
     const milli = this.#usePrice(use.kind, use.quantity, use.paidBy);
@@ -586,6 +616,30 @@ export class FakeBillingLimits implements BillingLimits {
     return { chargedMilli: milli - left, absorbedMilli: left };
   }
 
+  /** The terms that apply now: the account's own tier, Free, or the agreed one on a managed account. */
+  #terms(account: Account): CatalogPlanVersion {
+    const effect = effectOf(account, this.#now().getTime(), this.#catalog);
+    if (effect.limits === 'managed') return agreedTier(this.#catalog);
+    return planOnSale(this.#catalog, effect.limits === 'plan' ? account.plan : FREE_PLAN_KEY);
+  }
+
+  #tierName(account: Account): string {
+    const terms = this.#terms(account);
+    return this.#catalog.plans.find((plan) => plan.versions.includes(terms))?.name ?? 'current';
+  }
+
+  #hasFeature(account: Account, feature: PlanFeature): boolean {
+    return this.#terms(account).features.includes(feature);
+  }
+
+  /** The lowest tier on sale whose terms are enough. */
+  #offer(enough: (terms: CatalogPlanVersion) => boolean): PlanOffer | null {
+    for (const plan of this.#catalog.plans) {
+      if (plan.versions.some((version) => version.on_sale && enough(version))) return { key: plan.key, name: plan.name };
+    }
+    return null;
+  }
+
   #callRate(direction: CallClockInput['direction'], paidBy: PaidBy): CreditRate {
     if (paidBy === 'org') return rateOf(this.#catalog, 'voice_own_keys');
     return rateOf(this.#catalog, direction === 'inbound' ? 'voice_in' : 'voice_out');
@@ -606,6 +660,11 @@ export class FakeBillingLimits implements BillingLimits {
     const all = account.counts.usedMilli + this.#remaining(account);
     const share = Math.floor(all * OUTBOUND_CAPS.ORG_SHARE_OF_INCLUDED_MINUTES_RATIO);
     return share - account.outboundMilli - this.#outboundHeld(account, except);
+  }
+
+  #mayUse(account: Account, kind: MeteredUseKind): boolean {
+    const feature = USE_FEATURES[kind];
+    return feature === undefined || this.#hasFeature(account, feature);
   }
 
   #usePrice(kind: MeteredUseKind, quantity: number, paidBy: PaidBy): number {

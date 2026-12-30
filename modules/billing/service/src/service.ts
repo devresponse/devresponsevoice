@@ -38,6 +38,7 @@ import {
   type Direction,
   DomainError,
   type EventSink,
+  featureRequired,
   type InboundLimitCheck,
   type InboundLimitInput,
   type ManagedTerms,
@@ -53,6 +54,11 @@ import {
   type OutboundReservationInput,
   type OutboundReservationRefusal,
   type PaidBy,
+  type PlanFeature,
+  type PlanLimitName,
+  type PlanOffer,
+  roomRequired,
+  USE_FEATURES,
   unitsFor,
 } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
@@ -63,6 +69,7 @@ import {
   effectOf,
   isSuspended,
   type LimitsAccount,
+  limitOf,
   MONTH_COLUMNS,
   type MonthUse,
   managedTermsOf,
@@ -417,13 +424,14 @@ export class BillingLimitsService implements BillingLimits {
 
   async checkUse(tx: OrgTransaction, input: AllowanceUseInput): Promise<AllowanceUseCheck> {
     return scoped(tx, async (db) => {
-      const { effect, now } = await this.#load(db, tx, false);
+      const { effect, terms, now } = await this.#load(db, tx, false);
       if (effect.suspended) return { allowed: false, reason: 'suspended' };
       if (input.kind === 'transfer') {
         const { remaining } = await creditBalance(db, tx.orgId, now);
         const price = creditPrice(this.#catalog.rate('transfer'), 1);
         return price <= remaining ? { allowed: true } : { allowed: false, reason: 'allowance_used' };
       }
+      if (!mayUse(terms, input.kind)) return { allowed: false, reason: 'plan_required' };
       return this.#useCheck(db, tx.orgId, { ...input, quantity: input.quantity ?? 1 }, null, now);
     });
   }
@@ -441,9 +449,10 @@ export class BillingLimitsService implements BillingLimits {
   async holdUse(tx: OrgTransaction, use: MeteredUse): Promise<AllowanceUseCheck> {
     wholeNumber('quantity', use.quantity);
     return scoped(tx, async (db) => {
-      const { effect, now } = await this.#load(db, tx, true);
+      const { effect, terms, now } = await this.#load(db, tx, true);
       if (effect.suspended) return { allowed: false, reason: 'suspended' };
       if ((await usageRows(db, tx.orgId, use)).length > 0) return { allowed: true };
+      if (!mayUse(terms, use.kind)) return { allowed: false, reason: 'plan_required' };
       const key = useKey(use);
       const check = await this.#useCheck(db, tx.orgId, use, key, now);
       const milli = this.#usePrice(use);
@@ -615,6 +624,45 @@ export class BillingLimitsService implements BillingLimits {
    * `orgs` row; with `lock`, under the organization's lock. Credits the month brings come here, the first
    * time the account is read once they are due.
    */
+  // The tier ------------------------------------------------------------------------------------------
+
+  async hasFeature(tx: OrgTransaction, feature: PlanFeature): Promise<boolean> {
+    return (await this.#tier(tx)).terms.features.includes(feature);
+  }
+
+  async requireFeature(tx: OrgTransaction, feature: PlanFeature): Promise<void> {
+    const { terms } = await this.#tier(tx);
+    if (terms.features.includes(feature)) return;
+    throw featureRequired(feature, terms.name, offerOf(this.#catalog.lowestWith(feature)));
+  }
+
+  async limitOf(tx: OrgTransaction, limit: PlanLimitName): Promise<number | null> {
+    const { account, terms } = await this.#tier(tx);
+    return account === null ? (terms.limits?.[limit] ?? null) : limitOf(account, terms, limit);
+  }
+
+  async requireRoom(tx: OrgTransaction, limit: PlanLimitName, wanted: number): Promise<void> {
+    const allowed = await this.limitOf(tx, limit);
+    if (allowed === null || wanted <= allowed) return;
+    const { terms } = await this.#tier(tx);
+    throw roomRequired(
+      limit,
+      allowed,
+      terms.name,
+      terms.agreed ? null : offerOf(this.#catalog.lowestWithRoom(limit, wanted)),
+    );
+  }
+
+  /** The account and the terms that apply now, read only: an organization with no account yet is on Free. */
+  async #tier(tx: OrgTransaction): Promise<{ account: LimitsAccount | null; terms: PlanTerms }> {
+    return scoped(tx, async (db) => {
+      const row = await selectAccount(db, tx.orgId, false);
+      if (row === undefined) return { account: null, terms: this.#catalog.free };
+      const account = parseAccount(row);
+      return { account, terms: await termsAt(db, this.#catalog, account, this.#now()) };
+    });
+  }
+
   async #load(db: BillingTransaction, tx: OrgTransaction, lock: boolean): Promise<LimitsSnapshot> {
     const now = this.#now();
     const org = await db
@@ -1015,6 +1063,15 @@ async function usageRows(db: BillingTransaction, orgId: OrgId, use: Pick<Metered
     absorbedMilli: Number(row.absorbed_milli),
     cycleStart: row.cycle_start,
   }));
+}
+
+const offerOf = (terms: PlanTerms | undefined): PlanOffer | null =>
+  terms === undefined ? null : { key: terms.key, name: terms.name };
+
+/** Whether the tier has what this kind of use needs. */
+function mayUse(terms: PlanTerms, kind: MeteredUseKind): boolean {
+  const feature = USE_FEATURES[kind];
+  return feature === undefined || terms.features.includes(feature);
 }
 
 const callKey = (callId: CallId): string => `call:${callId}`;

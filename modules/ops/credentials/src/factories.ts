@@ -3,7 +3,14 @@
 // secrets use too, and `credentials`, the CredentialResolver. Routes and jobs read the service back
 // with `orgCredentials(services)` (context.ts).
 
-import type { AdapterLookup, BreakerState, EventSink, KeyWrapper, OrgTransaction } from '@devresponse/voice-contracts';
+import type {
+  AdapterLookup,
+  BreakerState,
+  EventSink,
+  KeyWrapper,
+  OrgId,
+  OrgTransaction,
+} from '@devresponse/voice-contracts';
 import type { Logger } from '@devresponse/voice-core';
 import type { VoiceDatabase } from '@devresponse/voice-db';
 import type { JobSender } from '@devresponse/voice-jobs';
@@ -40,6 +47,8 @@ export interface CreateOrgCredentialsOptions {
   events: EventSink<OrgTransaction>;
   /** The jobs' sender (`Services.jobs.send`): the owners' emails and the re-check after a failure. */
   send: JobSender;
+  /** Whether the organization's tier has its own vendor keys (OrgCredentialsOptions). */
+  mayUseOwnKeys?: (orgId: OrgId) => Promise<boolean>;
   logger: Logger;
   /** The clock (`Services.now`). Default: the system's. */
   now?: () => Date;
@@ -62,6 +71,7 @@ export function createOrgCredentials(options: CreateOrgCredentialsOptions): OrgC
     queueOwnerNotice: queueOwnerNoticeWith(options.send),
     queueRecheck: queueRecheckWith(options.send),
     logger: options.logger,
+    ...(options.mayUseOwnKeys === undefined ? {} : { mayUseOwnKeys: options.mayUseOwnKeys }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.onAlert === undefined ? {} : { onAlert: options.onAlert }),
   });

@@ -172,7 +172,7 @@ export const listCredentials = defineRoute(
 );
 
 export const putOpenAiCredential = defineRoute(
-  { group: 'credentials' },
+  { group: 'credentials', planFeature: 'own_keys' },
   {
     method: 'put',
     path: '/v1/credentials/openai',
@@ -185,7 +185,7 @@ export const putOpenAiCredential = defineRoute(
 );
 
 export const putTwilioCredential = defineRoute(
-  { group: 'credentials' },
+  { group: 'credentials', planFeature: 'own_keys' },
   {
     method: 'put',
     path: '/v1/credentials/twilio',
@@ -683,7 +683,7 @@ export const listWebhooks = defineRoute(
 );
 
 export const createWebhook = defineRoute(
-  { group: 'webhooks' },
+  { group: 'webhooks', planFeature: 'webhooks' },
   {
     method: 'post',
     path: '/v1/webhooks',
@@ -709,7 +709,7 @@ export const getWebhook = defineRoute(
 );
 
 export const patchWebhook = defineRoute(
-  { group: 'webhooks', ifMatch: true },
+  { group: 'webhooks', ifMatch: true, planFeature: 'webhooks' },
   {
     method: 'patch',
     path: '/v1/webhooks/{id}',
@@ -754,7 +754,7 @@ export const listWebhookDeliveries = defineRoute(
 );
 
 export const replayWebhookDelivery = defineRoute(
-  { group: 'webhooks' },
+  { group: 'webhooks', planFeature: 'webhooks' },
   {
     method: 'post',
     path: '/v1/webhooks/{id}/deliveries/{delivery_id}/replay',

@@ -67,7 +67,8 @@ export interface SmsSendInput {
  * - `no_sender`: the organization has no such number (or none at all).
  * - `carrier_unavailable`: the carrier or account that holds the number can't be used now (no
  *   adapter coded for it, its credential removed or unreadable).
- * - `allowance`: the organization has no credits left for the text (BillingLimits.checkUse, holdUse).
+ * - `allowance`: the organization has no credits left for the text, or its tier has no texts
+ *   (BillingLimits.checkUse, holdUse).
  * - `opted_out`: the person replied STOP to this number.
  * - `carrier_error`: the carrier refused or failed the send.
  */

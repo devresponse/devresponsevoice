@@ -16,6 +16,7 @@ import {
   MILLI_PER_CREDIT,
   type PlanFeature,
   PlanFeatureSchema,
+  type PlanLimitName,
   type PlanLimits,
   PlanLimitsSchema,
 } from '@devresponse/voice-contracts';
@@ -174,6 +175,11 @@ export class Catalog {
   /** The lowest tier on sale that has the feature: what a refusal names (`plan_required`). */
   lowestWith(feature: PlanFeature): PlanTerms | undefined {
     return this.plans.find((plan) => plan.onSale && plan.features.includes(feature));
+  }
+
+  /** The lowest tier on sale with room for `wanted`; one by agreement has it always. */
+  lowestWithRoom(limit: PlanLimitName, wanted: number): PlanTerms | undefined {
+    return this.plans.find((plan) => plan.onSale && (plan.limits === null || plan.limits[limit] >= wanted));
   }
 }
 
