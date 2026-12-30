@@ -635,7 +635,8 @@ export class FakeBillingLimits implements BillingLimits {
   /** The lowest tier on sale whose terms are enough. */
   #offer(enough: (terms: CatalogPlanVersion) => boolean): PlanOffer | null {
     for (const plan of this.#catalog.plans) {
-      if (plan.versions.some((version) => version.on_sale && enough(version))) return { key: plan.key, name: plan.name };
+      if (plan.versions.some((version) => version.on_sale && enough(version)))
+        return { key: plan.key, name: plan.name };
     }
     return null;
   }

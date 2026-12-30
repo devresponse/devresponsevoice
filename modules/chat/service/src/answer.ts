@@ -94,7 +94,12 @@ async function workingAgent(s: Services, tx: OrgTransaction, assignedId: string)
   if (assigned !== undefined || agents.length === 0) return assigned;
   // Deleted: the widget has no agent, as before. Paused: the first one answers.
   const paused = await scoped(tx, (trx) =>
-    trx.selectFrom('core.agents').select('id').where('id', '=', assignedId).where('deleted_at', 'is', null).executeTakeFirst(),
+    trx
+      .selectFrom('core.agents')
+      .select('id')
+      .where('id', '=', assignedId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst(),
   );
   return paused === undefined ? undefined : agents[0];
 }

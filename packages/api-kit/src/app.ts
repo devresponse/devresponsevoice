@@ -41,9 +41,9 @@ import {
   MemoryIdempotencyStore,
 } from './idempotency.ts';
 import type { KitTokenVerifier } from './kit-token.ts';
+import { planGate } from './plan-gate.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
 import { CHAT_SESSION_SECURITY_SCHEME, PUBLIC_PATHS, publicCors, publicRouteMeta } from './public-routes.ts';
-import { planGate } from './plan-gate.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
 import { KIT_TOKEN_SECURITY_SCHEME, voiceRouteMeta } from './route.ts';
 import type { Services } from './services.ts';

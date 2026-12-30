@@ -12,13 +12,13 @@
 
 import {
   ACT_AS_HEADER,
-  ROUTE_SCOPES,
+  isReadMethod,
   type PlanFeature,
+  ROUTE_SCOPES,
   type RouteGroup,
   type RouteMethod,
   requiredScope,
   routeGroupForPath,
-  isReadMethod,
   type ScopeRule,
   type VoicePermission,
 } from '@devresponse/voice-contracts';
