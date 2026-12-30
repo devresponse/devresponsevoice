@@ -69,6 +69,21 @@ One per process: it holds no state. Call setup, the runner, the tools, the sms, 
 - **Terms changed.** PUT and DELETE on the managed route and changeManagedTerms publish `billing.limits.changed.v1` with the terms that apply after the change. A change that changes nothing publishes none.
 - **Alerts.** At 80% and 100% of the month's credits the charge emits `billing.allowance_80` or `billing.allowance_exhausted` (allowance `credits`) in its own transaction, at most once a month, and writes the alert to `billing.alerts` with the internal event `billing.alert.raised.v1`. `limits.email_alerts` sends each to the billing managers from a job (`limits.email_alert`), retried while the people lookup or the mail provider can't answer; with nobody to tell, the operator is alerted.
 
+## Tiers
+
+What a tier has is in `catalog.json`: features (yes or no) and limits (how many). The rest of Voice asks through the contracts' `Entitlements`, which this service implements on the same account as the credits, so a change of tier applies to the next request.
+
+| Asked with | By | Refused as |
+| --- | --- | --- |
+| `requireFeature` | Routes that name a `planFeature` (the API kit's plan-gate.ts), and replies by text or email in the inbox | `plan_required` (403) with `feature` and the lowest tier that has it |
+| `requireRoom` | Adding an agent, a phone number or a document | `plan_required` (403) with `limit` and the lowest tier with room |
+| `hasFeature` | The organization's own model keys, webhook deliveries | Nothing: the operator's keys are used, no delivery is made |
+| `limitOf` | Which agents work: call setup, the chat, the `paused` field | Nothing: the organization's first agent answers |
+| `holdUse` | Texts and emails about to be sent | `plan_required`, the message's error |
+
+- **What stays open.** Reading, deleting, blocking and stopping work on every tier. What an organization has beyond its tier stays: the newest agents pause, documents stay searchable, its own carrier account keeps carrying its numbers.
+- **A managed account** has every feature and no limit but its phone numbers, which the operator sets. DevResponse's own organization, and any organization of ours that sends codes or runs a product, must be on one (runbook.md, QUESTIONS.md Q22).
+
 ## The API
 
 - **One source.** The Voice UI, the connector for Claude and AlloPages read the same calls, so they show the same numbers. `/v1/billing/entitlements` needs only a valid token; the rest needs `voice.billing.read` or `voice.billing.manage`. An operator reads all of them with `DR-Act-As`.

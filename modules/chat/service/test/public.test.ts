@@ -188,6 +188,30 @@ describe('answers', () => {
     expect(await used()).toEqual([]);
   });
 
+  it('answers as the first agent when the tier has no room for the widget’s own', async () => {
+    const [first, second] = [`agt_first_${Date.now()}`, `agt_second_${Date.now()}`];
+    const at = (minutes: number) => new Date(Date.UTC(2020, 0, 1, 0, minutes));
+    await asCore(database, (trx) =>
+      trx
+        .insertInto('core.agents')
+        .values([
+          { id: first, org_id: ORG_A, name: 'Ava', created_at: at(0) },
+          { id: second, org_id: ORG_A, name: 'Zoe', created_at: at(1) },
+        ])
+        .execute(),
+    );
+    const session = await chat({ agent_id: second });
+    const nameAfter = async (question: string) => {
+      h.model.answer('Yes.');
+      await h.say(session, question);
+      return /You are (\w+)/.exec(h.model.requests.at(-1)?.request.system ?? '')?.[1];
+    };
+    expect(await nameAfter('Do you cut hair on Sundays?')).toBe('Ava');
+    h.limits.seedAccount(ORG_A, { state: 'active' });
+    expect(await nameAfter('And on Mondays?')).toBe('Zoe');
+    await asCore(database, (trx) => trx.deleteFrom('core.agents').where('id', 'in', [first, second]).execute());
+  });
+
   it('streams the model, counts the reply and keeps the conversation', async () => {
     const agent = await asCore(database, (trx) =>
       trx

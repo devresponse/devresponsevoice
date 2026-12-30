@@ -15,6 +15,7 @@ import {
 import {
   encodeFakeDocument,
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeBlobStore,
   FakeDocumentExtractor,
   FakeEmbedder,
@@ -35,7 +36,7 @@ import { ocrDocumentJob, processDocumentJob } from '../src/jobs.ts';
 import { KEYWORD_ONLY_WARNING } from '../src/processing.ts';
 import { reembedOrg } from '../src/reembed.ts';
 import { routes } from '../src/routes.ts';
-import { clearUploads, seedUpload } from './support.ts';
+import { asCore, clearUploads, seedUpload } from './support.ts';
 
 const database = useTestDatabase();
 const ORG_A = 'org_docs_a';
@@ -123,7 +124,12 @@ beforeEach(() => {
     },
     now: clock.now,
     logger,
-    domains: { uploads, events, failover: new FakeFailover({ lookup, now: clock.now }) },
+    domains: {
+      uploads,
+      events,
+      limits: new FakeBillingLimits({ now: clock.now }),
+      failover: new FakeFailover({ lookup, now: clock.now }),
+    },
   };
 });
 
@@ -290,6 +296,29 @@ describe('creating a document', () => {
     // An upload is attached once: a second document from it is refused.
     const again = await call('POST', '/v1/knowledge/documents', 'admin', { upload_id: uploadId });
     expect(again.status).toBe(409);
+  });
+
+  it('refuses a document past what the tier stores, and takes one that fits', async () => {
+    const stored = await upload(ORG_A, PRICE_LIST);
+    await create(stored);
+    const fill = (bytes: number) =>
+      asCore(database.db, (trx) =>
+        trx
+          .updateTable('core.uploads')
+          .set({ size_bytes: String(bytes) })
+          .where('id', '=', stored)
+          .execute(),
+      );
+    // Free stores 5 MB. The next document is one byte in its row.
+    await fill(5_000_000);
+    const uploadId = await upload(ORG_A, PRICE_LIST);
+    const refused = await call('POST', '/v1/knowledge/documents', 'admin', { upload_id: uploadId });
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ code: 'plan_required', limit: 'knowledge_mb', plan: { key: 'starter' } });
+    expect((await call('GET', '/v1/knowledge/documents', 'admin')).body.items).toHaveLength(1);
+    // The fake upload service keeps the refused one attached, which the transaction undoes in the real one.
+    await fill(4_999_998);
+    await create(await upload(ORG_A, PRICE_LIST));
   });
 
   it('takes a title, refuses a greeting upload and an unknown one, and needs voice.knowledge.manage', async () => {

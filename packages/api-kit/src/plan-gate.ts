@@ -5,25 +5,39 @@
 // too. What a handler can only know itself, such as one agent more than the tier allows, it refuses with
 // the same answer (contracts `Entitlements`).
 
-import { withOrg } from '@devresponse/voice-db';
+import { DomainError, isPlanRequiredError, type OrgTransaction, type PlanFeature } from '@devresponse/voice-contracts';
+import { inModule, withOrg } from '@devresponse/voice-db';
 import type { MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
-import type { VoiceRouteMeta } from './route.ts';
 import { domain, services } from './services.ts';
 
 /**
  * Refuses the request when the organization's tier lacks the route's feature. A route nobody has
  * built (`built` false) answers its 501 as before.
  */
-export function planGate(
-  feature: NonNullable<VoiceRouteMeta['planFeature']>,
-  built: () => boolean,
-): MiddlewareHandler<ApiEnv> {
+export function planGate(feature: PlanFeature, built: () => boolean): MiddlewareHandler<ApiEnv> {
   return async (c, next) => {
     if (built()) {
       const s = services(c);
-      await withOrg(s.db, c.get('orgId'), (tx) => domain(s, 'limits').requireFeature(tx, feature));
+      await withOrg(s.db, c.get('orgId'), async (tx) => {
+        try {
+          await domain(s, 'limits').requireFeature(tx, feature);
+        } catch (error) {
+          // An organization Voice isn't on for is told that, not which tier to buy.
+          if (isPlanRequiredError(error) && !(await isEnabled(tx))) {
+            throw new DomainError('not_found', 'Voice is not enabled for this organization.');
+          }
+          throw error;
+        }
+      });
     }
     await next();
   };
+}
+
+function isEnabled(tx: OrgTransaction): Promise<boolean> {
+  return inModule(tx, 'core', async (db) => {
+    const row = await db.selectFrom('core.orgs').select('id').where('id', '=', tx.orgId).executeTakeFirst();
+    return row !== undefined;
+  });
 }

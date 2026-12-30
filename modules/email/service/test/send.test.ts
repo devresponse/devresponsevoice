@@ -141,7 +141,7 @@ describe('EmailService.send', () => {
 
   it('records a mail from staff as free, and stops at the number a day that is', async () => {
     await mailbox(h, ORG_A, 'hello@mail.maple.test');
-    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 0 });
+    h.limits.seedAccount(ORG_A, { state: 'active', remainingMilli: 0 });
     const mail = { to: 'ana@example.com', subject: 'Hi', bodyText: 'Hello' };
     await send(h, ORG_A, mail);
     expect(await h.runSends()).toEqual(['sent']);
@@ -174,10 +174,19 @@ describe('EmailService.send', () => {
     await send(h, ORG_A, answer);
     expect(await h.runSends()).toEqual(['sent']);
     expect(await credits()).toMatchObject({ aiEmailReplies: 1, usedMilli: 2_000, heldMilli: 0 });
-    h.limits.seedAccount(ORG_A, { state: 'free', remainingMilli: 1_999 });
+    h.limits.seedAccount(ORG_A, { state: 'active', remainingMilli: 1_999 });
     const queued = await send(h, ORG_A, answer);
     expect(await h.runSends()).toEqual(['failed']);
     expect((await message(queued.messageId)).error).toBe('allowance_used');
+  });
+
+  it('sends nothing for an organization whose tier has no email any more', async () => {
+    await mailbox(h, ORG_A, 'hello@mail.maple.test');
+    h.limits.seedAccount(ORG_A, { state: 'free' });
+    const queued = await send(h, ORG_A, { to: 'ana@example.com', subject: 'Hi', bodyText: 'Hello' });
+    expect(await h.runSends()).toEqual(['failed']);
+    expect((await message(queued.messageId)).error).toBe('plan_required');
+    expect(h.mailer.sent).toEqual([]);
   });
 
   it('marks a mail failed when its mailbox no longer sends', async () => {

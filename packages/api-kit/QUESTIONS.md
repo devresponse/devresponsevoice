@@ -125,3 +125,9 @@ Questions the design didn't answer while building the API's middleware and route
 **Design.** 10.8 names one browser origin, the Voice UI's. Yuri, 25 December 2026: Voice and the kit become part of one offering with allopages.com, and "the backend APIs that live inside dev response voice for now will become front-facing for allopages.com".
 
 **Reading (integrator, 25 December 2026).** `API_BROWSER_ORIGINS` lists more origins, none by default. CORS only lets a page read the answers: every request still needs a kit token with the scopes it uses, and cookies are never accepted. How a page gets that token is the kit's: the Voice UI's way (its server exchanges the kit session for a 15-minute token) works for a site that shares the kit's session. A site that doesn't calls Voice from its server. modules/chat/service's runbook, "Connect a site with many businesses", has the steps for the text chat, which needs no token in the page.
+
+### Q20. Where is the organization's tier checked?
+
+**Design.** [Billing design](../../docs/design/billing-design.md), section 3: a person may do what their role allows and the organization's tier has.
+
+**Reading.** On the route: `planFeature` in `defineRoute`, checked by plan-gate.ts after the token, the scope and the audit log, and before the idempotency key and the handler. So the answer names the tier only to somebody who may do the work, a refusal is in the audit log, and it is never replayed once the organization has the tier. The OpenAPI document shows it as `x-voice-plan-feature`. A route nobody has built keeps its 501. What only a handler knows, such as the number of agents, it refuses with the same `plan_required`.

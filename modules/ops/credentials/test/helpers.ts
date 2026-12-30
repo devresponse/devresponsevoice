@@ -13,6 +13,7 @@ import type {
 } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeCarrier,
   type FakeEventSink,
   FakeFailover,
@@ -183,7 +184,12 @@ export interface Harness {
 /** An OrgCredentials over the test database, with every collaborator a fake. */
 export function harness(
   database: TestDatabase,
-  options: { wrapper?: CountingWrapper; logger?: Logger; clock?: ManualClock } = {},
+  options: {
+    wrapper?: CountingWrapper;
+    logger?: Logger;
+    clock?: ManualClock;
+    mayUseOwnKeys?: (orgId: OrgId) => Promise<boolean>;
+  } = {},
 ): Harness {
   const clock = options.clock ?? new ManualClock();
   const wrapper = options.wrapper ?? new CountingWrapper();
@@ -210,6 +216,7 @@ export function harness(
     logger,
     now: clock.now,
     onAlert: (alert) => alerts.push(alert),
+    ...(options.mayUseOwnKeys === undefined ? {} : { mayUseOwnKeys: options.mayUseOwnKeys }),
   });
   return {
     service,
@@ -263,6 +270,8 @@ export function servicesFor(
     now: h.clock.now,
     logger: h.logger,
     domains: {
+      // On Pro: an organization's own keys are in the higher tiers only.
+      limits: new FakeBillingLimits({ now: h.clock.now, unseeded: { state: 'active' } }),
       keys: h.wrapper,
       credentials: h.service,
       events: h.events,

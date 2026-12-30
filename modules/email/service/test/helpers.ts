@@ -115,7 +115,8 @@ export function harness(
       storage: { r2: () => r2, s3: () => s3 },
     },
   });
-  const limits = new FakeBillingLimits({ now: clock.now });
+  // On Pro: email is in the paid tiers only.
+  const limits = new FakeBillingLimits({ now: clock.now, unseeded: { state: 'active' } });
   const services: Services = {
     db: database.db,
     notifications: new FakeNotifications(),

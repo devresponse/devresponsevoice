@@ -6,6 +6,7 @@ import type { Services } from '@devresponse/voice-api-kit';
 import { CODE_MESSAGES, type OrgTransaction, VendorError, type VoicePermission } from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeCarrier,
   FakeConsentService,
   FakeCredentialResolver,
@@ -87,7 +88,15 @@ beforeEach(async () => {
         queued.push({ job: definition.name, ...(data as { orgId: string; messageId: string }) });
         return 'job_1';
       },
-      domains: { credentials, sms, email, consent, keys: new FakeKeyWrapper() },
+      domains: {
+        // On a managed plan: one-time codes are by agreement only.
+        limits: new FakeBillingLimits({ now: h.clock.now, unseeded: { state: 'managed' } }),
+        credentials,
+        sms,
+        email,
+        consent,
+        keys: new FakeKeyWrapper(),
+      },
     }),
     adapters: new FakeAdapterLookup({
       bindings: [fakeBinding('carrier', ['twilio'])],

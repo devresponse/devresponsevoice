@@ -64,6 +64,11 @@ export interface FakeBillingLimitsOptions {
   now?: () => Date;
   /** The tiers and credit prices. Default FAKE_BILLING_CATALOG. */
   catalog?: BillingCatalog;
+  /**
+   * The account of an organization no test seeded. Default Free, as in the service. Tests of what only
+   * a paid tier has pass `{ state: 'active' }`, which is Pro.
+   */
+  unseeded?: FakeBillingLimitsSeed;
 }
 
 /**
@@ -151,12 +156,14 @@ const PRICED = {
 export class FakeBillingLimits implements BillingLimits {
   readonly #now: () => Date;
   readonly #catalog: BillingCatalog;
+  readonly #unseeded: FakeBillingLimitsSeed;
   readonly #accounts = new Map<OrgId, Account>();
   readonly #held = new Set<OrgId>();
 
   constructor(options: FakeBillingLimitsOptions = {}) {
     this.#now = options.now ?? (() => new Date(FAKE_LIMITS_EPOCH_MS));
     this.#catalog = options.catalog ?? FAKE_BILLING_CATALOG;
+    this.#unseeded = options.unseeded ?? { state: 'free' };
   }
 
   async hasFeature(tx: OrgTransaction, feature: PlanFeature): Promise<boolean> {
@@ -521,7 +528,7 @@ export class FakeBillingLimits implements BillingLimits {
   #account(orgId: OrgId, now: number): Account {
     let account = this.#accounts.get(orgId);
     if (account === undefined) {
-      this.seedAccount(orgId, { state: 'free', cycleStart: new Date(now) });
+      this.seedAccount(orgId, { cycleStart: new Date(now), ...this.#unseeded });
       account = this.#accounts.get(orgId);
       if (account === undefined) throw new Error('unreachable: the account was just seeded');
     }

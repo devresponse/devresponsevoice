@@ -3,7 +3,7 @@
 // labels, saved views, replies, and another organization's conversations staying out of reach.
 
 import type { OrgId } from '@devresponse/voice-contracts';
-import { FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
+import { FakeBillingLimits, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { caller, type TestApi, testApi } from './api-harness.ts';
@@ -533,6 +533,26 @@ describe('POST /v1/inbox/conversations/{id}/replies', () => {
     ).toBe(422);
     const ok = await api.call('POST', `/v1/inbox/conversations/${chat}/replies`, 'manager', { body_text: 'Hi' });
     expect(ok.body).toMatchObject({ channel: 'chat', source_thread_id: id('chc') });
+  });
+
+  it('asks for no text or email on a tier without them, and still answers a chat', async () => {
+    const services = servicesFor(database);
+    services.domains.limits = new FakeBillingLimits({ now: clock.now });
+    const free = testApi(services, { manager: caller(['voice.calls.manage'], ORG_A, 'usr_ann') });
+    const reply = (cid: string) =>
+      free.call('POST', `/v1/inbox/conversations/${cid}/replies`, 'manager', { body_text: 'Hi' });
+    const texts = await reply(await smsConversation());
+    expect(texts.status).toBe(403);
+    expect(texts.body).toMatchObject({ code: 'plan_required', feature: 'texts', plan: { key: 'starter' } });
+    const email = { id: id('e'), thread: id('et'), from: mail(), subject: 'Order 42', at: clock.now() };
+    await deliver(database, 'email', ORG_A, emailMessage(email));
+    const mailed = (await conversations(database)).find((c) => c.identity_key !== `phone:${phone()}`)?.id as string;
+    expect((await reply(mailed)).body).toMatchObject({ code: 'plan_required', feature: 'email' });
+    // A refusal leaves no request behind.
+    expect(await inboxOutbox(database, 'inbox.reply.requested.v1')).toEqual([]);
+    await deliver(database, 'chat', ORG_A, chatMessage({ id: id('cm'), conversation: id('chc'), at: clock.now() }));
+    const chat = (await conversations(database)).find((c) => c.identity_key === `chat:${id('chc')}`)?.id as string;
+    expect((await reply(chat)).status).toBe(202);
   });
 
   it('refuses a conversation with nothing to answer in', async () => {

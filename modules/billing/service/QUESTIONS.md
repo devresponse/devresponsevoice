@@ -103,3 +103,17 @@ What the design and the contracts left open while building the limits and then t
 **Design.** Section 11, question 11: "Who approves gifts above 5,000 credits, and who gets billing alerts? I need a name for each". Yuri answered "YES Business Owner" (30 December 2026), which names no person.
 
 **Reading.** Any operator with `voice.ops.manage` and `voice.billing.manage` gives up to 5,000 credits to one organization in 30 days alone, all gifts given alone counted together, so a large one can't be given as several small ones. A gift past that waits, gives nothing, and needs another operator than the one who asked. Whoever asked may take it back. Each gift is in the audit log and in the organization's own credit history with its reason. The alerts about an organization's credits go to its owner and billing managers, as before.
+
+### Q22. How far does a tier reach?
+
+**Design.** Section 3: features and limits per tier, "After a downgrade" nothing is deleted, and DevResponse's own organizations are held to no tier.
+
+**Reading.**
+
+- A managed account has every feature and no limit but its phone numbers. There is no list of exempt organizations: ours go on a managed plan, which one place shows and the audit log records.
+- One-time codes for other systems (`one_time_codes`) are in Enterprise only. They cost no credits, so on a tier anyone can buy they would be free texts and calls.
+- The gate is on what creates, changes or uses a feature, never on what reads, deletes, blocks or stops. A Free organization can so still read and delete its contacts, but not add one by hand; calls and bookings go on making them.
+- An operator who acts as an organization is held to its tier as well. Otherwise support would set up what stops working afterwards.
+- After a downgrade the oldest agents keep working and answer for the paused ones, on calls and in chats. Documents past the limit stay and are searched; no new one is taken. The organization's own model keys are kept and unused, so its calls cost the ordinary price. Its own carrier account is still used, since its numbers are there, but can't be changed.
+- Webhook deliveries already queued are still made; new events make none.
+- Files count towards the stored megabytes as they were uploaded, 1 MB being 1,000,000 bytes.

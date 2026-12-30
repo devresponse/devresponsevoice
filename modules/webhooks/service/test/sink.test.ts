@@ -160,6 +160,44 @@ describe('emit', () => {
     expect(byEndpoint.get(operator.endpoint.id)).toMatchObject({ org_id: null, event_id: jobDead, status: 'pending' });
   });
 
+  it('queues none for an organization whose tier has no webhooks, and still writes the event', async () => {
+    const keyWrapper = new FakeKeyWrapper();
+    const service = createWebhookService({ keyWrapper, lookup: publicLookup });
+    await withOrg(database.db, ORG_A, (tx) => service.create(tx, { url: 'https://a.example.com/all' }));
+    const operator = await addOperatorWebhook(
+      { db: database.db, keyWrapper, lookup: publicLookup },
+      { url: 'https://ops.example.com/hook' },
+    );
+    let asked = 0;
+    let allowed = false;
+    const sink = emittingSink({
+      webhooksAllowed: async () => {
+        asked += 1;
+        return allowed;
+      },
+    });
+    const message = { type: 'message.created', data: EVENT_PAYLOAD_SAMPLES['message.created'] } as const;
+    const endpoints = () =>
+      asPlatformWebhooks(database.db, async (trx) =>
+        (await trx.selectFrom('webhooks.deliveries').select('org_id').execute()).map((row) => row.org_id),
+      );
+    // Nobody listens in this organization, so nobody asks.
+    await withOrg(database.db, ORG_B, (tx) => sink.emit(tx, message));
+    expect(asked).toBe(0);
+    await withOrg(database.db, ORG_A, (tx) => sink.emit(tx, message));
+    expect(await endpoints()).toEqual([]);
+    expect((await readEvents()).map((event) => event.org_id)).toEqual([ORG_B, ORG_A]);
+    // The operator's own endpoints are about no organization's tier.
+    await withPlatform(database.db, (tx) =>
+      sink.emit(tx, { type: 'job.dead', data: EVENT_PAYLOAD_SAMPLES['job.dead'] }),
+    );
+    expect(await endpoints()).toEqual([null]);
+    expect(operator.endpoint.id).toBeTruthy();
+    allowed = true;
+    await withOrg(database.db, ORG_A, (tx) => sink.emit(tx, message));
+    expect(new Set(await endpoints())).toEqual(new Set([null, ORG_A]));
+  });
+
   it('keeps the delivery and the event together: both roll back with the change (10.9 "Source")', async () => {
     const service = createWebhookService({ keyWrapper: new FakeKeyWrapper(), lookup: publicLookup });
     await withOrg(database.db, ORG_A, (tx) => service.create(tx, { url: 'https://a.example.com/all' }));

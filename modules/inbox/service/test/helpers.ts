@@ -3,7 +3,7 @@
 // database (useTestDatabase).
 
 import type { Services } from '@devresponse/voice-api-kit';
-import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import {
   emit,
@@ -57,7 +57,8 @@ export function servicesFor(database: Pick<TestDatabaseHandle, 'db'>, sent: unkn
     },
     now: clock.now,
     logger: silentLogger,
-    domains: {},
+    // On Pro: answers by text and email are in the paid tiers only.
+    domains: { limits: new FakeBillingLimits({ now: clock.now, unseeded: { state: 'active' } }) },
   } as unknown as Services;
 }
 

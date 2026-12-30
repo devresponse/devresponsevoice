@@ -8,6 +8,12 @@ A release changed a tier, price, pack or credit rate that the database already h
 
 `PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). An organization with a paid subscription or on a trial answers 409: end it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
 
+## A request answers `plan_required`, or a text or email fails with it
+
+The organization's tier lacks the feature or the room, which the answer names (`feature` or `limit`) with the lowest tier that has it (`plan`). `GET /v1/billing/entitlements` with `DR-Act-As` shows what the tier has. The organization buys that tier, or the operator puts it on a managed plan. Nothing it had is deleted: agents beyond the limit are paused, not removed.
+
+One of our own organizations can meet this too. An organization that sends one-time codes for a product (`POST /v1/code-messages`), or that has no subscription because it is ours, needs a managed plan: PUT it on one when the environment is set up.
+
 ## `no billing managers to tell about the AI credits`
 
 The kit lists nobody with `voice.billing.manage` for the organization. The alert (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.

@@ -5,7 +5,8 @@
 //
 // Keys are scoped to the token source, the organization the request works on, the method and the
 // path, so two credentials can't see each other's answers. Server errors (5xx) are not kept, so a
-// client can retry them; nor is a refusal for want of a tier (`plan_required`), which a purchase ends. The design gives no window: the default is in QUESTIONS.md Q2.
+// client can retry them; nor is a refusal for want of a tier (`plan_required`), which a purchase ends.
+// The design gives no window: the default is in QUESTIONS.md Q2.
 
 import { createHash } from 'node:crypto';
 import { problemStatus } from '@devresponse/voice-core';

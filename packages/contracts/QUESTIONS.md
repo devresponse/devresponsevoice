@@ -1994,6 +1994,12 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading.** The billing operations answered 501, so their shapes were corrected before they are built (apps/server/QUESTIONS.md Q9). Credits leave as numbers of credits with up to three decimals. `/v1/billing/cap` is gone: credits are paid in advance, so there is no overage to cap, and `billing.cap_reached` is never sent. `/v1/billing/entitlements` needs only a valid token, because every member's screens and AlloPages say why something is locked; it shows no money. An operator's gift of credits past `GIFT_ALONE_CREDITS` in `GIFT_WINDOW_DAYS` waits for another operator: that is our reading of the answer to question 11, which named no person. The connector gives a link to pay and changes no plan ("Claude can't pay, change the tier or switch on automatic top-up").
 
+### Q283. How does the rest of Voice ask what a tier has?
+
+**Design.** docs/design/billing-design.md, section 3: features and limits per tier; "the server refuses what the tier lacks".
+
+**Reading.** `Entitlements` (`src/domains/entitlements.ts`), which `BillingLimits` extends, so there is one service and one account to read. `requireFeature` and `requireRoom` throw `PlanRequiredError`, a `DomainError` with the code `not_allowed`, so a tool on a call reads it as before; the API answers it as `plan_required` with the feature or the limit and the lowest tier on sale that has it. `requireRoom` takes the total there would be, not the number to add, so the caller counts under its own lock. `holdUse` refuses with the reason `plan_required` for a text or an email the tier lacks (`USE_FEATURES`), which costs its senders no second question. A managed account has every feature, and no limit but its phone numbers.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

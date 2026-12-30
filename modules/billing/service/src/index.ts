@@ -4,6 +4,7 @@
 
 export * from './account.ts';
 export * from './alerts.ts';
+export { ensureCatalog } from './catalog/apply.ts';
 export * from './catalog/catalog.ts';
 export * from './context.ts';
 export * from './factories.ts';

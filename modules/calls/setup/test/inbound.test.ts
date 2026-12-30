@@ -131,6 +131,7 @@ describe('an inbound call that is answered', () => {
     setup.services.domains.limits = {
       checkInbound: (tx, input) => limits.checkInbound(tx, input),
       clock: (tx, input) => limits.clock(tx, input),
+      limitOf: (tx, limit) => limits.limitOf(tx, limit),
       effect: async (tx) => ({ ...(await limits.effect(tx)), callLimitSeconds: 600 }),
     } as typeof limits;
     const { engineCallId } = await ring();
@@ -138,6 +139,40 @@ describe('an inbound call that is answered', () => {
     expect(plan?.maxDurationSeconds).toBe(600);
     const claims = await (setup.services.domains.callTokens?.verify(plan?.tools.callToken ?? '') ?? Promise.reject());
     expect(claims.exp - claims.iat).toBe(600 + CALL_TOKEN_LIMITS.EXPIRY_AFTER_CALL_LIMIT_SECONDS);
+  });
+
+  it('answers with the first agent when the tier has no room for the number’s own', async () => {
+    const second = 'agt_second';
+    await asCore(database.db, ORG_A, async (db) => {
+      await db
+        .insertInto('core.agents')
+        .values({
+          id: second,
+          org_id: ORG_A,
+          name: 'Evening desk',
+          languages: ['en-CA'],
+          voices: JSON.stringify({ 'gpt-live': 'cedar' }),
+          greeting: 'Good evening.',
+          created_at: new Date(Date.now() + 60_000),
+        })
+        .execute();
+      await db.updateTable('core.phone_numbers').set({ agent_id: second }).where('e164', '=', NUMBER_A).execute();
+    });
+    try {
+      const greeting = async () => setup.engine.call((await ring()).engineCallId)?.plan?.greeting.text;
+      setup.limits.seedAccount(ORG_A, { state: 'free' });
+      expect(await greeting()).toBe('Thanks for calling.');
+      // The call is the first agent's.
+      expect((await callsOf(database, ORG_A))[0]?.agent_id).toBe(AGENT_A);
+      setup.limits.seedAccount(ORG_A, { state: 'active' });
+      expect(await greeting()).toBe('Good evening.');
+    } finally {
+      await clearCalls(database);
+      await asCore(database.db, ORG_A, async (db) => {
+        await db.updateTable('core.phone_numbers').set({ agent_id: AGENT_A }).where('e164', '=', NUMBER_A).execute();
+        await db.deleteFrom('core.agents').where('id', '=', second).execute();
+      });
+    }
   });
 
   it("puts the organization's date, time and hours in the instructions, open or closed", async () => {

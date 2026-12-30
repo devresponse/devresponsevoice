@@ -108,7 +108,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** Briefs: "until Wave 4's plans exist a number is bought only on a managed account and within it." `ManagedAllowances.phoneNumbers`.
 
-**Reading.** An account that isn't managed is refused with 409 (`managedTerms` null). Every `phone_numbers` row counts, forwarding numbers too. The count is checked before buying and again, with the organization's row locked, before the number is recorded; a number bought that can't be kept is released at the carrier at once, and a failed release is logged as an error for the operator.
+**Reading.** Since W4-BILL the tier decides: Starter and Pro have one number, a managed account what the operator sets, and Free none. One more is refused with 403 `plan_required`, which names the tier that has room (before, an account that wasn't managed got 409). Every `phone_numbers` row counts, forwarding numbers too. The count is checked before buying and again, with the organization's row locked, before the number is recorded; a number bought that can't be kept is released at the carrier at once, and a failed release is logged as an error for the operator.
 
 ### Q20. What does releasing a number do when its carrier account was removed?
 
@@ -227,3 +227,9 @@ What the design and the brief don't answer, with the reading this package takes 
 **Design.** `billing.usage` keeps `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms_segments`, `mms`, `emails`, `ai_chat_replies` and `amd`, one row per source and kind (`source_module`, `source_id`); the API's kinds are `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms` and `amd`.
 
 **Reading.** `sms_segments` is shown as `sms`; `mms`, `emails` and `ai_chat_replies` are left out of `/v1/usage` and `/v1/ops/usage` until the API lists them (a contracts change). Nothing is lost: the rows stay in `billing.usage`. Since AI credits (docs/briefs/W4-BILL.md, step 3) the API lists every kind that is counted; only `mms` is left out.
+
+### Q38. How many agents may an organization have, and what does `paused` mean?
+
+**Design.** [Billing design](../../../docs/design/billing-design.md), section 3: agents per tier, and after a downgrade "nothing is deleted".
+
+**Reading.** Creating one more than the tier allows is refused with 403 `plan_required`; two made at once count one after the other, on the organization's row lock. When a tier with fewer agents applies, the oldest ones (by when they were made) keep working and the others answer `paused: true`: they can be read, changed and deleted, and the organization's first agent takes their calls and chats. Deleting a working one brings the next one back. `paused` is part of the ETag, so a change made on a page from before the tier changed answers 412.

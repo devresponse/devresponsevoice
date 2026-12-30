@@ -18,6 +18,7 @@ import {
 import {
   encodeFakeDocument,
   FakeAdapterLookup,
+  FakeBillingLimits,
   FakeBlobStore,
   FakeDeletionLog,
   FakeDocumentExtractor,
@@ -147,7 +148,13 @@ beforeEach(() => {
     },
     now: clock.now,
     logger: createLogger({ write: (line) => lines.push(JSON.parse(line)) }),
-    domains: { uploads, events, deletionLog, failover: new FakeFailover({ lookup, now: clock.now }) },
+    domains: {
+      uploads,
+      events,
+      deletionLog,
+      limits: new FakeBillingLimits({ now: clock.now }),
+      failover: new FakeFailover({ lookup, now: clock.now }),
+    },
   };
 });
 
