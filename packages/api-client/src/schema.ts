@@ -6354,6 +6354,7 @@ export type components = {
                     currency: string;
                 };
                 org_id: string;
+                org_name: string;
                 revenue: {
                     amount_minor: number;
                     currency: string;
