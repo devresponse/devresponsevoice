@@ -2266,9 +2266,9 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** One organization's allowance and this month's use */
+        /** One organization's monthly limit and this month's use */
         get: operations["getOpsChatOrg"];
-        /** Set one organization's own allowance, or null for the default */
+        /** Set one organization's monthly limit, or null for none */
         put: operations["putOpsChatOrg"];
         post?: never;
         delete?: never;
@@ -2284,14 +2284,14 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The default monthly allowance and the daily limit of AI replies */
+        /** The daily limit of AI replies */
         get: operations["getOpsChatSettings"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        /** Change the default monthly allowance or the daily limit */
+        /** Change the daily limit of AI replies */
         patch: operations["patchOpsChatSettings"];
         trace?: never;
     };
@@ -3288,7 +3288,7 @@ export type components = {
             price_key: string | null;
             price_version: number | null;
             /** @enum {string} */
-            state: "free" | "managed" | "active" | "past_due" | "canceled";
+            state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             usage: {
                 included_seconds: number;
                 outbound_seconds: number;
@@ -3916,7 +3916,7 @@ export type components = {
             ai_replies: number;
             /** @description The calendar month in the organization's time zone, such as 2027-01. */
             month: string;
-            /** @description Free AI replies this month. */
+            /** @description The AI replies this month can hold: those sent and the ones the credits left still pay for, or the operator's own number for the organization when that is less. */
             monthly_limit: number;
         };
         ChatWidget: {
@@ -4696,7 +4696,7 @@ export type components = {
             cc: string[];
             /** @enum {string} */
             direction: "inbound" | "outbound";
-            /** @description Why a mail wasn't sent or came back: `suppressed` (the address bounced or complained before), a vendor failure kind, `bounce` or `complaint`. */
+            /** @description Why a mail wasn't sent or came back: `suppressed` (the address bounced or complained before), `allowance_used` (no AI credits left for it), `fair_use` (more emails in a day than are free), `suspended`, a vendor failure kind, `bounce` or `complaint`. */
             error: string | null;
             from_address: string;
             from_name: string | null;
@@ -5211,6 +5211,8 @@ export type components = {
             call_limit_seconds?: number;
         };
         ManagedAllowances: {
+            /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+            ai_credits?: number;
             phone_numbers: number;
             text_segments: number;
             transfers: number;
@@ -5340,6 +5342,8 @@ export type components = {
         OpsBillingAccount: {
             /** @description Set on a managed account; null otherwise. */
             allowances: {
+                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
                 transfers: number;
@@ -5367,7 +5371,7 @@ export type components = {
             price_key: string | null;
             price_version: number | null;
             /** @enum {string} */
-            state: "free" | "managed" | "active" | "past_due" | "canceled";
+            state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             usage: {
                 included_seconds: number;
                 outbound_seconds: number;
@@ -5423,7 +5427,7 @@ export type components = {
             last_run: components["schemas"]["BillingRun"];
         };
         OpsChatOrg: {
-            /** @description The organization's own number; null for the default. */
+            /** @description The most AI replies the organization may use in a month, whatever its credits; null for no such limit. */
             monthly_ai_replies: number | null;
             org_id: string;
             usage: components["schemas"]["ChatUsage"];
@@ -5435,7 +5439,10 @@ export type components = {
             ai_replies_today: number;
             /** @description AI replies per UTC day for the whole platform. */
             daily_ai_replies: number;
-            /** @description Free AI replies per organization in a calendar month, unless it has its own number. */
+            /**
+             * @deprecated
+             * @description Kept from before AI credits. It limits nothing: the credits an organization has do.
+             */
             monthly_ai_replies: number;
             /** Format: date-time */
             updated_at: string;
@@ -5463,6 +5470,8 @@ export type components = {
         OpsOrg: {
             /** @description Set on a managed account; null otherwise. */
             allowances: {
+                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
                 transfers: number;
@@ -5499,6 +5508,8 @@ export type components = {
         OpsOrgPatch: {
             /** @description A billing change: also needs voice.billing.manage. */
             allowances?: {
+                /** @description Each month's AI credits. Left out, the minutes, texts and transfers above say how many. */
+                ai_credits?: number;
                 phone_numbers: number;
                 text_segments: number;
                 transfers: number;
@@ -17748,7 +17759,7 @@ export interface operations {
                 cursor?: string;
                 /** @description At most this many items (1 to 200). */
                 limit?: number;
-                state?: "free" | "managed" | "active" | "past_due" | "canceled";
+                state?: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             };
             header?: never;
             path?: never;
