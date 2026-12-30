@@ -282,7 +282,8 @@ export class FakeStripe implements BillingProviderDriver {
         : this.#get(id, 'customer');
     const { invoice_settings, ...rest } = params;
     const card = invoice_settings?.default_payment_method;
-    if (card !== undefined) {
+    if (card === '') customer.invoice_settings.default_payment_method = null;
+    else if (card !== undefined) {
       if (this.#get(card, 'payment_method').customer !== customer.id) throw bad('The card must be attached first.');
       customer.invoice_settings.default_payment_method = card;
     }
@@ -297,7 +298,8 @@ export class FakeStripe implements BillingProviderDriver {
 
   #newSession(params: Json): Json {
     this.#get(params.customer, 'customer');
-    const lines: Json[] = params.line_items.map((line: Json) => ({
+    if (params.mode === 'setup' && params.line_items !== undefined) throw bad('line_items', undefined, 'mode');
+    const lines: Json[] = (params.mode === 'setup' ? [] : params.line_items).map((line: Json) => ({
       price: this.#get(line.price, 'price'),
       quantity: Number(line.quantity),
     }));
@@ -675,6 +677,12 @@ export class FakeStripe implements BillingProviderDriver {
     const session = this.#get(checkoutId, 'checkout.session');
     if (session.status !== 'open') throw new Error('the page is closed');
     if (this.#card !== 'paid') return;
+    if (session.mode === 'setup') {
+      this.#add('pm', 'payment_method', { type: 'card', customer: session.customer });
+      this.#change(session, { status: 'complete', payment_status: 'no_payment_required', url: null });
+      this.#tell('checkout.session.completed', session);
+      return;
+    }
     const { asked } = session;
     const recurring = session.mode === 'subscription';
     const keeps = recurring || asked.payment_intent_data?.setup_future_usage === 'off_session';

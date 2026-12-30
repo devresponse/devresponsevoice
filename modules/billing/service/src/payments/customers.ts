@@ -13,6 +13,7 @@ import { withOrg } from '@devresponse/voice-db';
 import { sql } from 'kysely';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import { askProvider, type OpenProvider, type PaymentDeps, reachableProvider, sellingProvider } from './deps.ts';
+import { askedToMove, type MoveInput, movePage } from './moves.ts';
 import { tryNewCard } from './renewals.ts';
 import { liveSubscription } from './subscriptions.ts';
 
@@ -83,10 +84,20 @@ export async function savedCustomer(
 /**
  * The provider's page for the card and the receipts: at the provider that renews the plan, or else at
  * the one of new purchases. Where we renew the plan and its payment is late, the card is tried soon after:
- * nobody tells us that it was changed.
+ * nobody tells us that it was changed. A plan that leaves its provider gets the new one's page (moves.ts).
  */
-export async function portal(deps: PaymentDeps, orgId: OrgId, returnUrl: string): Promise<ProviderPage> {
-  const subscription = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => liveSubscription(db, orgId)));
+export async function portal(deps: PaymentDeps, orgId: OrgId, input: MoveInput): Promise<ProviderPage> {
+  const { returnUrl } = input;
+  const { subscription, moves } = await withOrg(deps.db, orgId, (tx) =>
+    scoped(tx, async (db) => {
+      const subscription = await liveSubscription(db, orgId);
+      return {
+        subscription,
+        moves: subscription !== undefined && (await askedToMove(db, deps.adapters, subscription)) !== null,
+      };
+    }),
+  );
+  if (moves) return movePage(deps, orgId, input);
   const provider =
     subscription === undefined ? sellingProvider(deps.adapters) : reachableProvider(deps.adapters, subscription);
   const now = deps.now();

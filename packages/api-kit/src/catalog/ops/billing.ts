@@ -490,6 +490,11 @@ export const BillingProviderStatusSchema = z
         mode: z.enum(['test', 'live']).nullable().meta({
           description: 'Whether its keys move real money; null until they are set on this server.',
         }),
+        plans: z.number().int().meta({ description: 'How many organizations pay for their plan there.' }),
+        leaving: z
+          .object({ since: Timestamp, by: Id, reason: z.string() })
+          .nullable()
+          .meta({ description: 'Set while its subscribers are asked to enter their card at the active one.' }),
       }),
     ),
   })
@@ -506,6 +511,40 @@ export const getBillingProvider = defineRoute(
     operationId: 'getBillingProvider',
     tags,
     summary: 'The active payments provider and the fallbacks',
+    responses: { 200: jsonResponse(BillingProviderStatusSchema, 'The providers.') },
+  },
+);
+
+export const ProviderLeaveSchema = z
+  .object({ provider: BillingProviderIdSchema, reason: text(500) })
+  .meta({ id: 'ProviderLeave' });
+
+export const leaveBillingProvider = defineRoute(
+  { group: 'ops.billing.provider' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/provider/leave',
+    operationId: 'leaveBillingProvider',
+    tags,
+    summary: 'Ask the subscribers of a provider for their card at the active one, before they renew',
+    description:
+      'New purchases have to go to another provider already. Each plan stays, with its price and credits, and the provider goes on renewing it until its card is entered.',
+    request: { body: { content: { 'application/json': { schema: ProviderLeaveSchema } }, required: true } },
+    responses: { 200: jsonResponse(BillingProviderStatusSchema, 'The providers.') },
+  },
+);
+
+export const ProviderStaySchema = z.object({ provider: BillingProviderIdSchema }).meta({ id: 'ProviderStay' });
+
+export const stayAtBillingProvider = defineRoute(
+  { group: 'ops.billing.provider' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/provider/stay',
+    operationId: 'stayAtBillingProvider',
+    tags,
+    summary: "Stop asking a provider's subscribers to move; who has moved stays where they are",
+    request: { body: { content: { 'application/json': { schema: ProviderStaySchema } }, required: true } },
     responses: { 200: jsonResponse(BillingProviderStatusSchema, 'The providers.') },
   },
 );
@@ -531,4 +570,6 @@ export const OPS_BILLING_ROUTES = [
   refundOpsInvoice,
   getMargins,
   getBillingProvider,
+  leaveBillingProvider,
+  stayAtBillingProvider,
 ] as const;

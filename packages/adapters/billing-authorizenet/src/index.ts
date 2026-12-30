@@ -11,6 +11,7 @@
 import {
   type BillingProvider,
   type BillingProviderMode,
+  type CardPageRequest,
   type CatalogChange,
   type ChargeRecord,
   type ChargeRequest,
@@ -211,11 +212,7 @@ export class AuthorizeNetBilling implements BillingProvider {
     const recurring = lines.some(({ item }) => item.interval !== null);
     if (total.amountMinor === 0) {
       // Nothing is due, and a payment of nothing can't be made: the page takes the card for later ones.
-      const cardBefore = (await this.#newestCard(customerId)) ?? '';
-      return {
-        checkoutId: pageId({ ...page, cardBefore }),
-        ...(await this.#cardPage('addPayment', customerId, request.returnUrl)),
-      };
+      return this.cardPage(request);
     }
     const what = lines.map(({ item, quantity }) => (quantity === 1 ? item.name : `${quantity} x ${item.name}`));
     const { token } = await this.#api.send<{ token: string }>('getHostedPaymentPageRequest', {
@@ -252,6 +249,16 @@ export class AuthorizeNetBilling implements BillingProvider {
       },
     });
     return { checkoutId: pageId(page), url: `${this.#pages()}/payment/payment`, fields: { token } };
+  }
+
+  async cardPage(request: CardPageRequest): Promise<CheckoutPage> {
+    const { orderId, orgId, customerId, returnUrl, expiresAt } = request;
+    if (expiresAt <= this.#now()) throw this.#error('invalid_request', "the order's time is over");
+    const cardBefore = (await this.#newestCard(customerId)) ?? '';
+    return {
+      checkoutId: pageId({ orderId, orgId, customerId, expiresAt, cardBefore }),
+      ...(await this.#cardPage('addPayment', customerId, returnUrl)),
+    };
   }
 
   /** What names a sale of ours, in the order the API's schema has it. */

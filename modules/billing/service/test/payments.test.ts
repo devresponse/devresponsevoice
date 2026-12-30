@@ -122,6 +122,7 @@ describe('buying a tier', () => {
       discount: null,
       next: null,
       late: null,
+      new_card_by: null,
     });
     const [invoice, ...more] = await invoices();
     expect(more).toEqual([]);

@@ -12,6 +12,7 @@ import { z } from 'zod';
 import { scoped } from '../tables.ts';
 import { lookAtCardOrder } from './changes.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
+import { endThere } from './moves.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { lookAtRefund } from './refunds.ts';
 import { isOurs, renew } from './renewals.ts';
@@ -188,10 +189,11 @@ async function lookAtSubscription(deps: PaymentDeps, orgId: OrgId, id: string): 
   const row = await withOrg(deps.db, orgId, (tx) =>
     scoped(tx, async (db) => {
       const found = await subscriptionById(db, orgId, id);
-      if (found === undefined || found.status === 'ended') return null;
+      if (found === undefined || (found.ended_at !== null && found.next_look_at === null)) return null;
       if (found.next_look_at !== null && found.next_look_at <= now) {
-        // Hourly while its renewal is waited for, daily once it is late.
-        const wait = found.status === 'late' ? DAY_MS : HOUR_MS;
+        // Hourly while its renewal is waited for, daily once it is late, or its provider hasn't ended it for a day.
+        const long = found.ended_at !== null && now.getTime() - found.ended_at.getTime() > DAY_MS;
+        const wait = found.status === 'late' || long ? DAY_MS : HOUR_MS;
         await changeSubscription(db, found, { next_look_at: new Date(now.getTime() + wait) });
         return { ...found, due: true };
       }
@@ -202,6 +204,7 @@ async function lookAtSubscription(deps: PaymentDeps, orgId: OrgId, id: string): 
   const provider = holdingProvider(deps.adapters, row);
   if (provider === null) return unreachable(deps, row, { subscription_id: id });
   try {
+    if (row.status === 'ended') return await endThere(deps, row);
     await sendTerms(deps, orgId, id);
     if (row.due && isOurs(row)) return await renew(deps, provider, orgId, id);
     if (row.due && row.provider_subscription_id !== null) {
@@ -266,8 +269,14 @@ export async function paymentsDue(
       const subscriptions = await trx
         .selectFrom('billing.subscriptions')
         .select(['id', 'org_id'])
-        .where('status', '<>', 'ended')
-        .where((eb) => eb.or([eb('next_look_at', '<=', at), eb('terms_sent', '<', eb.ref('terms_version'))]))
+        // An ended one has a time only until its provider has ended it too.
+        .where((eb) =>
+          eb.or([
+            eb.and([eb('status', '<>', 'ended'), eb('next_look_at', '<=', at)]),
+            eb.and([eb('status', '<>', 'ended'), eb('terms_sent', '<', eb.ref('terms_version'))]),
+            eb.and([eb('status', '=', 'ended'), eb('next_look_at', '<=', at)]),
+          ]),
+        )
         .orderBy(sql`next_look_at nulls last`)
         .limit(limit)
         .execute();
@@ -292,7 +301,7 @@ export async function paymentsDue(
 export async function paymentsStuck(
   db: Kysely<VoiceDatabase>,
   now: Date,
-): Promise<{ messages: number; terms: number; refunds: number; review: number }> {
+): Promise<{ messages: number; terms: number; ends: number; refunds: number; review: number }> {
   const before = new Date(now.getTime() - PAYMENTS_OVERDUE_MS);
   return withPlatform(db, (tx) =>
     scoped(tx, async (trx) => {
@@ -313,6 +322,15 @@ export async function paymentsStuck(
             .where('status', '<>', 'ended')
             .where('terms_sent', '<', (eb) => eb.ref('terms_version'))
             .where('updated_at', '<', before),
+        ),
+        // Ended here a day ago, and still not at a provider we left: it may charge again.
+        ends: await count(
+          trx
+            .selectFrom('billing.subscriptions')
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .where('status', '=', 'ended')
+            .where('next_look_at', 'is not', null)
+            .where('ended_at', '<', new Date(now.getTime() - DAY_MS)),
         ),
         refunds: await count(
           trx

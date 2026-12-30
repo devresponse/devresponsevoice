@@ -39,6 +39,7 @@ describe('permission descriptions say what the rules allow (10.9; QUESTIONS.md Q
       'ops.billing.catalog',
       'ops.billing.accounts',
       'ops.billing.promos',
+      'ops.billing.provider',
     ]);
   });
 

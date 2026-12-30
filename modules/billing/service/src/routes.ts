@@ -62,6 +62,7 @@ import { portal } from './payments/customers.ts';
 import { asksRegion, isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
 import { invoicesPage } from './payments/invoices.ts';
 import { storeMessages, workKey } from './payments/messages.ts';
+import { leaveProvider, stayAtProvider } from './payments/moves.ts';
 import { endPlanOf, opsInvoicesPage, ordersPage, type PagePosition, resolveOrder } from './payments/operator.ts';
 import { checkout, orderView, selectOrder } from './payments/orders.ts';
 import { refundInvoice, refundView } from './payments/refunds.ts';
@@ -120,7 +121,14 @@ async function ownAccount(s: Services, tx: OrgTransaction) {
   const { snapshot, balance } = await limits.statement(tx);
   const state = await scoped(tx, (db) => trialState(db, tx.orgId, snapshot.account, snapshot.now));
   const autoTopUp = await topUpView(tx, limits.catalog, snapshot);
-  return accountView(snapshot, balance, state, await subscriptionView(tx, limits.catalog), autoTopUp, asksRegion(s));
+  return accountView(
+    snapshot,
+    balance,
+    state,
+    await subscriptionView(tx, limits.catalog, s.adapters),
+    autoTopUp,
+    asksRegion(s),
+  );
 }
 
 // Buying ----------------------------------------------------------------------------------------------
@@ -207,7 +215,11 @@ routes.openapi(billing.putAutoTopUp, async (c) => {
 
 routes.openapi(billing.openBillingPortal, async (c) => {
   const page = returnPage(returnPagesOf(services(c)), undefined);
-  const { url, fields } = await portal(paymentDeps(services(c)), c.get('orgId'), page);
+  const { url, fields } = await portal(paymentDeps(services(c)), c.get('orgId'), {
+    returnUrl: page,
+    by: c.get('caller').userId,
+    region: c.req.valid('json').region,
+  });
   return c.json({ url, fields: copied(fields) }, 200);
 });
 
@@ -354,7 +366,21 @@ routes.openapi(opsBilling.verifyCatalog, async (c) =>
   c.json(runView(await catalogRun(c, 'verify', c.get('caller').userId)), 202),
 );
 
-routes.openapi(opsBilling.getBillingProvider, async (c) => c.json(await providersNow(services(c).adapters), 200));
+routes.openapi(opsBilling.getBillingProvider, async (c) =>
+  c.json(await providersNow(services(c).db, services(c).adapters), 200),
+);
+
+routes.openapi(opsBilling.leaveBillingProvider, async (c) => {
+  const { provider, reason } = c.req.valid('json');
+  await leaveProvider(paymentDeps(services(c)), { provider, reason, by: c.get('caller').userId });
+  return c.json(await providersNow(services(c).db, services(c).adapters), 200);
+});
+
+routes.openapi(opsBilling.stayAtBillingProvider, async (c) => {
+  const { provider } = c.req.valid('json');
+  await stayAtProvider(paymentDeps(services(c)), { provider, by: c.get('caller').userId });
+  return c.json(await providersNow(services(c).db, services(c).adapters), 200);
+});
 
 routes.openapi(opsBilling.listOpsBillingOrders, async (c) => {
   const query = c.req.valid('query');

@@ -1,7 +1,6 @@
 // One-time emails to an organization's billing managers (docs/design/billing-design.md, sections 7 and
-// 9): a trial or a tier at no charge about to end, a payment that didn't go through, an automatic top-up
-// that stopped. Each is a
-// `billing.notices` row, written once in the transaction of what it is about; `billing.email_notices`
+// 9): a trial or a tier at no charge about to end, a payment that didn't go through, a card to enter at a
+// new payment provider, an automatic top-up that stopped. Each is a `billing.notices` row, written once in the transaction of what it is about; `billing.email_notices`
 // finds the ones not sent and `billing.email_notice` sends one. The month's two alerts about credits are
 // alerts.ts's, which sends its emails the same way.
 
@@ -25,6 +24,7 @@ export interface NoticeData {
   payment_moved_to_free: { plan: string };
   free_plan_ending: { plan: string; ends_on: string };
   free_plan_last_day: { plan: string; ends_on: string };
+  card_needed: { plan: string; renews_on: string };
   top_up_off_card: Record<string, never>;
   top_up_off_pack: Record<string, never>;
   top_up_month_max: { month_max: string };
@@ -132,6 +132,15 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
       '\n\n',
     ),
     tag: 'billing.free_plan_ending',
+  }),
+  card_needed: ({ plan, renews_on }) => ({
+    subject: `Please enter your card again before ${renews_on}`,
+    text: [
+      `The company that handles our card payments changes, and cards don't move from the old one to the new one. Your ${plan} plan renews on ${renews_on}.`,
+      'To keep it, open Plan and billing in DevResponse Voice before then, choose to change the card, and enter it again. Nothing is charged before that day. Your plan, its price and your credits stay the same.',
+      "If the payment can't be taken that day, your organization keeps the plan for one more week while you enter the card.",
+    ].join('\n\n'),
+    tag: 'billing.card_needed',
   }),
   top_up_off_card: () => ({
     subject: 'Automatic top-up is off: your card was refused',

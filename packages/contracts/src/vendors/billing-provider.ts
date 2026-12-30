@@ -91,6 +91,12 @@ export interface CheckoutRequest {
   expiresAt: Date;
 }
 
+/** A page that takes a card and no money; see CheckoutRequest for each field. */
+export type CardPageRequest = Pick<
+  CheckoutRequest,
+  'orderId' | 'orgId' | 'customerId' | 'returnUrl' | 'cancelUrl' | 'expiresAt'
+>;
+
 /**
  * A page of the provider's. With `fields`, it is opened by posting them as a form; such a page may work for
  * minutes only, so it is asked for again each time somebody goes there.
@@ -299,6 +305,13 @@ export interface BillingProvider {
 
   /** A page of the provider's where the customer enters the card and pays. No card data ever reaches us. */
   checkout(request: CheckoutRequest): Promise<CheckoutPage>;
+
+  /**
+   * A page where the customer enters the card that every later charge uses, and pays nothing: how a
+   * subscriber comes over from another provider. Its record is a checkout, `paid` once the card is on file,
+   * with no charge and no subscription.
+   */
+  cardPage(request: CardPageRequest): Promise<CheckoutPage>;
 
   /**
    * Closes a page nobody paid on, so it can't be paid any more: another purchase took its place. One that

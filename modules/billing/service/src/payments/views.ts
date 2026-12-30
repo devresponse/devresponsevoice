@@ -1,6 +1,6 @@
 // How the routes show what an organization pays for its tier (api-kit catalog, v1/billing.ts).
 
-import type { OrgTransaction } from '@devresponse/voice-contracts';
+import type { AdapterLookup, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Catalog, PriceTerms } from '../catalog/catalog.ts';
 import { planTerms, priceTerms } from '../catalog/catalog.ts';
 import { discountView } from '../promos/views.ts';
@@ -8,6 +8,7 @@ import { type BillingTransaction, scoped } from '../tables.ts';
 import { planRef, priceView } from '../views.ts';
 import type { PlanChange } from './changes.ts';
 import { openInvoice } from './invoices.ts';
+import { askedToMove } from './moves.ts';
 import { isOurs } from './renewals.ts';
 import { chargeOf, discountOn, liveSubscription, nextTerms } from './subscriptions.ts';
 
@@ -17,7 +18,7 @@ async function tierOf(db: BillingTransaction, catalog: Catalog, price: PriceTerm
 }
 
 /** The organization's subscription; null when it pays for no tier. */
-export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
+export function subscriptionView(tx: OrgTransaction, catalog: Catalog, adapters: AdapterLookup) {
   return scoped(tx, async (db) => {
     const row = await liveSubscription(db, tx.orgId);
     if (row === undefined) return null;
@@ -44,6 +45,7 @@ export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
               pay_url: (await openInvoice(db, tx.orgId, row.id))?.pay_url ?? null,
               next_try_at: isOurs(row) ? (row.next_look_at?.toISOString() ?? null) : null,
             },
+      new_card_by: (await askedToMove(db, adapters, row)) === null ? null : end,
     };
   });
 }

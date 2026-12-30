@@ -13,6 +13,7 @@
 import {
   type BillingProvider,
   type BillingProviderMode,
+  type CardPageRequest,
   type CatalogChange,
   type ChargeRecord,
   type ChargeRequest,
@@ -235,6 +236,35 @@ export class StripeBilling implements BillingProvider {
       `checkout:${orderId}`,
     );
     if (session.url === null) throw this.#error('unavailable', 'the checkout has no page');
+    return { checkoutId: session.id, url: session.url, fields: null };
+  }
+
+  /** A page in Stripe's `setup` mode. The address it asks for decides the sales tax of later charges. */
+  async cardPage(request: CardPageRequest): Promise<CheckoutPage> {
+    const { orderId, orgId, customerId } = request;
+    const metadata = { [META.order]: orderId, [META.org]: orgId };
+    // Without a card of its own, the customer's newest is charged: the one this page takes.
+    await this.#stripe.post(`/v1/customers/${encodeURIComponent(customerId)}`, {
+      invoice_settings: { default_payment_method: '' },
+    });
+    const session = await this.#stripe.post<StripeSession>(
+      '/v1/checkout/sessions',
+      {
+        mode: 'setup',
+        customer: customerId,
+        customer_update: { address: 'auto' },
+        billing_address_collection: 'required',
+        client_reference_id: orderId,
+        metadata,
+        setup_intent_data: { metadata },
+        allowed_payment_method_types: ['card'],
+        success_url: request.returnUrl,
+        cancel_url: request.cancelUrl,
+        expires_at: request.expiresAt,
+      },
+      `checkout:${orderId}`,
+    );
+    if (session.url === null) throw this.#error('unavailable', 'the page for the card has no address');
     return { checkoutId: session.id, url: session.url, fields: null };
   }
 

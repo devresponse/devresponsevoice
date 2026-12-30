@@ -543,9 +543,9 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'switch_vendor',
     title: 'Switch a vendor',
     description:
-      'Prepares another vendor for a dependency, moves all its traffic there, or switches back. It affects every customer and asks for confirmation.',
+      'Prepares another vendor for a dependency, moves all its traffic there, or switches back. It affects every customer and asks for confirmation. After `payments` switched, it can ask the subscribers of the old provider, by email, to enter their card at the new one.',
     kind: 'delete',
-    actions: ['prepareVendor', 'failoverVendor', 'switchBackVendor'],
+    actions: ['prepareVendor', 'failoverVendor', 'switchBackVendor', 'leaveBillingProvider', 'stayAtBillingProvider'],
   },
   {
     name: 'manage_job',
@@ -655,6 +655,7 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'suspendOpsOrg',
   'failoverVendor',
   'switchBackVendor',
+  'leaveBillingProvider',
   'hangUpOpsCall',
   'testOutboundRoute',
   'startDrill',

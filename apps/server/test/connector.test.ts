@@ -837,6 +837,16 @@ describe("the operator's connector", () => {
       // Back only once the first vendor has been healthy for 15 minutes (7.3): Claude reads that.
       await refusal(run('switch_vendor', 'switchBackVendor', { dependency: 'email', reason: 'Done.' }), 'conflict');
       done.add('switchBackVendor');
+      // New purchases still go to this provider, so nobody can leave it.
+      const leaving = { provider: 'stripe', reason: 'A drill.' };
+      const refused = await ask(client, 'switch_vendor', {
+        steps: [{ action: 'leaveBillingProvider', ...leaving }],
+        idempotency_key: 'leave-provider-1',
+      });
+      expect(refused.steps[0].action).toBe('leaveBillingProvider');
+      done.add('leaveBillingProvider');
+      const stays = await run('switch_vendor', 'stayAtBillingProvider', { provider: 'stripe' });
+      expect(stays.data.providers[0]).toMatchObject({ id: 'stripe', plans: 0, leaving: null });
     },
     LONG,
   );

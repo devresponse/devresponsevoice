@@ -528,6 +528,13 @@ export const BILLING_PAYMENTS = {
   /** How long after somebody opened the page for the card we try it, and the least time between two tries. */
   OWN_TRY_AFTER_CARD_MS: 600_000,
   OWN_TRY_APART_MS: 3_600_000,
+  /**
+   * How many days before its renewal a plan at a provider we leave is asked for a card at the new one: the
+   * first and the last time.
+   */
+  CARD_ASK_DAYS: { FIRST: 7, LAST: 2 },
+  /** A renewal nobody has heard of for this long, at a provider we leave: it has stopped, and the plan is late. */
+  RENEWAL_STOPPED_MS: 86_400_000,
 } as const;
 
 /** Automatic top-up (docs/design/billing-design.md, section 4). */

@@ -101,6 +101,7 @@ export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
       await db.deleteFrom('billing.orders').execute();
       await db.deleteFrom('billing.auto_top_ups').execute();
       await db.deleteFrom('billing.subscriptions').execute();
+      await db.deleteFrom('billing.provider_exits').execute();
       await db.deleteFrom('billing.promo_redemptions').execute();
       await db.deleteFrom('billing.promo_attempts').execute();
       await db.deleteFrom('billing.promo_codes').execute();
