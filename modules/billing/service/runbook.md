@@ -6,7 +6,23 @@ A release changed a tier, price, pack or credit rate that the database already h
 
 ## Put an organization on a managed plan, or end it
 
-`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). An organization with a paid subscription or on a trial answers 409: end it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
+`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). A trial ends with it, though its credits stay until they would have ended. An organization with a paid subscription answers 409: end it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
+
+## Trust another product to enrol its businesses
+
+AlloPages opens a verified business's account with `PUT /v1/orgs/{id}/enrolment` (contracts Q285). It needs three things, and answers 403 without any of them:
+
+1. An OAuth client in AUTH, in AlloPages' own organization, that holds `voice.enrolments.manage`.
+2. That organization's kit ID in `VOICE_PRODUCT_ORG_IDS` (separated by commas) on the edge.
+3. Voice turned on for that organization, on a managed plan if it also sends codes.
+
+`conflict` says that another product, or another business of the same one, has the organization: `billing.enrolments` shows which.
+
+## A business says it can't start its trial
+
+`GET /v1/billing/account` with `DR-Act-As` says why in `trial.status`. `waiting`: its claim on AlloPages is final at `held_until`. `used`: the business had its one trial, perhaps in an organization that lost the claim (`billing.trials`, by `business_ref`). Give it one more with `POST /v1/ops/billing/accounts/{org}/trial` and `{ "reason", "days"?, "credits"? }`; that also waits for the claim, and doesn't use up the business's own.
+
+`billing.trials` runs every hour: it sends the reminders and moves an ended trial to Free. An ended trial has Free's terms from its last second, whether or not the job has come by.
 
 ## A request answers `plan_required`, or a text or email fails with it
 
@@ -24,13 +40,13 @@ One of our own organizations can meet this too. An organization that sends one-t
 
 `billing.plan_pushes` has the last tier sent for each organization, when AUTH took it (`accepted_at`), the tries that failed and `last_error`. `plan taken by AUTH, which has no permission for some features` means AUTH is an older release than Voice: update it, and the tier is sent again within a day.
 
-## `no billing managers to tell about the AI credits`
+## `no billing managers to tell`
 
-The kit lists nobody with `voice.billing.manage` for the organization. The alert (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.
+The kit lists nobody with `voice.billing.manage` for the organization. What the email was about (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.
 
 ## A billing alert email keeps failing
 
-`limits.email_alert` retries for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. Alerts not yet emailed stay in `billing.alerts` with `emailed_at` null, and `limits.email_alerts` sends them again every minute.
+`limits.email_alert` (credits) and `billing.email_notice` (a trial about to end) retry for about 10 hours, then goes to the dead letters (`GET /v1/ops/jobs?status=failed`). It fails while the kit's people lookup can't answer or the email vendor refuses. Fix the cause, then `POST /v1/ops/jobs/{id}/retry`. What isn't emailed yet stays in `billing.alerts` or `billing.notices` with `emailed_at` null, and `limits.email_alerts` or `billing.email_notices` sends it again every minute.
 
 ## An organization says calls go to its safety net, or texts and AI replies stopped
 

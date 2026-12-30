@@ -17,6 +17,7 @@ export * from './domains/contacts.ts';
 export * from './domains/deletion-log.ts';
 export * from './domains/dialer.ts';
 export * from './domains/email.ts';
+export * from './domains/enrolments.ts';
 export * from './domains/entitlements.ts';
 export * from './domains/errors.ts';
 export * from './domains/knowledge.ts';

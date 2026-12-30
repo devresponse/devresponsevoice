@@ -57,14 +57,16 @@ import { releaseNumber } from './numbers.ts';
 export const ORG_PURGE_BATCH = 1_000;
 
 /**
- * The organization tables the purge keeps: the organization's row, its usage and credit records (seven
- * years, with no names in them) and its deletion records.
+ * The organization tables the purge keeps: the organization's row, its usage, credit and trial records
+ * (seven years, with no names in them; a business has one trial however often it comes back) and its
+ * deletion records.
  */
 export const KEPT_TABLES: readonly string[] = [
   'core.orgs',
   'billing.usage',
   'billing.credit_lots',
   'billing.credit_entries',
+  'billing.trials',
   'core.deletions',
 ];
 

@@ -2008,6 +2008,16 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 A managed account whose operator switched outbound off is sent as a tier of its own (`enterprise-no-outbound`), because organizations on one version of a tier share one role in AUTH.
 
+### Q285. How does another product say that a business is verified?
+
+**Design.** docs/design/billing-design.md, section 1: "AlloPages asks Voice to open the account. This needs one new, narrow permission in place of operator access"; section 10: `PUT /v1/orgs/{id}/enrolment`, "Opens an account for a verified business", AlloPages only.
+
+**Reading.** One permission of its own, `voice.enrolments.manage`, on one path, which names the business's organization while the token is for the product's. The permission counts only in the organizations named in `VOICE_PRODUCT_ORG_IDS`, so a role that grants it somewhere else opens nothing, and `DR-Act-As` is refused there. Spec version 5 asks the kit to give it to no role by itself.
+
+`Enrolments` (`src/domains/enrolments.ts`) is billing's: the organization API reads the kit, writes the organization's row and calls it. The product sends its own ID of the business, a version that grows, and when the claim is final. An older version, or the same again, changes nothing, so a message may come twice or late. One organization stands for one business; another business or another product for it is a `conflict`. A lost claim is the kit's business: AlloPages suspends the organization there.
+
+The answer has the tier, its limits (AlloPages counts `directory_posts`) and the trial, so the product reads one call. `GET` answers the same later.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

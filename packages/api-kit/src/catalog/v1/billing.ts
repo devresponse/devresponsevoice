@@ -11,6 +11,7 @@ import {
   PLAN_FEATURES,
   PlanFeatureSchema,
   PlanLimitsSchema,
+  TRIAL_STATUSES,
 } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
@@ -92,6 +93,20 @@ export const PlanRefSchema = z
   .object({ key: z.string(), name: z.string(), version: z.number().int().positive() })
   .meta({ id: 'BillingPlanRef' });
 
+export const TrialOfferSchema = z
+  .object({
+    status: z.enum(TRIAL_STATUSES).meta({
+      description:
+        "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one.",
+    }),
+    available_from: Timestamp.nullable().meta({ description: 'When a waiting trial may start.' }),
+    ends_at: Timestamp.nullable().meta({ description: 'When the running trial ends.' }),
+  })
+  .meta({
+    id: 'TrialOffer',
+    description: 'The free trial, once per business. `/v1/billing/plans` says what it gives.',
+  });
+
 export const CreditKindSchema = z
   .enum(['trial', 'promo', 'plan', 'pack', 'gift'])
   .meta({ id: 'CreditKind', description: "Where credits came from: `plan` is the month's own." });
@@ -144,6 +159,11 @@ export const BillingAccountSchema = z
     limits: BillingPlanLimitsSchema.nullable().meta({ description: 'Null on an agreed tier.' }),
     call_limit_seconds: z.number().int().positive().meta({ description: 'The longest one call may last.' }),
     trial_ends_at: Timestamp.nullable(),
+    trial: TrialOfferSchema,
+    held_until: Timestamp.nullable().meta({
+      description:
+        "The business's claim is final then. Until that time the organization sets everything up on Free: the trial, buying, phone numbers and outbound calls wait. Null when nothing waits.",
+    }),
     grace_ends_at: Timestamp.nullable().meta({
       description: 'A payment failed: the tier is kept until then, and outbound calls pause at once.',
     }),
@@ -365,6 +385,20 @@ export const checkout = defineRoute(
   },
 );
 
+export const startTrial = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'post',
+    path: '/v1/billing/trial',
+    operationId: 'startTrial',
+    tags: ['Billing'],
+    summary: 'Start the free trial: no card, once per business',
+    description:
+      "Refused with `conflict` while the business's claim isn't final, when the business had its trial, and on a paid or agreed tier: `trial.status` of the account says which.",
+    responses: { 200: jsonResponse(BillingAccountSchema, 'The account, on its trial.') },
+  },
+);
+
 export const changePlan = defineRoute(
   { group: 'billing.checkout' },
   {
@@ -461,6 +495,7 @@ export const BILLING_ROUTES = [
   getBillingCredits,
   getEntitlements,
   checkout,
+  startTrial,
   changePlan,
   cancelPlan,
   openBillingPortal,

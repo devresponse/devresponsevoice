@@ -28,6 +28,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   me: 'core',
   openapi: 'core',
   org: 'core',
+  enrolments: 'billing',
   agents: 'core',
   facts: 'knowledge',
   uploads: 'core',

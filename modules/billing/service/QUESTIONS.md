@@ -117,3 +117,15 @@ What the design and the contracts left open while building the limits and then t
 - After a downgrade the oldest agents keep working and answer for the paused ones, on calls and in chats. Documents past the limit stay and are searched; no new one is taken. The organization's own model keys are kept and unused, so its calls cost the ordinary price. Its own carrier account is still used, since its numbers are there, but can't be changed.
 - Webhook deliveries already queued are still made; new events make none.
 - Files count towards the stored megabytes as they were uploaded, 1 MB being 1,000,000 bytes.
+
+### Q23. What exactly is one trial per business?
+
+**Design.** Section 7: 14 days of Pro with 500 credits, "Once per verified business, not per person or per organization"; an operator can grant an extra one with a reason. Section 1: it opens when the claim is final.
+
+**Reading.**
+
+- A business is the product's own ID for it, with the product. The first organization to start uses the trial up for every other one of that business, before or after. An organization an operator turned on by hand has no business, so it has one trial as an organization.
+- The month's credits of Free stay: a trial that starts mid-month has 500 of its own beside what is left of the 300. Both are used in the order they end.
+- A month that starts during a trial brings no credits until the trial is over; then Free's come at once.
+- An operator's trial leaves the business its own, waits for the claim like it, and isn't given while another runs or on a paid or agreed tier. A managed plan ends a trial.
+- The last reminder goes at most 24 hours before the end. A trial of three days or fewer gets only that one.

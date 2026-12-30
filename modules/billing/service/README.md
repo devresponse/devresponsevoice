@@ -87,6 +87,13 @@ What a tier has is in `catalog.json`: features (yes or no) and limits (how many)
 - **A managed account** has every feature and no limit but its phone numbers, which the operator sets. DevResponse's own organization, and any organization of ours that sends codes or runs a product, must be on one (runbook.md, QUESTIONS.md Q22).
 - **AUTH** (the kit) keeps the tier as a role of the organization, and leaves out of everybody's tokens what it lacks (contracts Q284). `billing.send_plans` looks every minute for an account, a catalog or an end that changed, and `billing.send_plan` sends that organization's tier: again after 5 minutes when AUTH didn't take it, and once a day in any case. On a server without `KIT_PLANS_CLIENT_ID` nothing is sent.
 
+## Enrolment and the free trial
+
+- **Enrolment** (`EnrolmentService`, the `enrolments` service). Another product's server says that an organization stands for a business it verified and when the claim is final (contracts Q285). The account opens on Free. Until the claim is final the trial and buying wait; `held_until` on the account says until when.
+- **The trial** (`trials.ts`). `POST /v1/billing/trial` gives the tier, credits and days of `catalog.json`'s `trial`, once per business: `billing.trials` has a unique row for each product and business, whichever organization holds it, and outlives the organization's purge. An organization nobody enrolled has one of its own. The credits are a lot that ends with the trial, beside Free's month.
+- **An operator's trial** (`POST /v1/ops/billing/accounts/{org}/trial`) is one more, with a reason.
+- **The end.** `billing.trials` runs every hour: a reminder three days before the end and one on the last day (the event `billing.trial_ending` and a `billing.notices` row that `billing.email_notices` emails), then the account goes to Free. Free's terms apply from the trial's last second, whether or not the job has come by.
+
 ## The API
 
 - **One source.** The Voice UI, the connector for Claude and AlloPages read the same calls, so they show the same numbers. `/v1/billing/entitlements` needs only a valid token; the rest needs `voice.billing.read` or `voice.billing.manage`. An operator reads all of them with `DR-Act-As`.

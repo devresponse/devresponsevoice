@@ -27,7 +27,8 @@
 | `src/org-purge.ts`, `src/jobs.ts` | The organization purge (7.7; briefs Q14): nightly sweep `orgs.purge_sweep` at 03:47 UTC and `orgs.purge` per organization: numbers in the operator's account released, index spaces dropped through `knowledgePurge` (its answer is the record's `search_index` stores), objects under `orgs/{org}/` in every store, rows module by module (core last) in every table the catalog lists in that module's schema but `core.orgs`, `billing.usage` and `core.deletions`, as that module's platform role, counted as `<schema>_<table>`, a verified `core.deletions` record logged through `deletionLog` (QUESTIONS.md Q31 to Q33). |
 | `src/org-trunks.ts`, `src/jobs.ts` | The keeper of the organizations' trunks (7.5 "Trunks"; apps/server QUESTIONS.md Q11), job `orgs.keep_trunks` every minute: each organization trunk's origination worked out as `chooseTrunk` does (`orgOrigination`: `credentialFor` per voice.inbound engine, read with `{ probe: false }`, so the operator's project while the organization's key is refused or its account's breaker isn't closed) and, only where it differs from the row's, sent to the carrier in the account that holds the trunk (`ensureTrunk`, origination only) and written to the row (QUESTIONS.md Q34). |
 | `src/routes.ts` | This package's router. |
-| `src/env.ts` | `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET`, `KIT_PLANS_CLIENT_ID` and `KIT_PLANS_CLIENT_SECRET`, optional, edge and runner. |
+| `src/enrolment-routes.ts` | `PUT` and `GET /v1/orgs/{id}/enrolment` (docs/design/billing-design.md, section 10): another DevResponse product's server opens the account of a business it verified. Turns the organization on, as an operator does, then calls billing's `Enrolments`. Only for the organizations in `VOICE_PRODUCT_ORG_IDS`. |
+| `src/env.ts` | `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET`, `KIT_PLANS_CLIENT_ID`, `KIT_PLANS_CLIENT_SECRET` and `VOICE_PRODUCT_ORG_IDS`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
 
 ## Other modules' tables
@@ -76,6 +77,7 @@ Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email 
 | `KIT_PLATFORM_CLIENT_SECRET` | unset, edge and runner | Its secret, shown once by the kit. In the hosting platform's secret store only. |
 | `KIT_PLANS_CLIENT_ID` | unset, edge and runner | The kit's OAuth client that says which tier an organization is on, holding only `platform.plans.write` (kit `docs/configuration.md`, "Letting Voice's billing say which plan an organization is on"). Unset, AUTH is told nothing and Voice enforces the tiers all the same. |
 | `KIT_PLANS_CLIENT_SECRET` | unset, edge and runner | Its secret. In the hosting platform's secret store only. |
+| `VOICE_PRODUCT_ORG_IDS` | unset, edge and runner | The kit IDs of the organizations of other DevResponse products, separated by commas, whose servers may enrol a business with `voice.enrolments.manage`. Unset, every enrolment is refused. |
 
 The kit's origin is the API kit's `KIT_URL`.
 

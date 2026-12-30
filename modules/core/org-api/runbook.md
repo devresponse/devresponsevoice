@@ -21,6 +21,15 @@ Error line with `alert: org_sync`, one per organization per run (every 5 minutes
 
 `PUT /v1/ops/orgs/{id}` with its time zone and locale. The kit must answer `active` for it: 404 means the kit has no such ID, 409 that the kit has it suspended or deleted, 503 that the kit couldn't be read (see above). No billing account is opened: it starts on Free until a plan or managed terms are set.
 
+## A product's enrolments are refused
+
+AlloPages' server opens a business's account with `PUT /v1/orgs/{id}/enrolment`. What each refusal means:
+
+- 403 `insufficient_scope`: the product's OAuth client lacks `voice.enrolments.manage`. Give the client that scope in the kit.
+- 403 "Only another DevResponse product's own organization enrols a business": the token's organization isn't in `VOICE_PRODUCT_ORG_IDS`. Add the product's kit organization ID to it on the edge and the runner, and restart both.
+- 409: that organization already stands for another business, or for another product's. Look at `billing.enrolments` for it, and settle with the product which business it is. Nothing here changes it by itself.
+- 502 or 503: the kit didn't answer for the organization. The product sends it again.
+
 ## Suspending an organization
 
 `POST /v1/ops/orgs/{id}/suspend` with a reason: inbound calls go to its safety net and outbound tasks pause (6.4). `resume` undoes it. A suspension by the kit (its status `suspended` or `deleted`) is separate and only the kit lifts it.

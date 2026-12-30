@@ -2,7 +2,7 @@
   "$comment": "The token contract between DevResponse Kit and DevResponse Voice (Voice design 20.1 row 9). Voice keeps it in packages/contracts: src/tokens.ts holds the same contract as Zod, and test/tokens.test.ts fails when the two disagree. Change it only through a contract change request (design 20.3.3).",
   "title": "DevResponse Kit tokens for DevResponse Voice",
   "description": "DevResponse Kit mints short-lived Ed25519 JWTs for the Voice API at its token endpoint: from the user's kit session for the Voice UI, from a kit API key for the CLI and integrations, from OAuth client credentials, or from the approval a person gave an outside app such as Claude. Voice verifies them against the kit's JWKS, and looks up organizations and people in the kit with its own platform OAuth client (design 6.4, 10.4, 10.8, 10.9, 12).",
-  "version": 4,
+  "version": 5,
   "design": ["6.4", "10.4", "10.8", "10.9", "10.11", "12", "20.1 row 9"],
   "audience": "devresponse-voice",
   "algorithm": "EdDSA",
@@ -98,6 +98,10 @@
       "description": "Buy, change or cancel a plan, set the overage cap and open the billing portal. Buying numbers also needs voice.agents.manage; operator billing changes also need voice.ops.manage"
     },
     {
+      "key": "voice.enrolments.manage",
+      "description": "For another DevResponse product's own server only: open the account of a business that product verified. It counts only in an organization Voice is set up to trust"
+    },
+    {
       "key": "voice.ops.read",
       "description": "Operator, in the DevResponse organization only: read every organization and the platform's vendors, jobs and health; act as an organization read-only"
     },
@@ -122,7 +126,8 @@
     "Voice reads endpoints.organization and endpoints.user with one platform OAuth client, which only a super admin can create and which holds their kit_scope and no other scope. That scope opens exactly these two lookups, by ID, for any organization, with no listing. The kit refuses it on every other route, never counts it as an admin.* permission, never includes it when it expands a wildcard, and records every use. This is the one exception to the kit's rule that a machine credential reaches only its own organization (6.4).",
     "organization.status maps the kit's statuses: active is active; pending, suspended and archived are suspended; an organization the kit deleted is deleted, answered with 200. The kit deletes the organization's row today, so it now keeps a record of each deleted organization's ID and last name, written in the same transaction as the deletion, answers from that record, and never gives the ID to another organization. 404 is only for an ID the kit never had, and Voice treats it as an error, never as a deletion (6.4).",
     "organization.owners lists the organization's active members who hold voice.credentials.manage in it or administer its users in the kit (hold admin.users.manage there): Voice emails them about vendor keys (7.5). organization.billing_managers lists its active members who hold voice.billing.manage in it: Voice emails them about allowances and the spending cap (14.5, 14.9). organization.call_readers lists its active members who hold voice.calls.read or voice.calls.manage in it: Voice emails them a link when a call leaves a message or a booking, a change or a request for the staff, and for each safety-net voicemail (10.4). The kit has no owner flag, so the three lists come from permissions, worked out when the kit answers. Any list may be empty, and Voice then alerts the operator.",
-    "sub, owners[].user_id, billing_managers[].user_id, call_readers[].user_id and user.id carry the same kit user ID, the one endpoints.user accepts (6.4)."
+    "sub, owners[].user_id, billing_managers[].user_id, call_readers[].user_id and user.id carry the same kit user ID, the one endpoints.user accepts (6.4).",
+    "voice.enrolments.manage is for another DevResponse product's own server, such as AlloPages': it opens a business's account in Voice. Put it in no role the kit gives by itself, the owner's and the Platform Administrator's included; whoever sets the product up gives it to the product's OAuth client. Voice also takes it only from the organizations it is configured to trust."
   ],
   "schemas": {
     "token_header": {

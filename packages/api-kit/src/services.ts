@@ -20,6 +20,7 @@ import type {
   DeletionLog,
   DialerProgress,
   EmailService,
+  Enrolments,
   EventSink,
   Failover,
   GreetingConverter,
@@ -78,6 +79,8 @@ export interface DomainServices extends ToolServices {
   contacts: ContactService;
   /** W1-LIM: limits and counters (14.4, 14.5). */
   limits: BillingLimits;
+  /** Billing: the account of a business another product verified (contracts Q285). */
+  enrolments: Enrolments;
   /**
    * W1-KNOW: what the organization purge asks of knowledge: dropping its spaces in the search indexes
    * outside the database before the rows go, and the vector indexes' upkeep after (7.7; contracts Q257).

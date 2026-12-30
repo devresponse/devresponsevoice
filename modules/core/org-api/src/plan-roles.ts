@@ -17,7 +17,7 @@ const PlanAnswerSchema = z.object({
 
 /** The service from this package's settings and the API kit's `KIT_URL`. */
 export function planRolesFromEnv(
-  values: OrgApiEnvValues,
+  values: Pick<OrgApiEnvValues, 'KIT_PLANS_CLIENT_ID' | 'KIT_PLANS_CLIENT_SECRET'>,
   kitUrl: string,
   options: Pick<KitHttpOptions, 'fetch' | 'now'> = {},
 ): PlanRoles {

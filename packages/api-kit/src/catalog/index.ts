@@ -12,6 +12,7 @@ import { CHAT_ROUTES } from './v1/chat.ts';
 import { CODE_MESSAGE_ROUTES } from './v1/code-messages.ts';
 import { DASHBOARD_ROUTES } from './v1/dashboard.ts';
 import { EMAIL_ROUTES } from './v1/email.ts';
+import { ENROLMENT_ROUTES } from './v1/enrolments.ts';
 import { FILE_ROUTES } from './v1/files.ts';
 import { INBOX_ROUTES } from './v1/inbox.ts';
 import { ME_ROUTES } from './v1/me.ts';
@@ -28,6 +29,7 @@ export * as chat from './v1/chat.ts';
 export * as codeMessages from './v1/code-messages.ts';
 export * as dashboard from './v1/dashboard.ts';
 export * as email from './v1/email.ts';
+export * as enrolments from './v1/enrolments.ts';
 export * as files from './v1/files.ts';
 export * as inbox from './v1/inbox.ts';
 export * as me from './v1/me.ts';
@@ -39,6 +41,7 @@ export * as sms from './v1/sms.ts';
 export const ROUTE_CATALOG: readonly RouteConfig[] = [
   ...ME_ROUTES,
   ...ORG_ROUTES,
+  ...ENROLMENT_ROUTES,
   ...FILE_ROUTES,
   ...CALL_ROUTES,
   ...DASHBOARD_ROUTES,

@@ -327,6 +327,11 @@ const BillingCapReachedData = z
     message: 'the cap and the overage are in one currency',
   });
 
+/** A free trial is about to end (docs/design/billing-design.md, section 7). */
+const BillingTrialEndingData = z.strictObject({
+  ends_at: TimestampSchema,
+});
+
 /** Payment failed: inbound keeps working for the grace period, outbound pauses at once (14.5). */
 const BillingPastDueData = z.strictObject({
   /** When the grace period ends and Free limits apply (14.5; 14.10 confirms its length). */
@@ -705,6 +710,15 @@ export const EVENT_CATALOG = {
     section: '14.5, 14.6; BL-8',
     description: "Overage reached the organization's spending cap. Not sent any more: AI credits replaced overage.",
     payload: BillingCapReachedData,
+  }),
+  'billing.trial_ending': defineEvent({
+    audience: 'org',
+    orgStream: true,
+    operatorStream: false,
+    webhook: true,
+    section: '14.6',
+    description: 'The free trial ends in three days, and again on its last day; billing managers are emailed.',
+    payload: BillingTrialEndingData,
   }),
   'billing.past_due': defineEvent({
     audience: 'org',

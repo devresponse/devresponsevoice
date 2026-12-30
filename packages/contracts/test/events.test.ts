@@ -84,6 +84,7 @@ const BILLING_14_6 = [
   'billing.allowance_80',
   'billing.allowance_exhausted',
   'billing.cap_reached',
+  'billing.trial_ending',
   'billing.past_due',
   'billing.invoice_paid',
 ];

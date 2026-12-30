@@ -85,8 +85,8 @@ export function alertMail(kind: string, data: AlertData): Pick<Mail, 'subject' |
   return null;
 }
 
-export interface EmailAlertDeps {
-  db: Kysely<VoiceDatabase> | Kysely<unknown>;
+/** What telling an organization's billing managers something needs. */
+export interface TellManagersDeps {
   people: PeopleDirectory;
   /**
    * Sends one mail through the `email` dependency, under W1-FAIL's failover, so every send records
@@ -95,7 +95,33 @@ export interface EmailAlertDeps {
    */
   sendMail: (mail: Mail) => Promise<unknown>;
   logger: Logger;
+}
+
+export interface EmailAlertDeps extends TellManagersDeps {
+  db: Kysely<VoiceDatabase> | Kysely<unknown>;
   now: () => Date;
+}
+
+/**
+ * Sends one email to everybody who may change the organization's plan. Nobody to tell alerts the operator
+ * instead. A PeopleLookupError or the email vendor's failure propagates, for the job to try again
+ * (contracts Q243).
+ */
+export async function tellManagers(
+  deps: TellManagersDeps,
+  input: { orgId: OrgId; about: string; mail: Pick<Mail, 'subject' | 'text' | 'tag'>; idempotencyKey: string },
+): Promise<'sent' | 'no_billing_managers'> {
+  const managers = await deps.people.list(input.orgId, 'billing_managers');
+  if (managers.length === 0) {
+    deps.logger.error('no billing managers to tell', { alert: 'billing', org_id: input.orgId, kind: input.about });
+    return 'no_billing_managers';
+  }
+  await deps.sendMail({
+    to: managers.map((person) => person.email),
+    ...input.mail,
+    idempotencyKey: input.idempotencyKey,
+  });
+  return 'sent';
 }
 
 /**
@@ -123,24 +149,12 @@ export async function emailAlert(
     await markDone(deps, input, null);
     return 'outdated';
   }
-  // A PeopleLookupError propagates: the job retries later (contracts Q243).
-  const managers = await deps.people.list(input.orgId, 'billing_managers');
-  let outcome: 'sent' | 'no_billing_managers';
-  if (managers.length === 0) {
-    deps.logger.error('no billing managers to tell about the AI credits', {
-      alert: 'billing',
-      org_id: input.orgId,
-      kind: alert.kind,
-    });
-    outcome = 'no_billing_managers';
-  } else {
-    await deps.sendMail({
-      to: managers.map((person) => person.email),
-      ...mail,
-      idempotencyKey: `limits.email_alert:${input.alertId}`,
-    });
-    outcome = 'sent';
-  }
+  const outcome = await tellManagers(deps, {
+    orgId: input.orgId,
+    about: alert.kind,
+    mail,
+    idempotencyKey: `limits.email_alert:${input.alertId}`,
+  });
   await markDone(deps, input, outcome);
   return outcome;
 }

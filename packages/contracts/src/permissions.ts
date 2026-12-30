@@ -3,9 +3,9 @@
 // its `scope` claim (tokens.ts). Every /v1 and /v1/ops route declares its group, and the API checks
 // the group's rule on each request (10.8: "Every route has auth middleware with a declared scope").
 //
-// 10.4 and 14.9 name some rules; the rest are derived from the ten keys' names, taking the most
+// 10.4 and 14.9 name some rules; the rest are derived from the keys' names, taking the most
 // restrictive sensible reading. Each derivation is listed in F3's answer for QUESTIONS.md. Yuri decided
-// three of them on 8 December 2026: the tenth key, `voice.calls.manage` (review item 54); what
+// three of them on 8 December 2026: the key `voice.calls.manage` (review item 54); what
 // `DR-Act-As` may do in outbound and webhooks (item 45); and where the operator keys count (item 52).
 
 import { z } from 'zod';
@@ -15,8 +15,10 @@ import type { Dependency } from './vendors/dependency.ts';
 // The catalog -------------------------------------------------------------------------------------
 
 /**
- * 10.9 "Permissions": the ten `voice.*` keys W1-KIT adds to the kit's permission catalog. The tenth,
- * `voice.calls.manage`, handles what calls leave behind (Yuri, 8 December 2026, review item 54).
+ * 10.9 "Permissions": the `voice.*` keys in the kit's permission catalog. `voice.calls.manage` handles
+ * what calls leave behind (Yuri, 8 December 2026, review item 54). `voice.enrolments.manage` is for
+ * another product's own server, such as AlloPages (docs/design/billing-design.md, section 1; QUESTIONS.md
+ * Q285).
  */
 export const VOICE_PERMISSIONS = [
   'voice.calls.read',
@@ -27,6 +29,7 @@ export const VOICE_PERMISSIONS = [
   'voice.credentials.manage',
   'voice.billing.read',
   'voice.billing.manage',
+  'voice.enrolments.manage',
   'voice.ops.read',
   'voice.ops.manage',
 ] as const;
@@ -65,6 +68,8 @@ export const VOICE_PERMISSION_DESCRIPTIONS: Readonly<Record<VoicePermission, str
   'voice.billing.read': 'See plans, the billing account, usage, invoices and billing history',
   'voice.billing.manage':
     'Buy, change or cancel a plan, set the overage cap and open the billing portal. Buying numbers also needs voice.agents.manage; operator billing changes also need voice.ops.manage',
+  'voice.enrolments.manage':
+    "For another DevResponse product's own server only: open the account of a business that product verified. It counts only in an organization Voice is set up to trust",
   'voice.ops.read':
     "Operator, in the DevResponse organization only: read every organization and the platform's vendors, jobs and health; act as an organization read-only",
   'voice.ops.manage':
@@ -148,6 +153,8 @@ const CREDENTIALS = anyOf('voice.credentials.manage');
 const BILLING_READ = anyOf('voice.billing.read', 'voice.billing.manage');
 /** BL-2, 14.9: "Only `voice.billing.manage` changes billing". */
 const BILLING_MANAGE = anyOf('voice.billing.manage');
+/** A product's own server (docs/design/billing-design.md, section 1; `productOrgAllowed`). */
+const ENROLMENTS = anyOf('voice.enrolments.manage');
 /** 10.4 "Scopes": "`/v1/ops` needs `voice.ops.read` or `voice.ops.manage`". */
 const OPS_READ = anyOf('voice.ops.read', 'voice.ops.manage');
 const OPS_MANAGE = anyOf('voice.ops.manage');
@@ -165,6 +172,7 @@ export const ROUTE_GROUPS = [
   'me',
   'openapi',
   'org',
+  'enrolments',
   'agents',
   'facts',
   'uploads',
@@ -240,6 +248,18 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     read: anyOf('voice.agents.manage', 'voice.outbound.manage'),
     write: allOf('voice.agents.manage', 'voice.outbound.manage'),
     actAs: 'read_write',
+  },
+  /**
+   * The one path that names another organization than the token's: a product's own server says which
+   * business it verified (docs/design/billing-design.md, section 10 "API"; QUESTIONS.md Q285). The handler
+   * also checks `productOrgAllowed`.
+   */
+  enrolments: {
+    api: 'v1',
+    paths: ['/v1/orgs/{id}/enrolment'],
+    read: ENROLMENTS,
+    write: ENROLMENTS,
+    actAs: 'refused',
   },
   /** 10.4 "Agents". */
   agents: { api: 'v1', paths: ['/v1/agents'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
@@ -452,7 +472,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   'billing.checkout': {
     api: 'v1',
-    paths: ['/v1/billing/checkout', '/v1/billing/change-plan', '/v1/billing/cancel'],
+    paths: ['/v1/billing/checkout', '/v1/billing/change-plan', '/v1/billing/cancel', '/v1/billing/trial'],
     read: null,
     write: BILLING_MANAGE,
     actAs: 'read_only',
@@ -724,6 +744,15 @@ export function holdsOperatorPermission(permissions: readonly VoicePermission[])
  */
 export function operatorPermissionsAllowed(orgId: string, operatorOrgId: string | null): boolean {
   return operatorOrgId !== null && operatorOrgId !== '' && orgId === operatorOrgId;
+}
+
+/**
+ * Whether a token for organization `orgId` may enrol businesses: only when that is the organization of a
+ * product Voice is configured to trust, such as AlloPages (QUESTIONS.md Q285). Elsewhere the permission
+ * opens nothing, whoever granted it; with none configured, no token may.
+ */
+export function productOrgAllowed(orgId: string, productOrgIds: readonly string[]): boolean {
+  return productOrgIds.includes(orgId);
 }
 
 interface ParsedTemplate {

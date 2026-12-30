@@ -730,7 +730,9 @@ describe("the operator's connector", () => {
       await run('restrict_customer', 'suspendOpsOrg', { id: SECOND_ORG, reason: 'Unpaid.' });
       await run('restrict_customer', 'resumeOpsOrg', { id: SECOND_ORG, reason: 'Paid.' });
       await run('restrict_customer', 'deleteManagedAccount', { org: SECOND_ORG });
-      // Back on it for the tests below: Free has none of what they use.
+      const trial = await run('save_customer', 'startOpsTrial', { org: SECOND_ORG, reason: 'A second try.' });
+      expect(trial.data).toMatchObject({ plan_key: 'pro', state: 'trial' });
+      // Back on it for the tests below, which ends the trial.
       await asUi(stack, operator, OPERATOR_ORG, 'PUT', `/v1/ops/billing/accounts/${SECOND_ORG}/managed`, {
         allowances: { voice_minutes: 100, text_segments: 10, transfers: 1, phone_numbers: 1 },
       });

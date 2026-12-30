@@ -1,9 +1,11 @@
-// The factory the composition root wires into `Services` as `limits` (AGENTS.md "Services";
-// packages/api-kit README, "Reaching the database and other services"). Call setup, the runner, the
-// tools, the dialer and W1-API read it as `domain(services, 'limits')`, the contracts' BillingLimits.
+// The factories the composition root wires into `Services` as `limits` and `enrolments` (AGENTS.md
+// "Services"; packages/api-kit README, "Reaching the database and other services"). Call setup, the
+// runner, the tools, the dialer and W1-API read the first as `domain(services, 'limits')`, the contracts'
+// BillingLimits; the organization API reads the second for a business another product verified.
 
 import type { EventSink, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Catalog } from './catalog/catalog.ts';
+import { EnrolmentService, type EnrolmentServiceOptions } from './enrolments.ts';
 import { BillingLimitsService } from './service.ts';
 
 export interface CreateBillingLimitsOptions {
@@ -25,4 +27,9 @@ export function createBillingLimits(options: CreateBillingLimitsOptions): Billin
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
+}
+
+/** The `enrolments` service, on the process's own `limits`. Stateless. */
+export function createEnrolments(options: EnrolmentServiceOptions): EnrolmentService {
+  return new EnrolmentService(options);
 }

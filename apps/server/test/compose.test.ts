@@ -64,6 +64,7 @@ const WIRED: readonly DomainServiceKey[] = [
   'credentials',
   'deletionLog',
   'email',
+  'enrolments',
   'events',
   'failover',
   'greetings',

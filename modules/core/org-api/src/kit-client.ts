@@ -30,7 +30,7 @@ export interface KitPlatformClient {
 
 /** The client from this package's settings and the API kit's `KIT_URL`. */
 export function kitPlatformClientFromEnv(
-  values: OrgApiEnvValues,
+  values: Pick<OrgApiEnvValues, 'KIT_PLATFORM_CLIENT_ID' | 'KIT_PLATFORM_CLIENT_SECRET'>,
   kitUrl: string,
   options: Pick<KitHttpOptions, 'fetch' | 'now'> = {},
 ): KitPlatformClient {
