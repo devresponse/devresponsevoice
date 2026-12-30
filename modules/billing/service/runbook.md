@@ -77,7 +77,7 @@ Money came in and nothing was given, because it doesn't fit. The log line and `b
 
 | `reason` | Means |
 | --- | --- |
-| `another_amount` | The charge isn't what the order asked for |
+| `another_amount` | The charge isn't what the order asked for, or a renewal of ours was paid with another amount |
 | `another_organization` | The customer at the provider belongs to another organization |
 | `managed` | The operator put the organization on a managed plan while its page was open |
 | `second_subscription` | It has a tier already, bought on another page |
@@ -174,7 +174,11 @@ The cardholder asked their bank for the money back. The credits it paid for are 
 
 ## `payments wait for an operator or for a provider`
 
-Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above. `paid_twice`: second payments of an order that was carried out for the first, until each is refunded by its invoice.
+Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above. `paid_twice`: second payments of an order that was carried out for the first, until each is refunded by its invoice. `orders`: charges to a card on file that are neither made nor given up after an hour, because the provider doesn't let us (`billing.orders` with `status` `open` or `failed`); the organization can't start the same thing again until then. `renewals`: plans whose paid time ended six hours ago and whose renewal is neither paid nor refused.
+
+## `a renewal can't be charged`
+
+The provider refused the request itself, not the card, so the next try will be refused too. The line has the organization and the provider's code. The usual causes are an address the sales tax can't be worked out for, a customer somebody deleted at the provider, and a wrong setting there. The plan stays as it is for a day, then counts as late: the customer gets the usual emails, the tier goes after the grace, and the plan ends after 30 days. Repair the cause and the next hourly try charges it.
 
 `this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
 

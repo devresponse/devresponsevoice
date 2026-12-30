@@ -11,7 +11,7 @@ import type { DisputeStatus } from './paid-credits.ts';
 export type InvoiceRow = Selectable<BillingDatabase['billing.invoices']>;
 export type InvoiceKind = 'plan' | 'upgrade' | 'pack' | 'top_up' | 'extra_number' | 'renewal';
 
-const STATUS = { waiting: 'open', failed: 'open', paid: 'paid', void: 'void' } as const;
+const STATUS = { draft: 'open', waiting: 'open', failed: 'open', paid: 'paid', void: 'void' } as const;
 
 export interface InvoiceOf {
   orgId: string;

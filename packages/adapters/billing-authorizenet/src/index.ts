@@ -80,6 +80,18 @@ const SETTLES_WITHIN_MS = 4 * DAY_MS;
 const BATCHES_MS = 30 * DAY_MS;
 const KEPT_MS = 730 * DAY_MS;
 const PAGE_SIZE = 1_000;
+/** The API's code for a customer who has as many cards as one may have: ten. */
+const TOO_MANY_CARDS = 'E00042';
+/**
+ * How a charge of a stored card is marked for the card networks ("Card on File" of the API's reference). A
+ * renewal is marked by the setting `recurringBilling` alone. The network's ID of the first payment, which
+ * the later ones refer to, is kept and sent with the customer's profile.
+ */
+const STARTED_BY: Readonly<Record<ChargeRequest['startedBy'], { processingOptions?: Record<string, true> }>> = {
+  customer: { processingOptions: { isStoredCredentials: true } },
+  agreement: { processingOptions: { isSubsequentAuth: true } },
+  renewal: {},
+};
 const AT_ONCE = 5;
 
 const PAGES = { test: 'https://test.authorize.net', live: 'https://accept.authorize.net' } as const;
@@ -156,13 +168,18 @@ export class AuthorizeNetBilling implements BillingProvider {
     }
   }
 
-  /** The card that was entered last: the one the customer means. Its IDs count up. Null without one. */
-  async #newestCard(customerId: string): Promise<string | null> {
+  /** The customer's cards in the order they were entered: their IDs count up. */
+  async #cards(customerId: string): Promise<string[]> {
     const { profile } = await this.#api.send<{ profile: CustomerProfile }>('getCustomerProfileRequest', {
       customerProfileId: customerId,
     });
     const ids = (profile.paymentProfiles ?? []).map((card) => card.customerPaymentProfileId);
-    return ids.reduce<string | null>((last, id) => (last === null || BigInt(id) > BigInt(last) ? id : last), null);
+    return ids.sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : 1));
+  }
+
+  /** The card that was entered last: the one the customer means. Null without one. */
+  async #newestCard(customerId: string): Promise<string | null> {
+    return (await this.#cards(customerId)).at(-1) ?? null;
   }
 
   async customerPage(input: { customerId: string; returnUrl: string }): Promise<ProviderPage> {
@@ -333,11 +350,10 @@ export class AuthorizeNetBilling implements BillingProvider {
           setting('duplicateWindow', DUPLICATE_WINDOW_S),
           // The receipt: we send none of our own.
           setting('emailCustomer', true),
-          setting('recurringBilling', false),
+          setting('recurringBilling', request.startedBy === 'renewal'),
         ],
       },
-      // The customer agreed to later charges when they entered the card, and isn't there now.
-      processingOptions: { isStoredCredentials: true },
+      ...STARTED_BY[request.startedBy],
     });
     const { transId } = answer;
     if (isTransactionId(transId)) {
@@ -502,10 +518,19 @@ export class AuthorizeNetBilling implements BillingProvider {
     const isNew = this.#now().getTime() - instant(details.submitTimeUTC).getTime() < DAY_MS;
     if (sale?.keepsCard !== true || customerPaymentProfileId !== undefined || !isNew) return;
     if (customerProfileId === undefined) return;
+    const save = () =>
+      this.#api.send('createCustomerProfileFromTransactionRequest', { transId: details.transId, customerProfileId });
     try {
-      await this.#api.send('createCustomerProfileFromTransactionRequest', {
-        transId: details.transId,
-        customerProfileId,
+      await save().catch(async (error: unknown) => {
+        if (!(error instanceof AuthorizeNetError) || error.code !== TOO_MANY_CARDS) throw error;
+        // Only the newest card is ever charged, so the oldest makes room for it.
+        const [oldest] = await this.#cards(customerProfileId);
+        if (oldest === undefined) throw error;
+        await this.#api.send('deleteCustomerPaymentProfileRequest', {
+          customerProfileId,
+          customerPaymentProfileId: oldest,
+        });
+        await save();
       });
     } catch (error) {
       // It is on file already. Any other refusal of it leaves a renewal without a card, which tells the

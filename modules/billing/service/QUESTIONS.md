@@ -275,3 +275,11 @@ What the design and the contracts left open while building the limits and then t
 **Reading.** It is a use like any other: a row of `billing.usage` of the kind `product_work`, one per piece of work, whose source is the hold (`billing`, `phold_…`). So the credit history, the month's credits, both alerts, automatic top-ups and the nightly balances need nothing new. `billing.product_holds` keeps which product it was and what for, and is deleted with the organization, while the use is kept for seven years.
 
 No tier is needed for it: what a business may do in AlloPages is AlloPages' to say, and a business on Free has credits as well. In the margins it brings no cost, because Voice doesn't know what the other product paid.
+
+### Q34. What if the provider refuses the request, and not the card?
+
+**Design.** Section 6 says what happens after a refused card. A provider can also refuse to charge at all: no address for the sales tax, a customer that was deleted there, a wrong setting. Nobody is told by a message, and the next try is refused as well.
+
+**Reading.** An operator hears of it at the first refusal. For the customer a renewal refused for a day is a late payment like any other, and so is an automatic top-up refused three times. Otherwise the tier would go on unpaid with nobody knowing, or be tried for ever. While the provider doesn't answer, is busy, or refuses our keys, it is nobody's late payment: the plan waits, and after six hours the hourly alert counts it.
+
+A charge we began and couldn't finish (`draft`) is given up after 15 minutes, never repeated, because a request that failed may have gone through. The next try is an order of its own.

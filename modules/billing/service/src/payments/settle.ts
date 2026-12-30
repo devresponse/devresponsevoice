@@ -140,6 +140,8 @@ export async function settleCharge(deps: PaymentDeps, provider: OpenProvider, ch
   if (charge.orderId !== null) {
     const order = await namedOrder(deps, provider, charge);
     if (order === null) return 'ignored';
+    // Whoever began it finishes it or gives it up (`lookAtCardOrder`).
+    if (charge.status === 'draft') return 'done';
     if (order.kind === 'renewal') return settleOwnRenewal(deps, provider, order, charge);
     if (charge.status !== 'paid') return isOnPage(order) ? 'done' : settleUnpaidOrder(deps, provider, order, charge);
     const subscription =
@@ -312,7 +314,10 @@ async function conflictOf(
   if (order.kind === 'upgrade' || order.kind === 'extra_number') {
     const row = await liveSubscription(db, order.org_id);
     if (row === undefined || row.id !== order.subscription_id) return 'subscription_ended';
-    if (row.price_id !== order.from_price_id) return 'changed_meanwhile';
+    // Paying it would undo a cancellation that came after it.
+    if (row.price_id !== order.from_price_id || (row.cancel_at_end && order.reason === 'replaced')) {
+      return 'changed_meanwhile';
+    }
     // It was priced for a period that is over, or that nobody has paid for.
     if (order.created_at < row.period_start || row.period_end <= now) return 'period_over';
     if (row.status === 'late') return 'renewal_unpaid';
@@ -651,10 +656,19 @@ async function settleRenewal(
     const rests = row.cancel_at_end || row.paused_at !== null;
     switch (charge.status) {
       case 'paid':
+        // The order names the amount. Another one is a charge that somebody made or changed at the provider.
+        if (order !== null && charge.amount.amountMinor !== Number(order.amount_minor)) {
+          if (!newlyPaid) return { outcome: 'review', next: 'nothing' };
+          await close({ status: 'review', reason: 'another_amount' });
+          return needsOperator(deps, row, 'another_amount');
+        }
         await close({ status: 'paid' });
         return renewalPaid(deps, tx, before, row, charge);
+      case 'draft':
+        return { outcome: 'done', next: 'nothing' };
       case 'waiting':
-        return { outcome: 'done', next: rests ? 'give_up' : 'collect' };
+        // One of ours that waits is held at the provider, for a person there to look at.
+        return { outcome: 'done', next: rests ? 'give_up' : order === null ? 'collect' : 'nothing' };
       case 'failed': {
         if (rests) return { outcome: 'done', next: 'give_up' };
         await renewalFailed(deps, tx, before, row);

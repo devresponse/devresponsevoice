@@ -25,6 +25,18 @@ export interface SeenRequest {
   version: string | null;
 }
 
+/** Requests that fail, whatever else the fake would answer. */
+export interface Fault {
+  method: string;
+  path: RegExp;
+  status: number;
+  code?: string;
+  /** How many of them. Default 1. */
+  times?: number;
+  /** Stripe does it all the same, and fails after that. */
+  acts?: boolean;
+}
+
 export interface FakeStripeOptions {
   secretKey: string;
   webhookSecret: string;
@@ -51,6 +63,7 @@ export class FakeStripe implements BillingProviderDriver {
   readonly #answers = new Map<string, { form: string; status: number; body: string }>();
   readonly #events: Json[] = [];
   readonly #failures: VendorFailureKind[] = [];
+  #faults: Array<Fault & { left: number }> = [];
   #card: CardAnswer = 'paid';
   #count = 0;
 
@@ -84,16 +97,27 @@ export class FakeStripe implements BillingProviderDriver {
     }
     let status = 200;
     let body: Json;
+    const fault = this.#faults.find(
+      (one) => one.left > 0 && one.method === request.method && one.path.test(url.pathname),
+    );
+    if (fault !== undefined) fault.left -= 1;
     try {
+      const failed = () => {
+        const type = (fault?.status ?? 0) >= 500 ? 'api_error' : 'invalid_request_error';
+        return new Refused(fault?.status ?? 0, { type, code: fault?.code, message: 'made to fail' });
+      };
+      if (fault !== undefined && fault.acts !== true) throw failed();
       body = this.#route(seen.method, seen.path.split('/').slice(2), seen.params);
       body = this.#expanded(structuredClone(body), seen.params.expand ?? []);
+      if (fault !== undefined) throw failed();
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       status = error.status;
       body = { error: error.body };
     }
     const text = JSON.stringify(body);
-    if (idempotencyKey !== null) this.#answers.set(idempotencyKey, { form, status, body: text });
+    // Failures of its own too, for at least a day; a request it had no room for was never worked on.
+    if (idempotencyKey !== null && status !== 429) this.#answers.set(idempotencyKey, { form, status, body: text });
     return new Response(text, { status, headers: { 'content-type': 'application/json' } });
   };
 
@@ -120,7 +144,14 @@ export class FakeStripe implements BillingProviderDriver {
       case 'POST coupons':
         return this.#newCoupon(params);
       case 'GET checkout':
-        return this.#get(action, 'checkout.session');
+        if (action !== '') return this.#get(action, 'checkout.session');
+        return this.#list('checkout.session', params, (session) => {
+          const { customer, status } = params;
+          return (
+            (customer === undefined || session.customer === customer) &&
+            (status === undefined || session.status === status)
+          );
+        });
       case 'POST checkout':
         if (action === '') return this.#newSession(params);
         return this.#expireSession(this.#get(action, 'checkout.session'));
@@ -141,6 +172,8 @@ export class FakeStripe implements BillingProviderDriver {
         if (action === 'pay') return this.#payInvoice(this.#get(id, 'invoice'), params);
         if (action === 'void') return this.#voidInvoice(this.#get(id, 'invoice'));
         break;
+      case 'DELETE invoices':
+        return this.#deleteInvoice(this.#get(id, 'invoice'));
       case 'POST invoiceitems':
         return this.#newInvoiceItem(params);
       case 'GET subscriptions':
@@ -337,7 +370,7 @@ export class FakeStripe implements BillingProviderDriver {
 
   #newInvoice(params: Json): Json {
     this.#get(params.customer, 'customer');
-    return this.#invoice({
+    const invoice = this.#invoice({
       customer: params.customer,
       currency: params.currency,
       metadata: params.metadata ?? {},
@@ -345,6 +378,15 @@ export class FakeStripe implements BillingProviderDriver {
       taxed: params.automatic_tax?.enabled === 'true',
       billing_reason: 'manual',
     });
+    this.#tell('invoice.created', invoice);
+    return invoice;
+  }
+
+  #deleteInvoice(invoice: Json): Json {
+    if (invoice.status !== 'draft') throw bad('You can only delete draft invoices.');
+    if (subscriptionOf(invoice) !== null) throw bad("You can't delete invoices created by subscriptions.");
+    this.#objects.delete(invoice.id);
+    return { id: invoice.id, object: 'invoice', deleted: true };
   }
 
   #invoice(fields: Json): Json {
@@ -501,6 +543,9 @@ export class FakeStripe implements BillingProviderDriver {
     if (params.cancel_at_period_end !== undefined) {
       subscription.cancel_at_period_end = params.cancel_at_period_end === 'true';
     }
+    if (params.automatic_tax !== undefined) {
+      subscription.automatic_tax = { enabled: params.automatic_tax.enabled === 'true' };
+    }
     if (params.pause_collection !== undefined) subscription.pause_collection = params.pause_collection || null;
     if (params.items !== undefined) this.#changeItems(subscription, params);
     if (params.discounts === '') subscription.discounts = [];
@@ -571,7 +616,7 @@ export class FakeStripe implements BillingProviderDriver {
       currency: subscription.items.data[0].price.currency,
       metadata: {},
       auto_advance: true,
-      taxed: subscription.taxed,
+      taxed: subscription.automatic_tax.enabled,
       billing_reason: reason,
       parent: {
         type: 'subscription_details',
@@ -711,7 +756,7 @@ export class FakeStripe implements BillingProviderDriver {
         metadata: asked.subscription_data.metadata,
         pause_collection: null,
         discounts: [],
-        taxed,
+        automatic_tax: { enabled: taxed },
         anchor: start,
       });
       session.subscription = subscription.id;
@@ -841,6 +886,16 @@ export class FakeStripe implements BillingProviderDriver {
 
   failNext(kind: VendorFailureKind): void {
     this.#failures.push(kind);
+  }
+
+  /** Makes some later request fail, such as the second of the four that a charge takes. */
+  failOn(fault: Fault): void {
+    this.#faults.push({ ...fault, left: fault.times ?? 1 });
+  }
+
+  /** Stripe is well again. */
+  recover(): void {
+    this.#faults = [];
   }
 }
 

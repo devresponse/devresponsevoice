@@ -3,6 +3,7 @@
 
 import {
   type ChargeRecord,
+  type ChargeRequest,
   type CheckoutRequest,
   type ProviderRecord,
   Secret,
@@ -72,6 +73,7 @@ const chargeAsk = (customerId: string, orderId = 'order_2') => ({
   description: 'Starter, each month',
   amount: cad(3_700),
   tax: cad(481),
+  startedBy: 'renewal' as ChargeRequest['startedBy'],
 });
 
 const failure = (promise: Promise<unknown>): Promise<VendorError> =>
@@ -260,6 +262,35 @@ describe('the card on file', () => {
     expect(made.filter((charge) => charge.orderId === ask.orderId)).toHaveLength(1);
   });
 
+  it('says who starts each charge, as card networks ask', async () => {
+    const world = setup();
+    const { request } = await paidPage(world);
+    const marks = async (startedBy: ChargeRequest['startedBy']) => {
+      await world.subject.charge({ ...chargeAsk(request.customerId, `order_${startedBy}`), startedBy });
+      const sent = world.vendor.requests.findLast(({ name }) => name === 'createTransactionRequest')?.parts;
+      const settings: Array<{ settingName: string; settingValue: string }> =
+        sent?.transactionRequest.transactionSettings.setting ?? [];
+      const recurring = settings.find((one) => one.settingName === 'recurringBilling')?.settingValue;
+      return [sent?.transactionRequest.processingOptions, recurring];
+    };
+    expect(await marks('customer')).toEqual([{ isStoredCredentials: true }, 'false']);
+    expect(await marks('agreement')).toEqual([{ isSubsequentAuth: true }, 'false']);
+    expect(await marks('renewal')).toEqual([undefined, 'true']);
+  });
+
+  it('makes room for the card a plan was paid with when the customer has too many', async () => {
+    const world = setup();
+    world.vendor.ticksSave = false;
+    const customerId = await customerOf(world);
+    const old = Array.from({ length: 10 }, () => world.vendor.addCard(customerId));
+    const { request } = await paidPage(world, { customerId });
+    expect(request.customerId).toBe(customerId);
+    expect(world.vendor.cardsOf(customerId)).toBe(10);
+    expect((await world.subject.charge(chargeAsk(customerId))).status).toBe('paid');
+    const sent = world.vendor.requests.findLast(({ name }) => name === 'createTransactionRequest')?.parts;
+    expect(old).not.toContain(sent?.transactionRequest.profile.paymentProfile.paymentProfileId);
+  });
+
   it('without one, the refused charge can be read and given up, though nothing was made', async () => {
     const world = setup();
     const charge = await world.subject.charge(chargeAsk(await customerOf(world)));
@@ -290,6 +321,17 @@ describe('money that goes back', () => {
     // The payment stays one that was made: the refund says that it went back.
     expect((await recordOf(world, 'charge', charge.id)).status).toBe('paid');
     expect((await failure(world.subject.refund(ask))).kind).toBe('invalid_request');
+  });
+
+  it('a refund the filters hold is on its way too, and is not made again', async () => {
+    const world = setup();
+    const { charge } = await paidPage(world);
+    world.vendor.settle();
+    world.vendor.holds = true;
+    const ask = { refundId: 'refund_1', chargeId: charge.id, amount: cad(3_700), tax: cad(481), reason: 'Goodwill' };
+    const held = await world.subject.refund(ask);
+    expect(held?.status).toBe('waiting');
+    expect((await world.subject.refund(ask))?.id).toBe(held?.id);
   });
 
   it('a settled refund is on its way until the bank has it', async () => {

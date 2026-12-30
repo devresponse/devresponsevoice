@@ -55,3 +55,13 @@ The operator runs this from a shell with a test key (AGENTS.md, "Where keys live
 ```sh
 STRIPE_SECRET_KEY=sk_test_... bun packages/adapters/billing-stripe/test/sandbox.ts
 ```
+
+What it can't show has to be tried by hand once, in Voice with the test key, before the live key is set:
+
+1. Change a plan from monthly to yearly and back. The renewal's date and amount in Stripe are the ones Voice says.
+2. Renew with a card that needs the bank's confirmation (`4000 0027 6000 3184`) and with one that is refused later (`4000 0000 0000 0341`), with a test clock in Stripe.
+3. Change the card on the customer page. The next renewal uses it.
+4. Refund part of a payment that had a discount and tax. Stripe's receipt and Voice's agree to the cent.
+5. Suspend an organization and bring it back. Its renewals stop and start again.
+6. With `STRIPE_TAX=on`, a customer whose address Stripe can't place: upgrade, cancel, renew.
+7. The nightly check finds nothing the morning after.

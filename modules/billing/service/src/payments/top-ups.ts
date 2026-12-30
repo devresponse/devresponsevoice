@@ -30,7 +30,7 @@ import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } 
 import { credits } from '../views.ts';
 import { lookAtCardOrder } from './changes.ts';
 import { savedCustomer } from './customers.ts';
-import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
+import { holdingProvider, isRefusal, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { insertOrder, newBuyerLeft, type OrderRow } from './orders.ts';
 import { orderDescription, settleCharge } from './settle.ts';
 import { liveSubscription } from './subscriptions.ts';
@@ -228,6 +228,7 @@ export async function topUp(deps: PaymentDeps, orgId: OrgId): Promise<TopUpOutco
       description: next.description,
       amount,
       tax: await salesTax(deps, provider, orgId, amount),
+      startedBy: 'agreement',
     });
     await settleCharge(deps, provider, charge);
     if (charge.status === 'paid') return 'charged';
@@ -242,7 +243,13 @@ export async function topUp(deps: PaymentDeps, orgId: OrgId): Promise<TopUpOutco
       provider: error.adapter,
       kind: error.kind,
     });
-    return 'waits';
+    if (!isRefusal(error)) return 'waits';
+    // It counts as a refused card: tried every minute, it would never end and nobody would hear of it.
+    await withOrg(deps.db, orgId, async (tx) => {
+      const { now } = await deps.limits.snapshot(tx, { lock: true });
+      await scoped(tx, (db) => topUpRefused(db, orgId, now));
+    });
+    return 'refused';
   }
 }
 

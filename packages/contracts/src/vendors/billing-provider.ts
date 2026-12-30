@@ -111,7 +111,7 @@ export interface CheckoutPage extends ProviderPage {
 }
 
 export interface ChargeRequest {
-  /** Our order; the same order is charged once. */
+  /** Our order; the same order is charged once. One that was only begun may be finished when it is asked again. */
   orderId: string;
   orgId: OrgId;
   customerId: string;
@@ -120,6 +120,11 @@ export interface ChargeRequest {
   amount: Money;
   /** Null at a provider with `salesTax`. */
   tax: Money | null;
+  /**
+   * Who starts it, which card networks want to hear: the customer, just now; a `renewal` on its date; or
+   * another charge that an `agreement` with the customer allows, such as an automatic top-up.
+   */
+  startedBy: 'customer' | 'renewal' | 'agreement';
 }
 
 export interface RefundRequest {
@@ -170,11 +175,13 @@ export interface ChargeRecord {
   subscriptionId: string | null;
   customerId: string | null;
   /**
-   * - `waiting`: not tried yet, such as a renewal the provider announced.
+   * - `draft`: a `charge` of ours that was begun, and whose card was never tried. The provider does nothing
+   *   about it by itself: `charge` with the same order may finish it, and `giveUp` always drops it.
+   * - `waiting`: not tried yet, such as a renewal the provider announced, or held for a person to look at.
    * - `failed`: tried and refused; `retryAt` when the provider tries again.
    * - `void`: given up, by us or by the provider.
    */
-  status: 'waiting' | 'paid' | 'failed' | 'void';
+  status: 'draft' | 'waiting' | 'paid' | 'failed' | 'void';
   /** Before tax, less any discount. */
   amount: Money;
   tax: Money;
@@ -280,7 +287,10 @@ export interface ProviderRenewals {
    * already stays as it is.
    */
   end(subscriptionId: string): Promise<void>;
-  /** Tries a renewal's charge that is `waiting` now, instead of when the provider would have. */
+  /**
+   * Tries a renewal's charge that is `waiting` now, instead of when the provider would have. Anything else,
+   * a `draft` of ours too, stays as it is.
+   */
   collect(chargeId: string): Promise<ChargeRecord>;
 }
 

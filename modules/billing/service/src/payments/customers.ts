@@ -5,6 +5,7 @@ import { ApiProblem } from '@devresponse/voice-api-kit';
 import {
   BILLING_RATE_LIMITS,
   DomainError,
+  isVendorError,
   type OrgId,
   PeopleLookupError,
   type ProviderPage,
@@ -55,7 +56,7 @@ export const knownCustomer = (deps: PaymentDeps, provider: Held, orgId: OrgId): 
     return row?.customer_id ?? null;
   });
 
-/** The organization's customer at the provider, made on its first purchase. */
+/** The organization's customer at the provider, made on its first purchase, or when somebody deleted it there. */
 export async function savedCustomer(
   deps: PaymentDeps,
   provider: OpenProvider,
@@ -67,7 +68,11 @@ export async function savedCustomer(
     known: (await scoped(tx, (db) => customerRow(db, orgId, provider)))?.customer_id ?? null,
   }));
   const email = await receiptsTo(deps, orgId, by);
-  const id = await provider.saveCustomer({ customerId: known, orgId, name, email });
+  const save = (customerId: string | null) => provider.saveCustomer({ customerId, orgId, name, email });
+  const id = await save(known).catch((error: unknown) => {
+    if (known === null || !isVendorError(error) || error.kind !== 'not_found') throw error;
+    return save(null);
+  });
   if (id === known) return id;
   return withOrg(deps.db, orgId, (tx) =>
     scoped(tx, async (db) => {
