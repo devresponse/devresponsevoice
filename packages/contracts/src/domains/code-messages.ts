@@ -1,6 +1,6 @@
 // One-time codes a system outside Voice asks an organization's number to deliver, by text or by an
-// automated call (QUESTIONS.md Q280), such as the code that proves who runs a business on allopages.com.
-// Whoever asks makes the code and checks it; Voice only delivers it and says what became of it. It is
+// automated call, or a one-time link by email (QUESTIONS.md Q280), such as the one that proves who runs a
+// business on allopages.com. Whoever asks makes the code and checks it; Voice only delivers it and says what became of it. It is
 // not caller verification (CallerVerification), which checks a person on a call with an agent.
 //
 // Implemented by modules/calls/messages (code-messages.ts); reached with `domain(services, 'codeMessages')`.
@@ -17,13 +17,20 @@ export const CODE_MESSAGES = {
   /** How long a code works when the caller doesn't say, and at most. */
   EXPIRES_DEFAULT_SECONDS: 600,
   EXPIRES_MAX_SECONDS: 3_600,
-  /** Messages to one number, and from one organization, in 24 hours (QUESTIONS.md Q280). */
+  /** An email waits in a mailbox, so it may be longer and its link may work for up to 7 days. */
+  EMAIL_MAX_TEXT_CHARS: 5_000,
+  EMAIL_MAX_SUBJECT_CHARS: 200,
+  EMAIL_EXPIRES_MAX_SECONDS: 604_800,
+  /** Texts and calls to one number, and from one organization, in 24 hours (QUESTIONS.md Q280). */
   PER_NUMBER_PER_DAY: 5,
   PER_ORG_PER_DAY: 500,
+  /** Emails to one address, and from one organization, in 24 hours, counted apart from texts and calls. */
+  EMAILS_PER_ADDRESS_PER_DAY: 10,
+  EMAILS_PER_ORG_PER_DAY: 2_000,
   KEEP_DAYS: 30,
 } as const;
 
-export const CodeMessageChannelSchema = z.enum(['text', 'call']);
+export const CodeMessageChannelSchema = z.enum(['text', 'call', 'email']);
 export type CodeMessageChannel = z.infer<typeof CodeMessageChannelSchema>;
 
 export const CodeMessageStatusSchema = z.enum(['queued', 'sending', 'sent', 'delivered', 'failed']);
@@ -36,7 +43,9 @@ export const CodeMessageLanguageSchema = z.enum(PROBE_LANGUAGES);
  * - `expired`: the code's time was over before the message left.
  * - `no_sender`, `carrier_unavailable`, `allowance`, `opted_out`, `carrier_error`: as SmsFailure; for a
  *   call, `carrier_unavailable` also covers a carrier that places no code calls and an edge with no
- *   public address.
+ *   public address. For an email, `no_sender` is an organization with no mailbox that sends, and
+ *   `carrier_error` a mail provider that refused it, or that stayed away through every try.
+ * - `suppressed`: an earlier email to this address came back, or was reported as unwanted.
  * - `undelivered`: the carrier took the text and couldn't deliver it.
  * - `busy`, `no_answer`, `call_failed`: the call didn't reach anyone.
  * - `not_heard`: somebody or something answered, and nobody asked for the code.
@@ -49,6 +58,7 @@ export const CodeMessageFailureSchema = z.enum([
   'carrier_unavailable',
   'allowance',
   'opted_out',
+  'suppressed',
   'carrier_error',
   'undelivered',
   'busy',
@@ -68,8 +78,12 @@ export type CodeMessageReply = z.infer<typeof CodeMessageReplySchema>;
 export type CodeCallEvent = Extract<CarrierEvent, { type: 'code.key' | 'call.status' }>;
 
 export interface CodeMessageService {
-  /** Delivers one queued message; `calls.code_message_send` runs it. Sends at most once, whatever fails. */
-  deliver(orgId: string, id: string): Promise<void>;
+  /**
+   * Delivers one queued message. A text or call is sent at most once, whatever fails
+   * (`calls.code_message_send`). An email the provider didn't take throws, so its job
+   * (`calls.code_message_email`) tries again, unless this is the `lastAttempt`.
+   */
+  deliver(orgId: string, id: string, options?: { lastAttempt?: boolean }): Promise<void>;
   /**
    * A code call's webhook, its signature already checked by call setup. Answers what the carrier does
    * next, or null when it takes no answer. An event that names no call of the webhook's own account is

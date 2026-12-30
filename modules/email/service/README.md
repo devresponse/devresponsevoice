@@ -8,7 +8,7 @@ Staff notices (the chat's and appointments' staff email, the voicemail email, cr
 
 | Path | What |
 | --- | --- |
-| `src/send.ts` | `EmailService.send` (contracts `domains/email.ts`), wired as `domain(services, 'email')`, and the job `email.send` |
+| `src/send.ts` | `EmailService.send` (contracts `domains/email.ts`) and `EmailService.sendUnrecorded`, wired as `domain(services, 'email')`, and the job `email.send` |
 | `src/inbound.ts` | The webhook `POST /hooks/email/{routeToken}`: mail in, bounces and complaints |
 | `src/mailboxes.ts` | Mailboxes: add, change, delete or disable; the mailbox a new mail goes from |
 | `src/threads.ts` | Threads and mails as the API shows them; a mail's text |
@@ -36,6 +36,8 @@ The job `email.send` (stately, keyed by the mail, 6 retries from a minute to an 
 - From the mailbox itself when it is verified (its domain is in `EMAIL_SENDING_DOMAINS`); otherwise from the adapter's own sender with Reply-To the mailbox, so answers still reach it.
 - With Message-ID, In-Reply-To and References. SES writes its own Message-ID, so the vendor's ID (the Mailer's new `MailReceipt`) is kept as `provider_message_id`, and replies naming `<that-id@…>` thread too.
 - Sent: `sent`, the adapter and its ID. A suppressed address, a mailbox that no longer sends or a lost text: `failed` with the reason, without a send. A vendor's refusal (`invalid_request`, `not_found`) fails at once; another failure is retried, and fails on the last attempt. Each end is `email.message.updated.v1`.
+
+`EmailService.sendUnrecorded(orgId, { to, subject, text, tag, idempotencyKey })` sends one mail at once, from the same mailbox and past the same suppressions, and keeps nothing of it: no thread, no text, no event. It is for words nobody on the team may read, such as a one-time link (contracts Q280).
 
 ## Receiving
 

@@ -178,6 +178,7 @@ describe('calls messages retention purge', () => {
       'calls.voicemail_email',
       'calls.messages_retention',
       'calls.code_message_send',
+      'calls.code_message_email',
       'calls.code_messages_purge',
     ]);
   });

@@ -126,6 +126,7 @@ routes.openapi(codeMessages.createCodeMessage, async (c) => {
         channel: body.channel,
         to: body.to,
         code: body.code,
+        subject: body.subject,
         text: body.text,
         language: body.language ?? 'en',
         expiresInSeconds: body.expires_in ?? CODE_MESSAGES.EXPIRES_DEFAULT_SECONDS,

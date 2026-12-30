@@ -64,4 +64,18 @@ describe('FakeEmailService', () => {
     email.noMailbox('org_a');
     expect(await codeOf(email.send(A, { to: 'ana@example.com', subject: 'x', bodyText: 'x' }))).toBe('conflict');
   });
+
+  it('sends without a record once per key, or as planned', async () => {
+    const email = new FakeEmailService();
+    const mail = { to: 'ana@example.com', subject: 'Hi', text: 'x', tag: 't', idempotencyKey: 'k' };
+    email.planUnrecorded(new Error('away'), { status: 'failed', reason: 'suppressed' });
+    await expect(email.sendUnrecorded('org_a', mail)).rejects.toThrow('away');
+    expect(await email.sendUnrecorded('org_a', mail)).toEqual({ status: 'failed', reason: 'suppressed' });
+    expect(await email.sendUnrecorded('org_a', mail)).toEqual({ status: 'sent' });
+    expect(await email.sendUnrecorded('org_a', mail)).toEqual({ status: 'sent' });
+    expect(email.unrecorded).toEqual([{ ...mail, orgId: 'org_a' }]);
+    expect(email.sent).toEqual([]);
+    email.noMailbox('org_b');
+    expect(await email.sendUnrecorded('org_b', mail)).toEqual({ status: 'failed', reason: 'no_sender' });
+  });
 });

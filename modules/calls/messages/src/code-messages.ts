@@ -1,5 +1,5 @@
-// One-time codes delivered for a system outside Voice, by text or automated call (contracts
-// CodeMessageService, QUESTIONS.md Q280). Everything about one message is its `calls.code_messages` row.
+// One-time codes delivered for a system outside Voice, by text or automated call, and one-time links by
+// email (contracts CodeMessageService, QUESTIONS.md Q280). Everything about one message is its `calls.code_messages` row.
 //
 // - `requestCodeMessage` (POST /v1/code-messages) checks the number and the daily limits, writes the row
 //   with its words and code sealed, and queues `calls.code_message_send` in the same transaction.
@@ -10,8 +10,13 @@
 // - A call says who calls and why and waits for a key. The code is said only in the answer to the signed
 //   keypress webhook (`carrierEvent`), so whatever answers and presses nothing never gets it.
 //
-// The sealed words go as soon as they aren't needed: when a text has left, when a call is over, when a
-// message fails. No log line carries a number, the words or the code.
+// - An email goes through the email module, which keeps nothing of it, so nobody on the team can read the
+//   link. The provider's failure is tried again (`calls.code_message_email`), since a second copy of an
+//   email does no harm; after a crash the idempotency key prevents one where the provider takes keys.
+//
+// The sealed words go as soon as they aren't needed: when a text or an email has left, when a call is over, when a
+// message fails. No log line carries a number, an address, the words
+// or the code.
 
 import {
   ApiProblem,
@@ -33,7 +38,9 @@ import {
   type CodeMessageStatus,
   DomainError,
   type E164,
+  E164Schema,
   type NumberGuard,
+  normalizeEmailAddress,
   type OrgTransaction,
   PROBE_CALLS,
   type ProbeLanguage,
@@ -73,7 +80,7 @@ export function codeMessageJson(row: Row): CodeMessageJson {
     id: row.id,
     reference: row.reference,
     channel: row.channel as CodeMessageChannel,
-    to: row.to_e164,
+    to: row.to_e164 ?? row.to_email ?? '',
     status: row.status as CodeMessageStatus,
     reason: row.reason as CodeMessageFailure | null,
     reply: row.reply as CodeMessageReply | null,
@@ -89,11 +96,40 @@ export function codeMessageJson(row: Row): CodeMessageJson {
 export interface CodeMessageRequest {
   reference: string;
   channel: CodeMessageChannel;
-  to: E164;
-  code: string;
+  to: string;
+  code?: string | undefined;
+  subject?: string | undefined;
   text: string;
   language: ProbeLanguage;
   expiresInSeconds: number;
+}
+
+const invalid = (detail: string) => new DomainError('invalid_input', detail);
+
+/** Checks what the channel needs, and answers the recipient as it is kept. */
+function checkRequest(input: CodeMessageRequest): string {
+  const { channel, code, subject, text } = input;
+  if (channel === 'email') {
+    const address = normalizeEmailAddress(input.to);
+    if (address === null) throw invalid('Give an email address, such as name@example.com.');
+    if (subject === undefined || subject.trim() === '') throw invalid('An email needs a subject.');
+    if (code !== undefined) throw invalid('An email takes no code: put a one-time link in its text.');
+    return address;
+  }
+  if (!E164Schema.safeParse(input.to).success) throw invalid('Give an E.164 number, such as +15145550100.');
+  if (subject !== undefined) throw invalid('Only an email has a subject.');
+  if (code === undefined) throw invalid('A text or a call needs the code.');
+  if (text.length > CODE_MESSAGES.MAX_TEXT_CHARS) {
+    throw invalid(`The words of a text or a call have at most ${CODE_MESSAGES.MAX_TEXT_CHARS} characters.`);
+  }
+  if (input.expiresInSeconds > CODE_MESSAGES.EXPIRES_MAX_SECONDS) {
+    throw invalid(`A code works for at most ${CODE_MESSAGES.EXPIRES_MAX_SECONDS} seconds.`);
+  }
+  if (channel === 'text' && !text.includes(code)) throw invalid('The text must have the code in it.');
+  if (channel === 'call' && text.replace(/\D/g, '').includes(code)) {
+    throw invalid('The words of a call must not have the code in them.');
+  }
+  return input.to;
 }
 
 /** Writes and queues a message, or answers the one this reference already has. */
@@ -103,13 +139,7 @@ export async function requestCodeMessage(
   input: CodeMessageRequest,
   numberGuard: NumberGuard,
 ): Promise<CodeMessageJson> {
-  const hasCode = input.text.replace(/\D/g, '').includes(input.code);
-  if (input.channel === 'text' && !input.text.includes(input.code)) {
-    throw new DomainError('invalid_input', 'The text must have the code in it.');
-  }
-  if (input.channel === 'call' && hasCode) {
-    throw new DomainError('invalid_input', 'The words of a call must not have the code in them.');
-  }
+  const to = checkRequest(input);
   const now = s.now();
   const earlier = await scoped(tx, async (db) => {
     // One at a time per organization, so two requests at once can't both pass the limits or the reference.
@@ -122,24 +152,28 @@ export async function requestCodeMessage(
       .executeTakeFirst();
   });
   if (earlier !== undefined) {
-    if (earlier.channel !== input.channel || earlier.to_e164 !== input.to) {
-      throw new DomainError('conflict', 'This reference belongs to a message to another number or channel.');
+    if (earlier.channel !== input.channel || (earlier.to_e164 ?? earlier.to_email) !== to) {
+      throw new DomainError('conflict', 'This reference belongs to a message to another recipient or channel.');
     }
     return codeMessageJson(earlier);
   }
 
-  const refused = numberGuard(input.to);
-  if (refused !== null) throw notCallable(refused);
-  const consent = domain(s, 'consent');
-  if ((await consent.doNotCall(tx, input.to)) !== null) throw notCallable('do_not_call');
-  if (await consent.optedOut(tx, input.to)) throw notCallable('opted_out');
+  const isEmail = input.channel === 'email';
+  if (!isEmail) {
+    const number = to as E164;
+    const refused = numberGuard(number);
+    if (refused !== null) throw notCallable(refused);
+    const consent = domain(s, 'consent');
+    if ((await consent.doNotCall(tx, number)) !== null) throw notCallable('do_not_call');
+    if (await consent.optedOut(tx, number)) throw notCallable('opted_out');
+  }
 
   const id = newId('codeMessage');
   const sealed = Buffer.from(
     await sealRowSecret(
       domain(s, 'keys'),
       { table: TABLE, id },
-      JSON.stringify({ text: input.text, code: input.code }),
+      JSON.stringify({ text: input.text, code: input.code, subject: input.subject } satisfies Words),
     ),
   );
   const row = await scoped(tx, async (db) => {
@@ -147,12 +181,19 @@ export async function requestCodeMessage(
       .selectFrom('calls.code_messages')
       .select((eb) => [
         eb.fn.countAll<string>().as('all'),
-        eb.fn.countAll<string>().filterWhere('to_e164', '=', input.to).as('here'),
+        eb.fn
+          .countAll<string>()
+          .filterWhere(isEmail ? 'to_email' : 'to_e164', '=', to)
+          .as('here'),
       ])
       .where('org_id', '=', tx.orgId)
+      .where('channel', isEmail ? '=' : '<>', 'email')
       .where('created_at', '>', new Date(now.getTime() - DAY_MS))
       .executeTakeFirstOrThrow();
-    if (Number(today.here) >= CODE_MESSAGES.PER_NUMBER_PER_DAY || Number(today.all) >= CODE_MESSAGES.PER_ORG_PER_DAY) {
+    const [here, all] = isEmail
+      ? [CODE_MESSAGES.EMAILS_PER_ADDRESS_PER_DAY, CODE_MESSAGES.EMAILS_PER_ORG_PER_DAY]
+      : [CODE_MESSAGES.PER_NUMBER_PER_DAY, CODE_MESSAGES.PER_ORG_PER_DAY];
+    if (Number(today.here) >= here || Number(today.all) >= all) {
       throw new ApiProblem('rate_limited', { detail: 'Too many code messages in the last 24 hours.' });
     }
     return db
@@ -162,7 +203,7 @@ export async function requestCodeMessage(
         org_id: tx.orgId,
         reference: input.reference,
         channel: input.channel,
-        to_e164: input.to,
+        ...(isEmail ? { to_email: to } : { to_e164: to }),
         language: input.language,
         sealed,
         expires_at: new Date(now.getTime() + input.expiresInSeconds * 1_000),
@@ -171,7 +212,9 @@ export async function requestCodeMessage(
       .returningAll()
       .executeTakeFirstOrThrow();
   });
-  await scoped(tx, () => s.jobs.send(codeMessageSendJob, { orgId: tx.orgId, messageId: id }, { tx }));
+  await scoped(tx, () =>
+    s.jobs.send(isEmail ? codeMessageEmailJob : codeMessageSendJob, { orgId: tx.orgId, messageId: id }, { tx }),
+  );
   return codeMessageJson(row);
 }
 
@@ -280,7 +323,14 @@ function prompt(row: Row, text: string): CodeCallLines {
   return [...spokenLines(text, language), { text: SAYS[language].keys, language }];
 }
 
-async function open(s: Services, row: Row): Promise<{ text: string; code: string }> {
+/** What is sealed in the row. */
+interface Words {
+  text: string;
+  code?: string | undefined;
+  subject?: string | undefined;
+}
+
+async function open(s: Services, row: Row): Promise<Words> {
   if (row.sealed === null) throw new Error(`the words of ${row.id} are gone`);
   return JSON.parse(await openRowSecret(domain(s, 'keys'), { table: TABLE, id: row.id }, row.sealed));
 }
@@ -318,7 +368,7 @@ export class PostgresCodeMessageService implements CodeMessageService {
     return url.href;
   }
 
-  async deliver(orgId: string, id: string): Promise<void> {
+  async deliver(orgId: string, id: string, options: { lastAttempt?: boolean } = {}): Promise<void> {
     const s = this.#s;
     const row = await withOrg(s.db, orgId, (tx) =>
       scoped(tx, async (db) => {
@@ -328,10 +378,12 @@ export class PostgresCodeMessageService implements CodeMessageService {
           .where('id', '=', id)
           .forUpdate()
           .executeTakeFirst();
-        if (found?.status === 'sending') await change(db, id, ['sending'], failed('unknown_outcome'));
-        if (found?.status !== 'queued') return null;
+        // An email that didn't leave is tried again.
+        const again = found?.status === 'sending' && found.channel === 'email';
+        if (found?.status === 'sending' && !again) await change(db, id, ['sending'], failed('unknown_outcome'));
+        if (found === undefined || (found.status !== 'queued' && !again)) return null;
         if (found.expires_at <= s.now()) {
-          await change(db, id, ['queued'], failed('expired'));
+          await change(db, id, ['queued', 'sending'], failed('expired'));
           return null;
         }
         await change(db, id, ['queued'], { status: 'sending' });
@@ -339,7 +391,9 @@ export class PostgresCodeMessageService implements CodeMessageService {
       }),
     );
     if (row === null) return;
-    const reason = row.channel === 'text' ? await this.#text(row) : await this.#call(row);
+    let reason: CodeMessageFailure | null;
+    if (row.channel === 'email') reason = await this.#email(row, options.lastAttempt === true);
+    else reason = row.channel === 'text' ? await this.#text(row) : await this.#call(row);
     s.logger.info('code_message.handed_over', { orgId, code_message_id: id, channel: row.channel, reason });
   }
 
@@ -363,6 +417,32 @@ export class PostgresCodeMessageService implements CodeMessageService {
       );
       return reason;
     });
+  }
+
+  /** Emails it. Throws what the provider threw, for the job to try again, unless this is the last attempt. */
+  async #email(row: Row, lastAttempt: boolean): Promise<CodeMessageFailure | null> {
+    const s = this.#s;
+    const { text, subject } = await open(s, row);
+    let reason: CodeMessageFailure | null = null;
+    try {
+      const sent = await domain(s, 'email').sendUnrecorded(row.org_id, {
+        to: row.to_email ?? '',
+        subject: subject ?? '',
+        text,
+        tag: 'code_message',
+        idempotencyKey: `calls.code_message_email:${row.id}`,
+      });
+      if (sent.status === 'failed') reason = sent.reason === 'refused' ? 'carrier_error' : sent.reason;
+    } catch (error) {
+      if (!lastAttempt) throw error;
+      reason = 'carrier_error';
+    }
+    await withOrg(s.db, row.org_id, (tx) =>
+      scoped(tx, (db) =>
+        change(db, row.id, ['sending'], reason === null ? { status: 'sent', sealed: null } : failed(reason)),
+      ),
+    );
+    return reason;
   }
 
   /** Places the call from the organization's number, through the carrier and account that hold it. */
@@ -500,6 +580,7 @@ export class PostgresCodeMessageService implements CodeMessageService {
     }
     if (row.sealed === null || row.expires_at <= s.now()) return reply([say.expired]);
     const { text, code } = await open(s, row);
+    if (code === undefined) throw new Error(`the call ${row.id} has no code`);
     if (key !== '1') {
       const origin = this.#origin();
       const keyUrl =
@@ -567,6 +648,21 @@ export const codeMessageSendJob = defineJob({
   timeoutSeconds: 60,
   async run(job) {
     await domain(job.services as Services, 'codeMessages').deliver(job.data.orgId, job.data.messageId);
+  },
+});
+
+const EMAIL_RETRIES = 10;
+
+/** An email that the provider doesn't take now is tried for about five hours, but never past its expiry. */
+export const codeMessageEmailJob = defineJob({
+  name: 'calls.code_message_email',
+  data: z.strictObject({ orgId: z.string().min(1), messageId: z.string().min(1) }),
+  retry: { limit: EMAIL_RETRIES, delaySeconds: 60, backoff: true, maxDelaySeconds: 3_600 },
+  timeoutSeconds: 120,
+  async run(job) {
+    await domain(job.services as Services, 'codeMessages').deliver(job.data.orgId, job.data.messageId, {
+      lastAttempt: job.attempt > EMAIL_RETRIES,
+    });
   },
 });
 
