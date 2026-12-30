@@ -705,7 +705,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** The provider's portal for cards and invoices */
+        /** The provider's page for the card and its receipts */
         post: operations["openBillingPortal"];
         delete?: never;
         options?: never;
@@ -2623,6 +2623,43 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/provider/leave": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask the subscribers of a provider for their card at the active one, before they renew
+         * @description New purchases have to go to another provider already. Each plan stays, with its price and credits, and the provider goes on renewing it until its card is entered.
+         */
+        post: operations["leaveBillingProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/provider/stay": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop asking a provider's subscribers to move; who has moved stays where they are */
+        post: operations["stayAtBillingProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/calls": {
         parameters: {
             query?: never;
@@ -3817,6 +3854,11 @@ export type components = {
                     /** Format: date-time */
                     since: string;
                 } | null;
+                /**
+                 * Format: date-time
+                 * @description The payment provider changes, and the card has to be entered again: the page of `POST /v1/billing/portal` takes it, and charges nothing. By then the plan renews, or did when a payment is late. Null when nobody is asked.
+                 */
+                new_card_by: string | null;
                 /** @description Another tier or period that starts with the next payment. It can be undone until then. */
                 next: {
                     plan: components["schemas"]["BillingPlanRef"];
@@ -4003,6 +4045,9 @@ export type components = {
             /** Format: uri */
             url: string;
         };
+        BillingPortalOpen: {
+            region?: string;
+        };
         /** @description What is paid every month or every year, before sales tax. */
         BillingPrice: {
             amount: {
@@ -4023,6 +4068,13 @@ export type components = {
                 healthy: boolean;
                 /** @enum {string} */
                 id: "stripe" | "authorizenet";
+                /** @description Set while its subscribers are asked to enter their card at the active one. */
+                leaving: {
+                    by: string;
+                    reason: string;
+                    /** Format: date-time */
+                    since: string;
+                } | null;
                 /** @enum {string} */
                 level: "coded" | "ready" | "live";
                 /**
@@ -4030,6 +4082,8 @@ export type components = {
                  * @enum {string|null}
                  */
                 mode: "test" | "live" | null;
+                /** @description How many organizations pay for their plan there. */
+                plans: number;
             }[];
         };
         BillingRun: {
@@ -4740,7 +4794,7 @@ export type components = {
             item: string;
             /** @description A code that takes money off a plan. */
             promo_code?: string;
-            /** @description Where the business is, such as `CA-ON`. Needed when the account says `tax_region_needed`. */
+            /** @description Where the business is, such as `CA-ON`, when the account says `tax_region_needed`. */
             region?: string;
             /**
              * Format: uri
@@ -6597,10 +6651,10 @@ export type components = {
             period: string;
         };
         /**
-         * @description `renewal`: one try to charge a plan's next period, where the payment provider renews nothing.
+         * @description `renewal`: one try to charge a plan's next period, where the payment provider renews nothing. `move`: a plan's card entered again at a new payment provider, for nothing.
          * @enum {string}
          */
-        OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number" | "renewal";
+        OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number" | "renewal" | "move";
         OrderResolvePost: {
             /**
              * @description `refund`: pay all of it back. `close`: keep the money; what was bought is given another way, such as a gift of credits. Both end a subscription the payment started that nothing here holds.
@@ -6959,6 +7013,15 @@ export type components = {
             /** @description For checkouts that are open now. They count too. */
             held: number;
             used: number;
+        };
+        ProviderLeave: {
+            /** @enum {string} */
+            provider: "stripe" | "authorizenet";
+            reason: string;
+        };
+        ProviderStay: {
+            /** @enum {string} */
+            provider: "stripe" | "authorizenet";
         };
         Refund: {
             /** @description Before sales tax. */
@@ -10733,7 +10796,11 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BillingPortalOpen"];
+            };
+        };
         responses: {
             /** @description The portal's address. */
             200: {
@@ -21699,6 +21766,168 @@ export interface operations {
             };
             /** @description The token lacks the permissions this request needs. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    leaveBillingProvider: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderLeave"];
+            };
+        };
+        responses: {
+            /** @description The providers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingProviderStatus"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    stayAtBillingProvider: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderStay"];
+            };
+        };
+        responses: {
+            /** @description The providers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingProviderStatus"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
