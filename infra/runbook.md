@@ -112,6 +112,8 @@ The file or the image sets the first ones; the others' defaults are the design's
 | `OPENAI_CHAT_MODEL`, `OPENAI_CHAT_REASONING_EFFORT` | The model of text chat answers (design 21.1): `gpt-6.2-sol`, with reasoning effort `low`. |
 | `CHAT_ON_EDGE` | On: the edge serves the text chat too. Set `false` on `edge` once the `chat` service answers on its own domain and every website's script tag names that domain (QUESTIONS.md Q16). |
 | `CHAT_CLIENT_IP_HEADER` | `x-real-ip`, which Railway's proxy sets: the visitor's address, for the text chat's limits. |
+| `QR_PUBLIC_ORIGIN` | Unset: `VOICE_PUBLIC_ORIGIN`. The origin printed in QR codes (design 22.1). Codes on paper keep the one they were printed with, so set it before the first and keep every one ever used answering (modules/qr/service runbook). |
+| `QR_CLIENT_IP_HEADER` | `x-real-ip`, as `CHAT_CLIENT_IP_HEADER`: for the limit on scans. |
 | `CHAT_WIDGET_DIR` | Unset: the image has the built widget in its default folder. |
 | `CHAT_HUMAN_CHECK_URL`, `CHAT_HUMAN_CHECK_SITE_KEY`, `CHAT_HUMAN_CHECK_SCRIPT_URL`, `CHAT_HUMAN_CHECK_OBJECT`, `CHAT_HUMAN_CHECK_SECRET` | Off. All five turn on a human check before a text chat starts (modules/chat/service runbook). |
 | `EMAIL_SENDING_DOMAINS` | The domains the email vendors may send from, comma separated, such as `mail.devresponse.com`. Unset: every organization's mail goes from the email adapter's own sender with Reply-To its mailbox (modules/email/service runbook). |

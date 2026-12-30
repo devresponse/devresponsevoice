@@ -1,0 +1,23 @@
+{
+  "name": "@devresponse/voice-qr-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "QR codes that open a website or the organization's public business page (W2-QR; design 22): the codes, how they are printed, the redirect behind /q/{slug} and the scans counted per day.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-api-kit": "workspace:*",
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "@devresponse/voice-db": "workspace:*",
+    "hono": "4.13.23",
+    "kysely": "0.29.9",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

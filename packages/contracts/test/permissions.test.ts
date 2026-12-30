@@ -254,6 +254,14 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['POST', '/v1/chat/conversations/{id}/messages', 'chat.conversations'],
   ['DELETE', '/v1/chat/conversations/{id}', 'chat.conversations'],
   ['GET', '/v1/chat/usage', 'chat.usage'],
+  // 22.3
+  ['GET', '/v1/qr/codes', 'qr'],
+  ['POST', '/v1/qr/codes', 'qr'],
+  ['GET', '/v1/qr/codes/{id}', 'qr'],
+  ['PATCH', '/v1/qr/codes/{id}', 'qr'],
+  ['DELETE', '/v1/qr/codes/{id}', 'qr'],
+  ['GET', '/v1/qr/settings', 'qr'],
+  ['PATCH', '/v1/qr/settings', 'qr'],
   // The email channel (modules/email/service)
   ['GET', '/v1/email/mailboxes', 'email.mailboxes'],
   ['POST', '/v1/email/mailboxes', 'email.mailboxes'],

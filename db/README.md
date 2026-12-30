@@ -14,6 +14,7 @@ Each module is a Postgres schema with its own roles and its own worker:
 | `core` | orgs, contacts and their identities, agents, phone numbers, trunks, staff, uploads, consents, audit log, deletions |
 | `calls` | calls, legs, turns, engine state and commands, voicemails, callback requests, outbound tasks, verification, do-not-call |
 | `chat` | web chat widgets, Telegram and WhatsApp channels, conversations, messages, handoff requests, AI usage |
+| `qr` | QR codes, how they are printed, scans per day, the organization's public business page |
 | `sms` | threads, messages, media, opt-outs |
 | `email` | mailboxes, threads, messages, attachments, suppressions |
 | `appointments` | services, availability, appointments, change requests |

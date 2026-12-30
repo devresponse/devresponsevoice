@@ -16,6 +16,7 @@
 //   webhook handler is idempotent on the vendor's event ID (10.1).
 // - The public chat routes (public-routes.ts; catalog/chat.ts): /chat/v1/..., for visitors with no kit
 //   account, with CORS for every origin and their own body limits. Their handlers limit rates (21.6).
+// - The address a printed QR code opens (catalog/qr.ts): /q/{slug}, for anyone, without CORS (22.2).
 
 import { ACT_AS_HEADER } from '@devresponse/voice-contracts';
 import { createLogger, type Logger } from '@devresponse/voice-core';
@@ -30,6 +31,7 @@ import type { CallTokens } from './call-token.ts';
 import { CALL_ROUTE_CATALOG } from './catalog/calls.ts';
 import { CHAT_ROUTE_CATALOG } from './catalog/chat.ts';
 import { ROUTE_CATALOG } from './catalog/index.ts';
+import { QR_ROUTE_CATALOG } from './catalog/qr.ts';
 import { builtinRouter } from './catalog/v1/me.ts';
 import type { ApiEnv } from './context.ts';
 import { etags } from './etag.ts';
@@ -43,7 +45,7 @@ import {
 import type { KitTokenVerifier } from './kit-token.ts';
 import { planGate } from './plan-gate.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
-import { CHAT_SESSION_SECURITY_SCHEME, PUBLIC_PATHS, publicCors, publicRouteMeta } from './public-routes.ts';
+import { CHAT_SESSION_SECURITY_SCHEME, PUBLIC_PATHS, publicCors, publicRouteMeta, QR_PATHS } from './public-routes.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
 import { KIT_TOKEN_SECURITY_SCHEME, voiceRouteMeta } from './route.ts';
 import type { Services } from './services.ts';
@@ -193,7 +195,7 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
 
   const { services } = options;
   if (services !== undefined) {
-    for (const path of ['/v1/*', '/hooks/*', '/mcp', '/tools/*', PUBLIC_PATHS]) {
+    for (const path of ['/v1/*', '/hooks/*', '/mcp', '/tools/*', PUBLIC_PATHS, QR_PATHS]) {
       app.use(path, async (c, next) => {
         c.set('services', services);
         await next();
@@ -290,7 +292,7 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
   });
 
   const catalog = new Map<string, RouteConfig>(
-    [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG].map(
+    [...ROUTE_CATALOG, ...CALL_ROUTE_CATALOG, ...CHAT_ROUTE_CATALOG, ...QR_ROUTE_CATALOG].map(
       (route) => [routeKey(route.method, route.path), route] as const,
     ),
   );

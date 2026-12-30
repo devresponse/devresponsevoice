@@ -198,6 +198,7 @@ export const ROUTE_GROUPS = [
   'chat.channels',
   'chat.conversations',
   'chat.usage',
+  'qr',
   'email.mailboxes',
   'email.threads',
   'dashboard',
@@ -426,6 +427,8 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: null,
     actAs: 'read_only',
   },
+  /** 22.3 "QR codes": what the organization puts in front of its customers, with the key that sets up its chat windows. */
+  qr: { api: 'v1', paths: ['/v1/qr'], read: AGENTS, write: AGENTS, actAs: 'read_write' },
   /**
    * The email channel's mailboxes (modules/email/service): the addresses an organization writes to its
    * contacts from and receives their mail at. They configure how the organization answers, as a

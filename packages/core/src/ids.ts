@@ -41,6 +41,7 @@ export const ID_PREFIXES = {
   chatConversation: 'chc',
   chatMessage: 'chm',
   chatChannel: 'cha',
+  qrCode: 'qrc',
 } as const;
 export type IdKind = keyof typeof ID_PREFIXES;
 export type IdPrefix = (typeof ID_PREFIXES)[IdKind];

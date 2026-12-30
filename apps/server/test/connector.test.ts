@@ -426,6 +426,22 @@ describe("an organization's connector", () => {
     LONG,
   );
 
+  it('makes QR codes and says where each leads', async () => {
+    const code = await run('save_qr_code', 'createQrCode', {
+      name: 'Front door',
+      target: 'url',
+      target_url: 'https://www.example.com/menu',
+    });
+    ids.qr = code.data.id;
+    expect(code.data.opens_url).toBe('https://www.example.com/menu');
+    await run('save_qr_code', 'patchQrSettings', { profile_url: 'https://www.example.com/p/maple' });
+    const changed = await run('save_qr_code', 'patchQrCode', { id: ids.qr, target: 'profile' });
+    expect(changed.data.opens_url).toBe('https://www.example.com/p/maple');
+    await run('get_chat_setup', 'getQrCode', { id: ids.qr });
+    await run('get_chat_setup', 'getQrSettings');
+    expect((await run('get_chat_setup', 'listQrCodes')).data.items).toHaveLength(1);
+  });
+
   it(
     'runs the website chat',
     async () => {
@@ -628,6 +644,7 @@ describe("an organization's connector", () => {
         ['deleteCall', 'call_connector_long'],
         ['deleteChatConversation', ids.chat],
         ['deleteChatWidget', ids.widget],
+        ['deleteQrCode', ids.qr],
         ['deleteContact', unused.data.id],
         ['releaseNumber', ids.number],
         ['deleteAgent', ids.agent],

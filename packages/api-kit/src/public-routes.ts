@@ -1,4 +1,5 @@
-// The public chat's routes (design 21.3), under /chat/v1: for visitors with no kit account. Most take
+// The public routes, for visitors with no kit account: the address a printed QR code opens, /q/{slug}
+// (design 22.2), and the public chat's (21.3), under /chat/v1, which the rest of this comment is about. Most take
 // no token; the ones of a conversation take the visitor's session token as the bearer, which the
 // handler checks (modules/chat/service), because only it can look the token up.
 //
@@ -19,6 +20,9 @@ export const CHAT_SESSION_SECURITY_SCHEME = 'chatSession';
 
 /** Every path of the public chat, as Hono matches it. */
 export const PUBLIC_PATHS = '/chat/v1/*';
+
+/** Every path a printed QR code opens (22.2), as Hono matches it. The edge serves it, never the chat role. */
+export const QR_PATHS = '/q/*';
 
 /** The largest body a public route takes unless it says otherwise. */
 export const DEFAULT_PUBLIC_BODY_LIMIT_BYTES = 16_384;
@@ -49,9 +53,12 @@ function problem(description: string) {
 /** Declares a public chat route with its auth. Throws at load for a path, method or limit it refuses. */
 export function definePublicRoute<const R extends RouteConfig>(options: PublicRouteOptions, config: R): R {
   const label = `${config.method.toUpperCase()} ${config.path}`;
-  if (!config.path.startsWith('/chat/v1/')) throw new Error(`${label}: a public route lives under /chat/v1/ (21.3)`);
-  if (config.method !== 'get' && config.method !== 'post') {
-    throw new Error(`${label}: the public chat has only GET and POST (21.3)`);
+  const qr = config.path.startsWith('/q/');
+  if (!qr && !config.path.startsWith('/chat/v1/')) {
+    throw new Error(`${label}: a public route lives under /chat/v1/ (21.3) or /q/ (22.2)`);
+  }
+  if (config.method !== 'get' && (qr || config.method !== 'post')) {
+    throw new Error(`${label}: the public chat has only GET and POST (21.3), and a QR code only GET (22.2)`);
   }
   const bodyLimitBytes = options.bodyLimitBytes ?? DEFAULT_PUBLIC_BODY_LIMIT_BYTES;
   if (!Number.isInteger(bodyLimitBytes) || bodyLimitBytes < 1) {

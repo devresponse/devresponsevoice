@@ -11,6 +11,7 @@ export * from './call-token.ts';
 export * from './catalog/calls.ts';
 export * from './catalog/chat.ts';
 export * from './catalog/index.ts';
+export * from './catalog/qr.ts';
 export * from './context.ts';
 export * from './env.ts';
 export * from './etag.ts';
