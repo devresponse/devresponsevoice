@@ -1,11 +1,12 @@
-// The factories the composition root wires into `Services` as `limits` and `enrolments` (AGENTS.md
+// The factories the composition root wires into `Services` as `limits`, `enrolments` and `productHolds` (AGENTS.md
 // "Services"; packages/api-kit README, "Reaching the database and other services"). Call setup, the
 // runner, the tools, the dialer and W1-API read the first as `domain(services, 'limits')`, the contracts'
-// BillingLimits; the organization API reads the second for a business another product verified.
+// BillingLimits; the organization API reads the other two for a business another product verified.
 
 import type { EventSink, OrgTransaction } from '@devresponse/voice-contracts';
 import type { Catalog } from './catalog/catalog.ts';
 import { EnrolmentService, type EnrolmentServiceOptions } from './enrolments.ts';
+import { ProductHoldService, type ProductHoldServiceOptions } from './product-holds.ts';
 import { BillingLimitsService } from './service.ts';
 
 export interface CreateBillingLimitsOptions {
@@ -32,4 +33,9 @@ export function createBillingLimits(options: CreateBillingLimitsOptions): Billin
 /** The `enrolments` service, on the process's own `limits`. Stateless. */
 export function createEnrolments(options: EnrolmentServiceOptions): EnrolmentService {
   return new EnrolmentService(options);
+}
+
+/** The `productHolds` service, on the process's own `limits`. Stateless. */
+export function createProductHolds(options: ProductHoldServiceOptions): ProductHoldService {
+  return new ProductHoldService(options);
 }

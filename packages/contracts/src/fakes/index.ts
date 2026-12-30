@@ -33,6 +33,7 @@ export * from './org-transaction.ts';
 export * from './outbound-route.ts';
 export * from './people.ts';
 export * from './plan-roles.ts';
+export * from './product-holds.ts';
 export * from './rules.ts';
 export * from './search-index.ts';
 export * from './sms.ts';

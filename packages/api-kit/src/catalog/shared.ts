@@ -57,10 +57,11 @@ export const UsageKindSchema = z
     'emails',
     'emails_received',
     'amd',
+    'product_work',
   ])
   .meta({
     description:
-      'Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.',
+      'Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow.',
   });
 
 /** Who a conversation or a thread is with, for a list (`person_name`). */

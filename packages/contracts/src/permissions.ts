@@ -252,13 +252,14 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     actAs: 'read_write',
   },
   /**
-   * The one path that names another organization than the token's: a product's own server says which
-   * business it verified (docs/design/billing-design.md, section 10 "API"; QUESTIONS.md Q285). The handler
-   * also checks `productOrgAllowed`.
+   * The two paths that name another organization than the token's: a product's own server says which
+   * business it verified, and takes credits from that business's account for its own AI work
+   * (docs/design/billing-design.md, section 10 "API"; QUESTIONS.md Q285, Q287). The handlers also check
+   * `productOrgAllowed`.
    */
   enrolments: {
     api: 'v1',
-    paths: ['/v1/orgs/{id}/enrolment'],
+    paths: ['/v1/orgs/{id}/enrolment', '/v1/billing/holds'],
     read: ENROLMENTS,
     write: ENROLMENTS,
     actAs: 'refused',

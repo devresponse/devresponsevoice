@@ -70,6 +70,9 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   // docs/design/billing-design.md, section 10
   ['PUT', '/v1/orgs/{id}/enrolment', 'enrolments'],
   ['GET', '/v1/orgs/{id}/enrolment', 'enrolments'],
+  ['POST', '/v1/billing/holds', 'enrolments'],
+  ['POST', '/v1/billing/holds/{id}/settle', 'enrolments'],
+  ['POST', '/v1/billing/holds/{id}/release', 'enrolments'],
   ['GET', '/v1/agents', 'agents'],
   ['POST', '/v1/agents', 'agents'],
   ['GET', '/v1/agents/{id}', 'agents'],

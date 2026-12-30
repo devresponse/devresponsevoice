@@ -14,6 +14,7 @@
 | `src/months.ts` | The arithmetic of months (BL-6) |
 | `src/alerts.ts` | The billing managers' emails at 80% and 100% of the month's credits |
 | `src/enrolments.ts`, `src/trials.ts` | Another product's businesses, and the free trial |
+| `src/product-holds.ts` | Credits such a product takes for its own AI work |
 | `src/notices.ts` | The emails about a trial or a payment, one per occasion |
 | `src/payments/deps.ts` | Which payment provider a piece of work uses, and the page a person comes back to |
 | `src/payments/items.ts` | What is sold, as the provider's lines: tiers, extra numbers and packs |
@@ -203,6 +204,7 @@ A campaign says what its codes give and to whom. A code is what a person types. 
 - **One source.** The Voice UI, the connector for Claude and AlloPages read the same calls, so they show the same numbers. `/v1/billing/entitlements` needs only a valid token; the rest needs `voice.billing.read` or `voice.billing.manage`. An operator reads all of them with `DR-Act-As`.
 - **The history** (`/v1/billing/ledger`) has one line for each `billing.usage` row, free ones and corrections included, and one for each credit entry of no use. A use that took from two lots is one line. Its cursor holds the row's time to the microsecond.
 - **The operator's list** only reads: an account whose next month hasn't been opened yet shows the last one until the organization or the job opens it.
+- **Another product's work.** AlloPages holds credits in the account of a business it enrolled, then settles what its AI work cost or releases them (`POST /v1/billing/holds`; the routes are in modules/core/org-api). It shows in the credit history as `product_work`, with what it was for (QUESTIONS.md Q33).
 - **Margins** (`GET /v1/ops/billing/margins`) are worked out when asked for, from the invoices, the uses, the phone numbers and `BILLING_UNIT_COSTS`. A payment for a period counts a day at a time, so a year paid at once doesn't make one month look good (QUESTIONS.md Q32).
 - **Gifts.** One operator gives an organization up to 5,000 credits in 30 days alone, however many gifts that is. A gift past it is `waiting` until another operator approves it, and gives nothing before (QUESTIONS.md Q21).
 

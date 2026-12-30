@@ -275,6 +275,7 @@ describe('GET /v1/billing/ledger', () => {
       quantity: 61,
       source: { module: 'calls', id: 'call_1' },
       free: null,
+      note: null,
       uncharged_credits: 0,
     });
 

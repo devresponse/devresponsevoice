@@ -9,7 +9,7 @@ import type { OrgTransaction } from '@devresponse/voice-contracts';
 import { type SqlBool, sql } from 'kysely';
 import { type MonthUse, parseMonth } from './account.ts';
 import type { CreditKind } from './credits/ledger.ts';
-import type { FreeReason } from './service.ts';
+import { type FreeReason, PRODUCT_WORK } from './service.ts';
 import { scoped } from './tables.ts';
 import { credits } from './views.ts';
 
@@ -27,6 +27,7 @@ const API_KINDS = {
   emails: 'emails',
   emails_received: 'emails_received',
   amd: 'amd',
+  product_work: 'product_work',
 } as const;
 type ApiKind = (typeof API_KINDS)[keyof typeof API_KINDS];
 
@@ -43,6 +44,7 @@ export interface LedgerLine {
     quantity: number;
     source: { module: string; id: string };
     free: FreeReason | null;
+    note: string | null;
     uncharged_credits: number;
   } | null;
   lot: { id: string; kind: CreditKind; note: string | null } | null;
@@ -99,6 +101,16 @@ export async function ledgerPage(
         .selectFrom('billing.usage')
         .selectAll()
         .select(sql<string>`at::text`.as('placed_at'))
+        // What another product's work was for, in its words.
+        .select((eb) =>
+          eb
+            .selectFrom('billing.product_holds as h')
+            .select('h.purpose')
+            .whereRef('h.org_id', '=', 'billing.usage.org_id')
+            .whereRef('h.id', '=', 'billing.usage.source_id')
+            .where('billing.usage.kind', '=', PRODUCT_WORK)
+            .as('note'),
+        )
         .where('org_id', '=', tx.orgId)
         .where('kind', 'in', Object.keys(API_KINDS))
         .orderBy('at', 'desc')
@@ -119,6 +131,7 @@ export async function ledgerPage(
               quantity: Number(row.quantity),
               source: { module: row.source_module, id: row.source_id },
               free: row.free_reason as FreeReason | null,
+              note: row.note,
               uncharged_credits: credits(Number(row.absorbed_milli)),
             },
             lot: null,

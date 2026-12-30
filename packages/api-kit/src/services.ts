@@ -30,6 +30,7 @@ import type {
   OrgTransaction,
   PeopleDirectory,
   PlanRoles,
+  ProductHolds,
   SmsService,
   TerminationSecrets,
   ToolDispatcher,
@@ -81,6 +82,8 @@ export interface DomainServices extends ToolServices {
   limits: BillingLimits;
   /** Billing: the account of a business another product verified (contracts Q285). */
   enrolments: Enrolments;
+  /** Billing: credits a product takes from such an account for its own AI work (contracts Q287). */
+  productHolds: ProductHolds;
   /**
    * W1-KNOW: what the organization purge asks of knowledge: dropping its spaces in the search indexes
    * outside the database before the rows go, and the vector indexes' upkeep after (7.7; contracts Q257).

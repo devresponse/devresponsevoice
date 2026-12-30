@@ -580,6 +580,16 @@ export const BILLING_TOP_UPS = {
   MOST_MONTH_MINOR: 100_000,
 } as const;
 
+/** Credits another product takes for its own AI work (docs/design/billing-design.md, section 10; Q287). */
+export const PRODUCT_HOLDS = {
+  /** The most credits one piece of work holds: a mistake in a product can't take an account at once. */
+  MAX_CREDITS: 1_000,
+  /** How long it may take when the product doesn't say, and at most. */
+  DEFAULT_SECONDS: 900,
+  MIN_SECONDS: 60,
+  MAX_SECONDS: 86_400,
+} as const;
+
 /**
  * Promo codes (docs/design/billing-design.md, section 4). A checkout holds its code while its page is
  * open, which is under the 24 hours the design gives it.

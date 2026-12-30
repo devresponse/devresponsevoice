@@ -409,6 +409,21 @@ export interface BillingPricesTable {
   created_at: Generated<Date>;
 }
 
+export interface BillingProductHoldsTable {
+  id: string;
+  org_id: string;
+  product_org_id: string;
+  milli: string;
+  purpose: string;
+  expires_at: Date;
+  settled_milli: string | null;
+  charged_milli: string | null;
+  settled_at: Date | null;
+  released_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingPromoAttemptsTable {
   id: GeneratedAlways<string>;
   org_id: string;
@@ -647,6 +662,7 @@ export interface BillingTables {
   'billing.plan_versions': BillingPlanVersionsTable;
   'billing.plans': BillingPlansTable;
   'billing.prices': BillingPricesTable;
+  'billing.product_holds': BillingProductHoldsTable;
   'billing.promo_attempts': BillingPromoAttemptsTable;
   'billing.promo_campaigns': BillingPromoCampaignsTable;
   'billing.promo_codes': BillingPromoCodesTable;
