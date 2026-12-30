@@ -14,7 +14,18 @@ import {
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, jsonResponse } from '../../route.ts';
-import { AcceptedSchema, E164, Id, IdParams, Language, Stamps, Timestamp, TimeZone, text } from '../shared.ts';
+import {
+  AcceptedSchema,
+  E164,
+  Id,
+  IdParams,
+  Language,
+  Stamps,
+  Timestamp,
+  TimeZone,
+  text,
+  UsageKindSchema,
+} from '../shared.ts';
 import { AuditEntrySchema, CallSchema } from '../v1/calls.ts';
 import { EventStreamHeadersSchema, eventStreamResponse } from '../v1/files.ts';
 
@@ -420,7 +431,7 @@ export const OpsUsageSchema = z
       z.object({
         org_id: Id,
         vendor: z.string(),
-        kind: z.enum(['voice_in_seconds', 'voice_out_seconds', 'transfers', 'sms', 'amd']),
+        kind: UsageKindSchema,
         paid_by: PaidBySchema,
         quantity: z.number().int().nonnegative(),
       }),

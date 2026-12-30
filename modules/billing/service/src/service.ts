@@ -61,6 +61,7 @@ import { sql } from 'kysely';
 import {
   checkCallLimit,
   effectOf,
+  isSuspended,
   type LimitsAccount,
   MONTH_COLUMNS,
   type MonthUse,
@@ -77,11 +78,14 @@ import {
 } from './account.ts';
 import { type Catalog, type PlanTerms, catalog as shippedCatalog } from './catalog/catalog.ts';
 import {
+  type CreditBalance,
+  type CreditLot,
   closeEndedLots,
   closeLot,
   creditBalance,
   grantCredits,
   holdCredits,
+  openLots,
   releaseHold,
   returnCredits,
   useCredits,
@@ -118,6 +122,8 @@ export interface LimitsSnapshot {
   /** The tier whose terms apply now. */
   terms: PlanTerms;
   timeZone: string;
+  /** The organization's name, for the operator's pages. */
+  orgName: string;
   now: Date;
 }
 
@@ -142,7 +148,13 @@ const USES = {
   instant_answer: { usage: 'instant_answers', counter: 'instantAnswers', event: null },
 } as const satisfies Record<MeteredUseKind, { usage: string; counter: keyof MonthUse; event: CreditEvent | null }>;
 
-type FreeReason = 'own_account' | 'rejected' | 'unanswered' | 'under_10_seconds' | 'verification_code' | 'not_priced';
+export type FreeReason =
+  | 'own_account'
+  | 'rejected'
+  | 'unanswered'
+  | 'under_10_seconds'
+  | 'verification_code'
+  | 'not_priced';
 
 /** A row of billing.usage to write and charge. */
 interface UsageLine {
@@ -180,6 +192,25 @@ export class BillingLimitsService implements BillingLimits {
   /** The account, its month and what the effect allows now, for the module's own routes. */
   async snapshot(tx: OrgTransaction, options: { lock?: boolean } = {}): Promise<LimitsSnapshot> {
     return scoped(tx, (db) => this.#load(db, tx, options.lock ?? false));
+  }
+
+  /** The account and its credits at one moment, as the module's routes show them. */
+  async statement(
+    tx: OrgTransaction,
+    options: { lock?: boolean } = {},
+  ): Promise<{ snapshot: LimitsSnapshot; balance: CreditBalance }> {
+    return scoped(tx, async (db) => {
+      const snapshot = await this.#load(db, tx, options.lock ?? false);
+      return { snapshot, balance: await creditBalance(db, tx.orgId, snapshot.now) };
+    });
+  }
+
+  /**
+   * The lots with credits left that haven't ended, in the order they are used: also a frozen one, and
+   * one that starts later.
+   */
+  async lots(tx: OrgTransaction): Promise<CreditLot[]> {
+    return scoped(tx, (db) => openLots(db, tx.orgId, this.#now()));
   }
 
   async effect(tx: OrgTransaction): Promise<BillingAccountEffect> {
@@ -588,7 +619,7 @@ export class BillingLimitsService implements BillingLimits {
     const now = this.#now();
     const org = await db
       .selectFrom('core.orgs')
-      .select(['timezone', 'operator_suspended_at', 'kit_status'])
+      .select(['name', 'timezone', 'operator_suspended_at', 'kit_status'])
       .where('id', '=', tx.orgId)
       .executeTakeFirst();
     if (org === undefined) throw new DomainError('not_found', 'This organization is not enabled for Voice.');
@@ -600,9 +631,7 @@ export class BillingLimitsService implements BillingLimits {
     }
     const account = parseAccount(row);
     const terms = await termsAt(db, this.#catalog, account, now);
-    const suspended =
-      org.operator_suspended_at !== null || org.kit_status === 'suspended' || org.kit_status === 'deleted';
-    const effect = effectOf(account, terms, suspended, now);
+    const effect = effectOf(account, terms, isSuspended(org), now);
     if (account.creditedCycle?.getTime() !== account.cycleStart.getTime()) {
       const milli = monthMilli(this.#catalog, account, effect, terms);
       if (milli !== null) {
@@ -616,7 +645,7 @@ export class BillingLimitsService implements BillingLimits {
       month = await selectMonth(db, tx.orgId, account.cycleStart);
       if (month === undefined) throw new Error('unreachable: the month was just written');
     }
-    return { account, month: parseMonth(month), effect, terms, timeZone: org.timezone, now };
+    return { account, month: parseMonth(month), effect, terms, timeZone: org.timezone, orgName: org.name, now };
   }
 
   /** Grants the month's credits, once, and writes off what is left of the months before it. */

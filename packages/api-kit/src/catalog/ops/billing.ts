@@ -1,19 +1,22 @@
 // 14.6 "Billing API", the operator's side: the catalog, accounts with managed allowances and their
-// call limit (14.3 "Call limit"; contracts Q196), credits, margins and the provider. Every write here
+// call limit (14.3 "Call limit"; contracts Q196), gifts of credits, margins and the provider. Every write here
 // needs `voice.ops.manage` and `voice.billing.manage` (contracts `ROUTE_SCOPES`, 14.9).
 
 import {
   AdapterLevelSchema,
+  BILLING_CREDITS,
   BillingAccountStateSchema,
+  BillingCatalogSchema,
   BillingProviderIdSchema,
-  CatalogSchema,
+  CurrencySchema,
+  NonNegativeMoneyJsonSchema,
   PLAN_CALL_LIMIT_SECONDS,
 } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
-import { Id, Money, Timestamp, text } from '../shared.ts';
-import { BillingAccountSchema } from '../v1/billing.ts';
+import { Id, IdParams, Money, Timestamp, text } from '../shared.ts';
+import { CreditBalanceSchema, Credits } from '../v1/billing.ts';
 import { ManagedAllowancesSchema } from './platform.ts';
 
 const tags = ['Operator billing'];
@@ -34,7 +37,11 @@ export const BillingRunSchema = z
   .meta({ id: 'BillingRun' });
 
 export const OpsCatalogSchema = z
-  .object({ catalog: CatalogSchema.meta({ id: 'Catalog' }), last_run: BillingRunSchema.nullable() })
+  .object({
+    catalog: BillingCatalogSchema.meta({ id: 'Catalog', description: "This release's catalog file." }),
+    file_hash: z.string(),
+    last_run: BillingRunSchema.nullable(),
+  })
   .meta({ id: 'OpsCatalog' });
 
 export const getOpsCatalog = defineRoute(
@@ -67,10 +74,43 @@ export const planCatalog = catalogRun('plan', 'Show what applying the catalog fi
 export const applyCatalog = catalogRun('apply', 'Apply the catalog file at the provider');
 export const verifyCatalog = catalogRun('verify', 'Compare the provider with the catalog');
 
-export const OpsBillingAccountSchema = BillingAccountSchema.extend({
-  org_id: Id,
-  allowances: ManagedAllowancesSchema.nullable().meta({ description: 'Set on a managed account; null otherwise.' }),
-}).meta({ id: 'OpsBillingAccount' });
+const seconds = z.number().int().nonnegative();
+const FROM_BEFORE = 'From before AI credits.';
+
+export const OpsBillingAccountSchema = z
+  .object({
+    org_id: Id,
+    org_name: z.string(),
+    state: BillingAccountStateSchema,
+    suspended: z.boolean(),
+    plan_key: z.string().nullable().meta({ description: 'The tier whose terms apply now.' }),
+    plan_name: z.string(),
+    plan_version: z.number().int().positive(),
+    price_key: z.string().nullable(),
+    price_version: z.number().int().positive().nullable(),
+    currency: CurrencySchema,
+    cycle_start: Timestamp,
+    cycle_end: Timestamp,
+    month_credits: Credits.meta({ description: 'What the month brought.' }),
+    used_credits: Credits.meta({ description: 'What the month used.' }),
+    uncharged_credits: Credits.meta({ description: 'What uses cost past the last credit this month.' }),
+    credits: CreditBalanceSchema,
+    usage: z
+      .object({
+        included_seconds: seconds.meta({ description: "The month's credits, as the inbound seconds they pay for." }),
+        used_seconds: seconds,
+        outbound_seconds: seconds,
+        overage_amount: Money.meta({ description: `${FROM_BEFORE} Always 0.` }),
+      })
+      .meta({ description: FROM_BEFORE }),
+    cap: NonNegativeMoneyJsonSchema.nullable().meta({ description: `${FROM_BEFORE} Always null.` }),
+    call_limit_seconds: z.number().int().positive().meta({ description: 'The longest one call may last (14.3).' }),
+    trial_ends_at: Timestamp.nullable(),
+    grace_ends_at: Timestamp.nullable(),
+    paid_until: Timestamp.nullable(),
+    allowances: ManagedAllowancesSchema.nullable().meta({ description: 'Set on a managed account; null otherwise.' }),
+  })
+  .meta({ id: 'OpsBillingAccount' });
 
 export const ManagedAccountPutSchema = z
   .object({
@@ -86,9 +126,35 @@ export const ManagedAccountPutSchema = z
   })
   .meta({ id: 'ManagedAccountPut' });
 
-export const CreditSchema = z
-  .object({ seconds: z.number().int().positive().max(10_000_000), reason: text(500) })
-  .meta({ id: 'Credit', description: 'Extra seconds for this cycle.' });
+export const CreditGiftPostSchema = z
+  .object({
+    credits: z.number().int().positive().max(1_000_000),
+    reason: text(500).meta({ description: "Shown to the organization in its credits' history." }),
+    ends_at: Timestamp.optional().meta({ description: 'When unused ones end; never when left out.' }),
+  })
+  .meta({ id: 'CreditGiftPost', description: 'AI credits given to one organization, usable at once.' });
+
+export const CreditGiftStatusSchema = z
+  .enum(['given', 'waiting', 'declined'])
+  .meta({ id: 'CreditGiftStatus', description: '`waiting`: for another operator to approve or decline it.' });
+
+export const CreditGiftSchema = z
+  .object({
+    id: Id,
+    org_id: Id,
+    org_name: z.string(),
+    credits: Credits,
+    reason: z.string(),
+    ends_at: Timestamp.nullable(),
+    status: CreditGiftStatusSchema,
+    requested_by: Id.meta({ description: "The operator's kit user ID." }),
+    decided_by: Id.nullable().meta({
+      description: 'The second operator; null while it waits, or when none was needed.',
+    }),
+    decided_at: Timestamp.nullable(),
+    created_at: Timestamp,
+  })
+  .meta({ id: 'CreditGift' });
 
 const OrgParams = z.object({ org: Id.meta({ param: { name: 'org', in: 'path' } }) });
 
@@ -102,6 +168,19 @@ export const listOpsBillingAccounts = defineRoute(
     summary: 'Billing accounts, by state',
     request: { query: PageQuerySchema.extend({ state: BillingAccountStateSchema.optional() }) },
     responses: { 200: jsonResponse(pageSchema(OpsBillingAccountSchema, 'OpsBillingAccount'), 'A page of accounts.') },
+  },
+);
+
+export const getOpsBillingAccount = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'get',
+    path: '/v1/ops/billing/accounts/{org}',
+    operationId: 'getOpsBillingAccount',
+    tags,
+    summary: "One organization's billing account",
+    request: { params: OrgParams },
+    responses: { 200: jsonResponse(OpsBillingAccountSchema, 'The account.') },
   },
 );
 
@@ -141,11 +220,55 @@ export const addCredits = defineRoute(
     path: '/v1/ops/billing/accounts/{org}/credits',
     operationId: 'addCredits',
     tags,
-    summary: 'Give extra seconds for this cycle, with a reason',
-    request: { params: OrgParams, body: { content: { 'application/json': { schema: CreditSchema } }, required: true } },
-    responses: { 200: jsonResponse(OpsBillingAccountSchema, 'The account.') },
+    summary: 'Give an organization AI credits, with a reason',
+    description: `One operator gives an organization up to ${BILLING_CREDITS.GIFT_ALONE_CREDITS.toLocaleString('en-US')} credits in ${BILLING_CREDITS.GIFT_WINDOW_DAYS} days alone. A gift past that waits (\`waiting\`) until another operator approves it.`,
+    request: {
+      params: OrgParams,
+      body: { content: { 'application/json': { schema: CreditGiftPostSchema } }, required: true },
+    },
+    responses: { 201: jsonResponse(CreditGiftSchema, 'The gift: given, or waiting for another operator.') },
   },
 );
+
+export const listCreditGifts = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'get',
+    path: '/v1/ops/billing/gifts',
+    operationId: 'listCreditGifts',
+    tags,
+    summary: 'Credits operators gave or asked to give, newest first',
+    request: {
+      query: PageQuerySchema.extend({
+        status: CreditGiftStatusSchema.optional(),
+        org_id: Id.optional().meta({ description: "One organization's." }),
+      }),
+    },
+    responses: { 200: jsonResponse(pageSchema(CreditGiftSchema, 'CreditGift'), 'A page of gifts.') },
+  },
+);
+
+function giftDecision(kind: 'approve' | 'decline', summary: string, answer: string) {
+  return defineRoute(
+    { group: 'ops.billing.accounts' },
+    {
+      method: 'post',
+      path: `/v1/ops/billing/accounts/{org}/credits/{id}/${kind}`,
+      operationId: `${kind}CreditGift`,
+      tags,
+      summary,
+      request: { params: OrgParams.extend(IdParams.shape) },
+      responses: { 200: jsonResponse(CreditGiftSchema, answer) },
+    },
+  );
+}
+
+export const approveCreditGift = giftDecision(
+  'approve',
+  'Approve a gift another operator asked for: its credits are usable at once',
+  'The gift, given.',
+);
+export const declineCreditGift = giftDecision('decline', 'Decline a gift that waits', 'The gift, declined.');
 
 export const MarginsSchema = z
   .object({
@@ -199,9 +322,13 @@ export const OPS_BILLING_ROUTES = [
   applyCatalog,
   verifyCatalog,
   listOpsBillingAccounts,
+  getOpsBillingAccount,
   putManagedAccount,
   deleteManagedAccount,
   addCredits,
+  listCreditGifts,
+  approveCreditGift,
+  declineCreditGift,
   getMargins,
   getBillingProvider,
 ] as const;

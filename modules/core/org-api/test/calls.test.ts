@@ -43,7 +43,7 @@ describe('/v1/usage', () => {
   let used = 0;
   async function use(
     at: string,
-    kind: 'voice_in_seconds' | 'sms_segments' | 'emails',
+    kind: 'voice_in_seconds' | 'sms_segments' | 'sms_in_segments' | 'mms',
     quantity: number,
     orgId = ORG,
     paidBy: 'org' | 'deployment' = 'deployment',
@@ -74,8 +74,9 @@ describe('/v1/usage', () => {
     await use('2026-12-05T06:00:00Z', 'voice_in_seconds', 15, ORG, 'org');
     await use('2026-12-05T06:00:00Z', 'sms_segments', 2);
     await use('2026-12-05T06:00:00Z', 'sms_segments', 99, OTHER);
+    await use('2026-12-05T06:00:00Z', 'sms_in_segments', 3);
     // A kind the API has no name for (README.md "Other modules' tables") is left out.
-    await use('2026-12-05T06:00:00Z', 'emails', 5);
+    await use('2026-12-05T06:00:00Z', 'mms', 5);
     expect(monthAt(NOW, 'America/Toronto')).toBe('2026-12');
     expect((await api.call('GET', '/v1/usage', 'reader')).status).toBe(403);
     const res = await api.call('GET', '/v1/usage', 'billing');
@@ -84,6 +85,7 @@ describe('/v1/usage', () => {
       period: '2026-12',
       lines: [
         { kind: 'sms', vendor: 'twilio', paid_by: 'deployment', quantity: 2 },
+        { kind: 'sms_in', vendor: 'twilio', paid_by: 'deployment', quantity: 3 },
         { kind: 'voice_in_seconds', vendor: 'openai', paid_by: 'deployment', quantity: 100 },
         { kind: 'voice_in_seconds', vendor: 'openai', paid_by: 'org', quantity: 15 },
       ],

@@ -42,6 +42,27 @@ export const Stamps = {
   updated_at: Timestamp,
 };
 
+/** What the API counts and charges, in the unit of its name; the rest are pieces: text segments, replies, mails. */
+export const UsageKindSchema = z
+  .enum([
+    'voice_in_seconds',
+    'voice_out_seconds',
+    'transfers',
+    'sms',
+    'sms_in',
+    'ai_chat_replies',
+    'ai_email_replies',
+    'ai_text_replies',
+    'instant_answers',
+    'emails',
+    'emails_received',
+    'amd',
+  ])
+  .meta({
+    description:
+      'Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.',
+  });
+
 /** Who a conversation or a thread is with, for a list (`person_name`). */
 export const PersonName = z.string().nullable().meta({
   description:

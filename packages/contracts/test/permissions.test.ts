@@ -184,10 +184,11 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   // 14.6 /v1/billing
   ['GET', '/v1/billing/plans', 'billing.plans'],
   ['GET', '/v1/billing/account', 'billing.account'],
+  ['GET', '/v1/billing/credits', 'billing.account'],
+  ['GET', '/v1/billing/entitlements', 'billing.entitlements'],
   ['POST', '/v1/billing/checkout', 'billing.checkout'],
   ['POST', '/v1/billing/change-plan', 'billing.checkout'],
   ['POST', '/v1/billing/cancel', 'billing.checkout'],
-  ['PUT', '/v1/billing/cap', 'billing.cap'],
   ['POST', '/v1/billing/portal', 'billing.portal'],
   ['GET', '/v1/billing/cycles', 'billing.history'],
   ['GET', '/v1/billing/invoices', 'billing.history'],
@@ -330,7 +331,10 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
     const paths = [...text.matchAll(/(?<![\w/])\/v1(?:\/[\w.{}-]+)*/g)].map((match) => match[0]);
     expect(paths.length).toBeGreaterThan(60);
     const templates = ROUTE_GROUPS.flatMap((group) => ROUTE_SCOPES[group].paths);
+    // Credits are paid in advance, so there is no overage to cap (docs/design/billing-design.md, section 12).
+    const gone = new Set(['/v1/billing/cap']);
     for (const path of paths) {
+      if (gone.has(path)) continue;
       const covered = routeGroupForPath(path) !== null || templates.some((template) => template.startsWith(`${path}/`));
       if (!covered) throw new Error(`the design names ${path}, which no route group covers`);
     }
@@ -365,12 +369,12 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
     }
   });
 
-  it('needs only a valid token for /v1/me and the OpenAPI document, and nothing else does', () => {
+  it('needs only a valid token for /v1/me, the OpenAPI document and what the tier has, and nothing else does', () => {
     expect(isRequestAllowed([], 'GET', 'me')).toBe(true);
     expect(isRequestAllowed([], 'GET', 'openapi')).toBe(true);
     for (const method of WRITE_METHODS) expect(requiredScope(method, 'me')).toBeNull();
     const tokenOnly = ROUTE_GROUPS.filter((group) => rulesOf(group).some((rule) => rule.kind === 'token'));
-    expect(tokenOnly).toEqual(['me', 'openapi']);
+    expect(tokenOnly).toEqual(['me', 'openapi', 'billing.entitlements']);
   });
 });
 
@@ -463,21 +467,30 @@ describe('billing needs voice.billing.* (BL-2, 14.6, 14.9)', () => {
     expect(BILLING_GROUPS).toEqual([
       'billing.plans',
       'billing.account',
+      'billing.entitlements',
       'billing.checkout',
-      'billing.cap',
       'billing.portal',
       'billing.history',
     ]);
   });
 
+  /** Every member reads what the tier has; it shows no money (docs/design/billing-design.md, section 10). */
+  const OF_MONEY = [...BILLING_GROUPS.filter((group) => group !== 'billing.entitlements'), 'usage' as const];
+
+  it('lets every member read what the tier has, and an operator acting for them', () => {
+    expect(isRequestAllowed([], 'GET', 'billing.entitlements')).toBe(true);
+    expect(isRequestAllowed(['voice.ops.read'], 'GET', 'billing.entitlements', { actAs: true })).toBe(true);
+    expect(isRequestAllowed([...VOICE_PERMISSIONS], 'POST', 'billing.entitlements')).toBe(false);
+  });
+
   it('refuses billing and usage to a token with every other key', () => {
-    for (const group of [...BILLING_GROUPS, 'usage'] as const) {
+    for (const group of OF_MONEY) {
       for (const method of METHODS) expect(isRequestAllowed(allBut(...BILLING_KEYS), method, group)).toBe(false);
     }
   });
 
   it('lets voice.billing.read read, and only voice.billing.manage change billing', () => {
-    for (const group of [...BILLING_GROUPS, 'usage'] as const) {
+    for (const group of OF_MONEY) {
       const { read, write } = ROUTE_SCOPES[group];
       if (read !== null) {
         expect(isRequestAllowed(['voice.billing.read'], 'GET', group)).toBe(true);
@@ -493,7 +506,6 @@ describe('billing needs voice.billing.* (BL-2, 14.6, 14.9)', () => {
   it('needs voice.billing.manage for every write that can cost money', () => {
     const costly: ReadonlyArray<readonly [RouteGroup, RouteMethod]> = [
       ['billing.checkout', 'POST'],
-      ['billing.cap', 'PUT'],
       ['billing.portal', 'POST'],
       ['numbers', 'POST'],
       ['ops.billing.catalog', 'POST'],

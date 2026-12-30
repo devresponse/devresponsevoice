@@ -11,44 +11,20 @@
 // Both take `If-Match` with the account's ETag (10.4 "Concurrency").
 
 import { assertIfMatch, createRouter, etagOf, opsBilling, services } from '@devresponse/voice-api-kit';
-import { DomainError, type OrgTransaction, unitsFor } from '@devresponse/voice-contracts';
+import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
 import { checkCallLimit, storedAllowances } from './account.ts';
-import type { Catalog } from './catalog/catalog.ts';
 import { limitsOf } from './context.ts';
 import { type BillingLimitsService, type LimitsSnapshot, limitsChanged } from './service.ts';
 import { scoped } from './tables.ts';
+import { opsAccountView } from './views.ts';
 
 export const routes = createRouter();
 
-/**
- * The account as /v1/ops/billing/accounts shows it (OpsBillingAccountSchema). Its `usage` is in seconds
- * of calls, from before credits: the month's credits as the inbound seconds they pay for.
- */
-export function opsAccountView(orgId: string, snapshot: LimitsSnapshot, catalog: Catalog) {
-  const { account, effect, month, terms } = snapshot;
-  const { currency } = account;
-  return {
-    org_id: orgId,
-    plan_key: terms.key,
-    price_key: null,
-    price_version: null,
-    state: account.state,
-    currency,
-    cycle_start: account.cycleStart.toISOString(),
-    cycle_end: account.cycleEnd.toISOString(),
-    usage: {
-      included_seconds: unitsFor(catalog.rate('voice_in'), month.includedMilli),
-      used_seconds: month.callSeconds,
-      outbound_seconds: month.outboundSeconds,
-      overage_amount: { amount_minor: 0, currency },
-    },
-    cap: null,
-    call_limit_seconds: effect.callLimitSeconds,
-    grace_ends_at: effect.graceEndsAt?.toISOString() ?? null,
-    paid_until: effect.paidUntil?.toISOString() ?? null,
-    allowances: account.managed === null ? null : storedAllowances(account.managed),
-  };
+/** The account as the operator's routes show it. */
+async function opsAccount(limits: BillingLimitsService, tx: OrgTransaction) {
+  const { snapshot, balance } = await limits.statement(tx);
+  return opsAccountView(tx.orgId, snapshot, balance, limits.catalog);
 }
 
 /** Reads the account under the organization's lock and checks `If-Match` against it. */
@@ -57,9 +33,9 @@ async function lockedForChange(
   limits: BillingLimitsService,
   tx: OrgTransaction,
 ): Promise<LimitsSnapshot> {
-  const before = await limits.snapshot(tx, { lock: true });
-  assertIfMatch(c, etagOf(opsAccountView(tx.orgId, before, limits.catalog)));
-  return before;
+  const before = await limits.statement(tx, { lock: true });
+  assertIfMatch(c, etagOf(opsAccountView(tx.orgId, before.snapshot, before.balance, limits.catalog)));
+  return before.snapshot;
 }
 
 routes.openapi(opsBilling.putManagedAccount, async (c) => {
@@ -99,9 +75,8 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
         .execute(),
     );
     await limits.fitMonth(tx);
-    const after = await limits.snapshot(tx);
-    await limitsChanged(tx, after, 'managed_put');
-    return opsAccountView(org, after, limits.catalog);
+    await limitsChanged(tx, await limits.snapshot(tx), 'managed_put');
+    return opsAccount(limits, tx);
   });
   c.header('etag', etagOf(view));
   return c.json(view, 200);

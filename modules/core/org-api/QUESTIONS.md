@@ -226,4 +226,4 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** `billing.usage` keeps `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms_segments`, `mms`, `emails`, `ai_chat_replies` and `amd`, one row per source and kind (`source_module`, `source_id`); the API's kinds are `voice_in_seconds`, `voice_out_seconds`, `transfers`, `sms` and `amd`.
 
-**Reading.** `sms_segments` is shown as `sms`; `mms`, `emails` and `ai_chat_replies` are left out of `/v1/usage` and `/v1/ops/usage` until the API lists them (a contracts change). Nothing is lost: the rows stay in `billing.usage`.
+**Reading.** `sms_segments` is shown as `sms`; `mms`, `emails` and `ai_chat_replies` are left out of `/v1/usage` and `/v1/ops/usage` until the API lists them (a contracts change). Nothing is lost: the rows stay in `billing.usage`. Since AI credits (docs/briefs/W4-BILL.md, step 3) the API lists every kind that is counted; only `mms` is left out.

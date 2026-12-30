@@ -18,7 +18,7 @@ import {
 import { sql } from 'kysely';
 import { core } from './db.ts';
 import { seenCopies } from './heartbeat.ts';
-import { API_KINDS, API_USAGE_KIND, auditJson, monthAt, pageAudit, type UsageKind } from './usage-audit.ts';
+import { API_KINDS, API_USAGE_KIND, auditJson, monthAt, pageAudit, USED, type UsageKind } from './usage-audit.ts';
 
 type Router = ReturnType<typeof createRouter>;
 type ServicesOf = ReturnType<typeof services>;
@@ -96,7 +96,7 @@ async function opsUsage(
       .select(['usage.org_id', 'usage.vendor'])
       .select(API_USAGE_KIND.as('kind'))
       .select('usage.paid_by')
-      .select((eb) => eb.fn.sum<string>('usage.quantity').as('quantity'))
+      .select(USED.as('quantity'))
       .where('usage.kind', 'in', API_KINDS)
       .where(sql<boolean>`usage.at >= (${first}::timestamp at time zone orgs.timezone)`)
       .where(sql<boolean>`usage.at < ((${first}::timestamp + interval '1 month') at time zone orgs.timezone)`)
