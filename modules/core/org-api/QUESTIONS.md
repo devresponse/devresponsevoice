@@ -72,7 +72,7 @@ What the design and the brief don't answer, with the reading this package takes 
 
 **Design.** 10.4 lists `DELETE /v1/agents/{id}`; `phone_numbers.agent_id` is nullable (8). Nothing says whether deleting an agent that still answers numbers is refused.
 
-**Reading.** The delete goes through, and its numbers are left without an agent in the same transaction, so call setup answers them with the safety net until the organization assigns another agent. The numbers stay bought. An agent with calls is only marked `deleted_at` (10.4); one without is removed.
+**Reading.** The delete goes through, and its numbers are left without an agent in the same transaction, so call setup answers them with the safety net until the organization assigns another agent, with `PATCH /v1/numbers/{id}` (30 December 2026; before, only releasing the number and buying another one did it). That call costs nothing, so it takes `voice.agents.manage` alone. Design 10.4 does not list it yet: for Yuri, with the next change of the design. The numbers stay bought. An agent with calls is only marked `deleted_at` (10.4); one without is removed.
 
 ### Q14. Where is a greeting's converted clip stored, and how does call setup find it?
 

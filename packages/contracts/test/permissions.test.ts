@@ -114,6 +114,7 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/numbers', 'numbers'],
   ['GET', '/v1/numbers/available', 'numbers'],
   ['POST', '/v1/numbers', 'numbers'],
+  ['PATCH', '/v1/numbers/{id}', 'numbers'],
   ['DELETE', '/v1/numbers/{id}', 'numbers'],
   ['GET', '/v1/credentials', 'credentials'],
   ['PUT', '/v1/credentials/openai', 'credentials'],
@@ -548,6 +549,12 @@ describe('billing needs voice.billing.* (BL-2, 14.6, 14.9)', () => {
     }
     expect(isRequestAllowed(['voice.agents.manage', 'voice.billing.manage'], 'POST', 'numbers')).toBe(true);
     expect(isRequestAllowed(['voice.agents.manage'], 'GET', 'numbers')).toBe(true);
+    // Which agent answers a number costs nothing, so whoever sets up the agents decides it.
+    expect(isRequestAllowed(['voice.agents.manage'], 'PATCH', 'numbers')).toBe(true);
+    expect(isRequestAllowed(['voice.agents.manage'], 'DELETE', 'numbers')).toBe(false);
+    expect(isRequestAllowed(['voice.billing.manage'], 'PATCH', 'numbers')).toBe(false);
+    expect(isRequestAllowed(['voice.ops.manage'], 'PATCH', 'numbers', { actAs: true })).toBe(true);
+    expect(isRequestAllowed(['voice.ops.read'], 'PATCH', 'numbers', { actAs: true })).toBe(false);
   });
 });
 

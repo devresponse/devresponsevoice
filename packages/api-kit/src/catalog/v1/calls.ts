@@ -115,6 +115,27 @@ export const buyNumber = defineRoute(
   },
 );
 
+export const patchNumber = defineRoute(
+  { group: 'numbers' },
+  {
+    method: 'patch',
+    path: '/v1/numbers/{id}',
+    operationId: 'patchNumber',
+    tags: ['Numbers'],
+    summary: 'Change which agent answers a number',
+    description:
+      "From the next call on. Null is no agent: callers get the organization's safety net. It costs nothing.",
+    request: {
+      params: IdParams,
+      body: {
+        content: { 'application/json': { schema: z.object({ agent_id: Id.nullable() }).meta({ id: 'NumberPatch' }) } },
+        required: true,
+      },
+    },
+    responses: { 200: jsonResponse(PhoneNumberSchema, 'The number as changed.') },
+  },
+);
+
 export const releaseNumber = defineRoute(
   { group: 'numbers' },
   {
@@ -803,6 +824,7 @@ export const CALL_ROUTES = [
   listNumbers,
   listAvailableNumbers,
   buyNumber,
+  patchNumber,
   releaseNumber,
   listCredentials,
   putOpenAiCredential,

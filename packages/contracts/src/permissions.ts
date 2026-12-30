@@ -121,6 +121,8 @@ export interface RouteGroupScope {
    * (review item 54). Absent: DELETE needs `write`.
    */
   readonly delete?: ScopeRule;
+  /** What PATCH needs where it differs from `write`: naming the agent that answers a number is free. */
+  readonly patch?: ScopeRule;
   readonly actAs: ActAsPolicy;
 }
 
@@ -309,12 +311,16 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: null,
     actAs: 'read_write',
   },
-  /** 10.4 "Numbers": a number past the plan's allowance is billed (14.3), so buying needs billing too. */
+  /**
+   * 10.4 "Numbers": a number past the plan's allowance is billed (14.3), so buying needs billing too.
+   * Naming the agent that answers a number costs nothing, so that takes the agents' permission alone.
+   */
   numbers: {
     api: 'v1',
     paths: ['/v1/numbers'],
     read: AGENTS,
     write: allOf('voice.agents.manage', 'voice.billing.manage'),
+    patch: AGENTS,
     actAs: 'read_write',
   },
   /** 10.4 "Credentials": "Only holders of `voice.credentials.manage`" (7.5 "Access"; 12), so never by act-as. */
@@ -697,10 +703,17 @@ export interface ScopeOptions {
   path?: string;
 }
 
+/** What a write needs: the group's rule for that method where it has one, else its `write` rule. */
+function writeRule(scope: RouteGroupScope, method: RouteMethod): ScopeRule | null {
+  if (method === 'DELETE' && scope.delete !== undefined) return scope.delete;
+  if (method === 'PATCH' && scope.patch !== undefined) return scope.patch;
+  return scope.write;
+}
+
 /**
  * The rule a request on a route group must meet, or null when it is refused whatever the token holds:
- * the group has no endpoint of that kind, or `DR-Act-As` may not do it there. DELETE takes the group's
- * `delete` rule where it has one. With `actAs`, the operator's own `voice.ops.*` keys decide instead
+ * the group has no endpoint of that kind, or `DR-Act-As` may not do it there. DELETE and PATCH take the
+ * group's `delete` and `patch` rules where it has them. With `actAs`, the operator's own `voice.ops.*` keys decide instead
  * of the organization-level ones (10.4), a write whose own rule needs `voice.billing.manage` needs it
  * from the operator too (14.9), and in a `listed_writes` group only the endpoints `ACT_AS_WRITES`
  * lists may be written, found by `options.path` (review item 45).
@@ -708,7 +721,7 @@ export interface ScopeOptions {
 export function requiredScope(method: RouteMethod, group: RouteGroup, options: ScopeOptions = {}): ScopeRule | null {
   const scope = ROUTE_SCOPES[group];
   const read = isReadMethod(method);
-  const own = read ? scope.read : method === 'DELETE' && scope.delete !== undefined ? scope.delete : scope.write;
+  const own = read ? scope.read : writeRule(scope, method);
   if (own === null) return null;
   if (options.actAs !== true) return own;
   if (scope.actAs === 'refused') return null;

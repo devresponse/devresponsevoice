@@ -318,9 +318,9 @@ const ORGANIZATION_TOOLS: readonly ToolDefinition[] = [
     name: 'save_agent',
     title: 'Create or change an agent',
     description:
-      'Creates an agent or changes its name, voices, languages, greeting, instructions or transfer targets, from the next call on. A field you send replaces the old one whole, so read the agent first and send all of a list or text you change.',
+      'Creates an agent or changes its name, voices, languages, greeting, instructions or transfer targets, or the phone numbers it answers (patchNumber), from the next call on. A field you send replaces the old one whole, so read the agent first and send all of a list or text you change.',
     kind: 'write',
-    actions: ['createAgent', 'patchAgent'],
+    actions: ['createAgent', 'patchAgent', 'patchNumber'],
   },
   {
     name: 'update_settings',

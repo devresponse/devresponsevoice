@@ -325,14 +325,16 @@ async function checkRoom(s: Services, tx: OrgTransaction): Promise<void> {
   await domain(s, 'limits').requireRoom(tx, 'phone_numbers', (await countNumbers(tx)) + 1);
 }
 
-async function checkAgent(tx: OrgTransaction, agentId: string | undefined): Promise<void> {
-  if (agentId === undefined) return;
+/** The agent must be the organization's and live. Locked, so one being deleted now can't be given a number. */
+async function checkAgent(tx: OrgTransaction, agentId: string | null | undefined): Promise<void> {
+  if (agentId === null || agentId === undefined) return;
   const agent = await core(tx, (db) =>
     db
       .selectFrom('core.agents')
       .select('id')
       .where('id', '=', agentId)
       .where('deleted_at', 'is', null)
+      .forKeyShare()
       .executeTakeFirst(),
   );
   if (agent === undefined) throw new DomainError('not_found', 'No agent with that ID in this organization.');
@@ -419,6 +421,21 @@ async function releaseQuietly(s: Services, carrier: Carrier, numberId: string, p
       error: error instanceof Error ? error.name : 'unknown',
     });
   }
+}
+
+/** Names the agent that answers a number from the next call on, or none (10.4 `PATCH /v1/numbers/{id}`). */
+export async function assignNumber(tx: OrgTransaction, id: string, agentId: string | null): Promise<NumberRow> {
+  await checkAgent(tx, agentId);
+  const row = await core(tx, (db) =>
+    db
+      .updateTable('core.phone_numbers')
+      .set({ agent_id: agentId })
+      .where('id', '=', id)
+      .returningAll()
+      .executeTakeFirst(),
+  );
+  if (row === undefined) throw new DomainError('not_found', 'No number with that ID in this organization.');
+  return row;
 }
 
 /** Releases a number at the carrier and account that hold it, then deletes its row (10.4). */
