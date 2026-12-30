@@ -334,7 +334,8 @@ describe('webhooks and tools (10.1, 10.3)', () => {
       const concrete = path
         .replace('{routeToken}', 'rt_1')
         .replace('{name}', 'getOrgHours')
-        .replace('{kind}', path.startsWith('/hooks/elevenlabs/') ? 'post-call' : 'sms');
+        .replace('{kind}', path.startsWith('/hooks/elevenlabs/') ? 'post-call' : 'sms')
+        .replace('{provider}', 'stripe');
       if (callRouteKindForPath(path) === 'hook') {
         const answer = await post(concrete);
         expect([path, answer.status]).toEqual([path, 501]);

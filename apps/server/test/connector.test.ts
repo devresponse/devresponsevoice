@@ -155,9 +155,8 @@ describe("an organization's connector", () => {
     const tools = await listed(client);
     expect(tools.get('get_overview').annotations).toMatchObject({ readOnlyHint: true });
     expect(tools.get('delete_record').annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
-    // Campaigns and billing aren't built, so no tool offers them.
+    // Campaigns aren't built, so no tool offers them.
     expect(tools.has('manage_campaign')).toBe(false);
-    expect(tools.has('get_payment_link')).toBe(false);
   });
 
   it(
@@ -230,6 +229,14 @@ describe("an organization's connector", () => {
     },
     LONG,
   );
+
+  it('gives a link to pay, and buys nothing by itself', async () => {
+    const link = await run('get_payment_link', 'checkout', { item: 'starter-month-cad@1' });
+    expect(String(link.data.url)).toMatch(/^https:\/\//);
+    expect(link.data.order).toMatchObject({ status: 'open', amount: { amount_minor: 3700, currency: 'CAD' } });
+    expect(String((await run('get_payment_link', 'openBillingPortal')).data.url)).toMatch(/^https:\/\//);
+    expect((await run('get_billing', 'getBillingAccount')).data).toMatchObject({ state: 'free' });
+  });
 
   it(
     'changes the settings and buys a number, after a preview',
@@ -585,6 +592,7 @@ describe("an organization's connector", () => {
     expect((await run('get_billing', 'listBillingPlans')).data.plans.length).toBeGreaterThan(1);
     expect((await run('get_billing', 'listBillingCycles')).data.items).toHaveLength(1);
     await run('get_billing', 'listLedger');
+    expect((await run('get_billing', 'listInvoices')).data.items).toEqual([]);
     expect((await run('get_dashboard', 'getDashboard', { days: 30 })).data.period.days).toBe(30);
     const audit = await run('get_usage_and_audit', 'listAudit', { limit: 5 });
     expect(JSON.stringify(audit.data)).toContain('connected_app');
