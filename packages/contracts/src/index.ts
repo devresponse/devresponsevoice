@@ -7,6 +7,7 @@ export * from './common.ts';
 export * from './constants.ts';
 export * from './documents.ts';
 export * from './domains/appointments.ts';
+export * from './domains/billing-catalog.ts';
 export * from './domains/billing-limits.ts';
 export * from './domains/call-handoff.ts';
 export * from './domains/calls.ts';

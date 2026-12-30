@@ -26,7 +26,7 @@ import {
   type Services,
 } from '@devresponse/voice-api-kit';
 import { createAppointmentService } from '@devresponse/voice-appointments';
-import { createBillingLimits } from '@devresponse/voice-billing-limits';
+import { createBillingLimits } from '@devresponse/voice-billing-service';
 import {
   createCodeMessageService,
   createMessageService,

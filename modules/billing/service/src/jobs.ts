@@ -1,4 +1,7 @@
-// W1-LIM's jobs (AGENTS.md rule 4). Job data carries IDs only.
+// Billing's jobs (AGENTS.md rule 4). Job data carries IDs only.
+// - `billing.apply_catalog`: every 5 minutes, copies this release's catalog into the database when the
+//   last copy was of another one (catalog/apply.ts). A catalog that changes a sold version fails here,
+//   and the job's errors alert an operator.
 // - `limits.email_alerts`: every minute, sends one `limits.email_alert` per alert not yet emailed.
 // - `limits.email_alert`: emails the organization's billing managers about one alert (alerts.ts);
 //   retried while the people lookup or the email vendor can't answer (contracts Q243). At most one
@@ -13,6 +16,8 @@ import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { defineJob } from '@devresponse/voice-jobs';
 import { z } from 'zod';
 import { emailAlert, pendingAlerts } from './alerts.ts';
+import { ensureCatalog } from './catalog/apply.ts';
+import { catalog } from './catalog/catalog.ts';
 import { scoped } from './tables.ts';
 
 export const emailAlertJob = defineJob({
@@ -106,4 +111,16 @@ export const rollCyclesJob = defineJob({
   },
 });
 
-export const jobs = [emailAlertJob, emailAlertsJob, rollCycleJob, rollCyclesJob];
+export const applyCatalogJob = defineJob({
+  name: 'billing.apply_catalog',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 60,
+  schedules: [{ cron: '*/5 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const outcome = await ensureCatalog(job.db, catalog, jobServices(job).now());
+    if (outcome === 'applied') job.logger.info('billing catalog applied', { file_hash: catalog.hash });
+  },
+});
+
+export const jobs = [applyCatalogJob, emailAlertJob, emailAlertsJob, rollCycleJob, rollCyclesJob];

@@ -18,7 +18,7 @@ Each module is a Postgres schema with its own roles and its own worker:
 | `email` | mailboxes, threads, messages, attachments, suppressions |
 | `appointments` | services, availability, appointments, change requests |
 | `knowledge` | facts, documents, chunks, vectors, index queue, unanswered questions |
-| `billing` | accounts, periods, usage by source, live and counted calls, alerts |
+| `billing` | the catalog (plans, prices, packs, credit rates), accounts, periods, usage by source, credit lots, entries and holds, live and counted calls, alerts |
 | `ops` | vendor credentials and health, failover, dead man's switches, metrics, alerts, probes, instances |
 | `webhooks` | the public event log, endpoints, deliveries |
 | `inbox` | the unified inbox: conversations, items (monthly partitions), labels, read state, saved views |

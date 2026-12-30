@@ -1,4 +1,4 @@
-// @devresponse/voice-billing-limits (W1-LIM, design 14.3 to 14.5): managed plans and limits.
+// @devresponse/voice-billing-service (W1-LIM, design 14.3 to 14.5): managed plans and limits.
 // apps/server wires `createBillingLimits` as the `limits` service (AGENTS.md "Services"); README.md
 // shows the wiring. Routes (routes.ts) and jobs (jobs.ts) are discovered by the server.
 

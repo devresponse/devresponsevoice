@@ -1,4 +1,8 @@
-# Runbook: managed plans and limits
+# Runbook: billing
+
+## `billing.apply_catalog` fails: "The billing catalog changes the terms of versions already written"
+
+A release changed a tier, price, pack or credit rate that the database already holds, and someone may have bought it. Nothing was changed, and the terms already written still apply in the database. Put the written terms back in `modules/billing/service/catalog.json`, add the change as a new version with `on_sale: true`, set the old one to `on_sale: false`, and release again. `billing.catalog_runs` lists what each run found.
 
 ## Put an organization on a managed plan, or end it
 

@@ -39,6 +39,17 @@ export interface BillingAlertsTable {
   created_at: Generated<Date>;
 }
 
+export interface BillingCatalogRunsTable {
+  id: string;
+  kind: string;
+  file_hash: string;
+  status: string;
+  result: Json | null;
+  requested_by: string | null;
+  started_at: Generated<Date>;
+  ended_at: Date | null;
+}
+
 export interface BillingConsumedEventsTable {
   consumer: string;
   event_id: string;
@@ -67,6 +78,42 @@ export interface BillingCountedCallsTable {
   transfers: Generated<number>;
   free: string | null;
   counted_at: Generated<Date>;
+}
+
+export interface BillingCreditEntriesTable {
+  id: GeneratedAlways<string>;
+  org_id: string;
+  lot_id: string;
+  amount: string;
+  reason: string;
+  usage_id: string | null;
+  rate_version: number | null;
+  entry_key: string;
+  at: Generated<Date>;
+}
+
+export interface BillingCreditHoldsTable {
+  org_id: string;
+  hold_key: string;
+  milli: string;
+  expires_at: Date;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingCreditLotsTable {
+  id: string;
+  org_id: string;
+  kind: string;
+  granted: string;
+  remaining: string;
+  starts_at: Date;
+  expires_at: Date | null;
+  frozen_at: Date | null;
+  source_key: string;
+  note: string | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
 }
 
 export interface BillingEventVersionsTable {
@@ -102,6 +149,17 @@ export interface BillingOutboxTable {
   published_at: Date | null;
 }
 
+export interface BillingPacksTable {
+  id: string;
+  key: string;
+  version: number;
+  credits_milli: string;
+  currency: string;
+  amount_minor: string;
+  on_sale: boolean;
+  created_at: Generated<Date>;
+}
+
 export interface BillingPeriodsTable {
   org_id: string;
   cycle_start: Date;
@@ -123,6 +181,46 @@ export interface BillingPeriodsTable {
   outbound_blocked: Generated<boolean>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+}
+
+export interface BillingPlanVersionsTable {
+  plan_key: string;
+  version: number;
+  credits_milli: string | null;
+  features: string[];
+  limits: Json | null;
+  call_limit_seconds: number;
+  on_sale: boolean;
+  created_at: Generated<Date>;
+}
+
+export interface BillingPlansTable {
+  key: string;
+  name: string;
+  agreed: boolean;
+  position: number;
+  created_at: Generated<Date>;
+}
+
+export interface BillingPricesTable {
+  id: string;
+  key: string;
+  version: number;
+  plan_key: string | null;
+  plan_version: number | null;
+  period: string;
+  currency: string;
+  amount_minor: string;
+  on_sale: boolean;
+  created_at: Generated<Date>;
+}
+
+export interface BillingRatesTable {
+  version: number;
+  event: string;
+  milli: string;
+  per: number;
+  valid_from: Generated<Date>;
 }
 
 export interface BillingTextCountsTable {
@@ -151,13 +249,22 @@ export interface BillingUsageTable {
 export interface BillingTables {
   'billing.accounts': BillingAccountsTable;
   'billing.alerts': BillingAlertsTable;
+  'billing.catalog_runs': BillingCatalogRunsTable;
   'billing.consumed_events': BillingConsumedEventsTable;
   'billing.consumed_versions': BillingConsumedVersionsTable;
   'billing.counted_calls': BillingCountedCallsTable;
+  'billing.credit_entries': BillingCreditEntriesTable;
+  'billing.credit_holds': BillingCreditHoldsTable;
+  'billing.credit_lots': BillingCreditLotsTable;
   'billing.event_versions': BillingEventVersionsTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.outbox': BillingOutboxTable;
+  'billing.packs': BillingPacksTable;
   'billing.periods': BillingPeriodsTable;
+  'billing.plan_versions': BillingPlanVersionsTable;
+  'billing.plans': BillingPlansTable;
+  'billing.prices': BillingPricesTable;
+  'billing.rates': BillingRatesTable;
   'billing.text_counts': BillingTextCountsTable;
   'billing.usage': BillingUsageTable;
 }

@@ -1,5 +1,5 @@
-// Kysely types of the billing module's limits tables (db/migrations/20261229000800_billing_baseline.sql;
-// QUESTIONS.md Q1 to Q4), typed by hand where a column holds JSON this package reads. pg answers
+// Kysely types of the billing module's tables (db/migrations/*_billing_*.sql; QUESTIONS.md Q1 to Q4),
+// typed by hand where a column holds JSON this package reads, or a bigint it writes as a number. pg answers
 // `bigint` columns as strings: read them with `Number()` (packages/db: int8 parsing stays pg's
 // default). Every query runs inside `scoped`, as the billing module (db/README.md, "Rules"); the
 // organization's own row is read from core.orgs, which every module may read.
@@ -122,19 +122,34 @@ export interface BillingAlertsTable {
   created_at: Generated<Date>;
 }
 
-export interface LimitsTables {
+/** The generated tables whose bigint columns this package writes as numbers. */
+type Generated_ = ModuleTables<'billing'>;
+type WithNumbers<T, Required extends keyof T, Nullable extends keyof T = never> = Omit<T, Required | Nullable> &
+  Record<Required, BigInt> &
+  Record<Nullable, ColumnType<string | null, number | string | null, number | string | null>>;
+
+export interface BillingTables {
   'billing.accounts': BillingAccountsTable;
   'billing.periods': BillingPeriodsTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.counted_calls': BillingCountedCallsTable;
   'billing.text_counts': BillingTextCountsTable;
   'billing.alerts': BillingAlertsTable;
+  'billing.plan_versions': WithNumbers<Generated_['billing.plan_versions'], never, 'credits_milli'>;
+  'billing.prices': WithNumbers<Generated_['billing.prices'], 'amount_minor'>;
+  'billing.packs': WithNumbers<Generated_['billing.packs'], 'credits_milli' | 'amount_minor'>;
+  'billing.rates': WithNumbers<Generated_['billing.rates'], 'milli'>;
+  'billing.credit_lots': WithNumbers<Generated_['billing.credit_lots'], 'granted' | 'remaining'>;
+  'billing.credit_entries': WithNumbers<Generated_['billing.credit_entries'], 'amount', 'usage_id'>;
+  'billing.credit_holds': WithNumbers<Generated_['billing.credit_holds'], 'milli'>;
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */
-export type LimitsDatabase = Omit<ModuleTables<'billing'>, keyof LimitsTables> & LimitsTables;
+export type BillingDatabase = Omit<Generated_, keyof BillingTables> & BillingTables;
+export type LimitsDatabase = BillingDatabase;
+export type BillingTransaction = Transaction<BillingDatabase>;
 
 /** Runs `work` as the billing module in `tx` (inModule), the only way this package reaches its tables. */
-export function scoped<T>(tx: AnyTransaction, work: (db: Transaction<LimitsDatabase>) => Promise<T>): Promise<T> {
+export function scoped<T>(tx: AnyTransaction, work: (db: BillingTransaction) => Promise<T>): Promise<T> {
   return inModule(tx, 'billing', work);
 }

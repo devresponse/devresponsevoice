@@ -253,12 +253,6 @@
       "kind": "domain"
     },
     {
-      "path": "modules/billing/limits",
-      "name": "@devresponse/voice-billing-limits",
-      "owner": "W1-LIM",
-      "kind": "domain"
-    },
-    {
       "path": "modules/calls/safety-net",
       "name": "@devresponse/voice-safety-net",
       "owner": "W1-SAFE",

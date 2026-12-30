@@ -56,7 +56,7 @@ When callers are affected, whatever the cause:
 | [infra](../../infra/runbook.md) | W1-INFRA | Railway setup, deploys and promotion, backups, a full database, restores, the drill |
 | [packages/api-kit](../../packages/api-kit/runbook.md) | F4 | The API's shared plumbing |
 | [modules/appointments/service](../../modules/appointments/service/runbook.md) | W1-APPT | Availability, bookings, callbacks |
-| [modules/billing/limits](../../modules/billing/limits/runbook.md) | W1-LIM | Limits and caps |
+| [modules/billing/service](../../modules/billing/service/runbook.md) | W4-BILL | The catalog, credits, limits |
 | [modules/calls/runner](../../modules/calls/runner/runbook.md) | W1-RUN | Following calls, leases, transfers and hang-ups |
 | [modules/calls/setup](../../modules/calls/setup/runbook.md) | W1-SETUP | Call setup, carrier webhooks, calls sent to the safety net |
 | [packages/contracts](../../packages/contracts/runbook.md) | F3 | Contracts and fakes |

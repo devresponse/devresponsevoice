@@ -31,7 +31,7 @@
     "@devresponse/voice-adapter-storage-s3": "workspace:*",
     "@devresponse/voice-api-kit": "workspace:*",
     "@devresponse/voice-appointments": "workspace:*",
-    "@devresponse/voice-billing-limits": "workspace:*",
+    "@devresponse/voice-billing-service": "workspace:*",
     "@devresponse/voice-calls-messages": "workspace:*",
     "@devresponse/voice-calls-runner": "workspace:*",
     "@devresponse/voice-chat": "workspace:*",

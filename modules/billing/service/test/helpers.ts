@@ -77,6 +77,10 @@ export async function ensureOrg(
 export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {
     await scoped(tx, async (db) => {
+      await db.deleteFrom('billing.credit_entries').execute();
+      await db.deleteFrom('billing.credit_lots').execute();
+      await db.deleteFrom('billing.credit_holds').execute();
+      await db.deleteFrom('billing.usage').execute();
       await db.deleteFrom('billing.alerts').execute();
       await db.deleteFrom('billing.counted_calls').execute();
       await db.deleteFrom('billing.text_counts').execute();
@@ -89,6 +93,16 @@ export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
       db.updateTable('core.orgs').set({ operator_suspended_at: null, kit_status: 'active' }).execute(),
     );
   });
+}
+
+/**
+ * Empties the catalog's tables, as the database's owner: the application itself may not delete a sold
+ * version.
+ */
+export async function clearCatalog(database: TestDatabaseHandle): Promise<void> {
+  await sql`truncate billing.catalog_runs, billing.rates, billing.packs, billing.prices, billing.plan_versions, billing.plans cascade`.execute(
+    database.owner,
+  );
 }
 
 /** The billing module's internal events (billing.outbox), oldest first, of one type if given. */

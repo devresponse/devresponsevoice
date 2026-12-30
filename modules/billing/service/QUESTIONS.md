@@ -1,6 +1,6 @@
-# Questions: managed plans and limits (W1-LIM)
+# Questions: billing (W1-LIM, W4-BILL)
 
-What the design and the contracts left open while building `modules/billing/limits`, with the reading taken (AGENTS.md rule 9). The most conservative reading was chosen each time; the integrator or Yuri can overrule any of them.
+What the design and the contracts left open while building the limits and then the rest of billing, with the reading taken (AGENTS.md rule 9). The most conservative reading was chosen each time; the integrator or Yuri can overrule any of them.
 
 ### Q1. Which columns and tables beyond SCHEMA.md?
 
@@ -73,3 +73,13 @@ What the design and the contracts left open while building `modules/billing/limi
 ### Q15. Which cycle does a corrected text count move?
 
 **Reading.** The current one, by the difference, whichever cycle the first count went to, as the fake does: 14.4 rates "a later correction as the difference", and an ended cycle's row is left as it was for closeCycle.
+
+### Q16. Where does the credit ledger live, and why did `modules/billing/limits` move here?
+
+**Design.** The build plan put the ledger in `modules/billing/service` and left `BillingLimits` in a package of its own, answering from it.
+
+**Reading.** One package. The limits decide on the balance under the same lock as the ledger that changes it, and a module package can't import another one. `@devresponse/voice-billing-limits` became `@devresponse/voice-billing-service`; the `limits` service keeps its name.
+
+### Q17. Is the catalog read from the file or the database?
+
+**Reading.** From the file this release ships, in memory, so a call never waits for a price. The database keeps the permanent copy and answers for a version this process doesn't know: during a deploy, an older process can meet a tier a newer one sold. A version may leave the file only when no account holds it; it then goes off sale in the database and stays there.
