@@ -14,6 +14,7 @@ import { withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { isOpen } from '../payments/deps.ts';
 import { soldPack, subscriptionLines } from '../payments/items.ts';
+import { providersHold } from '../payments/moves.ts';
 import { scoped } from '../tables.ts';
 import { type CatalogRun, runCatalog } from './apply.ts';
 import type { Catalog } from './catalog.ts';
@@ -81,13 +82,15 @@ export async function runCatalogEverywhere(
 }
 
 /** Which provider sells now, and whether each one answers. */
-export async function providersNow(adapters: AdapterLookup) {
+export async function providersNow(db: Kysely<VoiceDatabase>, adapters: AdapterLookup) {
+  const held = await providersHold(db);
   const providers = await Promise.all(
     adapters.adapters('payments').map(async ({ id, level, adapter }) => ({
       id: id as BillingProviderId,
       level,
       mode: adapter.mode,
       healthy: isOpen(adapter) && (await answers(() => adapter.check())),
+      ...held(id),
     })),
   );
   return { active: adapters.adapterFor('payments').id as BillingProviderId, providers };

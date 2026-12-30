@@ -196,6 +196,10 @@ export const BillingSubscriptionSchema = z
       })
       .nullable()
       .meta({ description: "The last payment didn't go through." }),
+    new_card_by: Timestamp.nullable().meta({
+      description:
+        'The payment provider changes, and the card has to be entered again: the page of `POST /v1/billing/portal` takes it, and charges nothing. By then the plan renews, or did when a payment is late. Null when nobody is asked.',
+    }),
   })
   .meta({ id: 'BillingSubscription' });
 
@@ -308,6 +312,8 @@ export const EntitlementsSchema = z
 
 // Buying --------------------------------------------------------------------------------------------
 
+const RegionSchema = z.string().regex(/^[A-Z]{2}-[A-Z0-9]{1,3}$/);
+
 export const CheckoutSchema = z
   .object({
     item: text(100).meta({
@@ -317,19 +323,16 @@ export const CheckoutSchema = z
     return_url: z.url().optional().meta({
       description: 'Where the person comes back to. The billing screen when left out.',
     }),
-    region: z
-      .string()
-      .regex(/^[A-Z]{2}-[A-Z0-9]{1,3}$/)
-      .optional()
-      .meta({
-        description: 'Where the business is, such as `CA-ON`. Needed when the account says `tax_region_needed`.',
-      }),
+    region: RegionSchema.optional().meta({
+      description: 'Where the business is, such as `CA-ON`, when the account says `tax_region_needed`.',
+    }),
   })
   .meta({ id: 'Checkout' });
 
-export const OrderKindSchema = z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number', 'renewal']).meta({
+export const OrderKindSchema = z.enum(['plan', 'upgrade', 'pack', 'top_up', 'extra_number', 'renewal', 'move']).meta({
   id: 'OrderKind',
-  description: "`renewal`: one try to charge a plan's next period, where the payment provider renews nothing.",
+  description:
+    "`renewal`: one try to charge a plan's next period, where the payment provider renews nothing. `move`: a plan's card entered again at a new payment provider, for nothing.",
 });
 
 /** A page at the payment provider's. */
@@ -710,6 +713,8 @@ export const cancelPlan = defineRoute(
 
 export const BillingPortalSchema = z.object({ url: z.url(), fields: PageFieldsSchema }).meta({ id: 'BillingPortal' });
 
+export const BillingPortalOpenSchema = z.object({ region: RegionSchema.optional() }).meta({ id: 'BillingPortalOpen' });
+
 export const openBillingPortal = defineRoute(
   { group: 'billing.portal' },
   {
@@ -717,7 +722,10 @@ export const openBillingPortal = defineRoute(
     path: '/v1/billing/portal',
     operationId: 'openBillingPortal',
     tags: ['Billing'],
-    summary: "The provider's portal for cards and invoices",
+    summary: "The provider's page for the card and its receipts",
+    request: {
+      body: { content: { 'application/json': { schema: BillingPortalOpenSchema } }, required: false },
+    },
     responses: { 200: jsonResponse(BillingPortalSchema, "The portal's address.") },
   },
 );

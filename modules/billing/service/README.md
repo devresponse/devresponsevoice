@@ -23,6 +23,7 @@
 | `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
 | `src/payments/changes.ts` | Another tier or period, and canceling |
 | `src/payments/renewals.ts` | Our own renewals, at a provider that only charges cards: the next period, one try at a time, and when a refused card is tried again |
+| `src/payments/moves.ts` | Leaving a payment provider: asking its subscribers for their card at the new one, and moving each plan over |
 | `src/payments/tax.ts` | The sales tax we add ourselves, at a provider that adds none |
 | `src/payments/top-ups.ts` | Automatic top-up: how an owner sets it, and charging the card for a pack |
 | `src/payments/invoices.ts` | Our copy of each charge, and the organization's list of them |
@@ -55,6 +56,7 @@
 | `db/migrations/20261230200000_billing_promos.sql` | `billing.promo_campaigns`, `billing.promo_codes`, `billing.promo_redemptions` and `billing.promo_attempts` |
 | `db/migrations/20261230210000_billing_top_ups.sql` | `billing.auto_top_ups` |
 | `db/migrations/20261230220000_billing_own_renewals.sql` | Renewals as orders of ours, and where the customer pays sales tax |
+| `db/migrations/20261230230000_billing_moves.sql` | `billing.provider_exits`, and what a plan leaves behind at the provider it left |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -149,6 +151,10 @@ A payment provider is one more vendor behind an interface (contracts Q286, `Bill
 - **What an operator hears.** A payment that doesn't fit its order gives nothing and waits in `review` (runbook.md).
 - **Refunds.** A refund is a row before the provider hears of it, and names itself there, so it is paid once however often it is asked. A pack's credits freeze when its refund starts and go when it is paid. One made at the provider by hand is copied when its message comes.
 - **Disputes.** While the bank decides, the unused credits of the payment are frozen, and so are those of each month a disputed yearly payment covers. Won, they are free again. Lost, they go, and the plan ends if the payment was for its current period.
+- **Leaving a provider.** New purchases go to the provider that is switched on. Subscribers stay where they are, until an operator says that we leave that provider (`POST /v1/ops/billing/provider/leave`).
+  - *Asking.* An email 7 and 2 days before each renewal, and `new_card_by` on the account. "Change the card" (`POST /v1/billing/portal`) then opens the new provider's page, which takes a card and no money (an order of the kind `move`).
+  - *Moving.* The plan keeps its price, period, credits, discount and what waits for the renewal. From then on we renew it ourselves at the new provider, whatever that one could do. What the plan was at the old provider stays as an ended row (`end_reason = 'moved'`), which is ended there too, by the job when it doesn't answer at once.
+  - *Not moving.* The old provider goes on renewing. Once it is a day late with a renewal, the payment counts as late: 7 days of the tier, then Free, and all of it comes back when the card is entered.
 - **Ended from outside.** `billing.plans_due` pauses the renewals of a suspended organization and resumes them, and ends the plan of one that was deleted, or whose business lost its claim (`DELETE /v1/orgs/{id}/enrolment`), which gets the unused time back.
 
 ## Promo codes

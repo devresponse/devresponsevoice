@@ -208,3 +208,18 @@ What the design and the contracts left open while building the limits and then t
 - **Without a region** a renewal still goes through, without tax and with a warning in the log. A plan must not stop because we never asked.
 - **Moving.** A new region applies from the next charge. Refunds go by the tax that was paid.
 - **On the receipt.** Authorize.net's own receipt shows one line of tax and no registration number. If the accountant wants ours on it, that is a setting of the merchant account.
+
+### Q29. What the design leaves open about switching the payment provider
+
+**Design.** Section 6: "New purchases go to the new provider at once. Current subscribers stay where they are. Before their next renewal they get a link to enter a card on the new provider. … If the old provider has stopped completely, paid tiers keep working for a grace period while owners re-enter their cards. Switching is a manual decision by an operator."
+
+**Reading.**
+
+- **Two decisions.** Switching new purchases asks nobody to move. It may be for a day, because a provider is down. That we leave a provider is said by itself, and emails every subscriber in their turn.
+- **The link** is the button that changes the card. The email names the place in Voice and has no link: an email that asks for a card and links to a page is what a fraud looks like.
+- **When they are asked.** 7 days before the renewal and again 2 days before. A yearly plan isn't asked until its year ends, because nothing is charged before. Canceled plans aren't asked at all.
+- **Who doesn't enter it** stays, as long as the old provider still renews, and is asked again before the next renewal. Stopping them would lose a paying customer for our own convenience.
+- **Stopped completely** means a renewal that nobody has heard of for a day. Then it is an unpaid renewal like any other: 7 days of the tier, Free, and the end after 30 days. Our emails about it are the usual ones.
+- **After the move** we always renew ourselves, also at a provider that could do it. The paid period goes on, and a provider's own subscription would have to start in the middle of it. The customer sees no difference.
+- **The last look.** Before a plan moves, the old provider is asked once more, so a month it has just charged isn't charged again. If it doesn't answer, the plan moves all the same, and a payment that shows up later goes to an operator.
+- **A plan can end without its provider** when we are leaving it: an owner who cancels, or buys anew, needn't wait for one that doesn't answer. It is told later, for up to 30 days.

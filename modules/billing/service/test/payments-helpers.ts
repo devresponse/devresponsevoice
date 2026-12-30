@@ -97,6 +97,9 @@ export class Shop {
   readonly driver: ProviderDriver;
   readonly services: Services;
   readonly logs: Array<Record<string, unknown>>;
+  /** The provider this shop sells through only once the tests switch to it, if it has one. */
+  readonly other: ReturnType<CreateProvider> | null;
+  readonly #lookup: FakeAdapterLookup;
   readonly #database: TestDatabaseHandle;
   readonly #logger: Logger;
   readonly #callers = new Map<string, KitCaller>();
@@ -104,7 +107,11 @@ export class Shop {
   #sent: Array<{ name: string; data: unknown }> = [];
   #keys = 0;
 
-  constructor(database: TestDatabaseHandle, create: CreateProvider = (now) => fakeProvider({ now })) {
+  constructor(
+    database: TestDatabaseHandle,
+    create: CreateProvider = (now) => fakeProvider({ now }),
+    createOther?: CreateProvider,
+  ) {
     this.#database = database;
     this.h = harness();
     this.h.clock.set(NOW);
@@ -115,6 +122,8 @@ export class Shop {
     const made = create(now);
     this.provider = made.provider;
     this.driver = made.driver;
+    const other = createOther?.(now) ?? null;
+    this.other = other;
     /** The provider whose keys aren't set. */
     const shut = (id: BillingProviderId) => new FakeBillingProvider({ id, mode: null, now });
     const lookup = new FakeAdapterLookup({
@@ -126,12 +135,14 @@ export class Shop {
         payments: {
           stripe: () => shut('stripe'),
           authorizenet: () => shut('authorizenet'),
+          ...(other === null ? {} : { [other.provider.id]: () => other.provider }),
           [this.provider.id]: () => this.provider,
         },
         email: { fake: () => this.h.mailer },
       },
       now,
     });
+    this.#lookup = lookup;
     this.services = servicesFor(database, this.h, {
       adapters: lookup,
       logger,
@@ -247,6 +258,14 @@ export class Shop {
     }
   }
 
+  /** New purchases go to the other provider from now on, as an operator switches them. */
+  sellAt(provider: BillingProvider | undefined): void {
+    if (provider === undefined) throw new Error('this shop has one provider');
+    this.#lookup.switchTo('payments', provider.id, { by: 'operator', reason: 'A test.' });
+    // Longer than a copy of the binding is kept.
+    this.h.clock.advance(10_000);
+  }
+
   /** Forgets the jobs that were sent, as a queue that lost them would. */
   loseJobs(): void {
     this.#sent = [];
@@ -254,7 +273,7 @@ export class Shop {
 
   /** The provider sends what happened, in this order and as often as `times` says. */
   async deliver(options: { reverse?: boolean; times?: number } = {}): Promise<number> {
-    const requests = [...(await this.driver.takeWebhooks())];
+    const requests = [...(await this.driver.takeWebhooks()), ...((await this.other?.driver.takeWebhooks()) ?? [])];
     if (options.reverse === true) requests.reverse();
     for (const request of requests) {
       for (let time = 0; time < (options.times ?? 1); time += 1) {
@@ -311,6 +330,7 @@ export class Shop {
       db
         .selectFrom('billing.subscriptions')
         .selectAll()
+        .where((eb) => eb.or([eb('end_reason', 'is', null), eb('end_reason', '<>', 'moved')]))
         .orderBy('created_at', 'desc')
         .limit(1)
         .executeTakeFirstOrThrow(),

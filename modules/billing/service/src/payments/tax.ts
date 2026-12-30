@@ -7,10 +7,6 @@ import { CANADA } from '../env.ts';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import type { OpenProvider, PaymentDeps } from './deps.ts';
 
-/** Whether a purchase at this provider needs to know where the customer is. */
-export const needsRegion = (deps: Pick<PaymentDeps, 'taxRates'>, provider: Pick<OpenProvider, 'salesTax'>): boolean =>
-  !provider.salesTax && deps.taxRates.size > 0;
-
 /** Checks the region a customer named (`invalid_input`). */
 export function checkRegion(region: string): void {
   if (region.startsWith('CA-') && !CANADA.includes(region)) {
@@ -18,8 +14,30 @@ export function checkRegion(region: string): void {
   }
 }
 
-export const saveRegion = (db: BillingTransaction, orgId: OrgId, region: string): Promise<unknown> =>
-  db.updateTable('billing.accounts').set({ tax_region: region }).where('org_id', '=', orgId).execute();
+/**
+ * Keeps the region a customer names when they buy, and asks for one when none is known
+ * and the tax goes by it. Answers whether it is another one than before.
+ */
+export async function takeRegion(
+  db: BillingTransaction,
+  deps: Pick<PaymentDeps, 'taxRates'>,
+  provider: Pick<OpenProvider, 'salesTax'>,
+  orgId: OrgId,
+  known: string | null,
+  region: string | undefined,
+): Promise<boolean> {
+  if (region === undefined) {
+    if (known !== null || provider.salesTax || deps.taxRates.size === 0) return false;
+    throw new DomainError(
+      'invalid_input',
+      'Say where the business is in `region`, such as CA-ON: its sales tax goes by that.',
+    );
+  }
+  checkRegion(region);
+  if (region === known) return false;
+  await db.updateTable('billing.accounts').set({ tax_region: region }).where('org_id', '=', orgId).execute();
+  return true;
+}
 
 /** What goes on top of the amount: null when the provider works that out. */
 export async function salesTax(

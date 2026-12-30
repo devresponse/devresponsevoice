@@ -92,6 +92,20 @@ Stripe works its tax out itself (`STRIPE_TAX`). For Authorize.net the rates are 
 
 `GET /v1/ops/billing/orders?org_id=…` lists each try (`kind: renewal`), with why it was refused in `reason`. `late.next_try_at` of the account's subscription says when the card is tried next. A customer who changed their card needn't wait: opening the page for the card (`POST /v1/billing/portal`) moves the next try to 10 minutes later, at most once an hour. After the last try, on day 21, only that does.
 
+## Move everybody to the other payment provider
+
+Do this when a provider closes our account, or when we choose another. No card moves between two providers, so each customer enters theirs again. Credits, tiers and prices stay.
+
+1. **Prepare the other one**: `POST /v1/ops/vendors/payments/prepare`. Its keys and its webhook have to be set, and `BILLING_TAX_RATES` when it adds no sales tax.
+2. **Switch new purchases**: `POST /v1/ops/vendors/payments/failover` (modules/ops/failover runbook). Nobody who has a plan notices.
+3. **Leave the old one**: `POST /v1/ops/billing/provider/leave` with `{ "provider", "reason" }`. From now on each subscriber is emailed 7 and 2 days before their renewal. Keep its keys set: it goes on renewing whoever hasn't moved, and refunds of what it was paid go through it.
+4. **Follow it**: `GET /v1/ops/billing/provider` has the `plans` still there. Those paid by the year are asked when their year ends.
+5. **Stop asking**: `POST /v1/ops/billing/provider/stay` with `{ "provider" }`, at 0 plans, or when we stay after all.
+
+If the old provider doesn't answer any more, do the same at once. A plan whose renewal is a day overdue counts as late: it keeps its tier for 7 days, the usual emails go out, and it ends after 30. A payment it took and never told us about shows as `paid_after_end` once it answers again: refund it there.
+
+`a plan that left its provider was never ended there` in the log: for 30 days the provider didn't take the end of a plan that has moved. If its account still exists, cancel the subscription by hand on its page (`provider_subscription_id` of the row the line names), or it charges the old card again.
+
 ## Run a promo campaign
 
 `POST /v1/ops/billing/promo-campaigns` with `name` (the customer reads it on the receipt), `kind` and what it gives. It gives nothing before it has a code: `POST …/{id}/codes` with a `code` of your own to print on a flyer, or `count` for new ones nobody can guess, each with `max_uses: 1` to hand out one by one. `org_id` makes a code work for one organization only.
@@ -130,7 +144,7 @@ The cardholder asked their bank for the money back. The credits it paid for are 
 
 ## `payments wait for an operator or for a provider`
 
-Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above.
+Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above.
 
 `this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
 

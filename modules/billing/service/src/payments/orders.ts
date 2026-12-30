@@ -7,6 +7,8 @@ import { ApiProblem } from '@devresponse/voice-api-kit';
 import {
   BILLING_PAYMENTS,
   BILLING_RATE_LIMITS,
+  type CardPageRequest,
+  type CheckoutPage,
   DomainError,
   type OrgId,
   type OrgTransaction,
@@ -34,7 +36,7 @@ import {
 import { linesAmount, soldPack, subscriptionLines } from './items.ts';
 import { lookAt } from './settle.ts';
 import { endSubscription, liveSubscription, type SubscriptionRow } from './subscriptions.ts';
-import { checkRegion, needsRegion, salesTax, saveRegion } from './tax.ts';
+import { checkRegion, salesTax, takeRegion } from './tax.ts';
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -42,11 +44,11 @@ const DAY_MS = 24 * HOUR_MS;
 const REUSE_MARGIN_MS = HOUR_MS;
 
 export type OrderRow = Selectable<BillingDatabase['billing.orders']>;
-export type OrderKind = 'plan' | 'upgrade' | 'pack' | 'top_up' | 'extra_number' | 'renewal';
+export type OrderKind = 'plan' | 'upgrade' | 'pack' | 'top_up' | 'extra_number' | 'renewal' | 'move';
 export type OrderStatus = 'open' | 'review' | 'paid' | 'failed' | 'expired' | 'canceled';
 
-/** The kinds a person pays on a page; the others charge the card on file. */
-export const PAGE_KINDS: readonly OrderKind[] = ['plan', 'pack'];
+/** The kinds a person pays, or enters the card for, on a page; the others charge the card on file. */
+export const PAGE_KINDS: readonly OrderKind[] = ['plan', 'pack', 'move'];
 export const isOnPage = (order: Pick<OrderRow, 'kind'>): boolean => PAGE_KINDS.includes(order.kind as OrderKind);
 
 export function orderView(row: OrderRow) {
@@ -205,7 +207,12 @@ export async function newBuyerLeft(db: BillingTransaction, orgId: OrgId, now: Da
 }
 
 /** 10 checkouts an hour for the organization, and 20 for a person across all of theirs. */
-async function atCheckoutLimit(db: Kysely<VoiceDatabase>, orgId: OrgId, by: string, now: Date): Promise<boolean> {
+export async function atCheckoutLimit(
+  db: Kysely<VoiceDatabase>,
+  orgId: OrgId,
+  by: string,
+  now: Date,
+): Promise<boolean> {
   const since = new Date(now.getTime() - HOUR_MS);
   const count = await withPlatform(db, (tx) =>
     scoped(tx, (trx) =>
@@ -247,7 +254,8 @@ export interface OrderPage extends ProviderPage {
   order: OrderRow;
 }
 
-type Step =
+/** What comes next on the way to a page: opening this one, or closing another or ending a plan first. */
+export type PageStep =
   | { do: 'open'; order: OrderRow }
   | { do: 'close'; order: OrderRow }
   | { do: 'end'; subscription: SubscriptionRow };
@@ -281,9 +289,20 @@ export async function checkout(deps: PaymentDeps, orgId: OrgId, input: CheckoutI
       refuse: (terms) => refusePromo(terms, deps.limits.catalog.price(input.item)),
     });
   }
+  return pageAfter(deps, provider, () =>
+    withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited, promo })),
+  );
+}
+
+/** Takes the steps until there is a page to open. */
+export async function pageAfter(
+  deps: PaymentDeps,
+  provider: OpenProvider,
+  next: () => Promise<PageStep>,
+): Promise<OrderPage> {
   // Each round closes one page or ends one subscription; more than a few means somebody else is buying too.
   for (let round = 0; round < 5; round += 1) {
-    const step = await withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited, promo }));
+    const step = await next();
     if (step.do === 'open') {
       const page = await askProvider(deps.logger, () => openPage(deps, provider, step.order));
       // Paid on another page a moment ago: the next round says what that means for this request.
@@ -301,7 +320,7 @@ async function nextStep(
   tx: OrgTransaction,
   provider: OpenProvider,
   input: CheckoutInput & { limited: boolean; promo: RedemptionRow | null },
-): Promise<Step> {
+): Promise<PageStep> {
   const snapshot = await deps.limits.snapshot(tx, { lock: true });
   const { account, now } = snapshot;
   const { orgId } = tx;
@@ -314,44 +333,19 @@ async function nextStep(
       return { do: 'end', subscription };
     }
     await mayBuy(db, orgId, snapshot, item, subscription);
-    if (needsRegion(deps, provider) && (input.region ?? account.taxRegion) === null) {
-      throw new DomainError(
-        'invalid_input',
-        'Say where the business is in `region`, such as CA-ON: its sales tax goes by that.',
-      );
-    }
-    const moved = input.region !== undefined && input.region !== account.taxRegion;
-    if (moved && input.region !== undefined) await saveRegion(db, orgId, input.region);
-    const open = await db
-      .selectFrom('billing.orders')
-      .selectAll()
-      .where('org_id', '=', orgId)
-      .where('status', '=', 'open')
-      .where('kind', 'in', [...PAGE_KINDS])
-      .orderBy('created_at')
-      .execute();
-    const same = open.find(
-      (order) =>
+    const moved = await takeRegion(db, deps, provider, orgId, account.taxRegion, input.region);
+    const page = await openedPage(db, orgId, provider, {
+      ...input,
+      now,
+      isSame: (order) =>
         order.item_id === input.item &&
-        order.provider === provider.id &&
-        order.mode === provider.mode &&
-        order.return_url === input.returnUrl &&
         order.promo_redemption_id === (promo?.id ?? null) &&
         // Its page has the tax of where the business was.
-        !(moved && order.page_url !== null) &&
-        (order.expires_at?.getTime() ?? 0) > now.getTime() + REUSE_MARGIN_MS,
-    );
-    if (same === undefined && input.limited) {
-      throw new ApiProblem('rate_limited', {
-        detail: 'Too many checkouts in the last hour. Try again later.',
-        headers: { 'retry-after': '600' },
-      });
-    }
-    const other = open.find((order) => order !== same);
-    if (other !== undefined) return { do: 'close', order: other };
-    if (same !== undefined) {
-      if (promo !== null) await holdForOrder(db, promo.id, same);
-      return { do: 'open', order: same };
+        !(moved && order.page_url !== null),
+    });
+    if (page !== null) {
+      if (page.do === 'open' && promo !== null) await holdForOrder(db, promo.id, page.order);
+      return page;
     }
     const lines =
       item.kind === 'pack'
@@ -374,6 +368,40 @@ async function nextStep(
   });
 }
 
+/** The open page to close first or to answer again; null when a new one is needed. */
+export async function openedPage(
+  db: BillingTransaction,
+  orgId: OrgId,
+  provider: OpenProvider,
+  input: { returnUrl: string; limited: boolean; now: Date; isSame: (order: OrderRow) => boolean },
+): Promise<Exclude<PageStep, { do: 'end' }> | null> {
+  const open = await db
+    .selectFrom('billing.orders')
+    .selectAll()
+    .where('org_id', '=', orgId)
+    .where('status', '=', 'open')
+    .where('kind', 'in', [...PAGE_KINDS])
+    .orderBy('created_at')
+    .execute();
+  const same = open.find(
+    (order) =>
+      input.isSame(order) &&
+      order.provider === provider.id &&
+      order.mode === provider.mode &&
+      order.return_url === input.returnUrl &&
+      (order.expires_at?.getTime() ?? 0) > input.now.getTime() + REUSE_MARGIN_MS,
+  );
+  if (same === undefined && input.limited) {
+    throw new ApiProblem('rate_limited', {
+      detail: 'Too many checkouts in the last hour. Try again later.',
+      headers: { 'retry-after': '600' },
+    });
+  }
+  const other = open.find((order) => order !== same);
+  if (other !== undefined) return { do: 'close', order: other };
+  return same === undefined ? null : { do: 'open', order: same };
+}
+
 /**
  * The order's page at the provider: made now, or the one it had already. A page that is opened with a form
  * works for minutes only, so each time it is asked for again; null when the earlier one was paid.
@@ -388,7 +416,26 @@ async function openPage(deps: PaymentDeps, provider: OpenProvider, order: OrderR
     );
     if (now?.status !== 'open') return null;
   }
-  const customerId = await savedCustomer(deps, provider, order.org_id, order.requested_by);
+  const ask = {
+    orderId: order.id,
+    orgId: order.org_id,
+    customerId: await savedCustomer(deps, provider, order.org_id, order.requested_by),
+    returnUrl: withQuery(order.return_url, { order: order.id }),
+    cancelUrl: withQuery(order.return_url, { order: order.id, canceled: '1' }),
+    expiresAt: order.expires_at,
+  };
+  const page = order.kind === 'move' ? await provider.cardPage(ask) : await salePage(deps, provider, order, ask);
+  const changed = { checkout_id: page.checkoutId, page_url: page.fields === null ? page.url : null };
+  await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => changeOrder(db, order, changed)));
+  return { order: { ...order, ...changed }, url: page.url, fields: page.fields };
+}
+
+async function salePage(
+  deps: PaymentDeps,
+  provider: OpenProvider,
+  order: OrderRow,
+  ask: CardPageRequest,
+): Promise<CheckoutPage> {
   const { lines, discount } = await withOrg(deps.db, order.org_id, (tx) =>
     scoped(tx, async (db) => {
       if (order.kind === 'plan') {
@@ -405,21 +452,13 @@ async function openPage(deps: PaymentDeps, provider: OpenProvider, order: OrderR
     }),
   );
   const { amountMinor } = lessDiscount(linesAmount(lines), discount);
-  const page = await provider.checkout({
-    orderId: order.id,
-    orgId: order.org_id,
-    customerId,
+  return provider.checkout({
+    ...ask,
     lines,
     discount,
     tax: await salesTax(deps, provider, order.org_id, { amountMinor, currency: order.currency }),
     keepCard: false,
-    returnUrl: withQuery(order.return_url, { order: order.id }),
-    cancelUrl: withQuery(order.return_url, { order: order.id, canceled: '1' }),
-    expiresAt: order.expires_at,
   });
-  const changed = { checkout_id: page.checkoutId, page_url: page.fields === null ? page.url : null };
-  await withOrg(deps.db, order.org_id, (tx) => scoped(tx, (db) => changeOrder(db, order, changed)));
-  return { order: { ...order, ...changed }, url: page.url, fields: page.fields };
 }
 
 /** Closes the page of an order nobody needs any more, and looks at what became of it: it may be paid. */

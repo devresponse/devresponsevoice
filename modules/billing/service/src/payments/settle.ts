@@ -35,6 +35,7 @@ import type { OpenProvider, PaymentDeps } from './deps.ts';
 import { settleDispute } from './disputes.ts';
 import { copyCharge, type InvoiceKind, type InvoiceRow } from './invoices.ts';
 import { packName, priceName } from './items.ts';
+import { carryOver, lastLook } from './moves.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { settleRefund } from './refunds.ts';
 import { isOurs, nextTry } from './renewals.ts';
@@ -211,6 +212,7 @@ async function settleOrder(
   // A plan names a version of a price in the database, which a new release copies there from its file.
   await ensureCatalog(deps.db, deps.limits.catalog, deps.now());
   const orgId = order.org_id;
+  if (order.kind === 'move') await lastLook(deps, order);
   const done = await withOrg(deps.db, orgId, async (tx) => {
     const before = await deps.limits.snapshot(tx, { lock: true });
     const now = before.now;
@@ -242,6 +244,11 @@ async function settleOrder(
         : copyOrderCharge(db, deps, provider, row, payment.charge, now),
     );
     const chargeId = payment.charge?.id ?? null;
+    if (problem !== null && row.kind === 'move') {
+      // No money came with it, so nobody has to look at it.
+      await scoped(tx, (db) => changeOrder(db, row, { status: 'canceled', reason: problem, next_look_at: null }));
+      return { outcome: 'done' as const, subscriptionId: null };
+    }
     if (problem !== null) {
       await scoped(tx, (db) =>
         changeOrder(db, row, { status: 'review', reason: problem, charge_id: chargeId, next_look_at: null }),
@@ -306,6 +313,11 @@ async function conflictOf(
     const row = await liveSubscription(db, order.org_id);
     if (row === undefined || row.id !== order.subscription_id) return 'subscription_ended';
     if (row.price_id !== order.from_price_id) return 'changed_meanwhile';
+  }
+  if (order.kind === 'move') {
+    const row = await liveSubscription(db, order.org_id);
+    if (row === undefined || row.id !== order.subscription_id) return 'subscription_ended';
+    if (row.provider === order.provider && row.mode === order.mode) return 'moved_already';
   }
   return null;
 }
@@ -435,6 +447,15 @@ async function carryOut(
       return row.id;
     });
     await settleMonth(limits, tx, before, 'plan_changed');
+    return { subscriptionId: id, period: null };
+  }
+  if (order.kind === 'move') {
+    const id = await scoped(tx, async (db) => {
+      const row = await liveSubscription(db, orgId);
+      if (row === undefined) throw new Error('unreachable: checked under the same lock');
+      await carryOver(db, row, provider, now);
+      return row.id;
+    });
     return { subscriptionId: id, period: null };
   }
   throw new Error(`nothing sells ${order.kind} yet`);
@@ -704,7 +725,7 @@ async function renewalPaid(
 }
 
 /** The first refusal of a renewal: the tier goes on for a week, outbound pauses, and an email goes out. */
-async function renewalFailed(
+export async function renewalFailed(
   deps: PaymentDeps,
   tx: OrgTransaction,
   before: LimitsSnapshot,

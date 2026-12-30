@@ -465,6 +465,17 @@ export interface BillingProviderCustomersTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingProviderExitsTable {
+  id: string;
+  provider: string;
+  mode: string;
+  reason: string;
+  started_by: string;
+  started_at: Date;
+  ended_by: string | null;
+  ended_at: Date | null;
+}
+
 export interface BillingProviderMessagesTable {
   id: string;
   provider: string;
@@ -613,6 +624,7 @@ export interface BillingTables {
   'billing.promo_codes': BillingPromoCodesTable;
   'billing.promo_redemptions': BillingPromoRedemptionsTable;
   'billing.provider_customers': BillingProviderCustomersTable;
+  'billing.provider_exits': BillingProviderExitsTable;
   'billing.provider_messages': BillingProviderMessagesTable;
   'billing.rates': BillingRatesTable;
   'billing.refunds': BillingRefundsTable;

@@ -347,6 +347,26 @@ export function billingProviderContract(name: string, options: BillingProviderCo
         expect((await subject.giveUp(charge.id)).status).toBe('paid');
       });
 
+      test('can be entered without paying, and is the one of later charges', async (instance) => {
+        const { subject, driver } = instance;
+        const sale = await checkoutOf(subject, { lines: [once(PACK)] });
+        const { lines: _lines, discount: _discount, tax: _tax, keepCard: _keepCard, ...request } = sale;
+        const page = await subject.cardPage(request);
+        expect(new URL(page.url).protocol).toBe('https:');
+        expect((await subject.cardPage(request)).checkoutId).toBe(page.checkoutId);
+        expect((await checkoutRecord(subject, page.checkoutId)).status).toBe('open');
+        await driver.pay(page.checkoutId);
+        expect(await checkoutRecord(subject, page.checkoutId)).toMatchObject({
+          orderId: request.orderId,
+          orgId: ORG,
+          status: 'paid',
+          chargeId: null,
+          subscriptionId: null,
+        });
+        expect(await charges(subject)).toEqual([]);
+        expect((await subject.charge(chargeOf(subject, request.customerId, cad(5_000)))).status).toBe('paid');
+      });
+
       test('without one, a charge is refused as the card’s fault', async ({ subject }) => {
         const charge = await subject.charge(chargeOf(subject, await customerOf(subject), cad(5_000)));
         expect([charge.status, charge.failure]).toEqual(['failed', 'card']);

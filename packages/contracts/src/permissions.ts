@@ -587,7 +587,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     api: 'ops',
     paths: ['/v1/ops/billing/provider'],
     read: OPS_READ,
-    write: null,
+    write: OPS_BILLING_MANAGE,
     actAs: 'refused',
   },
 };

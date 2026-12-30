@@ -25,6 +25,7 @@ import type { BillingLimitsService, LimitsChange, LimitsSnapshot } from '../serv
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { linesAmount, subscriptionLines } from './items.ts';
+import { askForCard, openExit } from './moves.ts';
 import { payBackSoon, refundUnusedTime } from './refunds.ts';
 import { dropRenewal } from './renewals.ts';
 
@@ -261,7 +262,8 @@ const ON_FREE: AccountChange = {
 export type AlongWithEnd = (tx: OrgTransaction, row: SubscriptionRow, now: Date) => Promise<void>;
 
 /**
- * Ends the subscription in our books, once the provider has ended it. What is paid for stays until its
+ * Ends the subscription in our books, once the provider has ended it, or with `owed` before that: then the
+ * job goes on telling the provider. What is paid for stays until its
  * end, unless the reason ends that too; an account with a late payment, or whose paid time is over, is on
  * Free from now.
  */
@@ -270,7 +272,7 @@ export async function finishSubscription(
   tx: OrgTransaction,
   id: string,
   reason: EndReason,
-  along?: AlongWithEnd,
+  { along, owed = false }: { along?: AlongWithEnd | undefined; owed?: boolean } = {},
 ): Promise<boolean> {
   const before = await limits.snapshot(tx, { lock: true });
   const { account, now } = before;
@@ -283,7 +285,7 @@ export async function finishSubscription(
       end_reason: row.cancel_at_end && reason === 'provider' ? 'canceled' : reason,
       next_price_id: null,
       next_extra_numbers: null,
-      next_look_at: null,
+      next_look_at: owed ? now : null,
     });
     await along?.(tx, row, now);
     if (account.state !== 'active' && account.state !== 'canceled' && account.state !== 'past_due') return true;
@@ -307,15 +309,30 @@ export async function endSubscription(
   reason: EndReason,
   along?: AlongWithEnd,
 ): Promise<void> {
-  if (row.provider_subscription_id === null) {
-    await dropRenewal(deps, row);
-  } else {
-    const provider = holdingProvider(deps.adapters, row);
-    if (provider?.renewals == null) throw new Error(`no provider here can end the subscription ${row.id}`);
-    await provider.renewals.end(row.provider_subscription_id);
-  }
-  await withOrg(deps.db, row.org_id, (tx) => finishSubscription(deps, tx, row.id, reason, along));
+  let owed = false;
+  if (row.provider_subscription_id === null) await dropRenewal(deps, row);
+  else owed = !(await endAtProvider(deps, row, row.provider_subscription_id));
+  await withOrg(deps.db, row.org_id, (tx) => finishSubscription(deps, tx, row.id, reason, { along, owed }));
 }
+
+/** False when it couldn't be asked, at a provider we are leaving: that keeps nobody on a plan they ended. */
+async function endAtProvider(deps: PaymentDeps, row: SubscriptionRow, id: string): Promise<boolean> {
+  const provider = holdingProvider(deps.adapters, row);
+  try {
+    if (provider?.renewals == null) throw new Error(`no provider here can end the subscription ${row.id}`);
+    await provider.renewals.end(id);
+    return true;
+  } catch (error) {
+    if (provider !== null && !isVendorError(error)) throw error;
+    if (!(await isLeft(deps, row))) throw error;
+    deps.logger.warn('a plan ends before its provider has heard of it', { subscription_id: row.id });
+    return false;
+  }
+}
+
+/** Whether we are leaving the provider that holds this. */
+export const isLeft = (deps: PaymentDeps, held: { org_id: OrgId; provider: string; mode: string }): Promise<boolean> =>
+  withOrg(deps.db, held.org_id, async (tx) => (await scoped(tx, (db) => openExit(db, held))) !== undefined);
 
 // What renews ---------------------------------------------------------------------------------------------
 
@@ -402,7 +419,8 @@ export async function sendTermsSoon(deps: PaymentDeps, orgId: OrgId, id: string)
 
 /**
  * The organizations whose payment is late, whose canceled plan ran out, or that never paid; and those with
- * a plan that were suspended or are back, that were deleted, or that lost their business (as the platform).
+ * a plan that were suspended or are back, that were deleted, that lost their business, or whose plan leaves
+ * its payment provider and renews soon or should have (as the platform).
  */
 export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLANS_DUE_PER_RUN): Promise<OrgId[]> {
   const rows = await withPlatform(db, (tx) =>
@@ -415,6 +433,9 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
         )
         .leftJoin('billing.enrolments as e', (join) =>
           join.onRef('e.org_id', '=', 'a.org_id').on('e.ended_at', 'is not', null),
+        )
+        .leftJoin('billing.provider_exits as x', (join) =>
+          join.onRef('x.provider', '=', 's.provider').onRef('x.mode', '=', 's.mode').on('x.ended_at', 'is', null),
         )
         .select('a.org_id')
         .where((eb) =>
@@ -431,6 +452,21 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
                 sql<boolean>`(s.paused_at is not null) <> (${IS_SUSPENDED} and not s.cancel_at_end)`,
               ]),
             ]),
+            eb.and([
+              eb('x.id', 'is not', null),
+              eb('s.status', '=', 'active'),
+              eb('s.cancel_at_end', '=', false),
+              eb('s.paused_at', 'is', null),
+              eb('s.period_end', '<=', new Date(now.getTime() + BILLING_PAYMENTS.CARD_ASK_DAYS.FIRST * DAY_MS)),
+              eb.or([
+                eb('s.period_end', '<=', new Date(now.getTime() - BILLING_PAYMENTS.RENEWAL_STOPPED_MS)),
+                eb.and([
+                  eb('s.period_end', '>', now),
+                  sql<boolean>`not exists (select from billing.notices n
+                    where n.org_id = s.org_id and n.notice_key = ${cardNoticeKey(now)})`,
+                ]),
+              ]),
+            ]),
           ]),
         )
         .orderBy('a.org_id')
@@ -441,10 +477,18 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
   return rows.map((row) => row.org_id);
 }
 
+/** The key of the notice about the card that is due now: `cardNotice` (moves.ts) in SQL. */
+const cardNoticeKey = (now: Date) => {
+  const { FIRST, LAST } = BILLING_PAYMENTS.CARD_ASK_DAYS;
+  const last = new Date(now.getTime() + LAST * DAY_MS);
+  return sql<string>`'move:' || x.id || ':' || floor(extract(epoch from s.period_end))::bigint || ':' ||
+    case when s.period_end <= ${last} then ${String(LAST)} else ${String(FIRST)} end`;
+};
+
 /** `isSuspended` (account.ts) in SQL, for an organization that isn't deleted. */
 const IS_SUSPENDED = sql<boolean>`(o.operator_suspended_at is not null or o.kit_status = 'suspended')`;
 
-export type PlanLook = 'ended' | 'paused' | 'resumed' | 'moved_to_free' | 'reminded' | 'nothing';
+export type PlanLook = 'ended' | 'paused' | 'resumed' | 'moved_to_free' | 'reminded' | 'late' | 'nothing';
 
 /**
  * Sends the reminder that is due, moves the account to Free, pauses the renewals of a suspended
@@ -502,6 +546,8 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
       await sendTermsSoon(deps, orgId, row.id);
       return pause ? 'paused' : 'resumed';
     }
+    const asked = await askForCard(deps, row);
+    if (asked !== 'nothing') return asked;
   }
   return withOrg(deps.db, orgId, async (tx) => {
     const before = await deps.limits.snapshot(tx, { lock: true });

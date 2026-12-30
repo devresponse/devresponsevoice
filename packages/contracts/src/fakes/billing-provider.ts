@@ -21,6 +21,7 @@ import type {
   BillingProvider,
   BillingProviderId,
   BillingProviderMode,
+  CardPageRequest,
   CatalogChange,
   ChargeRecord,
   ChargeRequest,
@@ -168,10 +169,14 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   }
 
   async checkout(request: CheckoutRequest): Promise<CheckoutPage> {
-    this.#start();
-    this.#customer(request.customerId);
     if (request.lines.length === 0) throw this.#error('invalid_request', 'nothing to sell');
     if (this.salesTax !== (request.tax === null)) throw this.#error('invalid_request', 'who works out the tax?');
+    return this.#open(request);
+  }
+
+  #open(request: CheckoutRequest): CheckoutPage {
+    this.#start();
+    this.#customer(request.customerId);
     for (const { item } of request.lines) this.#sell(item);
     const earlier = [...this.#checkouts.values()].find((checkout) => checkout.orderId === request.orderId);
     const id = earlier?.id ?? this.#newId('checkout');
@@ -189,6 +194,11 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
       });
     }
     return { checkoutId: id, ...this.#page(`checkout/${id}`) };
+  }
+
+  async cardPage(request: CardPageRequest): Promise<CheckoutPage> {
+    const nothing = { amountMinor: 0, currency: 'CAD' };
+    return this.#open({ ...request, lines: [], discount: null, tax: nothing, keepCard: true });
   }
 
   async closeCheckout(checkoutId: string): Promise<void> {
@@ -332,7 +342,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     const recurring = request.lines.some(({ item }) => item.interval !== null);
     const customer = this.#customer(request.customerId);
     if (recurring || request.keepCard) customer.card = true;
-    const amount = discounted(sumOf(request.lines), request.discount);
+    const amount = request.lines.length === 0 ? null : discounted(sumOf(request.lines), request.discount);
     const now = this.#now();
     if (recurring && this.renewals !== null) {
       const id = this.#newId('sub');
@@ -356,7 +366,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
       checkout.subscriptionId = id;
       this.#tell('subscription', id);
     }
-    if (amount.amountMinor > 0) {
+    if (amount !== null && amount.amountMinor > 0) {
       const charge = this.#newCharge(request.customerId, amount, request.tax, {
         orderId: request.orderId,
         subscriptionId: checkout.subscriptionId,

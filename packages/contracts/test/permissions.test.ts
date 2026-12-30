@@ -287,6 +287,8 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/ops/billing/promo-campaigns/{id}/redemptions', 'ops.billing.promos'],
   ['GET', '/v1/ops/billing/margins', 'ops.billing.margins'],
   ['GET', '/v1/ops/billing/provider', 'ops.billing.provider'],
+  ['POST', '/v1/ops/billing/provider/leave', 'ops.billing.provider'],
+  ['POST', '/v1/ops/billing/provider/stay', 'ops.billing.provider'],
 ];
 
 /** The rules a group has, read then write, leaving out a missing one. */
@@ -425,7 +427,7 @@ describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
   });
 
   it("needs voice.billing.manage too for an operator's billing change (14.9)", () => {
-    for (const group of ['ops.billing.catalog', 'ops.billing.accounts'] as const) {
+    for (const group of ['ops.billing.catalog', 'ops.billing.accounts', 'ops.billing.provider'] as const) {
       expect(isRequestAllowed(['voice.ops.manage'], 'POST', group)).toBe(false);
       expect(isRequestAllowed(['voice.ops.manage', 'voice.billing.manage'], 'PUT', group)).toBe(true);
     }

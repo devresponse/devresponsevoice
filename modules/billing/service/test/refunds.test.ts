@@ -639,8 +639,8 @@ describe('the catalog at the provider', () => {
     expect((await shop.call('GET', path, 'operator')).body).toEqual({
       active: 'stripe',
       providers: [
-        { id: 'stripe', level: 'live', healthy: true, mode: 'test' },
-        { id: 'authorizenet', level: 'ready', healthy: false, mode: null },
+        { id: 'stripe', level: 'live', healthy: true, mode: 'test', plans: 0, leaving: null },
+        { id: 'authorizenet', level: 'ready', healthy: false, mode: null, plans: 0, leaving: null },
       ],
     });
     await shop.driver.failNext('auth');
