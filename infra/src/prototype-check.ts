@@ -122,9 +122,11 @@ async function main(): Promise<number> {
     const connection = await kitConnect(fetch, KIT, CHECK_ADMIN_EMAIL, kept['kit-migrate.SEED_ADMIN_PASSWORD'] ?? '');
     if (!connection.client) throw new Error('the kit made no platform client for Voice');
     ok(`kit: admin signed in, organization ${connection.organizationId}, platform client registered`);
+    // A kit from before plans were roles knows no such client; Voice then sends it nothing.
+    ok(`kit: ${connection.plansClient === null ? 'takes no client for plans' : 'client for plans registered'}`);
 
     // As `connect` does on Railway: the three that read the connection start again with it.
-    layout(connectedValues(kept, connection.organizationId, connection.client));
+    layout(connectedValues(kept, connection.organizationId, connection.client, connection.plansClient));
     const again = compose(file, ['up', '-d', '--no-deps', 'kit', 'edge', 'runner']);
     if (again.status !== 0) throw new Error(`docker compose up failed after the kit connection:\n${again.out}`);
     await waitFor(`${KIT}/api/health/ready`, 5 * 60_000);

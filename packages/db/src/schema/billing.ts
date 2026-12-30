@@ -214,6 +214,24 @@ export interface BillingPeriodsTable {
   instant_answers: Generated<string>;
 }
 
+export interface BillingPlanPushesTable {
+  org_id: string;
+  version: string;
+  plan_key: string;
+  plan_version: number;
+  plan_name: string;
+  features: string[];
+  ends_at: Date | null;
+  accepted_at: Date | null;
+  attempts: Generated<number>;
+  last_error: string | null;
+  next_at: Date;
+  account_updated_at: Date;
+  catalog_hash: string;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingPlanVersionsTable {
   plan_key: string;
   version: number;
@@ -299,6 +317,7 @@ export interface BillingTables {
   'billing.outbox': BillingOutboxTable;
   'billing.packs': BillingPacksTable;
   'billing.periods': BillingPeriodsTable;
+  'billing.plan_pushes': BillingPlanPushesTable;
   'billing.plan_versions': BillingPlanVersionsTable;
   'billing.plans': BillingPlansTable;
   'billing.prices': BillingPricesTable;

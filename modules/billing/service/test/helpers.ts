@@ -4,7 +4,7 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import type { ManagedTerms, OrgId } from '@devresponse/voice-contracts';
-import { type FakeEventSink, FakeMailer, FakePeopleDirectory } from '@devresponse/voice-contracts/fakes';
+import { type FakeEventSink, FakeMailer, FakePeopleDirectory, FakePlanRoles } from '@devresponse/voice-contracts/fakes';
 import type { BillingLimitsAccountSeed, BillingLimitsDriver } from '@devresponse/voice-contracts/suites';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import { FakeNotifications, inModule, type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
@@ -47,6 +47,7 @@ export interface Harness {
   clock: ManualClock;
   people: FakePeopleDirectory;
   mailer: FakeMailer;
+  planRoles: FakePlanRoles;
 }
 
 export function harness(options: { catalog?: Catalog; clock?: ManualClock } = {}): Harness {
@@ -57,7 +58,14 @@ export function harness(options: { catalog?: Catalog; clock?: ManualClock } = {}
     now: clock.now,
     ...(options.catalog === undefined ? {} : { catalog: options.catalog }),
   });
-  return { limits, events, clock, people: new FakePeopleDirectory({ now: clock.now }), mailer: new FakeMailer() };
+  return {
+    limits,
+    events,
+    clock,
+    people: new FakePeopleDirectory({ now: clock.now }),
+    mailer: new FakeMailer(),
+    planRoles: new FakePlanRoles(),
+  };
 }
 
 /** Inserts the organization's `orgs` row unless it has one, as the operator enabling Voice. */
@@ -91,6 +99,7 @@ export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
       await db.deleteFrom('billing.live_calls').execute();
       await db.deleteFrom('billing.periods').execute();
       await db.deleteFrom('billing.accounts').execute();
+      await db.deleteFrom('billing.plan_pushes').execute();
       await db.deleteFrom('billing.outbox').execute();
     });
     await inModule(tx, 'core', (db) =>
@@ -300,6 +309,6 @@ export function servicesFor(
     },
     now: h.clock.now,
     logger: options.logger ?? silentLogger,
-    domains: { limits: h.limits, events: h.events, people: h.people },
+    domains: { limits: h.limits, events: h.events, people: h.people, planRoles: h.planRoles },
   };
 }

@@ -812,15 +812,22 @@ describe('the kit connection in the check', () => {
     // Unset until then, as on Railway: the edge starts with its connectors off.
     for (const name of KIT_CONNECTION) expect(variables(kept).get('edge')?.[name]).toBeUndefined();
 
-    const connected = variables(connectedValues(kept, 'org-1', { clientId: 'client-1', clientSecret: 'secret-1' }));
+    const client = { clientId: 'client-1', clientSecret: 'secret-1' };
+    const plans = { clientId: 'client-2', clientSecret: 'secret-2' };
+    const connected = variables(connectedValues(kept, 'org-1', client, plans));
     expect(connected.get('kit')?.VOICE_OPERATOR_ORG_ID).toBe('org-1');
     for (const role of ['edge', 'runner']) {
       expect(connected.get(role)).toMatchObject({
         VOICE_OPERATOR_ORG_ID: 'org-1',
         KIT_PLATFORM_CLIENT_ID: 'client-1',
         KIT_PLATFORM_CLIENT_SECRET: 'secret-1',
+        KIT_PLANS_CLIENT_ID: 'client-2',
+        KIT_PLANS_CLIENT_SECRET: 'secret-2',
       });
     }
+    // An older kit knows no client for plans.
+    const older = variables(connectedValues(kept, 'org-1', client, null));
+    expect(older.get('edge')?.KIT_PLANS_CLIENT_ID).toBeUndefined();
   });
 });
 
@@ -1423,6 +1430,7 @@ describe('the deploy command (prototype init, up, connect, template, down)', () 
     const setOn = sets.map((c) => `${c.args[c.args.indexOf('--service') + 1]}.${c.args[2]}`);
     for (const secret of PROTOTYPE_SECRETS) expect(setOn).toContain(`${secret.service}.${secret.name}`);
     expect(setOn).toContain('edge.KIT_PLATFORM_CLIENT_SECRET');
+    expect(setOn).toContain('edge.KIT_PLANS_CLIENT_SECRET');
     expect(setOn).toContain('kit.VOICE_OPERATOR_ORG_ID');
     expect(calls.filter((c) => c.args[0] === 'domain').map((c) => c.args.slice(1, 5))).toEqual([
       ['--service', 'kit', '--port', '3000'],
@@ -2012,6 +2020,7 @@ describe('the deploy command with hosts of your own: the Voice UI', () => {
     expect(calledKit.map((r) => new URL(r.url).pathname)).toEqual([
       '/api/auth/sign-in/email',
       '/api/v1/me',
+      '/api/v1/admin/oauth-clients',
       '/api/v1/admin/oauth-clients',
       '/api/auth/sign-in/email',
       '/api/administrator/enterprise-apps',
@@ -2767,18 +2776,51 @@ describe("the kit's side of the connection", () => {
   it('signs in, reads the organization and registers the platform client with the session and the origin', async () => {
     const { tools, fetches } = fakeTools({ responses: kitResponses() });
     const result = await kitConnect(tools.fetch, 'https://kit.example', 'a@example.com', 'pw');
-    expect(result).toMatchObject({ organizationId: 'org-1', appUserId: 'user-1', client: { clientId: 'client-1' } });
+    expect(result).toMatchObject({
+      organizationId: 'org-1',
+      appUserId: 'user-1',
+      client: { clientId: 'client-1' },
+      plansClient: { clientId: 'client-1' },
+    });
     expect(fetches).toEqual([
       'https://kit.example/api/auth/sign-in/email',
       'https://kit.example/api/v1/me',
+      'https://kit.example/api/v1/admin/oauth-clients',
       'https://kit.example/api/v1/admin/oauth-clients',
     ]);
     expect(sessionToken(result.cookie)).toBe('abc.def=');
   });
 
-  it('takes a kit that already holds a platform client (409) without failing', async () => {
+  it('takes a kit that already holds the clients (409) without failing', async () => {
     const { tools } = fakeTools({ responses: kitResponses(409) });
-    expect((await kitConnect(tools.fetch, 'https://kit.example', 'a@example.com', 'pw')).client).toBeNull();
+    expect(await kitConnect(tools.fetch, 'https://kit.example', 'a@example.com', 'pw')).toMatchObject({
+      client: null,
+      plansClient: null,
+    });
+  });
+
+  it('goes on without the client for plans on a kit that refuses it, and stops without the platform client', async () => {
+    let asked = 0;
+    const answers = (refused: number) => ({
+      ...kitResponses(),
+      '/api/v1/admin/oauth-clients': () => {
+        asked += 1;
+        return asked === refused
+          ? Response.json({ error: 'invalid_request' }, { status: 400 })
+          : Response.json({ clientId: 'client-1', clientSecret: 'client-secret-1' }, { status: 201 });
+      },
+    });
+    const older = fakeTools({ responses: answers(2) });
+    expect(await kitConnect(older.tools.fetch, 'https://kit.example', 'a@example.com', 'pw')).toMatchObject({
+      client: { clientId: 'client-1' },
+      plansClient: null,
+    });
+    asked = 0;
+    const broken = fakeTools({ responses: answers(1) });
+    const error = await kitConnect(broken.tools.fetch, 'https://kit.example', 'a@example.com', 'pw').catch(
+      (e: Error) => e,
+    );
+    expect((error as Error).message).toContain('refused the platform client: HTTP 400');
   });
 
   it("reads Railway's answers", () => {

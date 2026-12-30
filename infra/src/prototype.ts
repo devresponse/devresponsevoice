@@ -178,6 +178,8 @@ export const KIT_CONNECTION = [
   'VOICE_OPERATOR_ORG_ID',
   'KIT_PLATFORM_CLIENT_ID',
   'KIT_PLATFORM_CLIENT_SECRET',
+  'KIT_PLANS_CLIENT_ID',
+  'KIT_PLANS_CLIENT_SECRET',
 ] as const;
 
 /** The parts of Voice the operator may turn on in a prototype, each by its own settings. */

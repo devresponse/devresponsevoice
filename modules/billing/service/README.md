@@ -17,13 +17,15 @@
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
-| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle` |
+| `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
+| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
 | `db/migrations/20261230120000_billing_credits.sql` | The catalog's tables, `billing.credit_lots`, `billing.credit_entries` and `billing.credit_holds` |
 | `db/migrations/20261230130000_billing_metering.sql` | The tier an account is on, the month's counters in credits, and what each use cost |
 | `db/migrations/20261230140000_billing_gifts.sql` | `billing.credit_gifts` |
+| `db/migrations/20261230150000_billing_plan_pushes.sql` | `billing.plan_pushes`: the last tier sent to AUTH for each organization |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -35,7 +37,7 @@ const limits = createBillingLimits({ events, now }); // events: W1-EVT's createO
 services.domains.limits = limits;                    // edge and runner
 ```
 
-One per process: it holds no state. Call setup, the runner, the tools, the sms, chat and email modules, the dialer (W2-DIAL) and the organization API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (the PeopleDirectory) and `failover`, through which they send on the `email` dependency (7.3).
+One per process: it holds no state. Call setup, the runner, the tools, the sms, chat and email modules, the dialer (W2-DIAL) and the organization API read it as `domain(services, 'limits')`. Each passes its own organization transaction. The jobs need `people` (the PeopleDirectory), `failover`, through which they send on the `email` dependency (7.3), and `planRoles`, the organization API's client for AUTH.
 
 ## Credits
 
@@ -83,6 +85,7 @@ What a tier has is in `catalog.json`: features (yes or no) and limits (how many)
 
 - **What stays open.** Reading, deleting, blocking and stopping work on every tier. What an organization has beyond its tier stays: the newest agents pause, documents stay searchable, its own carrier account keeps carrying its numbers.
 - **A managed account** has every feature and no limit but its phone numbers, which the operator sets. DevResponse's own organization, and any organization of ours that sends codes or runs a product, must be on one (runbook.md, QUESTIONS.md Q22).
+- **AUTH** (the kit) keeps the tier as a role of the organization, and leaves out of everybody's tokens what it lacks (contracts Q284). `billing.send_plans` looks every minute for an account, a catalog or an end that changed, and `billing.send_plan` sends that organization's tier: again after 5 minutes when AUTH didn't take it, and once a day in any case. On a server without `KIT_PLANS_CLIENT_ID` nothing is sent.
 
 ## The API
 

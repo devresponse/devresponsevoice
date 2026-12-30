@@ -68,13 +68,22 @@ export interface KitOrganizationAnswer {
 export type KitOrgBehaviour = KitOrganizationAnswer | 'unknown' | { fail: number } | 'hang' | 'malformed';
 export type KitUserBehaviour = { email: string; name: string | null } | null | 'failing';
 
+/** What `PUT /api/v1/organizations/{id}/plan` takes. */
+export interface KitPlan {
+  version: number;
+  plan: { key: string; version: number; name: string; features: string[] };
+  endsAt: string | null;
+}
+
 /**
  * The kit's side over HTTP: `fetch` answers `/api/v1/auth/token` for the made-up client, and the two
- * lookups for a valid bearer token. Each request is counted.
+ * lookups and the plan for a valid bearer token. Each request is counted.
  */
 export class FakeKit {
   readonly organizations = new Map<string, KitOrgBehaviour>();
   readonly users = new Map<string, KitUserBehaviour>();
+  /** The plan each organization holds; null for one that has none yet. One not here answers 404. */
+  readonly plans = new Map<string, KitPlan | null | { fail: number } | 'malformed'>();
   down = false;
   requests = 0;
   tokenRequests = 0;
@@ -90,6 +99,8 @@ export class FakeKit {
     if (url.pathname === '/api/v1/auth/token') return this.#token(init);
     const auth = new Headers(init.headers).get('authorization') ?? '';
     if (!this.#tokens.has(auth.replace(/^Bearer /, ''))) return json({ error: 'invalid_token' }, 401);
+    const plan = /^\/api\/v1\/organizations\/([^/]+)\/plan$/.exec(url.pathname);
+    if (plan !== null && init.method === 'PUT') return this.#plan(decodeURIComponent(plan[1] as string), init);
     const org = /^\/api\/v1\/organizations\/([^/]+)$/.exec(url.pathname);
     if (org !== null) return this.#organization(decodeURIComponent(org[1] as string), init);
     const user = /^\/api\/v1\/users\/([^/]+)$/.exec(url.pathname);
@@ -142,6 +153,19 @@ export class FakeKit {
       },
       200,
     );
+  }
+
+  #plan(id: string, init: RequestInit): Response {
+    const held = this.plans.get(id);
+    if (held === undefined) return json({ error: 'not_found' }, 404);
+    if (held === 'malformed') return json({ result: 'applied' }, 200);
+    if (held !== null && 'fail' in held) return json({ error: 'failed' }, held.fail);
+    const sent = JSON.parse(String(init.body)) as KitPlan;
+    if (held !== null && held.version >= sent.version) {
+      return json({ result: 'unchanged', version: held.version, unknownFeatures: [] }, 200);
+    }
+    this.plans.set(id, sent);
+    return json({ result: 'applied', version: sent.version, unknownFeatures: [] }, 200);
   }
 
   #user(id: string): Response {
