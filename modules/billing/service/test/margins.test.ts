@@ -105,7 +105,9 @@ describe('the margins', () => {
     expect([december[0], january[0]]).toEqual([2_000 + 2_671, 1_029]);
     expect([december[1], january[1]]).toEqual([193 + 60, 0]);
     // Half of the pack was paid back, with its tax. The fee stays.
-    const [pack] = (await shop.call('GET', '/v1/billing/invoices', 'owner')).body.items as Json[];
+    // Both were paid at the same moment, so the list's order doesn't tell which is the pack.
+    const invoices = (await shop.call('GET', '/v1/billing/invoices', 'owner')).body.items as Json[];
+    const pack = invoices.find((invoice) => invoice.kind === 'pack');
     await shop.read(ORG, (db) =>
       db.updateTable('billing.invoices').set({ refunded_minor: 1_130 }).where('id', '=', String(pack?.id)).execute(),
     );
