@@ -328,6 +328,10 @@ ${voiceLines('payments-second', false)}
 # Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma
 # separated. Their servers may open a Voice account for a business they verified.
 ${voiceLines('products', false)}
+
+# Optional: what each minute, text, reply, email, phone number and payment costs you, in cents of CAD, so
+# operators see each organization's margin (the billing runbook lists the names). Keep it out of the repository.
+${voiceLines('margins', false)}
 `;
 
 export const SECRETS_TEMPLATE = `# Secrets for the prototype deployment. Never commit this file (.gitignore keeps .env.* out).
@@ -1844,6 +1848,7 @@ export class Deployment {
       payments: `on, ${v.STRIPE_SECRET_KEY?.includes('_live_') ? 'WITH REAL MONEY' : 'in test mode'}`,
       'payments-second': `on, ${v.AUTHORIZENET_MODE === 'live' ? 'WITH REAL MONEY' : 'in test mode'}`,
       products: `for the organizations ${v.VOICE_PRODUCT_ORG_IDS}`,
+      margins: 'on',
     };
     const off: Record<VoicePart, string> = {
       storage: 'off, so uploads, documents, greetings and recordings fail, and so does every deletion (R2_*)',
@@ -1855,6 +1860,7 @@ export class Deployment {
       payments: 'off, so nothing can be bought (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET)',
       'payments-second': 'off (AUTHORIZENET_*)',
       products: 'off (VOICE_PRODUCT_ORG_IDS)',
+      margins: 'off (BILLING_UNIT_COSTS)',
     };
     for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {
       const given = VOICE_SETTINGS.some((s) => s.part === part && v[s.name] !== undefined);

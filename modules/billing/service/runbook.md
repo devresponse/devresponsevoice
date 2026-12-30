@@ -88,6 +88,22 @@ Stripe works its tax out itself (`STRIPE_TAX`). For Authorize.net the rates are 
 - A region outside the list, such as `US-NY`, pays no tax.
 - `a payment has no sales tax: nobody said where the customer is`: the organization bought before the rates were set. Its plan went on without tax. Their next checkout asks for it (`tax_region_needed` on the account).
 
+## See what each organization brings and costs
+
+`GET /v1/ops/billing/margins` lists the month so far, the organization that costs most first; `?cycle=2026-11-01` a month before. It needs `BILLING_UNIT_COSTS` on the edge: a list such as `voice_in_minute=…,text_sent=…`, in cents of CAD, with every name below. Without it the call answers 503.
+
+| Name | One unit |
+| --- | --- |
+| `voice_in_minute`, `voice_out_minute` | A minute of a call: the phone company, the voice model and the server |
+| `transfer` | A call handed to a person: its second line |
+| `text_sent`, `text_received` | One segment, with the carriers' fees |
+| `ai_reply` | An AI reply in a chat, text or email |
+| `email` | One email, sent or received |
+| `number_month` | A phone number for a month |
+| `payment_percent`, `payment_fixed` | The payment provider's part of each payment, in percent and in cents |
+
+Take them from the invoices of a real month, and change them when a vendor changes its price: every month is then shown with the new ones. They are an estimate. Hosting, support and discounts by volume aren't in it. Don't write them into the repository, an issue or a pull request: it is public.
+
 ## A renewal at Authorize.net isn't paid
 
 `GET /v1/ops/billing/orders?org_id=…` lists each try (`kind: renewal`), with why it was refused in `reason`. `late.next_try_at` of the account's subscription says when the card is tried next. A customer who changed their card needn't wait: opening the page for the card (`POST /v1/billing/portal`) moves the next try to 10 minutes later, at most once an hour. After the last try, on day 21, only that does.

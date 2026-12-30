@@ -44,6 +44,7 @@
 | `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
+| `src/margins.ts` | What each organization brings and costs in a month, for operators |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
 | `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.top_ups` (every minute) and `billing.top_up`; `billing.payments_stuck` (hourly); `billing.nightly_check` (nightly); `billing.email_notices` (every minute) and `billing.email_notice` |
@@ -202,6 +203,7 @@ A campaign says what its codes give and to whom. A code is what a person types. 
 - **One source.** The Voice UI, the connector for Claude and AlloPages read the same calls, so they show the same numbers. `/v1/billing/entitlements` needs only a valid token; the rest needs `voice.billing.read` or `voice.billing.manage`. An operator reads all of them with `DR-Act-As`.
 - **The history** (`/v1/billing/ledger`) has one line for each `billing.usage` row, free ones and corrections included, and one for each credit entry of no use. A use that took from two lots is one line. Its cursor holds the row's time to the microsecond.
 - **The operator's list** only reads: an account whose next month hasn't been opened yet shows the last one until the organization or the job opens it.
+- **Margins** (`GET /v1/ops/billing/margins`) are worked out when asked for, from the invoices, the uses, the phone numbers and `BILLING_UNIT_COSTS`. A payment for a period counts a day at a time, so a year paid at once doesn't make one month look good (QUESTIONS.md Q32).
 - **Gifts.** One operator gives an organization up to 5,000 credits in 30 days alone, however many gifts that is. A gift past it is `waiting` until another operator approves it, and gives nothing before (QUESTIONS.md Q21).
 
 ## Tests

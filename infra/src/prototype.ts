@@ -193,6 +193,7 @@ export const VOICE_PARTS = {
   payments: 'payments (Stripe)',
   'payments-second': 'a second payment provider (Authorize.net)',
   products: 'accounts opened by other DevResponse products',
+  margins: 'margins per organization',
 } as const;
 export type VoicePart = keyof typeof VOICE_PARTS;
 
@@ -248,6 +249,7 @@ export const VOICE_SETTINGS: readonly VoiceSetting[] = [
   { name: 'AUTHORIZENET_TRANSACTION_KEY', part: 'payments-second', secret: true, needed: true },
   { name: 'AUTHORIZENET_SIGNATURE_KEY', part: 'payments-second', secret: true, needed: true },
   { name: 'VOICE_PRODUCT_ORG_IDS', part: 'products', secret: false, needed: false },
+  { name: 'BILLING_UNIT_COSTS', part: 'margins', secret: false, needed: false },
 ];
 
 /**

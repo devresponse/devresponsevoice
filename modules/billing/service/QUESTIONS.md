@@ -252,3 +252,16 @@ What the design and the contracts left open while building the limits and then t
 - **AUTH isn't asked** which tier it has. Voice tells it each day, and it answers with the version it holds, so a refusal for an hour, or no answer for two days, is the mismatch.
 - **Emails** cost nothing and aren't in the design's list, so a missing row for one isn't looked for.
 - **Other modules' tables.** The check reads the IDs of finished calls, texts and replies as those modules, the way the observability module reads the calls. A list each module offers would only repeat what it counted, and the check is about what it forgot.
+
+### Q32. How margins are worked out
+
+**Design.** Section 14.6 of the main design: "revenue from the ledger and costs from `cost_ledger`, per organization", filled hourly. The billing design keeps the margins page and has no `cost_ledger`.
+
+**Reading.**
+
+- **No cost ledger.** `billing.usage` already has each use, whose account it ran on and its quantity. A second table with our cost of each would be the same rows times a price, and old rows would keep an old guess.
+- **One cost for each kind of unit**, in a setting. Nothing here reads the vendors' invoices, so an average from a real month is as good as it gets. All of them are needed: one that was forgotten would make each margin look better than it is. The repository is public, so it has none of the numbers.
+- **The month** is a calendar month in UTC, as in the operators' usage. An organization's own month starts on its own day, and organizations couldn't be compared by it.
+- **Revenue** is before sales tax, less what was paid back or lost to a dispute. A payment for a period is spread over its days. The difference paid for an upgrade counts on the day it was paid.
+- **What credits were given** as gifts, trials and by codes is no revenue, and what was used of them is a cost. That is the point of the page.
+- **On the customer's own accounts** a call, a text or a phone number costs us nothing.
