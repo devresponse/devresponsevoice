@@ -33,9 +33,17 @@ export interface RateLimitStore {
   hit(key: string, windowMs: number, nowMs: number): Promise<RateLimitHit> | RateLimitHit;
 }
 
+/** The most sources a store remembers. Past it the oldest is forgotten, so many addresses can't fill the memory. */
+export const MAX_RATE_LIMIT_KEYS = 100_000;
+
 export class MemoryRateLimitStore implements RateLimitStore {
+  readonly #maxKeys: number;
   readonly #windows = new Map<string, RateLimitHit>();
   #lastSweep = 0;
+
+  constructor(maxKeys: number = MAX_RATE_LIMIT_KEYS) {
+    this.#maxKeys = maxKeys;
+  }
 
   hit(key: string, windowMs: number, nowMs: number): RateLimitHit {
     this.#sweep(nowMs, windowMs);
@@ -43,6 +51,12 @@ export class MemoryRateLimitStore implements RateLimitStore {
     if (current === undefined || current.resetAt <= nowMs) {
       const start = nowMs - (nowMs % windowMs);
       const fresh = { count: 1, resetAt: start + windowMs };
+      // Taken out first, so that the map stays in the order the windows began.
+      this.#windows.delete(key);
+      if (this.#windows.size >= this.#maxKeys) {
+        const oldest = this.#windows.keys().next();
+        if (!oldest.done) this.#windows.delete(oldest.value);
+      }
       this.#windows.set(key, fresh);
       return { ...fresh };
     }

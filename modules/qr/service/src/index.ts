@@ -3,4 +3,4 @@
 
 export { env as qrEnv } from './env.ts';
 export { routes } from './routes.ts';
-export { type QrRuntime, setQrRuntime } from './runtime.ts';
+export { type QrRuntime, setQrRuntime, stopQrScans } from './runtime.ts';

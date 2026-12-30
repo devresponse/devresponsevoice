@@ -138,6 +138,9 @@ beforeAll(async () => {
   ]);
 });
 
+/** The last part of the address of the QR code the organization made, for the operator's tools. */
+let printedSlug = '';
+
 describe("an organization's connector", () => {
   const done = new Set<string>();
   let client: Client;
@@ -433,6 +436,7 @@ describe("an organization's connector", () => {
       target_url: 'https://www.example.com/menu',
     });
     ids.qr = code.data.id;
+    printedSlug = code.data.scan_url.split('/').at(-1);
     expect(code.data.opens_url).toBe('https://www.example.com/menu');
     await run('save_qr_code', 'patchQrSettings', { profile_url: 'https://www.example.com/p/maple' });
     const changed = await run('save_qr_code', 'patchQrCode', { id: ids.qr, target: 'profile' });
@@ -764,6 +768,10 @@ describe("the operator's connector", () => {
       };
       const preview = await ask(client, 'restrict_customer', call);
       expect(preview).toMatchObject({ needs_confirmation: true, steps: [{ now: { id: SECOND_ORG } }] });
+      // The organization deleted the code in the tests above; an operator still finds whose it was.
+      expect((await run('list_customers', 'getOpsQrCode', { slug: printedSlug })).data.org_id).toBe(ORG);
+      const blocked = await run('restrict_customer', 'patchOpsQrCode', { slug: printedSlug, blocked: true });
+      expect(blocked.data.blocked_at).not.toBeNull();
       await run('restrict_customer', 'suspendOpsOrg', { id: SECOND_ORG, reason: 'Unpaid.' });
       await run('restrict_customer', 'resumeOpsOrg', { id: SECOND_ORG, reason: 'Paid.' });
       await run('restrict_customer', 'deleteManagedAccount', { org: SECOND_ORG });

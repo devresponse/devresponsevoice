@@ -30,6 +30,9 @@
     "start:node": "node apps/server/src/main.ts",
     "regenerate": "bun toolchain/ci/src/regenerate.ts"
   },
+  "overrides": {
+    "js-yaml": "4.3.3"
+  },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@types/node": "24.19.4",

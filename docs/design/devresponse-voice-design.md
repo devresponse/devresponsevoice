@@ -2242,15 +2242,17 @@ Asked for by Yuri on 30 December 2026. A QR code an organization prints and puts
 
 - **The printed code holds a short address of Voice's own**, `https://<origin>/q/<slug>`, and never the website itself. So where it leads can change after it is printed, and scans can be counted. The slug is 10 random letters and digits that can't be mistaken for each other. It is never given again, not even after the code is deleted.
 - **Two kinds of target.** `url`: any `http` or `https` address of its own. `profile`: the organization's public business page, one address kept once for all its codes. Changing that address moves every such code.
-- **Refused addresses.** Anything but a web page, an address with a name and password in it, and the address of another code, because two codes could then send a phone round in circles.
-- **The origin** is `QR_PUBLIC_ORIGIN`, or `VOICE_PUBLIC_ORIGIN` without it. Codes on paper keep the origin they were printed with, so an origin once used has to keep answering. Production should set a short domain before the first code is printed.
+- **Refused addresses.** Anything but a web page, an address with a name and password in it, and the address of another code, because two codes could then send a phone round in circles. That goes for every host that serves `/q`, however the address is written. An address has at most 2,000 characters, counted as a browser writes it.
+- **The origin** is `QR_PUBLIC_ORIGIN`, or `VOICE_PUBLIC_ORIGIN` without it. A code keeps the origin it was made with, so an origin once used has to keep answering. Production should set a short domain of its own before the first code is made: a browser that blocks a domain because one code led to a harmful page would otherwise block the API's.
 - An organization has at most 500 codes. Codes are part of every tier and use no credits.
 
 ### 22.2 What a scan does
 
 `GET /q/{slug}` is public and served by the edge, not by the `chat` role. It answers a `302` to where the code leads now, never cached and never listed by a search engine, and adds one to the code's count for the day. `HEAD`, which apps send to preview a link, isn't counted.
 
-A code that is off, deleted or unknown, whose organization is suspended, or that has no public business page to open, answers `404` with one short page in the visitor's language. Whoever scans isn't told which it was. If the count can't be written the visitor is sent on anyway. One address may scan 600 times in 10 minutes, since a whole shop can share one.
+A code that is off, blocked by an operator, deleted or unknown, whose organization is suspended, or that has no public business page to open, answers `404` with one short page in the visitor's language. Whoever scans isn't told which it was. One address may scan 600 times in 10 minutes, since a whole shop can share one; an IPv6 address counts as its /64.
+
+Anybody can scan, so scans may take only a little of the edge, whose database connections also serve calls. At most three codes are looked up at a time, and scans of one code that come together share a lookup. The visitor never waits for the count: scans are added up in memory and written a second later, so a crash loses at most that second's. When the database fails or takes more than 3 seconds, the visitor gets a `503` with a page that says to try again.
 
 ### 22.3 Admin API
 
@@ -2260,6 +2262,7 @@ In `/v1`, with kit tokens, as in 10.4. All need `voice.agents.manage`.
 | --- | --- |
 | Codes | `GET/POST /v1/qr/codes`; `GET/PATCH/DELETE /v1/qr/codes/{id}`: name, target, on or off, how the sign is printed, the address the code holds, where it leads now, and its scans (in all, in the last 30 days, and the last one) |
 | Settings | `GET/PATCH /v1/qr/settings`: the public business page |
+| Operators | `GET/PATCH /v1/ops/qr/codes/{slug}`: whose a printed code is and where it leads, and blocking it, which its organization sees and can't lift. With `voice.ops.*`, as in 10.4 |
 
 A scan between a read and a change doesn't refuse the change: `If-Match` looks only at what a change replaces.
 
@@ -2269,9 +2272,10 @@ The schema `qr`, a module like the others (`db/README.md`), with nothing that po
 
 | Table | Key columns |
 | --- | --- |
-| `qr.codes` | slug (unique), name, target, target_url, enabled, the sign (template, size, mark, message, language), deleted_at |
+| `qr.codes` | slug (unique), name, target, target_url, enabled, the sign (template, size, mark, message, language), origin, blocked_at, deleted_at |
 | `qr.scan_days` | code_id, day in the organization's time zone, scans, last_at |
 | `qr.org_settings` | org_id, profile_url |
+| `qr.target_changes` | code_id (null for the public business page), who, when, the old and new target and address. Only ever added to |
 
 Every table has forced row-level security. A slug is looked up as the platform, to find the organization; everything else runs as the organization. **Privacy:** a scan adds to a count and nothing else is kept: no address, no device, no cookie.
 

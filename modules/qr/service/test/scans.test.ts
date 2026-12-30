@@ -1,7 +1,12 @@
+import { createDatabase, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { sql } from 'kysely';
 import { pageLanguage } from '../src/page.ts';
 import { SCAN_LIMIT } from '../src/routes.ts';
+import { qrRuntime } from '../src/runtime.ts';
+import { SCAN_BUDGET, ScanLookups } from '../src/scans.ts';
+import { scoped } from '../src/scope.ts';
 import { clearCodes, type Harness, harness, ORG_A, ORIGIN, setOrg } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -100,6 +105,104 @@ describe('GET /q/{slug}', () => {
     expect([busy.status, busy.headers.get('retry-after')]).toEqual([429, '5']);
     expect(await busy.text()).toContain('Demasiados escaneos');
     expect((await counted.scan(scan_url, { headers: { 'x-real-ip': '192.0.2.2' } })).status).toBe(302);
+  });
+});
+
+describe('scans under strain', () => {
+  const holding = async (work: () => Promise<void>) => {
+    // Somebody else's transaction holds the day's row.
+    let release: () => void = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let locked: () => void = () => {};
+    const ready = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const holder = withPlatform(database.db, (tx) =>
+      scoped(tx, async (trx) => {
+        await sql`SELECT 1 FROM qr.scan_days FOR UPDATE`.execute(trx);
+        locked();
+        await held;
+      }),
+    );
+    await ready;
+    try {
+      await work();
+    } finally {
+      release();
+      await holder;
+    }
+  };
+
+  it("send the visitor on without waiting for the count, which isn't lost", async () => {
+    const { id, scan_url } = await h.code();
+    await h.scan(scan_url);
+    const runtime = qrRuntime(h.services);
+    let written = Promise.resolve();
+    await holding(async () => {
+      const slug = scan_url.split('/').at(-1);
+      const scanned = await runtime.lookups.find(h.services.db, slug);
+      if (scanned === null) throw new Error('the code opens nothing');
+      runtime.scans.add(scanned, h.now);
+      runtime.scans.add(scanned, h.now);
+      written = runtime.scans.flush();
+      // The row is locked, and a scan is still answered.
+      expect((await runtime.lookups.find(h.services.db, slug))?.codeId).toBe(id);
+    });
+    await written;
+    await runtime.scans.stop();
+    expect((await scansOf(id)).total).toBe(3);
+  });
+
+  it('look a few codes up at a time, and one code once', async () => {
+    const codes = await Promise.all(Array.from({ length: 8 }, () => h.code()));
+    let open = 0;
+    let most = 0;
+    let lookups = 0;
+    const db = new Proxy(database.db, {
+      get(target, key) {
+        if (key !== 'transaction') return Reflect.get(target, key, target);
+        return () => {
+          const builder = target.transaction();
+          return {
+            execute: async (work: Parameters<typeof builder.execute>[0]) => {
+              lookups += 1;
+              open += 1;
+              most = Math.max(most, open);
+              return builder.execute(work).finally(() => {
+                open -= 1;
+              });
+            },
+          };
+        };
+      },
+    });
+    const finder = new ScanLookups();
+    const slugs = codes.flatMap((code) => Array(5).fill(code.scan_url.split('/').at(-1)));
+    const found = await Promise.all(slugs.map((slug) => finder.find(db, slug)));
+    expect(found.every((one) => one?.opens === 'https://www.example.com/menu')).toBe(true);
+    expect([lookups, most]).toEqual([8, SCAN_BUDGET.lookups]);
+  });
+
+  it("show a page in the visitor's language when the database fails", async () => {
+    const { scan_url } = await h.code();
+    h.services.db = createDatabase({ connectionString: 'postgres://nobody@127.0.0.1:1/none' });
+    const down = await h.scan(scan_url, { headers: { 'accept-language': 'pt-BR' } });
+    expect([down.status, down.headers.get('retry-after'), down.headers.get('cache-control')]).toEqual([
+      503,
+      '60',
+      'no-store',
+    ]);
+    expect(await down.text()).toContain('Esta página não pode ser aberta agora');
+    await h.services.db.destroy();
+  });
+
+  it('say once in the log that the address header is missing', async () => {
+    const { scan_url } = await h.code();
+    await h.scan(scan_url);
+    await h.scan(scan_url);
+    expect(h.log.filter((line) => line.includes('without the address header'))).toHaveLength(1);
   });
 });
 

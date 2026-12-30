@@ -13,7 +13,7 @@ export const openQrCode = definePublicRoute(
     tags: ['QR codes'],
     summary: 'Open what a printed QR code leads to',
     description:
-      'What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off or deleted, its organization is suspended or it has no public business page, answers a short page that says so.',
+      'What the code itself holds. It answers a redirect to where the code leads now, and counts the scan. A code that leads nowhere, because it is off, blocked or deleted, its organization is suspended or it has no public business page, answers a short page that says so.',
     request: {
       params: z.object({
         slug: z
@@ -29,6 +29,10 @@ export const openQrCode = definePublicRoute(
       302: { description: 'To where the code leads now. Never cached, so a change works at the next scan.' },
       404: {
         description: 'The code leads nowhere now.',
+        content: { 'text/html': { schema: z.string() } },
+      },
+      503: {
+        description: "Where the code leads can't be read now; see Retry-After.",
         content: { 'text/html': { schema: z.string() } },
       },
     },

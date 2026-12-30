@@ -70,4 +70,9 @@ export const QrTargetUrlSchema = z
   .string()
   .min(1)
   .max(QR_LIMITS.URL_MAX_CHARS)
-  .refine((text) => qrTargetUrl(text) !== null, 'a web address such as https://www.example.com/menu');
+  .refine((text) => qrTargetUrl(text) !== null, 'a web address such as https://www.example.com/menu')
+  // Written as a browser does, one letter can become nine characters.
+  .refine(
+    (text) => (qrTargetUrl(text)?.length ?? 0) <= QR_LIMITS.URL_MAX_CHARS,
+    `an address of at most ${QR_LIMITS.URL_MAX_CHARS} characters once its special letters are encoded`,
+  );

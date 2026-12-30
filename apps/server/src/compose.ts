@@ -80,6 +80,7 @@ import {
 import { createConsentService } from '@devresponse/voice-outbound-consent';
 import { createTaskService, outboundDisabledMayCall } from '@devresponse/voice-outbound-tasks';
 import { createLocalGreetingConverter, parserClientSettingsFromEnv } from '@devresponse/voice-parser';
+import { stopQrScans } from '@devresponse/voice-qr-service';
 import { createSmsService } from '@devresponse/voice-sms-service';
 import { createToolDispatcher, orgTransactions } from '@devresponse/voice-tools';
 import { createUploadService } from '@devresponse/voice-uploads';
@@ -349,6 +350,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
     async stop() {
       if (evaluator !== undefined) await settle('evaluator', () => (evaluator as Evaluator).stop(), logger);
       stopEventHub(services);
+      await settle('scans of QR codes', () => stopQrScans(services), logger);
       await settle('heartbeat', () => heartbeat.stop(), logger);
       if (unwatch !== undefined) await settle('credentials watch', unwatch, logger);
       if (jobs !== undefined) await settle('jobs', () => (jobs as Jobs).stop(), logger);

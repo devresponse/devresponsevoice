@@ -3,7 +3,7 @@
 
 import type { QrLanguage, QrMark, QrSize, QrTarget, QrTemplate } from '@devresponse/voice-contracts';
 import type { AllTables } from '@devresponse/voice-db';
-import type { ColumnType } from 'kysely';
+import type { ColumnType, Generated } from 'kysely';
 
 type DefaultTimestamp = ColumnType<Date, Date | string | undefined, Date | string>;
 
@@ -20,6 +20,9 @@ export interface QrCodesTable {
   mark: QrMark;
   message: string | null;
   language: QrLanguage;
+  /** Null: made before the column. */
+  origin: string | null;
+  blocked_at: ColumnType<Date | null, never, Date | null>;
   deleted_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   created_at: DefaultTimestamp;
   updated_at: DefaultTimestamp;
@@ -41,10 +44,23 @@ export interface QrOrgSettingsTable {
   updated_at: DefaultTimestamp;
 }
 
+export interface QrTargetChangesTable {
+  id: Generated<string>;
+  org_id: string;
+  code_id: string | null;
+  actor: string;
+  old_target: QrTarget | null;
+  old_url: string | null;
+  new_target: QrTarget | null;
+  new_url: string | null;
+  at: Date;
+}
+
 export interface QrTables {
   'qr.codes': QrCodesTable;
   'qr.scan_days': QrScanDaysTable;
   'qr.org_settings': QrOrgSettingsTable;
+  'qr.target_changes': QrTargetChangesTable;
 }
 
 /** What the module's queries see: its own tables, and the organizations, which every module may read. */

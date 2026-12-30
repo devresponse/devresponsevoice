@@ -8,11 +8,13 @@
 | --- | --- |
 | `src/routes.ts` | `GET /q/{slug}` for whoever scans, and `/v1/qr/codes` and `/v1/qr/settings` (`voice.agents.manage`) |
 | `src/codes.ts` | The codes, their ETag, which web addresses are taken, and the public business page |
-| `src/scans.ts` | Where a scan leads, and its count for the day |
-| `src/page.ts` | The page of a code that leads nowhere, in 8 languages |
+| `src/scans.ts` | Where a scan leads, a few lookups at a time, and the counts, written after the visitor has gone |
+| `src/ops.ts` | The operator's look at a printed code, and the block on it (`/v1/ops/qr/codes/{slug}`) |
+| `src/page.ts` | The page a scan gets when nothing opens, in 8 languages |
 | `src/runtime.ts`, `src/env.ts` | The origin of the printed addresses, and the limit's counters |
 | `src/scope.ts`, `src/tables.ts` | `scoped()` runs a query as the qr module; the tables' types |
 | `db/migrations/20261231060000_qr_baseline.sql` | The `qr` schema (in the repository's `db/migrations/`) |
+| `db/migrations/20261231070000_qr_review.sql` | Each code's origin, the operator's block, and where codes led before |
 
 The schemas and routes are declared in `packages/api-kit/src/catalog/qr.ts` and `catalog/v1/qr.ts`, and the limits and the address check are in `packages/contracts/src/qr.ts`.
 

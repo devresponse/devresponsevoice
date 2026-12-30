@@ -465,7 +465,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'list_customers',
     title: 'List customers',
     description:
-      'Lists the organizations that use Voice, or reads one, its chat allowance, billing accounts with their AI credits, gifts of credits (listCreditGifts, status: waiting, for a second operator to approve), purchases (listOpsBillingOrders, status: review, for an operator to settle), or invoices with refunds and disputes.',
+      'Lists the organizations that use Voice, or reads one, its chat allowance, billing accounts with their AI credits, gifts of credits (listCreditGifts, status: waiting, for a second operator to approve), purchases (listOpsBillingOrders, status: review, for an operator to settle), invoices with refunds and disputes, or whose a printed QR code is (getOpsQrCode).',
     kind: 'read',
     actions: [
       'listOpsOrgs',
@@ -476,6 +476,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
       'listCreditGifts',
       'listOpsBillingOrders',
       'listOpsInvoices',
+      'getOpsQrCode',
     ],
     defaults: [{ action: 'listOpsOrgs' }],
   },
@@ -549,11 +550,11 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
   },
   {
     name: 'restrict_customer',
-    title: 'Suspend or resume a customer',
+    title: 'Suspend a customer or block a QR code',
     description:
-      'Suspends an organization, which stops its calls, resumes it, or ends its managed plan. Suspending and ending ask for confirmation.',
+      'Suspends an organization, which stops its calls, resumes it, ends its managed plan, or blocks one printed QR code that leads to a harmful page (patchOpsQrCode). Suspending, ending and blocking ask for confirmation.',
     kind: 'delete',
-    actions: ['suspendOpsOrg', 'resumeOpsOrg', 'deleteManagedAccount'],
+    actions: ['suspendOpsOrg', 'resumeOpsOrg', 'deleteManagedAccount', 'patchOpsQrCode'],
   },
   {
     name: 'settle_payment',
@@ -698,4 +699,8 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'startDrill',
   'applyCatalog',
   'createInboxReply',
+  // Both move codes that are on paper already.
+  'patchQrCode',
+  'patchQrSettings',
+  'patchOpsQrCode',
 ]);

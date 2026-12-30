@@ -255,6 +255,8 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['DELETE', '/v1/chat/conversations/{id}', 'chat.conversations'],
   ['GET', '/v1/chat/usage', 'chat.usage'],
   // 22.3
+  ['GET', '/v1/ops/qr/codes/{slug}', 'ops.qr'],
+  ['PATCH', '/v1/ops/qr/codes/{slug}', 'ops.qr'],
   ['GET', '/v1/qr/codes', 'qr'],
   ['POST', '/v1/qr/codes', 'qr'],
   ['GET', '/v1/qr/codes/{id}', 'qr'],
@@ -419,8 +421,8 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
 });
 
 describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
-  it('has the eighteen /v1/ops groups and the rest under /v1', () => {
-    expect(OPS_GROUPS).toHaveLength(19);
+  it('has the twenty /v1/ops groups and the rest under /v1', () => {
+    expect(OPS_GROUPS).toHaveLength(20);
     expect(V1_GROUPS.length + OPS_GROUPS.length).toBe(ROUTE_GROUPS.length);
   });
 

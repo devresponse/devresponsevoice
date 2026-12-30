@@ -156,7 +156,7 @@ describe('the OpenAPI document', () => {
 
   it('declares every endpoint design 22.3 names', () => {
     const named = designEndpoints('22.3', '22.4');
-    expect(named.length).toBe(7);
+    expect(named.length).toBe(9);
     expect(named.filter((endpoint) => !declared.has(endpoint))).toEqual([]);
   });
 

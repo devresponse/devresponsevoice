@@ -2,7 +2,7 @@
 // api-kit's rate limits are: with N copies a visitor can make up to N times each. The address is a key
 // in memory only, never stored or logged. What bounds cost is in Postgres instead (allowance.ts).
 
-import { ApiProblem, type Services } from '@devresponse/voice-api-kit';
+import { ApiProblem, addressKey, type Services } from '@devresponse/voice-api-kit';
 import type { Context } from 'hono';
 import { chatRuntime } from './runtime.ts';
 
@@ -38,7 +38,7 @@ async function count(s: Services, key: string, policy: { limit: number; windowMs
 
 export async function limitAddress(s: Services, c: Context, what: keyof typeof ADDRESS_LIMITS): Promise<void> {
   // Without a proxy (a computer, a test) every visitor shares one budget.
-  const address = c.req.header(chatRuntime(s).addressHeader)?.trim().slice(0, 64) || 'unknown';
+  const address = addressKey(c.req.header(chatRuntime(s).addressHeader));
   await count(s, `chat.${what}:${address}`, ADDRESS_LIMITS[what]);
 }
 

@@ -6,7 +6,7 @@
 //
 // `org_id` is the organization acted in. For an `/v1/ops` request it is the organization the route
 // names (`/v1/ops/orgs/{id}…`, `/v1/ops/billing/accounts/{org}…`, the call's own organization on
-// `/v1/ops/calls/{id}/hangup`), else null, so the organization sees in `/v1/audit` every operator
+// `/v1/ops/calls/{id}/hangup`, the code's own on `/v1/ops/qr/codes/{slug}`), else null, so the organization sees in `/v1/audit` every operator
 // call that touched it. A hang-up's call is read as the calls module in a nested
 // `inModulePlatform(tx, 'calls', …)` (`callOrg`; README.md "Other modules' tables"), then the row is
 // inserted as core, in the same transaction. `module` is the module whose route answered (AUDIT_MODULES).
@@ -72,6 +72,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   'ops.credentials': 'ops',
   'ops.usage': 'billing',
   'ops.chat': 'chat',
+  'ops.qr': 'qr',
   'ops.jobs': 'ops',
   'ops.calls': 'calls',
   'ops.dncl': 'calls',
@@ -92,12 +93,16 @@ const OPS_ORG_ROUTE_PREFIX = '/v1/ops/orgs/{id}';
 const OPS_BILLING_ROUTE_PREFIX = '/v1/ops/billing/accounts/{org}';
 /** The operator's hang-up, whose `{id}` is a call: the row goes to the call's own organization. */
 const OPS_HANGUP_ROUTE = '/v1/ops/calls/{id}/hangup';
+/** The operator's look at a printed code and the block on it: the row goes to the code's organization. */
+const OPS_QR_ROUTE = '/v1/ops/qr/codes/{slug}';
 
 export interface AuditRow {
   org_id: string | null;
   module: ModuleName;
   /** Set when the organization is the call's, looked up in the insert itself. */
   call_id: string | null;
+  /** Set when the organization is the printed code's, looked up in the insert itself. */
+  qr_slug: string | null;
   at: Date;
   actor: string;
   actor_source: string;
@@ -116,9 +121,11 @@ export function auditRow(request: AuditedRequest): AuditRow {
   const params = request.params;
   let orgId: string | null = request.orgId;
   let callId: string | null = null;
+  let qrSlug: string | null = null;
   if (ops) {
     orgId = null;
     if (request.route === OPS_HANGUP_ROUTE) callId = params.id ?? null;
+    else if (request.route === OPS_QR_ROUTE) qrSlug = params.slug?.toLowerCase() ?? null;
     else if (request.route?.startsWith(OPS_ORG_ROUTE_PREFIX) === true) orgId = params.id ?? null;
     else if (request.route?.startsWith(OPS_BILLING_ROUTE_PREFIX) === true) orgId = params.org ?? null;
   }
@@ -126,6 +133,7 @@ export function auditRow(request: AuditedRequest): AuditRow {
     org_id: orgId,
     module: AUDIT_MODULES[request.group],
     call_id: callId,
+    qr_slug: qrSlug,
     at: request.at,
     actor: request.caller.userId,
     actor_source: `${request.caller.source.kind}:${request.caller.source.id}`,
@@ -133,7 +141,7 @@ export function auditRow(request: AuditedRequest): AuditRow {
     method: request.method,
     // A replayed Idempotency-Key request has no route; its path holds IDs only (api-kit Q6).
     route,
-    target_id: params.id ?? params.org ?? null,
+    target_id: params.id ?? params.org ?? params.slug ?? null,
     status: request.status,
     request_id: null,
   };
@@ -147,6 +155,14 @@ export async function callOrg(tx: AnyTransaction, callId: string): Promise<strin
   return row?.org_id ?? null;
 }
 
+/** The organization of a printed QR code, or null when there is none: as `callOrg`, as the qr module. */
+export async function qrCodeOrg(tx: AnyTransaction, slug: string): Promise<string | null> {
+  const row = await inModulePlatform(tx, 'qr', (db) =>
+    db.selectFrom('qr.codes').select('org_id').where('slug', '=', slug).executeTakeFirst(),
+  );
+  return row?.org_id ?? null;
+}
+
 /** W1-API's `RequestAudit`: the integrator passes it as `createApiApp({ audit })`. */
 export function createAuditLog(options: { db: Kysely<VoiceDatabase> }): RequestAudit {
   return {
@@ -154,7 +170,9 @@ export function createAuditLog(options: { db: Kysely<VoiceDatabase> }): RequestA
       const row = auditRow(request);
       // One transaction: the call's organization, when the route names a call, is read before the insert.
       await withPlatform(options.db, async (tx) => {
-        const orgId = row.call_id === null ? row.org_id : await callOrg(tx, row.call_id);
+        let orgId = row.org_id;
+        if (row.call_id !== null) orgId = await callOrg(tx, row.call_id);
+        else if (row.qr_slug !== null) orgId = await qrCodeOrg(tx, row.qr_slug);
         await core(tx, (db) =>
           db
             .insertInto('core.audit_log')

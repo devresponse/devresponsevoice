@@ -16,7 +16,11 @@ import { Id, IdParams, Stamps, Timestamp, text } from '../shared.ts';
 
 const tags = ['QR codes'];
 
-const Message = text(QR_LIMITS.MESSAGE_MAX_CHARS)
+/** Words as Postgres can store them: without the NUL character, which would be a 500. */
+const storable = (max: number) => text(max).refine((words) => !words.includes('\0'), 'text without the NUL character');
+
+const Name = storable(QR_LIMITS.NAME_MAX_CHARS);
+const Message = storable(QR_LIMITS.MESSAGE_MAX_CHARS)
   .refine((words) => words.trim() !== '', 'some words, or null')
   .nullable()
   .meta({
@@ -48,9 +52,13 @@ export const QrCodeSchema = z
     target_url: z.string().nullable(),
     opens_url: z.string().nullable().meta({
       description:
-        'Where a scan leads now. Null when it leads nowhere: the code is off, or it has no public business page to open.',
+        'Where a scan leads now. Null when it leads nowhere: the code is off or blocked, or it has no public business page to open.',
     }),
     enabled: z.boolean(),
+    blocked: z.boolean().meta({
+      description:
+        'DevResponse stopped this code, for example because it led to a harmful page. Only DevResponse can lift it.',
+    }),
     sign: QrSignSchema.meta({ description: 'How it is printed.' }),
     scans: z
       .object({
@@ -65,7 +73,7 @@ export const QrCodeSchema = z
 
 export const QrCodeCreateSchema = z
   .object({
-    name: text(QR_LIMITS.NAME_MAX_CHARS),
+    name: Name,
     target: Target,
     target_url: TargetUrl.default(null),
     enabled: z.boolean().default(true),
@@ -83,7 +91,7 @@ export const QrCodeCreateSchema = z
 
 export const QrCodePatchSchema = z
   .object({
-    name: text(QR_LIMITS.NAME_MAX_CHARS).optional(),
+    name: Name.optional(),
     target: Target.optional(),
     target_url: TargetUrl.optional(),
     enabled: z.boolean().optional(),
