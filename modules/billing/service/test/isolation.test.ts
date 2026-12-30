@@ -33,6 +33,8 @@ const TABLES = [
   'billing.subscriptions',
   'billing.orders',
   'billing.invoices',
+  'billing.refunds',
+  'billing.disputes',
 ] as const;
 
 let h: Harness;
@@ -132,6 +134,17 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
         await trx
           .insertInto('billing.invoices')
           .values({ id: 'inv_iso', org_id: ORG_A, ...at, ...money, tax_minor: '0', ...invoice })
+          .execute();
+        const about = { org_id: ORG_A, invoice_id: 'inv_iso', ...at };
+        const refund = { kind: 'amount', status: 'waiting', reason: 'As agreed', next_look_at: now };
+        await trx
+          .insertInto('billing.refunds')
+          .values({ id: 'refund_iso', ...about, ...money, ...refund })
+          .execute();
+        const dispute = { provider_dispute_id: 'dp_iso', currency: 'CAD', total_minor: '8700', opened_at: now };
+        await trx
+          .insertInto('billing.disputes')
+          .values({ id: 'dispute_iso', ...about, ...dispute, status: 'open' })
           .execute();
       }),
     );

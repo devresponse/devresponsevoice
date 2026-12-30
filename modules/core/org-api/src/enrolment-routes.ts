@@ -1,4 +1,4 @@
-// `PUT` and `GET /v1/orgs/{id}/enrolment` (docs/design/billing-design.md, sections 1 and 10; contracts
+// `PUT`, `GET` and `DELETE /v1/orgs/{id}/enrolment` (docs/design/billing-design.md, sections 1 and 10; contracts
 // Q285): another DevResponse product's own server, such as AlloPages', says that an organization stands for
 // a business it verified. The token is for the product's organization, one of `VOICE_PRODUCT_ORG_IDS`; the
 // path names the business's. An organization new to Voice is turned on as an operator would, after the kit
@@ -76,5 +76,14 @@ export function registerEnrolmentRoutes(routes: Router): void {
     const found = (await isEnabled(s, id)) ? await domain(s, 'enrolments').read(id, productOrgId) : null;
     if (found === null) throw new DomainError('not_found', 'You enrolled no organization with that ID.');
     return c.json(enrolmentJson(found), 200);
+  });
+
+  routes.openapi(enrolments.deleteEnrolment, async (c) => {
+    const s = services(c);
+    const { id } = c.req.valid('param');
+    const productOrgId = callingProduct(s, c.get('orgId'));
+    if (!(await isEnabled(s, id))) throw new DomainError('not_found', 'You enrolled no organization with that ID.');
+    await domain(s, 'enrolments').end(id, productOrgId);
+    return c.body(null, 204);
   });
 }

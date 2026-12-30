@@ -516,6 +516,8 @@ export const BILLING_PAYMENTS = {
   LATE_REMINDER_DAYS: [3, 6],
   /** A subscription that stays unpaid this long ends at the provider too: no later payment brings it back. */
   LATE_ENDS_DAYS: 30,
+  /** "Allowed for 90 days on unused credits". */
+  PACK_REFUND_DAYS: 90,
   /** When a renewal nobody told us about is asked for. */
   RENEWAL_LOOK_MS: 7_200_000,
 } as const;

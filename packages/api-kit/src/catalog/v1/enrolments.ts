@@ -4,7 +4,7 @@
 
 import { BillingAccountStateSchema } from '@devresponse/voice-contracts';
 import { z } from '@hono/zod-openapi';
-import { defineRoute, jsonResponse } from '../../route.ts';
+import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
 import { Id, IdParams, Language, Timestamp, TimeZone, text } from '../shared.ts';
 import { BillingPlanLimitsSchema, PlanRefSchema, TrialOfferSchema } from './billing.ts';
 
@@ -70,4 +70,19 @@ export const getEnrolment = defineRoute(
   },
 );
 
-export const ENROLMENT_ROUTES = [putEnrolment, getEnrolment] as const;
+export const deleteEnrolment = defineRoute(
+  { group: 'enrolments' },
+  {
+    method: 'delete',
+    path: '/v1/orgs/{id}/enrolment',
+    operationId: 'deleteEnrolment',
+    tags: ['Enrolments'],
+    summary: 'Say that the business left the organization for good: its claim was lost, or it is gone',
+    description:
+      'A paid plan ends within minutes, and the unused part of its period is paid back. The organization can never be enrolled again.',
+    request: { params: IdParams },
+    responses: { 204: emptyResponse('Noted.') },
+  },
+);
+
+export const ENROLMENT_ROUTES = [putEnrolment, getEnrolment, deleteEnrolment] as const;

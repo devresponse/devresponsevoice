@@ -25,14 +25,16 @@ import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { ensureCatalog } from '../catalog/apply.ts';
 import { priceTerms } from '../catalog/catalog.ts';
 import { grantCredits } from '../credits/ledger.ts';
-import { localDate } from '../months.ts';
+import { localDate, PERIOD_SLACK_MS } from '../months.ts';
 import { addNotice } from '../notices.ts';
 import type { LimitsSnapshot } from '../service.ts';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import type { OpenProvider, PaymentDeps } from './deps.ts';
+import { settleDispute } from './disputes.ts';
 import { copyCharge, type InvoiceKind, type InvoiceRow } from './invoices.ts';
 import { linesAmount, packName, priceName, subscriptionLines } from './items.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
+import { settleRefund } from './refunds.ts';
 import {
   changeAccount,
   changeSubscription,
@@ -41,7 +43,6 @@ import {
   liveSubscription,
   NEW_TERMS,
   nextTerms,
-  PERIOD_SLACK_MS,
   type SubscriptionRow,
   sendTermsSoon,
   settleMonth,
@@ -65,6 +66,10 @@ export async function lookAt(deps: PaymentDeps, provider: OpenProvider, ref: Pro
       return settleCharge(deps, provider, record);
     case 'subscription':
       return settleSubscription(deps, provider, record);
+    case 'refund':
+      return settleRefund(deps, provider, record);
+    case 'dispute':
+      return settleDispute(deps, provider, record);
     default:
       return 'ignored';
   }
@@ -203,11 +208,12 @@ async function settleOrder(
     const now = before.now;
     const row = await scoped(tx, (db) => selectOrder(db, orgId, order.id));
     if (row === undefined) throw new Error(`the order ${order.id} is gone`);
-    if (row.status === 'paid' || row.status === 'review') {
+    // An order an operator resolved stays resolved.
+    if (row.status === 'paid' || row.status === 'review' || row.resolution !== null) {
       if (payment.charge !== null) {
         await scoped(tx, (db) => copyOrderCharge(db, deps, provider, row, payment.charge as ChargeRecord, now));
       }
-      return { outcome: row.status === 'paid' ? ('done' as const) : ('review' as const), subscriptionId: null };
+      return { outcome: row.status === 'review' ? ('review' as const) : ('done' as const), subscriptionId: null };
     }
     const problem = mismatch(row, payment) ?? (await scoped(tx, (db) => conflictOf(db, before, row)));
     const { invoice, newlyPaid } = await scoped(tx, async (db) =>
@@ -261,6 +267,12 @@ async function conflictOf(
   { account }: LimitsSnapshot,
   order: OrderRow,
 ): Promise<string | null> {
+  const org = await db
+    .selectFrom('core.orgs')
+    .select('kit_status')
+    .where('id', '=', order.org_id)
+    .executeTakeFirstOrThrow();
+  if (org.kit_status === 'deleted') return 'organization_deleted';
   if (order.kind === 'plan') {
     if (account.state === 'managed') return 'managed';
     if ((await liveSubscription(db, order.org_id)) !== undefined) return 'second_subscription';

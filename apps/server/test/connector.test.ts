@@ -701,6 +701,9 @@ describe("the operator's connector", () => {
       await run('get_platform_costs', 'getOpsUsage');
       await run('get_platform_costs', 'getOpsChatSettings');
       await run('get_platform_costs', 'getOpsCatalog');
+      expect((await run('get_platform_costs', 'getBillingProvider')).data).toMatchObject({ active: 'stripe' });
+      expect((await run('list_customers', 'listOpsBillingOrders', { status: 'review' })).data.items).toEqual([]);
+      expect((await run('list_customers', 'listOpsInvoices', { org_id: ORG })).data.items).toEqual([]);
     },
     LONG,
   );
@@ -745,6 +748,28 @@ describe("the operator's connector", () => {
         allowances: { voice_minutes: 100, text_segments: 10, transfers: 1, phone_numbers: 1 },
       });
       await run('update_platform_settings', 'patchOpsChatSettings', { monthly_ai_replies: 300 });
+      for (const action of ['planCatalog', 'applyCatalog', 'verifyCatalog']) {
+        expect((await run('update_platform_settings', action)).data.status).toBe('done');
+      }
+    },
+    LONG,
+  );
+
+  it(
+    "settles payments only when that is confirmed, and passes on why it can't",
+    async () => {
+      const refund = { id: 'inv_nobody', amount_minor: 100, reason: 'A mistake.' };
+      const preview = await ask(client, 'settle_payment', {
+        steps: [{ action: 'refundOpsInvoice', ...refund }],
+        idempotency_key: 'refund-0001',
+      });
+      expect(preview).toMatchObject({ needs_confirmation: true });
+      await refusal(run('settle_payment', 'refundOpsInvoice', refund), 'not_found');
+      const order = { id: 'order_nobody', decision: 'close', reason: 'Settled by phone.' };
+      await refusal(run('settle_payment', 'resolveOpsBillingOrder', order), 'not_found');
+      const plan = { org: SECOND_ORG, refund: true, reason: 'They closed.' };
+      await refusal(run('settle_payment', 'endOpsPlan', plan), 'conflict');
+      for (const action of ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan']) done.add(action);
     },
     LONG,
   );

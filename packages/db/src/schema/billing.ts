@@ -138,6 +138,22 @@ export interface BillingCreditLotsTable {
   updated_at: Generated<Date>;
 }
 
+export interface BillingDisputesTable {
+  id: string;
+  org_id: string;
+  invoice_id: string;
+  provider: string;
+  mode: string;
+  provider_dispute_id: string;
+  currency: string;
+  total_minor: string;
+  status: string;
+  opened_at: Date;
+  decided_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingEnrolmentsTable {
   org_id: string;
   product_org_id: string;
@@ -147,6 +163,7 @@ export interface BillingEnrolmentsTable {
   trial_used: Generated<boolean>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  ended_at: Date | null;
 }
 
 export interface BillingEventVersionsTable {
@@ -233,6 +250,9 @@ export interface BillingOrdersTable {
   completed_at: Date | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  resolution: string | null;
+  resolved_by: string | null;
+  resolved_note: string | null;
 }
 
 export interface BillingOutboxTable {
@@ -378,6 +398,25 @@ export interface BillingRatesTable {
   valid_from: Generated<Date>;
 }
 
+export interface BillingRefundsTable {
+  id: string;
+  org_id: string;
+  invoice_id: string;
+  provider: string;
+  mode: string;
+  provider_refund_id: string | null;
+  kind: string;
+  currency: string;
+  amount_minor: string;
+  total_minor: string | null;
+  status: string;
+  reason: string;
+  requested_by: string | null;
+  next_look_at: Date | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingSubscriptionsTable {
   id: string;
   org_id: string;
@@ -460,6 +499,7 @@ export interface BillingTables {
   'billing.credit_gifts': BillingCreditGiftsTable;
   'billing.credit_holds': BillingCreditHoldsTable;
   'billing.credit_lots': BillingCreditLotsTable;
+  'billing.disputes': BillingDisputesTable;
   'billing.enrolments': BillingEnrolmentsTable;
   'billing.event_versions': BillingEventVersionsTable;
   'billing.invoices': BillingInvoicesTable;
@@ -476,6 +516,7 @@ export interface BillingTables {
   'billing.provider_customers': BillingProviderCustomersTable;
   'billing.provider_messages': BillingProviderMessagesTable;
   'billing.rates': BillingRatesTable;
+  'billing.refunds': BillingRefundsTable;
   'billing.subscriptions': BillingSubscriptionsTable;
   'billing.text_counts': BillingTextCountsTable;
   'billing.trials': BillingTrialsTable;

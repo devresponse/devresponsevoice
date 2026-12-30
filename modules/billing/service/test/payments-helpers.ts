@@ -3,7 +3,13 @@
 // the routes and the sweeps send are run as the job runner runs them.
 
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
-import type { BillingProvider, KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import type {
+  BillingProvider,
+  KitCaller,
+  OrgId,
+  SubscriptionRecord,
+  VoicePermission,
+} from '@devresponse/voice-contracts';
 import {
   FakeAdapterLookup,
   FakeBillingProvider,
@@ -39,6 +45,17 @@ export const OUR_SITE = 'https://www.example.org';
 export const NOW = '2026-12-09T15:00:00.000Z';
 export const DAY_MS = 86_400_000;
 export const HOUR_MS = 3_600_000;
+
+/** The business that buys, another one, and DevResponse's own organization. */
+export const ORG = 'org_pay_a';
+export const OTHER = 'org_pay_b';
+export const OPERATOR = 'org_devresponse';
+
+export const STARTER = 'starter-month-cad@1';
+export const PRO = 'pro-month-cad@1';
+export const STARTER_YEAR = 'starter-year-cad@1';
+export const PRO_YEAR = 'pro-year-cad@1';
+export const PACK = 'pack-1000-cad@1';
 
 const JOBS: readonly JobDefinition[] = [
   paymentJob,
@@ -146,6 +163,20 @@ export class Shop {
     });
   }
 
+  /** The people of the tests: an owner and a reader of ORG, the owner of OTHER, and two operators. */
+  staff(): void {
+    this.person('owner', ORG);
+    this.person('reader', ORG, ['voice.billing.read']);
+    this.person('other', OTHER);
+    const operates: VoicePermission[] = ['voice.ops.read', 'voice.ops.manage', 'voice.billing.manage'];
+    this.person('operator', OPERATOR, operates);
+    this.h.people.setPeople(ORG, 'billing_managers', [
+      { userId: 'somebody', email: 'first@example.com', name: null },
+      { userId: 'owner', email: 'owner@example.com', name: 'Olive Owner' },
+    ]);
+    this.h.people.setPeople(OTHER, 'billing_managers', [{ userId: 'other', email: 'other@example.com', name: null }]);
+  }
+
   put(path: string, token: string, etag: string, body: unknown): Promise<Answer> {
     return this.call('PUT', path, token, body, { 'if-match': etag });
   }
@@ -231,6 +262,63 @@ export class Shop {
   async mails(): Promise<string[]> {
     await this.run(emailNoticesJob);
     return this.h.mailer.sent.map((mail) => mail.subject);
+  }
+
+  /** What a member sees of the plan: the state, the tier, and the credits left of each kind. */
+  async seen(token = 'owner'): Promise<unknown[]> {
+    const { state, plan, credits } = (await this.call('GET', '/v1/billing/account', token)).body;
+    const kinds = (credits as { by_kind: Array<{ kind: string; left: number }> }).by_kind;
+    return [state, (plan as Json).key, ...kinds.map(({ kind, left }) => `${kind} ${left}`)];
+  }
+
+  checkoutId(orderId: unknown): Promise<string> {
+    return this.asPlatform(async (db) => {
+      const row = await db
+        .selectFrom('billing.orders')
+        .select('checkout_id')
+        .where('id', '=', String(orderId))
+        .executeTakeFirstOrThrow();
+      return row.checkout_id ?? '';
+    });
+  }
+
+  /** Buys the item and pays for it on the page, and the provider's messages arrive. Answers the order. */
+  async bought(item: string, token = 'owner'): Promise<Json> {
+    const answer = await this.call('POST', '/v1/billing/checkout', token, { item });
+    if (answer.status !== 200) throw new Error(`the checkout answered ${answer.status}: ${answer.body.detail}`);
+    const order = answer.body.order as Json;
+    await this.driver.pay(await this.checkoutId(order.id));
+    await this.deliver();
+    return order;
+  }
+
+  /** ORG's newest subscription in our books, and the same one at the provider. */
+  subscription() {
+    return this.read(ORG, (db) =>
+      db
+        .selectFrom('billing.subscriptions')
+        .selectAll()
+        .orderBy('created_at', 'desc')
+        .limit(1)
+        .executeTakeFirstOrThrow(),
+    );
+  }
+
+  async atProvider(): Promise<SubscriptionRecord> {
+    const id = (await this.subscription()).provider_subscription_id ?? '';
+    const record = await this.provider.read({ kind: 'subscription', id });
+    if (record?.kind !== 'subscription') throw new Error('the provider has no such subscription');
+    return record;
+  }
+
+  /** The paid period ends and the provider renews. Answers the renewal's charge, if there is one. */
+  async renews(): Promise<string> {
+    const row = await this.subscription();
+    this.h.clock.set(new Date(row.period_end.getTime() + 1_000));
+    const charge = await this.driver.renew(row.provider_subscription_id ?? '');
+    await this.sweep();
+    await this.deliver();
+    return charge ?? '';
   }
 
   events(orgId: OrgId): Array<[string, unknown]> {

@@ -145,3 +145,17 @@ What the design and the contracts left open while building the limits and then t
 - **Late.** Buying a tier after falling to Free ends the subscription that is owed for. Otherwise the open invoice can be paid for 30 days from the first refusal; then the subscription ends at the provider, so a card that starts working again charges nobody by surprise. Canceling while late ends it at once, since nothing paid for is left.
 - **A payment that doesn't fit** (another amount or currency, another organization, a tier for an organization that has one by now) gives nothing. It waits in `review` and an operator is told: guessing would either give away credits or keep money for nothing.
 - **A renewal of an unexpected amount** is honoured, with a warning in the log: the customer paid what the provider asked.
+
+### Q25. How much goes back, and when?
+
+**Design.** Section 5: packs refundable "for 90 days on unused credits"; a lost claim "ends the subscription with a refund of the unused time"; a disputed payment freezes "the credits it paid for"; a suspended organization's renewals pause. Section 9: a payment that doesn't fit waits for a person.
+
+**Reading.**
+
+- **A pack** gives back the share of its price that its unused credits are of all it had, down to the cent, within 90 days of the payment. After that, or for more than that, an operator names the amount. Any refund of a pack takes the credits it has left: a customer keeps the credits or the money.
+- **A plan** is refunded only when an operator names an amount, which changes no tier, or when it ends early: then by the time left of what was paid for, an upgrade from the day it was paid. Credits already used don't lower it.
+- **Tax** goes back in proportion.
+- **An early end** (a lost claim, an operator, a lost dispute, a deleted organization) takes the tier and the month's credits at once. Packs stay, because they were paid for by themselves. A deleted organization gets no refund by itself: whoever deletes it is asked in AUTH, and an operator can still refund the invoice.
+- **A dispute** freezes only what its payment brought. Losing one ends the plan only when the payment was for the period that runs now. The organization then has no credits until its next month on Free, so a payment taken back doesn't buy a month of either. While a dispute is open, and after it is lost, the payment can't be refunded: the bank moves that money.
+- **Suspended.** Renewals pause, so nobody pays for a service they can't use. A plan that is canceled already runs out as planned. Back after a renewal date that was skipped, the organization has its tier's features, and new credits with the next renewal; an operator can give credits for the days between.
+- **An order in review** that an operator settles is `canceled`, with what was done in `resolution`. Its money goes back in full or is kept in full; a part of it is a refund of its invoice.

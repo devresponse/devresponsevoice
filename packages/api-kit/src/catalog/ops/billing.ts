@@ -16,7 +16,7 @@ import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse } from '../../route.ts';
 import { Id, IdParams, Money, Timestamp, text } from '../shared.ts';
-import { CreditBalanceSchema, Credits } from '../v1/billing.ts';
+import { BillingOrderSchema, CreditBalanceSchema, Credits, InvoiceSchema } from '../v1/billing.ts';
 import { ManagedAllowancesSchema } from './platform.ts';
 
 const tags = ['Operator billing'];
@@ -296,6 +296,165 @@ export const approveCreditGift = giftDecision(
 );
 export const declineCreditGift = giftDecision('decline', 'Decline a gift that waits', 'The gift, declined.');
 
+const Cents = z.number().int().positive();
+
+export const OpsBillingOrderSchema = BillingOrderSchema.extend({
+  org_id: Id,
+  org_name: z.string(),
+  requested_by: Id.nullable().meta({ description: 'The kit user who asked; null when nobody did.' }),
+  provider: z.string(),
+  mode: z.enum(['test', 'live']),
+  reason: z.string().nullable().meta({
+    description: "Why it is in review, failed or was canceled, such as `another_amount` (billing's runbook).",
+  }),
+  charge_id: z.string().nullable().meta({ description: "The payment at the provider, by the provider's own ID." }),
+  resolution: z.enum(['refunded', 'closed']).nullable().meta({ description: 'What an operator did about it.' }),
+  resolved_by: Id.nullable(),
+  resolved_note: z.string().nullable(),
+}).meta({ id: 'OpsBillingOrder' });
+
+export const OrderResolvePostSchema = z
+  .object({
+    decision: z.enum(['refund', 'close']).meta({
+      description:
+        '`refund`: pay all of it back. `close`: keep the money; what was bought is given another way, such as a gift of credits. Both end a subscription the payment started that nothing here holds.',
+    }),
+    reason: text(500),
+  })
+  .meta({ id: 'OrderResolvePost' });
+
+export const RefundSchema = z
+  .object({
+    id: Id,
+    kind: z.enum(['unused_credits', 'unused_time', 'amount', 'order', 'provider']).meta({
+      description:
+        "`unused_credits`: a pack's. `unused_time`: of a plan that ended early. `amount`: what an operator named. `order`: a payment that didn't fit its order. `provider`: made at the provider by hand.",
+    }),
+    amount: Money.meta({ description: 'Before sales tax.' }),
+    total: Money.nullable().meta({ description: 'With its tax; null until the provider has answered.' }),
+    status: z.enum(['waiting', 'paid', 'failed']),
+    reason: z.string(),
+    requested_by: Id.nullable().meta({ description: 'The operator; null when a rule or the provider made it.' }),
+    created_at: Timestamp,
+  })
+  .meta({ id: 'Refund' });
+
+export const OpsInvoiceSchema = InvoiceSchema.extend({
+  org_id: Id,
+  org_name: z.string(),
+  provider: z.string(),
+  mode: z.enum(['test', 'live']),
+  payment_id: z.string().nullable().meta({ description: "The payment at the provider, by the provider's own ID." }),
+  refundable: Money.meta({ description: 'What is left to pay back, before sales tax.' }),
+  refund_offer: Money.nullable().meta({
+    description: "What the rules give back of a pack: its unused credits' share of the price, for 90 days.",
+  }),
+  refunds: z.array(RefundSchema),
+}).meta({ id: 'OpsInvoice' });
+
+export const RefundPostSchema = z
+  .object({
+    amount_minor: Cents.optional().meta({
+      description:
+        "Cents to pay back before sales tax, whose share goes back too. Left out for a pack, it is `refund_offer`. A pack's unused credits go either way.",
+    }),
+    reason: text(500).meta({ description: 'The credit note says it, so the customer reads it.' }),
+  })
+  .meta({ id: 'RefundPost' });
+
+export const EndPlanPostSchema = z
+  .object({
+    refund: z.boolean().meta({ description: 'Pay back the unused part of the paid period, by the time left.' }),
+    reason: text(500).meta({ description: 'A refund says it, so the customer reads it.' }),
+  })
+  .meta({ id: 'EndPlanPost' });
+
+export const endOpsPlan = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/accounts/{org}/end-plan',
+    operationId: 'endOpsPlan',
+    tags,
+    summary: "End an organization's paid plan now",
+    description:
+      'The subscription ends at the provider, the organization is on Free at once, and the unused credits of the plan go. Packs stay.',
+    request: {
+      params: OrgParams,
+      body: { content: { 'application/json': { schema: EndPlanPostSchema } }, required: true },
+    },
+    responses: { 200: jsonResponse(OpsBillingAccountSchema, 'The account, on Free.') },
+  },
+);
+
+export const listOpsBillingOrders = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'get',
+    path: '/v1/ops/billing/orders',
+    operationId: 'listOpsBillingOrders',
+    tags,
+    summary: 'Purchases of every organization, newest first; `status=review` for those that wait for an operator',
+    request: {
+      query: PageQuerySchema.extend({
+        status: BillingOrderSchema.shape.status.optional(),
+        org_id: Id.optional().meta({ description: "One organization's." }),
+      }),
+    },
+    responses: { 200: jsonResponse(pageSchema(OpsBillingOrderSchema, 'OpsBillingOrder'), 'A page of orders.') },
+  },
+);
+
+export const resolveOpsBillingOrder = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/orders/{id}/resolve',
+    operationId: 'resolveOpsBillingOrder',
+    tags,
+    summary: "Settle a payment that didn't fit its order",
+    request: {
+      params: IdParams,
+      body: { content: { 'application/json': { schema: OrderResolvePostSchema } }, required: true },
+    },
+    responses: { 200: jsonResponse(OpsBillingOrderSchema, 'The order, canceled.') },
+  },
+);
+
+export const listOpsInvoices = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'get',
+    path: '/v1/ops/billing/invoices',
+    operationId: 'listOpsInvoices',
+    tags,
+    summary: 'Invoices of every organization with their refunds and disputes, newest first',
+    request: {
+      query: PageQuerySchema.extend({
+        org_id: Id.optional().meta({ description: "One organization's." }),
+        dispute: z.enum(['open', 'won', 'lost']).optional(),
+      }),
+    },
+    responses: { 200: jsonResponse(pageSchema(OpsInvoiceSchema, 'OpsInvoice'), 'A page of invoices.') },
+  },
+);
+
+export const refundOpsInvoice = defineRoute(
+  { group: 'ops.billing.accounts' },
+  {
+    method: 'post',
+    path: '/v1/ops/billing/invoices/{id}/refund',
+    operationId: 'refundOpsInvoice',
+    tags,
+    summary: 'Pay an invoice back, in whole or in part',
+    request: {
+      params: IdParams,
+      body: { content: { 'application/json': { schema: RefundPostSchema } }, required: true },
+    },
+    responses: { 201: jsonResponse(RefundSchema, 'The refund; `waiting` until the provider has paid it.') },
+  },
+);
+
 export const MarginsSchema = z
   .object({
     cycle: z.iso.date(),
@@ -323,7 +482,16 @@ export const getMargins = defineRoute(
 export const BillingProviderStatusSchema = z
   .object({
     active: BillingProviderIdSchema,
-    providers: z.array(z.object({ id: BillingProviderIdSchema, level: AdapterLevelSchema, healthy: z.boolean() })),
+    providers: z.array(
+      z.object({
+        id: BillingProviderIdSchema,
+        level: AdapterLevelSchema,
+        healthy: z.boolean().meta({ description: 'It answered just now. False without its keys.' }),
+        mode: z.enum(['test', 'live']).nullable().meta({
+          description: 'Whether its keys move real money; null until they are set on this server.',
+        }),
+      }),
+    ),
   })
   .meta({
     id: 'BillingProviderStatus',
@@ -356,6 +524,11 @@ export const OPS_BILLING_ROUTES = [
   listCreditGifts,
   approveCreditGift,
   declineCreditGift,
+  endOpsPlan,
+  listOpsBillingOrders,
+  resolveOpsBillingOrder,
+  listOpsInvoices,
+  refundOpsInvoice,
   getMargins,
   getBillingProvider,
 ] as const;

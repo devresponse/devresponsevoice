@@ -270,6 +270,11 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['PUT', '/v1/ops/billing/accounts/{org}/managed', 'ops.billing.accounts'],
   ['DELETE', '/v1/ops/billing/accounts/{org}/managed', 'ops.billing.accounts'],
   ['POST', '/v1/ops/billing/accounts/{org}/credits', 'ops.billing.accounts'],
+  ['POST', '/v1/ops/billing/accounts/{org}/end-plan', 'ops.billing.accounts'],
+  ['GET', '/v1/ops/billing/orders', 'ops.billing.accounts'],
+  ['POST', '/v1/ops/billing/orders/{id}/resolve', 'ops.billing.accounts'],
+  ['GET', '/v1/ops/billing/invoices', 'ops.billing.accounts'],
+  ['POST', '/v1/ops/billing/invoices/{id}/refund', 'ops.billing.accounts'],
   ['GET', '/v1/ops/billing/margins', 'ops.billing.margins'],
   ['GET', '/v1/ops/billing/provider', 'ops.billing.provider'],
 ];

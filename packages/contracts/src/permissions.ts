@@ -555,10 +555,13 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     write: OPS_BILLING_MANAGE,
     actAs: 'refused',
   },
-  /** 14.6 "Accounts": managed allowances and credits; and the gifts that wait for a second operator. */
+  /**
+   * 14.6 "Accounts": managed allowances and credits, the gifts that wait for a second operator, the orders
+   * that wait for one, and refunds.
+   */
   'ops.billing.accounts': {
     api: 'ops',
-    paths: ['/v1/ops/billing/accounts', '/v1/ops/billing/gifts'],
+    paths: ['/v1/ops/billing/accounts', '/v1/ops/billing/gifts', '/v1/ops/billing/orders', '/v1/ops/billing/invoices'],
     read: OPS_READ,
     write: OPS_BILLING_MANAGE,
     actAs: 'refused',

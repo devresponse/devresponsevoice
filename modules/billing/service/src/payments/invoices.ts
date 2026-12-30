@@ -6,6 +6,7 @@ import { newPrefixedId } from '@devresponse/voice-core';
 import { type Selectable, sql } from 'kysely';
 import { type BillingDatabase, type BillingTransaction, scoped } from '../tables.ts';
 import type { OpenProvider } from './deps.ts';
+import type { DisputeStatus } from './paid-credits.ts';
 
 export type InvoiceRow = Selectable<BillingDatabase['billing.invoices']>;
 export type InvoiceKind = 'plan' | 'upgrade' | 'pack' | 'top_up' | 'extra_number' | 'renewal';
@@ -90,7 +91,7 @@ export async function copyCharge(
   return { invoice, newlyPaid: paid && before.status !== 'paid' };
 }
 
-export function invoiceView(row: InvoiceRow) {
+export function invoiceView(row: InvoiceRow, dispute: DisputeStatus | null) {
   const { currency } = row;
   const money = (amount: string) => ({ amount_minor: Number(amount), currency });
   return {
@@ -102,12 +103,18 @@ export function invoiceView(row: InvoiceRow) {
     tax: money(row.tax_minor),
     refunded: money(row.refunded_minor),
     status: row.status as 'open' | 'paid' | 'void',
+    dispute,
     pay_url: row.pay_url,
     url: row.receipt_url,
     issued_at: row.issued_at.toISOString(),
     paid_at: row.paid_at?.toISOString() ?? null,
   };
 }
+
+const newestDispute = sql<DisputeStatus | null>`(
+  select d.status from billing.disputes d
+  where d.org_id = billing.invoices.org_id and d.invoice_id = billing.invoices.id
+  order by d.opened_at desc limit 1)`.as('dispute');
 
 /** The organization's invoices, newest first. */
 export async function invoicesPage(
@@ -118,7 +125,7 @@ export async function invoicesPage(
     let query = db
       .selectFrom('billing.invoices')
       .selectAll()
-      .select(sql<string>`issued_at::text`.as('placed_at'))
+      .select([sql<string>`issued_at::text`.as('placed_at'), newestDispute])
       .where('org_id', '=', tx.orgId)
       .orderBy('issued_at', 'desc')
       .orderBy('id', 'desc')
@@ -132,7 +139,7 @@ export async function invoicesPage(
   const page = rows.slice(0, options.limit);
   const last = page.at(-1);
   return {
-    items: page.map(invoiceView),
+    items: page.map(({ placed_at: _, dispute, ...row }) => invoiceView(row, dispute)),
     next: rows.length > options.limit && last !== undefined ? { at: last.placed_at, id: last.id } : null,
   };
 }

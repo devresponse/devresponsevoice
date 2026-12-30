@@ -62,4 +62,10 @@ export interface Enrolments {
   enrol(orgId: OrgId, input: EnrolmentInput): Promise<Enrolment>;
   /** What `productOrgId` enrolled as this organization, or null. */
   read(orgId: OrgId, productOrgId: OrgId): Promise<Enrolment | null>;
+  /**
+   * The business left this organization for good: its claim was lost, or it is gone. A paid plan ends soon
+   * after, and what is unused of its period is paid back. Safe to repeat. Throws `not_found` when
+   * `productOrgId` enrolled no such organization. `enrol` answers `conflict` for it from then on.
+   */
+  end(orgId: OrgId, productOrgId: OrgId): Promise<void>;
 }

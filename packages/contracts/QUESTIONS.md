@@ -2026,7 +2026,9 @@ A managed account whose operator switched outbound off is sent as a tier of its 
 
 **Reading.** One permission of its own, `voice.enrolments.manage`, on one path, which names the business's organization while the token is for the product's. The permission counts only in the organizations named in `VOICE_PRODUCT_ORG_IDS`, so a role that grants it somewhere else opens nothing, and `DR-Act-As` is refused there. Spec version 5 asks the kit to give it to no role by itself.
 
-`Enrolments` (`src/domains/enrolments.ts`) is billing's: the organization API reads the kit, writes the organization's row and calls it. The product sends its own ID of the business, a version that grows, and when the claim is final. An older version, or the same again, changes nothing, so a message may come twice or late. One organization stands for one business; another business or another product for it is a `conflict`. A lost claim is the kit's business: AlloPages suspends the organization there.
+`Enrolments` (`src/domains/enrolments.ts`) is billing's: the organization API reads the kit, writes the organization's row and calls it. The product sends its own ID of the business, a version that grows, and when the claim is final. An older version, or the same again, changes nothing, so a message may come twice or late. One organization stands for one business; another business or another product for it is a `conflict`.
+
+A lost claim has two sides. AlloPages takes the people out in the kit, and tells us with `DELETE` on the same path (`Enrolments.end`), because section 5 of the billing design then ends the subscription and pays the unused time back, which only billing can do. The organization is never enrolled again: a business that is claimed anew gets a new one.
 
 The answer has the tier, its limits (AlloPages counts `directory_posts`) and the trial, so the product reads one call. `GET` answers the same later.
 
