@@ -188,8 +188,11 @@ export function canUse(tool: Tool, permissions: readonly VoicePermission[], canW
 }
 
 export function instructions(kind: ConnectorKind, uiOrigin: string | undefined): string {
-  const secrets = Object.values(UI_ONLY).map(
-    ({ what, page }) => `${what} (${uiOrigin ?? 'the Voice UI'}${uiOrigin === undefined ? '' : page})`,
+  // One link per page: a client cuts these instructions off after 2 KB.
+  const pages = new Map<string, string[]>();
+  for (const { what, page } of Object.values(UI_ONLY)) pages.set(page, [...(pages.get(page) ?? []), what]);
+  const secrets = [...pages].map(
+    ([page, whats]) => `${whats.join(', ')} (${uiOrigin === undefined ? 'the Voice UI' : `${uiOrigin}${page}`})`,
   );
   return [
     kind === 'operator'

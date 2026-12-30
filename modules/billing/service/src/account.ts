@@ -41,6 +41,8 @@ export interface LimitsAccount {
   trialEndsAt: Date | null;
   /** The end of what the customer has paid for. */
   paidThrough: Date | null;
+  /** The end of a tier at no charge, which a promo code gave; null for any other. */
+  freeUntil: Date | null;
   /** The month whose credits have come. */
   creditedCycle: Date | null;
 }
@@ -115,6 +117,7 @@ export function parseAccount(row: Selectable<BillingAccountsTable>): LimitsAccou
     pastDueSince: row.past_due_since,
     trialEndsAt: row.trial_ends_at,
     paidThrough: row.paid_through,
+    freeUntil: row.state === 'canceled' ? row.free_until : null,
     creditedCycle: row.credited_cycle,
   };
 }

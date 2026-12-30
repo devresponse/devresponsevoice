@@ -5,6 +5,7 @@
 import {
   type CheckoutRequest,
   INBOUND_WEBHOOKS,
+  type SaleDiscount,
   Secret,
   type SoldItem,
   type VendorError,
@@ -217,7 +218,12 @@ describe('stripe: the page', () => {
     const world = setup({ tax: false });
     await buy(world, 'order_1', {
       lines: [{ item: STARTER, quantity: 1 }],
-      discount: { name: 'A name that is longer than the forty characters', off: { percent: 100 }, payments: 1 },
+      discount: {
+        id: 'promo_1',
+        name: 'A name that is longer than the forty characters',
+        off: { percent: 100 },
+        payments: 1,
+      },
     });
     expect(sent(world, 'POST', /checkout/)[0]?.params).toMatchObject({
       mode: 'subscription',
@@ -227,15 +233,15 @@ describe('stripe: the page', () => {
         metadata: { voice_order: 'order_1', voice_org: 'org_1' },
         billing_mode: { type: 'classic' },
       },
-      discounts: [{ coupon: 'voice_order_1' }],
+      discounts: [{ coupon: 'voice_promo_1_1' }],
     });
-    expect(sent(world, 'POST', /coupons/)[0]?.params).toMatchObject({ max_redemptions: '1', duration: 'once' });
+    expect(sent(world, 'POST', /coupons/)[0]?.params).toMatchObject({ id: 'voice_promo_1_1', duration: 'once' });
     expect(sent(world, 'POST', /coupons/)[0]?.params.name).toHaveLength(40);
   });
 
-  it('makes one coupon for an order, however often it is asked', async () => {
+  it('makes one coupon for a discount, however often it is asked', async () => {
     const world = setup();
-    const discount = { name: 'FIVE', off: { amount: cad(500) }, payments: null };
+    const discount = { id: 'promo_1', name: 'FIVE', off: { amount: cad(500) }, payments: null };
     const request = await order(world, 'order_1', { discount });
     const first = await world.subject.checkout(request);
     // Another process, a day later: Stripe has forgotten the key, and still has the coupon.
@@ -341,10 +347,14 @@ describe('stripe: charges of ours', () => {
 });
 
 describe('stripe: subscriptions', () => {
-  const terms = (lines: Array<[SoldItem, number]>, more: { cancel?: boolean; paused?: boolean } = {}) => ({
+  const terms = (
+    lines: Array<[SoldItem, number]>,
+    more: { cancel?: boolean; paused?: boolean; discount?: SaleDiscount } = {},
+  ) => ({
     lines: lines.map(([item, quantity]) => ({ item, quantity })),
     cancel: false,
     paused: false,
+    discount: null,
     ...more,
   });
   const subscribe = (world: World) => buy(world, 'order_1', { lines: [{ item: STARTER, quantity: 1 }] });
@@ -401,11 +411,32 @@ describe('stripe: subscriptions', () => {
     expect(await world.subject.renewals.collect(renewal)).toMatchObject({ status: 'paid', amount: STARTER.amount });
   });
 
+  it('puts a discount on again that Stripe would end too early, and leaves one alone that lasts', async () => {
+    // A day every month has: a month's last day moves in a shorter month, and Stripe's months with it.
+    const now = new Date('2026-06-15T12:00:00Z');
+    const world = setup({ now: () => now });
+    const discount = { id: 'promo_1', name: 'HALF', off: { percent: 50 } };
+    const { subscriptionId } = await buy(world, 'order_1', {
+      lines: [{ item: STARTER, quantity: 1 }],
+      discount: { ...discount, payments: 3 },
+      expiresAt: new Date(now.getTime() + 3_600_000),
+    });
+    const update = () => sent(world, 'POST', new RegExp(subscriptionId)).filter(({ params }) => 'discounts' in params);
+    await world.subject.renewals.set(subscriptionId, terms([[STARTER, 1]], { discount: { ...discount, payments: 2 } }));
+    expect(update()).toEqual([]);
+    // A paused month took no payment, and Stripe's months went on.
+    world.vendor.renew(subscriptionId);
+    await world.subject.renewals.set(subscriptionId, terms([[STARTER, 1]], { discount: { ...discount, payments: 2 } }));
+    expect(update().map(({ params }) => params.discounts)).toEqual([[{ coupon: 'voice_promo_1_2' }]]);
+    await world.subject.renewals.set(subscriptionId, terms([[STARTER, 1]]));
+    expect(update().at(-1)?.params.discounts).toBe('');
+  });
+
   it('a renewal of nothing is paid without a card', async () => {
     const world = setup();
     const { subscriptionId } = await buy(world, 'order_1', {
       lines: [{ item: STARTER, quantity: 1 }],
-      discount: { name: 'FREE', off: { percent: 100 }, payments: 3 },
+      discount: { id: 'promo_1', name: 'FREE', off: { percent: 100 }, payments: 3 },
     });
     const renewal = world.vendor.renew(subscriptionId) ?? '';
     expect(await world.subject.renewals.collect(renewal)).toMatchObject({
@@ -473,7 +504,7 @@ describe('stripe: refunds', () => {
 
   it('gives back what was paid of a discounted charge, not what it would have cost', async () => {
     const world = setup({ tax: false });
-    const discount = { name: 'TEN', off: { percent: 10 }, payments: 1 };
+    const discount = { id: 'promo_1', name: 'TEN', off: { percent: 10 }, payments: 1 };
     const { chargeId } = await buy(world, 'order_1', { discount });
     expect((await world.subject.refund(back(chargeId, 'refund_1', 900))).total).toEqual(cad(900));
     expect((await failureOf(world.subject.refund(back(chargeId, 'refund_2', 1_000)))).kind).toBe('invalid_request');

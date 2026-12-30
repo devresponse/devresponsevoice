@@ -159,3 +159,21 @@ What the design and the contracts left open while building the limits and then t
 - **A dispute** freezes only what its payment brought. Losing one ends the plan only when the payment was for the period that runs now. The organization then has no credits until its next month on Free, so a payment taken back doesn't buy a month of either. While a dispute is open, and after it is lost, the payment can't be refunded: the bank moves that money.
 - **Suspended.** Renewals pause, so nobody pays for a service they can't use. A plan that is canceled already runs out as planned. Back after a renewal date that was skipped, the organization has its tier's features, and new credits with the next renewal; an operator can give credits for the days between.
 - **An order in review** that an operator settles is `canceled`, with what was done in `resolution`. Its money goes back in full or is kept in full; a part of it is a refund of its invoice.
+
+### Q26. What the design leaves open about promo codes
+
+**Design.** Section 4: codes for a discount, bonus credits, a longer trial or free months; "The last use of a code can't be taken twice"; "At most 10 attempts an hour per organization and 20 per person"; codes and campaigns are ours, never the provider's.
+
+**Reading.**
+
+- **When a use is taken.** From the moment the code is entered at the checkout until the page closes or runs out, then for good once it is paid. Paid in the last moment, after the hold ran out, it still counts, so a limit can be passed by one: the customer was promised that price.
+- **What a try is.** Every check, checkout or redemption that names a code, the right ones too. Otherwise the limit would tell a guesser which were right.
+- **A discount counted in payments** goes with monthly prices only: three payments of a yearly plan would be three years. For a yearly plan it is off every payment, or the code isn't for that period.
+- **Extra numbers** on the same payment are discounted too. Packs never are.
+- **Upgrades** pay the full difference between the list prices, and the discount ends with a tier it isn't for. A move that waits for the renewal keeps it until then, so undoing the move loses nothing.
+- **What must be left.** At least CA$1 of every payment, because a card takes no less, or nothing at all. All of the price can be off only for a number of payments; a tier that costs nothing is the kind `plan`, which asks for no card.
+- **A tier at no charge** (`plan`) ends by itself. It is refused to an organization that has a tier already, and doesn't extend one at no charge.
+- **A longer trial** has more days than the usual 14 and at most 60, and the same credits. It uses up the business's one trial.
+- **Bonus credits** of one code are at most what one operator may give alone (5,000). More is a gift, with a second operator.
+- **New subscribers** are organizations that never had a paid plan, whatever a trial or a free tier gave them.
+- **Until a claim is final** no code can be used, as for the trial and buying.

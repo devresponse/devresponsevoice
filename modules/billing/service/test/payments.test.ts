@@ -119,6 +119,7 @@ describe('buying a tier', () => {
       renews_at: '2027-01-09T15:00:00.000Z',
       ends_at: null,
       next_amount: { amount_minor: 8_700, currency: 'CAD' },
+      discount: null,
       next: null,
       late: null,
     });

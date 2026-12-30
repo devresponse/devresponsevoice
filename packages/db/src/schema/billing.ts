@@ -31,6 +31,7 @@ export interface BillingAccountsTable {
   trial_ends_at: Date | null;
   paid_through: Date | null;
   credited_cycle: Date | null;
+  free_until: Date | null;
 }
 
 export interface BillingAlertsTable {
@@ -253,6 +254,7 @@ export interface BillingOrdersTable {
   resolution: string | null;
   resolved_by: string | null;
   resolved_note: string | null;
+  promo_redemption_id: string | null;
 }
 
 export interface BillingOutboxTable {
@@ -362,6 +364,76 @@ export interface BillingPricesTable {
   created_at: Generated<Date>;
 }
 
+export interface BillingPromoAttemptsTable {
+  id: GeneratedAlways<string>;
+  org_id: string;
+  tried_by: string;
+  created_at: Generated<Date>;
+}
+
+export interface BillingPromoCampaignsTable {
+  id: string;
+  name: string;
+  kind: string;
+  percent_off: number | null;
+  amount_off_minor: string | null;
+  currency: string | null;
+  payments: number | null;
+  plan_keys: string[] | null;
+  periods: string[] | null;
+  credits_milli: string | null;
+  days: number | null;
+  plan_key: string | null;
+  months: number | null;
+  new_only: Generated<boolean>;
+  max_uses: number | null;
+  uses_per_org: Generated<number>;
+  starts_at: Date;
+  ends_at: Date | null;
+  stopped_at: Date | null;
+  created_by: string;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingPromoCodesTable {
+  id: string;
+  campaign_id: string;
+  code: string;
+  org_id: string | null;
+  max_uses: number | null;
+  disabled_at: Date | null;
+  created_by: string;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface BillingPromoRedemptionsTable {
+  id: string;
+  org_id: string;
+  campaign_id: string;
+  code_id: string;
+  status: string;
+  reserved_until: Date;
+  used_at: Date | null;
+  order_id: string | null;
+  redeemed_by: string;
+  name: string;
+  kind: string;
+  percent_off: number | null;
+  amount_off_minor: string | null;
+  currency: string | null;
+  payments: number | null;
+  plan_keys: string[] | null;
+  periods: string[] | null;
+  credits_milli: string | null;
+  days: number | null;
+  plan_key: string | null;
+  months: number | null;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingProviderCustomersTable {
   org_id: string;
   provider: string;
@@ -440,6 +512,8 @@ export interface BillingSubscriptionsTable {
   next_look_at: Date | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
+  promo_redemption_id: string | null;
+  discount_payments: number | null;
 }
 
 export interface BillingTextCountsTable {
@@ -513,6 +587,10 @@ export interface BillingTables {
   'billing.plan_versions': BillingPlanVersionsTable;
   'billing.plans': BillingPlansTable;
   'billing.prices': BillingPricesTable;
+  'billing.promo_attempts': BillingPromoAttemptsTable;
+  'billing.promo_campaigns': BillingPromoCampaignsTable;
+  'billing.promo_codes': BillingPromoCodesTable;
+  'billing.promo_redemptions': BillingPromoRedemptionsTable;
   'billing.provider_customers': BillingProviderCustomersTable;
   'billing.provider_messages': BillingProviderMessagesTable;
   'billing.rates': BillingRatesTable;

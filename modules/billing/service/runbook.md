@@ -79,6 +79,20 @@ Money came in and nothing was given, because it doesn't fit. The log line and `b
 
 Both end at the provider a subscription that the payment started and nothing here holds, so it never renews. A renewal paid after its end (`paid_after_end`) is refunded by its invoice (below).
 
+## Run a promo campaign
+
+`POST /v1/ops/billing/promo-campaigns` with `name` (the customer reads it on the receipt), `kind` and what it gives. It gives nothing before it has a code: `POST …/{id}/codes` with a `code` of your own to print on a flyer, or `count` for new ones nobody can guess, each with `max_uses: 1` to hand out one by one. `org_id` makes a code work for one organization only.
+
+- **How it goes**: `GET …/promo-campaigns` counts the uses, with `held` for checkouts that are open now. `GET …/{id}/redemptions` says who.
+- **Stop it**: `PATCH …/{id}` with `{ "stopped": true }`. `false` starts it again. `ends_at` and `max_uses` can change too; what it gives can't, so make another campaign for other terms.
+- **A code got out**: `DELETE …/{id}/codes/{code}` switches that one off for good.
+
+Whoever used a code keeps what it gave. To end that too, end the plan (below) or put the discount's customer on another tier with them.
+
+## A customer says their promo code doesn't work
+
+The answer never says why, because it would help somebody who guesses. Look at the campaign: not started, ended, stopped, or `used` plus `held` at `max_uses`; the code: switched off, used up, or another organization's. `This code doesn't go with what you chose` is about the tier or the period: a discount for a number of monthly payments goes with no yearly plan, and none goes with a pack. After 10 tries in an hour everything is refused for up to an hour.
+
 ## Pay money back
 
 `GET /v1/ops/billing/invoices?org_id=…` has every payment with what is left of it (`refundable`) and what the rules give back of a pack (`refund_offer`: its unused credits' share of the price, for 90 days). `POST /v1/ops/billing/invoices/{id}/refund` with `{ "reason" }` pays the offer back, and with `amount_minor` (cents, before sales tax) that amount instead. The tax goes back in proportion. The customer reads the reason on the credit note.

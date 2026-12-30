@@ -99,6 +99,7 @@ export function accountView<S>(
     held_until: heldUntil?.toISOString() ?? null,
     grace_ends_at: effect.graceEndsAt?.toISOString() ?? null,
     paid_until: effect.paidUntil?.toISOString() ?? null,
+    free_until: account.freeUntil?.toISOString() ?? null,
     subscription,
   };
 }

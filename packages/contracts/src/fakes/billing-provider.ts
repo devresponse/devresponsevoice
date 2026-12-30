@@ -76,9 +76,8 @@ interface Customer {
 
 interface Subscription extends Omit<SubscriptionRecord, 'lines'> {
   sold: SoldLine[];
+  /** Its `payments` are those that are left. */
   discount: SaleDiscount | null;
-  /** How many payments the discount has been on. */
-  discounted: number;
   /** The day of the month it started on, which a short month doesn't move. */
   anchor: Date;
 }
@@ -345,8 +344,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
         paused: false,
         endedAt: null,
         lastChargeId: null,
-        discount: request.discount,
-        discounted: 1,
+        discount: oneLess(request.discount),
         anchor: now,
       });
       checkout.subscriptionId = id;
@@ -397,10 +395,8 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     subscription.period = { start: end, end: nextEnd(subscription.anchor, end, interval) };
     this.#tell('subscription', subscriptionId);
     if (subscription.paused) return null;
-    const { discount } = subscription;
-    const runs = discount !== null && (discount.payments === null || subscription.discounted < discount.payments);
-    if (runs) subscription.discounted += 1;
-    const amount = discounted(sumOf(subscription.sold), runs ? discount : null);
+    const amount = discounted(sumOf(subscription.sold), subscription.discount);
+    subscription.discount = oneLess(subscription.discount);
     const charge = this.#newCharge(subscription.customerId, amount, null, { subscriptionId });
     this.#tell('charge', charge.id);
     return charge.id;
@@ -559,7 +555,9 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     }
     for (const { item } of terms.lines) this.#sell(item);
     const before = JSON.stringify(subscriptionRecord(subscription));
+    const { discount } = terms;
     Object.assign(subscription, { sold: [...terms.lines], cancels: terms.cancel, paused: terms.paused });
+    if (discount === null || subscription.discount?.id !== discount.id) subscription.discount = discount;
     if (JSON.stringify(subscriptionRecord(subscription)) !== before) this.#tell('subscription', id);
     return subscriptionRecord(subscription);
   }
@@ -615,7 +613,7 @@ function signature(secret: string, at: string, body: string): string {
 const copy = <T extends object>(record: T | undefined): T | null => (record === undefined ? null : { ...record });
 
 function subscriptionRecord(subscription: Subscription): SubscriptionRecord {
-  const { sold, discount: _discount, discounted: _discounted, anchor: _anchor, ...record } = subscription;
+  const { sold, discount: _discount, anchor: _anchor, ...record } = subscription;
   return {
     ...record,
     period: { ...record.period },
@@ -630,6 +628,12 @@ function sumOf(lines: readonly SoldLine[]): Money {
   if (first === undefined) throw new Error('no lines');
   const amountMinor = lines.reduce((sum, { item, quantity }) => sum + item.amount.amountMinor * quantity, 0);
   return { amountMinor, currency: first.item.amount.currency };
+}
+
+/** The discount after one more payment with it. */
+function oneLess(discount: SaleDiscount | null): SaleDiscount | null {
+  if (discount === null || discount.payments === null) return discount;
+  return discount.payments <= 1 ? null : { ...discount, payments: discount.payments - 1 };
 }
 
 function discounted(amount: Money, discount: SaleDiscount | null): Money {

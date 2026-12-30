@@ -28,13 +28,17 @@
 | `src/payments/disputes.ts` | A payment its cardholder disputes at the bank |
 | `src/payments/operator.ts` | Every organization's orders and invoices for an operator, an order in review, and ending a plan |
 | `src/payments/messages.ts` | The provider's signed messages, and the job that asks when none came |
-| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, changes and invoices; `/v1/ops/billing/…`: the catalog and the providers, accounts, managed plans, trials, gifts, orders, invoices and refunds; `/hooks/billing/{provider}` |
+| `src/promos/terms.ts` | What a code gives: which prices a discount goes with, and what it takes off |
+| `src/promos/codes.ts` | Finding a code, counting the tries, and holding and using it under the campaign's lock |
+| `src/promos/redeem.ts` | A code that stands by itself: bonus credits, a longer trial, a tier at no charge |
+| `src/promos/campaigns.ts` | The operator's campaigns, their codes, and who used them |
+| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, promo codes, changes and invoices; `/v1/ops/billing/…`: the catalog and the providers, accounts, managed plans, trials, gifts, promo campaigns, orders, invoices and refunds; `/hooks/billing/{provider}` |
 | `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
-| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
+| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
@@ -45,6 +49,7 @@
 | `db/migrations/20261230160000_billing_enrolments.sql` | `billing.enrolments`, `billing.trials` and `billing.notices` |
 | `db/migrations/20261230180000_billing_payments.sql` | `billing.provider_customers`, `billing.subscriptions`, `billing.orders`, `billing.invoices` and `billing.provider_messages` |
 | `db/migrations/20261230190000_billing_refunds.sql` | `billing.refunds` and `billing.disputes`, what an operator did about an order, and when a business left its organization |
+| `db/migrations/20261230200000_billing_promos.sql` | `billing.promo_campaigns`, `billing.promo_codes`, `billing.promo_redemptions` and `billing.promo_attempts` |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -135,6 +140,23 @@ A payment provider is one more vendor behind an interface (contracts Q286, `Bill
 - **Refunds.** A refund is a row before the provider hears of it, and names itself there, so it is paid once however often it is asked. A pack's credits freeze when its refund starts and go when it is paid. One made at the provider by hand is copied when its message comes.
 - **Disputes.** While the bank decides, the unused credits of the payment are frozen, and so are those of each month a disputed yearly payment covers. Won, they are free again. Lost, they go, and the plan ends if the payment was for its current period.
 - **Ended from outside.** `billing.plans_due` pauses the renewals of a suspended organization and resumes them, and ends the plan of one that was deleted, or whose business lost its claim (`DELETE /v1/orgs/{id}/enrolment`), which gets the unused time back.
+
+## Promo codes
+
+A campaign says what its codes give and to whom. A code is what a person types. A redemption is one organization's use of one, with a copy of the terms it was promised, so a change to the campaign takes nothing from who has it.
+
+| Kind | Gives | Used with |
+| --- | --- | --- |
+| `discount` | A part or an amount off each payment of a tier, for so many monthly payments or for all | `promo_code` of the checkout |
+| `credits` | Bonus credits with an end of their own | `POST /v1/billing/promo-codes/redeem` |
+| `trial` | The business's one free trial, with more days | The same |
+| `plan` | A tier at no charge for some months | The same |
+
+- **The last use once.** A code is held under the lock on its campaign before a page is opened. The hold counts as a use while its order is open, and stops counting by itself when the order closes or runs out. Nothing has to give it back.
+- **The amount is ours.** The order's amount has the discount off already, the provider gets the discount to charge the same, and a payment of another amount is caught like any other. After each renewal Voice says again what is left of the discount, so a provider that counts months its own way never ends it early or late.
+- **A tier at no charge** is an account in the state `canceled` with `free_until`. It gives each month's credits, and emails go out three days before the end and on the last day. Subscribing meanwhile starts the paid month at once.
+- **Guessing.** 10 tries an hour for an organization and 20 for one person, right ones included. A code that doesn't exist, ended, is used up or belongs to another organization answers the same.
+- **Codes are secrets of a kind.** They are only in the database: never in this repository, a log line or an event.
 
 ## The API
 

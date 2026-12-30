@@ -190,6 +190,8 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['GET', '/v1/billing/credits', 'billing.account'],
   ['GET', '/v1/billing/entitlements', 'billing.entitlements'],
   ['POST', '/v1/billing/checkout', 'billing.checkout'],
+  ['POST', '/v1/billing/promo-codes/check', 'billing.checkout'],
+  ['POST', '/v1/billing/promo-codes/redeem', 'billing.checkout'],
   ['GET', '/v1/billing/orders/{id}', 'billing.checkout'],
   ['GET', '/v1/billing/change-plan', 'billing.checkout'],
   ['POST', '/v1/billing/change-plan', 'billing.checkout'],
@@ -275,6 +277,13 @@ const ENDPOINTS: ReadonlyArray<readonly [RouteMethod, string, RouteGroup]> = [
   ['POST', '/v1/ops/billing/orders/{id}/resolve', 'ops.billing.accounts'],
   ['GET', '/v1/ops/billing/invoices', 'ops.billing.accounts'],
   ['POST', '/v1/ops/billing/invoices/{id}/refund', 'ops.billing.accounts'],
+  ['GET', '/v1/ops/billing/promo-campaigns', 'ops.billing.promos'],
+  ['POST', '/v1/ops/billing/promo-campaigns', 'ops.billing.promos'],
+  ['PATCH', '/v1/ops/billing/promo-campaigns/{id}', 'ops.billing.promos'],
+  ['GET', '/v1/ops/billing/promo-campaigns/{id}/codes', 'ops.billing.promos'],
+  ['POST', '/v1/ops/billing/promo-campaigns/{id}/codes', 'ops.billing.promos'],
+  ['DELETE', '/v1/ops/billing/promo-campaigns/{id}/codes/{code}', 'ops.billing.promos'],
+  ['GET', '/v1/ops/billing/promo-campaigns/{id}/redemptions', 'ops.billing.promos'],
   ['GET', '/v1/ops/billing/margins', 'ops.billing.margins'],
   ['GET', '/v1/ops/billing/provider', 'ops.billing.provider'],
 ];
@@ -390,8 +399,8 @@ describe('every route group in 10.4 and 14.6 has a scope', () => {
 });
 
 describe('operator groups need voice.ops.* (10.4 "Scopes")', () => {
-  it('has the seventeen /v1/ops groups and the rest under /v1', () => {
-    expect(OPS_GROUPS).toHaveLength(17);
+  it('has the eighteen /v1/ops groups and the rest under /v1', () => {
+    expect(OPS_GROUPS).toHaveLength(18);
     expect(V1_GROUPS.length + OPS_GROUPS.length).toBe(ROUTE_GROUPS.length);
   });
 

@@ -36,7 +36,7 @@ async function sell(orderId: string, sold: SoldItem, customerId: string) {
     orgId: 'org_sandbox',
     customerId,
     lines: [{ item: sold, quantity: 1 }],
-    discount: { name: 'SANDBOX', off: { percent: 10 }, payments: 1 },
+    discount: { id: 'promo_sandbox', name: 'SANDBOX', off: { percent: 10 }, payments: 1 },
     tax: null,
     keepCard: true,
     returnUrl: 'https://example.com/paid',
@@ -76,9 +76,11 @@ const started = await sell(`${run}-plan`, MONTH, customerId);
 say('The first month', await read('charge', started.chargeId));
 const id = started.subscriptionId ?? '';
 try {
-  const same = { lines: [{ item: MONTH, quantity: 1 }], cancel: false, paused: false };
+  const same = { lines: [{ item: MONTH, quantity: 1 }], cancel: false, paused: false, discount: null };
+  const less = { id: `${run}-less`, name: 'SANDBOX', off: { percent: 10 }, payments: 2 };
   say('The card moved to the customer', await stripe.renewals.set(id, same));
   say('Yearly from the renewal', await stripe.renewals.set(id, { ...same, lines: [{ item: YEAR, quantity: 1 }] }));
+  say('With a discount', await stripe.renewals.set(id, { ...same, discount: less }));
   say('And back', await stripe.renewals.set(id, { ...same, cancel: true }));
   const charge = { orderId: `${run}-upgrade`, orgId: 'org_sandbox', customerId, description: 'Sandbox upgrade' };
   say('The saved card', await stripe.charge({ ...charge, amount: cad(5_000), tax: null }));

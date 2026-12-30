@@ -223,6 +223,7 @@ export const ROUTE_GROUPS = [
   'ops.events',
   'ops.billing.catalog',
   'ops.billing.accounts',
+  'ops.billing.promos',
   'ops.billing.margins',
   'ops.billing.provider',
 ] as const;
@@ -478,6 +479,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
       '/v1/billing/change-plan',
       '/v1/billing/cancel',
       '/v1/billing/trial',
+      '/v1/billing/promo-codes',
     ],
     read: BILLING_READ,
     write: BILLING_MANAGE,
@@ -562,6 +564,13 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   'ops.billing.accounts': {
     api: 'ops',
     paths: ['/v1/ops/billing/accounts', '/v1/ops/billing/gifts', '/v1/ops/billing/orders', '/v1/ops/billing/invoices'],
+    read: OPS_READ,
+    write: OPS_BILLING_MANAGE,
+    actAs: 'refused',
+  },
+  'ops.billing.promos': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/promo-campaigns'],
     read: OPS_READ,
     write: OPS_BILLING_MANAGE,
     actAs: 'refused',

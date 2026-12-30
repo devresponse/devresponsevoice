@@ -27,17 +27,22 @@ import { priceTerms } from '../catalog/catalog.ts';
 import { grantCredits } from '../credits/ledger.ts';
 import { localDate, PERIOD_SLACK_MS } from '../months.ts';
 import { addNotice } from '../notices.ts';
+import { selectRedemption, useCode } from '../promos/codes.ts';
+import { covers } from '../promos/terms.ts';
 import type { LimitsSnapshot } from '../service.ts';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import type { OpenProvider, PaymentDeps } from './deps.ts';
 import { settleDispute } from './disputes.ts';
 import { copyCharge, type InvoiceKind, type InvoiceRow } from './invoices.ts';
-import { linesAmount, packName, priceName, subscriptionLines } from './items.ts';
+import { packName, priceName } from './items.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
 import { settleRefund } from './refunds.ts';
 import {
   changeAccount,
   changeSubscription,
+  chargeOf,
+  discountAfter,
+  discountOn,
   finishSubscription,
   goOnPaid,
   liveSubscription,
@@ -359,6 +364,9 @@ async function carryOut(
     const { period } = subscription;
     const id = newPrefixedId('bsub', now.getTime());
     await scoped(tx, async (db) => {
+      const promoId = order.promo_redemption_id;
+      const promo = promoId === null ? null : await selectRedemption(db, orgId, promoId);
+      if (promo !== null) await useCode(db, orgId, promo.id, { now, orderId: order.id });
       await db
         .insertInto('billing.subscriptions')
         .values({
@@ -369,6 +377,7 @@ async function carryOut(
           provider_subscription_id: subscription.id,
           status: 'active',
           price_id: order.item_id,
+          ...discountAfter(promoId, promo?.payments ?? null),
           period_start: period.start,
           period_end: period.end,
           next_look_at: new Date(period.end.getTime() + BILLING_PAYMENTS.RENEWAL_LOOK_MS),
@@ -385,7 +394,10 @@ async function carryOut(
       const row = await liveSubscription(db, orgId);
       if (row === undefined) throw new Error('unreachable: checked under the same lock');
       const price = await priceTerms(db, limits.catalog, order.item_id);
+      const promo = await discountOn(db, row);
       await changeSubscription(db, row, {
+        // The discount ends with the tier it was for.
+        ...(promo !== null && !covers(promo, price) ? discountAfter(null, null) : {}),
         price_id: order.item_id,
         next_price_id: order.then_price_id,
         cancel_at_end: false,
@@ -546,11 +558,12 @@ async function renewalPaid(
   await scoped(tx, async (db) => {
     const wanted = nextTerms(row);
     const same = { priceId: row.price_id, extraNumbers: row.extra_numbers };
-    const cost = async (terms: typeof wanted) => linesAmount(await subscriptionLines(db, catalog, terms)).amountMinor;
     const paid = charge.amount.amountMinor;
-    const expected = await cost(wanted);
+    const next = await chargeOf(db, catalog, row, wanted);
+    const usual = await chargeOf(db, catalog, row, same);
+    const expected = next.amount.amountMinor;
     // The provider may have renewed before it heard of a change: then the change waits one more period.
-    const older = paid !== expected && row.terms_sent < row.terms_version && paid === (await cost(same));
+    const older = paid !== expected && row.terms_sent < row.terms_version && paid === usual.amount.amountMinor;
     if (paid !== expected && !older) {
       deps.logger.warn('a renewal charged another amount than ours', {
         org_id: row.org_id,
@@ -560,8 +573,13 @@ async function renewalPaid(
       });
     }
     const now = older ? same : wanted;
+    const { discount } = older ? usual : next;
+    const left = discountAfter(discount?.id ?? null, row.discount_payments);
     await changeSubscription(db, row, {
       status: 'active',
+      ...left,
+      // The provider may count the discount's months another way: it hears again what is left, or that it is over.
+      ...(row.promo_redemption_id === null ? {} : NEW_TERMS),
       price_id: now.priceId,
       extra_numbers: now.extraNumbers,
       ...(older ? {} : { next_price_id: null, next_extra_numbers: null }),

@@ -30,6 +30,7 @@ import {
   paymentsStuckJob,
   planDueJob,
   plansDueJob,
+  promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
 } from '../src/jobs.ts';
@@ -63,6 +64,7 @@ const JOBS: readonly JobDefinition[] = [
   paymentsStuckJob,
   planDueJob,
   plansDueJob,
+  promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
   emailNoticeJob,

@@ -43,3 +43,9 @@ Subscriptions are made in Stripe's `classic` billing mode. The newer `flexible` 
 ### Q10. Are methods other than cards offered?
 
 **Reading.** No, only cards (with Apple Pay and Google Pay, which are cards to Stripe). Bank debits settle days later and can fail after the credits are used. Adding one means the checkout stays `open` meanwhile, which the contract already allows.
+
+### Q11. How long does a discount stay on in Stripe?
+
+**Reading.** Stripe knows `once`, `forever` or a number of months, counted from the day the coupon is put on the subscription. We count payments. So a discount for several payments is a coupon of that many months, and every `set` says what is left: the adapter compares the end Stripe gave with the renewals it has to cover, puts a new coupon on when that would come too early or the coupon is another one, and takes it off when nothing is left. The billing service calls `set` after each renewal that had a discount.
+
+A coupon carries our redemption's ID in its own ID and in its metadata, so a repeated request finds it. Coupons are kept: Stripe's receipts name them.

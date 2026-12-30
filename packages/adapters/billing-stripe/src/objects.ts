@@ -80,12 +80,21 @@ export interface StripeInvoiceLine {
   period: { start: number; end: number };
 }
 
+export interface StripeDiscount {
+  id: string;
+  /** When a discount for some months ends; null for one that is for a payment or for good. */
+  end: number | null;
+  source: { coupon: Ref<{ id: string }> };
+}
+
 export interface StripeSubscription {
   id: string;
   status: string;
   cancel_at_period_end: boolean;
   customer: Ref<{ id: string }>;
   default_payment_method: Ref<{ id: string }>;
+  /** Only their IDs, unless asked for. */
+  discounts?: Array<string | StripeDiscount>;
   ended_at: number | null;
   items: StripeList<{
     id: string;
@@ -129,7 +138,13 @@ export interface StripeDispute {
 }
 
 /** The names of what we write on Stripe's objects. */
-export const META = { org: 'voice_org', order: 'voice_order', refund: 'voice_refund', item: 'voice_item' } as const;
+export const META = {
+  org: 'voice_org',
+  order: 'voice_order',
+  refund: 'voice_refund',
+  item: 'voice_item',
+  discount: 'voice_discount',
+} as const;
 
 export const idOf = <T extends { id: string }>(ref: Ref<T>): string | null =>
   ref == null ? null : typeof ref === 'string' ? ref : ref.id;
