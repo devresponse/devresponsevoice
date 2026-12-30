@@ -313,7 +313,9 @@ export class PostgresCodeMessageService implements CodeMessageService {
   /** A code call's webhook, with the message's ID, which the carrier's signature covers. */
   #hookUrl(origin: string, carrier: string, routeToken: string, kind: 'code-key' | 'call-status', id: string): string {
     const path = `/hooks/${encodeURIComponent(carrier)}/${encodeURIComponent(routeToken)}/${kind}`;
-    return `${origin.replace(/\/+$/, '')}${path}?${CARRIER_STATUS_URL_PARAMS.code}=${id}`;
+    const url = new URL(path, origin);
+    url.searchParams.set(CARRIER_STATUS_URL_PARAMS.code, id);
+    return url.href;
   }
 
   async deliver(orgId: string, id: string): Promise<void> {
