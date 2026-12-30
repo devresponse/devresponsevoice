@@ -5596,6 +5596,198 @@
           "created_at"
         ]
       },
+      "BillingChecks": {
+        "type": "object",
+        "properties": {
+          "last": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "requested_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 128,
+                "description": "Null for the nightly one."
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "ended_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "$ref": "#/components/schemas/BillingCheckName"
+                    },
+                    "found": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "unfinished": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Why it couldn't look at everything; null when it did."
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "found",
+                    "unfinished"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "id",
+              "requested_by",
+              "started_at",
+              "ended_at",
+              "checks"
+            ],
+            "description": "Null until the first check."
+          },
+          "top_ups_paused": {
+            "type": "boolean",
+            "description": "No organization is topped up automatically while a finding about balances or payments is open."
+          },
+          "open": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BillingFinding"
+            },
+            "description": "The open ones, the newest 100."
+          }
+        },
+        "required": [
+          "last",
+          "top_ups_paused",
+          "open",
+          "findings"
+        ]
+      },
+      "BillingCheckName": {
+        "type": "string",
+        "enum": [
+          "balances",
+          "usage",
+          "payments",
+          "catalog",
+          "plan_roles"
+        ]
+      },
+      "BillingFinding": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "check": {
+            "$ref": "#/components/schemas/BillingCheckName"
+          },
+          "kind": {
+            "type": "string",
+            "description": "Such as `lot_differs` or `payment_not_here`."
+          },
+          "subject": {
+            "type": "string",
+            "description": "The ID of the credits, call, text, charge or price it's about."
+          },
+          "org_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": {},
+            "description": "The IDs and amounts that disagree."
+          },
+          "found_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When a check last found it."
+          },
+          "accepted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "accepted_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "accepted_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "check",
+          "kind",
+          "subject",
+          "org_id",
+          "detail",
+          "found_at",
+          "seen_at",
+          "accepted_at",
+          "accepted_by",
+          "accepted_note"
+        ]
+      },
+      "FindingAccept": {
+        "type": "object",
+        "properties": {
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500,
+            "description": "What it was."
+          }
+        },
+        "required": [
+          "note"
+        ]
+      },
       "ManagedAccountPut": {
         "type": "object",
         "properties": {
@@ -20843,7 +21035,7 @@
         "tags": [
           "Operator billing"
         ],
-        "summary": "Stop asking a provider's subscribers to move; who has moved stays where they are",
+        "summary": "Stop asking a provider's subscribers to move",
         "security": [
           {
             "kitToken": []
@@ -23320,6 +23512,329 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/checks": {
+      "get": {
+        "operationId": "getBillingChecks",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "What the nightly check found",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.checks",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "responses": {
+          "200": {
+            "description": "The last check and what is open.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingChecks"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "runBillingChecks",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Run the nightly check now",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.checks",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "What the last one found; the new one takes minutes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingChecks"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/findings/{id}/accept": {
+      "post": {
+        "operationId": "acceptBillingFinding",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Accept a finding that is explained",
+        "description": "It alerts nobody until its amounts change.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.checks",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FindingAccept"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The finding, accepted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingFinding"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -59,7 +59,7 @@ export async function margins(
   }
   const month = monthOf(cycle, now);
   const until = new Date(Math.min(month.end.getTime(), now.getTime()));
-  const { sales, uses, numbers } = await withPlatform(db, (tx) =>
+  const { sales, uses, numbers, names } = await withPlatform(db, (tx) =>
     scoped(tx, async (trx) => ({
       // A payment for a period belongs to each day of it, any other to the day it was paid. What was paid
       // back, or lost to a dispute, never came.
@@ -91,8 +91,10 @@ export async function margins(
           from core.phone_numbers
          where credential_id like 'env:%' and created_at < ${until} and coalesce(released_at, ${until}) > ${month.start}
          group by org_id`.execute(trx),
+      names: await trx.selectFrom('core.orgs').select(['id', 'name']).execute(),
     })),
   );
+  const nameOf = new Map(names.map(({ id, name }) => [id as OrgId, name]));
   const orgs = new Map<OrgId, { revenue: number; cost: number }>();
   const add = (orgId: OrgId, revenue: number, cost: number) => {
     const sum = orgs.get(orgId) ?? { revenue: 0, cost: 0 };
@@ -118,6 +120,7 @@ export async function margins(
     cycle: month.cycle,
     orgs: rows.map(({ orgId, revenue, cost, margin }) => ({
       org_id: orgId,
+      org_name: nameOf.get(orgId) ?? orgId,
       revenue: money(revenue),
       cost: money(cost),
       margin: money(margin),

@@ -128,7 +128,10 @@ describe('the margins', () => {
     await count(OTHER, 'call_2', 6_000);
     at('2026-12-09T15:01:00Z');
     const { orgs } = (await answer()).body as { orgs: Json[] };
-    expect(orgs.map((row) => row.org_id)).toEqual([OTHER, ORG]);
+    expect(orgs.map((row) => [row.org_id, row.org_name])).toEqual([
+      [OTHER, `Test ${OTHER}`],
+      [ORG, `Test ${ORG}`],
+    ]);
     // A minute and a half, the person it went to, and three segments, to the cent.
     expect(await margins()).toEqual({ [OTHER]: [0, 507, -507], [ORG]: [0, 21, -21] });
   });
