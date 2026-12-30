@@ -3526,13 +3526,12 @@ export type components = {
             id: string;
             /** @description What it buys, as in `Checkout`. */
             item: string;
-            /** @enum {string} */
-            kind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+            kind: components["schemas"]["OrderKind"];
             /**
-             * @description `open` until the provider confirms the payment. Coming back from its page changes nothing by itself.
+             * @description `open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it.
              * @enum {string}
              */
-            status: "open" | "paid" | "failed" | "expired" | "canceled";
+            status: "open" | "review" | "paid" | "failed" | "expired" | "canceled";
         };
         /** @description Credits bought once. They never end while the account is open. */
         BillingPack: {
@@ -3617,11 +3616,11 @@ export type components = {
         /** @description Switching uses the vendor failover endpoints with dependency `payments`. */
         BillingProviderStatus: {
             /** @enum {string} */
-            active: "polar" | "stripe" | "paddle";
+            active: "stripe" | "authorizenet";
             providers: {
                 healthy: boolean;
                 /** @enum {string} */
-                id: "polar" | "stripe" | "paddle";
+                id: "stripe" | "authorizenet";
                 /** @enum {string} */
                 level: "coded" | "ready" | "live";
             }[];
@@ -3974,13 +3973,12 @@ export type components = {
                 id: string;
                 /** @description What it buys, as in `Checkout`. */
                 item: string;
-                /** @enum {string} */
-                kind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+                kind: components["schemas"]["OrderKind"];
                 /**
-                 * @description `open` until the provider confirms the payment. Coming back from its page changes nothing by itself.
+                 * @description `open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it.
                  * @enum {string}
                  */
-                status: "open" | "paid" | "failed" | "expired" | "canceled";
+                status: "open" | "review" | "paid" | "failed" | "expired" | "canceled";
             } | null;
             /**
              * Format: uri
@@ -4336,7 +4334,7 @@ export type components = {
             promo_code?: string;
             /**
              * Format: uri
-             * @description Where the provider's page sends the person back to.
+             * @description Where the provider's page sends the person back to. The billing screen when left out.
              */
             return_url?: string;
         };
@@ -5541,22 +5539,44 @@ export type components = {
             sort?: components["schemas"]["InboxSort"];
         };
         Invoice: {
+            /** @description Before sales tax, after any promo code. */
             amount: {
                 amount_minor: number;
                 currency: string;
             };
+            /** @description Such as `Pro, each month`. */
+            description: string;
             id: string;
             /** Format: date-time */
             issued_at: string;
-            /** @enum {string} */
-            status: "draft" | "open" | "paid" | "void" | "uncollectible";
+            /** @description What it is for. */
+            kind: components["schemas"]["OrderKind"] | "renewal";
+            /** @description The receipt's number; null until it has one. */
+            number: string | null;
+            /** Format: date-time */
+            paid_at: string | null;
+            /**
+             * Format: uri
+             * @description The provider's page to pay an open one by hand.
+             */
+            pay_url: string | null;
+            /** @description What went back, with its tax. */
+            refunded: {
+                amount_minor: number;
+                currency: string;
+            };
+            /**
+             * @description `open`: not paid yet, also when a card was refused. `void`: given up; nothing is owed.
+             * @enum {string}
+             */
+            status: "open" | "paid" | "void";
             tax: {
                 amount_minor: number;
                 currency: string;
             };
             /**
              * Format: uri
-             * @description The provider's page for the invoice.
+             * @description The provider's page for the receipt.
              */
             url: string | null;
         };
@@ -6038,6 +6058,8 @@ export type components = {
             }[];
             period: string;
         };
+        /** @enum {string} */
+        OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
         Org: {
             /** @description Where the safety net forwards calls when Voice can't answer. */
             backup_number: string | null;

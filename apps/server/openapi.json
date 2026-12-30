@@ -12322,14 +12322,7 @@
             "maxLength": 128
           },
           "kind": {
-            "type": "string",
-            "enum": [
-              "plan",
-              "upgrade",
-              "pack",
-              "top_up",
-              "extra_number"
-            ]
+            "$ref": "#/components/schemas/OrderKind"
           },
           "item": {
             "type": "string",
@@ -12339,12 +12332,13 @@
             "type": "string",
             "enum": [
               "open",
+              "review",
               "paid",
               "failed",
               "expired",
               "canceled"
             ],
-            "description": "`open` until the provider confirms the payment. Coming back from its page changes nothing by itself."
+            "description": "`open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it."
           },
           "amount": {
             "type": "object",
@@ -12387,6 +12381,16 @@
         ],
         "description": "One purchase, from the click to the payment."
       },
+      "OrderKind": {
+        "type": "string",
+        "enum": [
+          "plan",
+          "upgrade",
+          "pack",
+          "top_up",
+          "extra_number"
+        ]
+      },
       "Checkout": {
         "type": "object",
         "properties": {
@@ -12404,7 +12408,7 @@
           "return_url": {
             "type": "string",
             "format": "uri",
-            "description": "Where the provider's page sends the person back to."
+            "description": "Where the provider's page sends the person back to. The billing screen when left out."
           }
         },
         "required": [
@@ -12429,14 +12433,7 @@
                 "maxLength": 128
               },
               "kind": {
-                "type": "string",
-                "enum": [
-                  "plan",
-                  "upgrade",
-                  "pack",
-                  "top_up",
-                  "extra_number"
-                ]
+                "$ref": "#/components/schemas/OrderKind"
               },
               "item": {
                 "type": "string",
@@ -12446,12 +12443,13 @@
                 "type": "string",
                 "enum": [
                   "open",
+                  "review",
                   "paid",
                   "failed",
                   "expired",
                   "canceled"
                 ],
-                "description": "`open` until the provider confirms the payment. Coming back from its page changes nothing by itself."
+                "description": "`open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it."
               },
               "amount": {
                 "type": "object",
@@ -12565,6 +12563,31 @@
             "minLength": 1,
             "maxLength": 128
           },
+          "number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The receipt's number; null until it has one."
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrderKind"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "renewal"
+                ]
+              }
+            ],
+            "description": "What it is for."
+          },
+          "description": {
+            "type": "string",
+            "description": "Such as `Pro, each month`."
+          },
           "amount": {
             "type": "object",
             "properties": {
@@ -12580,7 +12603,8 @@
               "amount_minor",
               "currency"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "description": "Before sales tax, after any promo code."
           },
           "tax": {
             "type": "object",
@@ -12599,15 +12623,40 @@
             ],
             "additionalProperties": false
           },
+          "refunded": {
+            "type": "object",
+            "properties": {
+              "amount_minor": {
+                "type": "integer"
+              },
+              "currency": {
+                "type": "string",
+                "pattern": "^[A-Z]{3}$"
+              }
+            },
+            "required": [
+              "amount_minor",
+              "currency"
+            ],
+            "additionalProperties": false,
+            "description": "What went back, with its tax."
+          },
           "status": {
             "type": "string",
             "enum": [
-              "draft",
               "open",
               "paid",
-              "void",
-              "uncollectible"
-            ]
+              "void"
+            ],
+            "description": "`open`: not paid yet, also when a card was refused. `void`: given up; nothing is owed."
+          },
+          "pay_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "The provider's page to pay an open one by hand."
           },
           "url": {
             "type": [
@@ -12615,20 +12664,33 @@
               "null"
             ],
             "format": "uri",
-            "description": "The provider's page for the invoice."
+            "description": "The provider's page for the receipt."
           },
           "issued_at": {
             "type": "string",
+            "format": "date-time"
+          },
+          "paid_at": {
+            "type": [
+              "string",
+              "null"
+            ],
             "format": "date-time"
           }
         },
         "required": [
           "id",
+          "number",
+          "kind",
+          "description",
           "amount",
           "tax",
+          "refunded",
           "status",
+          "pay_url",
           "url",
-          "issued_at"
+          "issued_at",
+          "paid_at"
         ]
       },
       "Drill": {
@@ -12864,9 +12926,8 @@
           "active": {
             "type": "string",
             "enum": [
-              "polar",
               "stripe",
-              "paddle"
+              "authorizenet"
             ]
           },
           "providers": {
@@ -12877,9 +12938,8 @@
                 "id": {
                   "type": "string",
                   "enum": [
-                    "polar",
                     "stripe",
-                    "paddle"
+                    "authorizenet"
                   ]
                 },
                 "level": {
