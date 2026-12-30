@@ -3264,9 +3264,10 @@
                   "instant_answers",
                   "emails",
                   "emails_received",
-                  "amd"
+                  "amd",
+                  "product_work"
                 ],
-                "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
+                "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow."
               },
               "quantity": {
                 "type": "integer",
@@ -3286,10 +3287,17 @@
                   "module",
                   "id"
                 ],
-                "description": "What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`)."
+                "description": "What it was: a call (`calls`), a text (`sms`), a chat message (`chat`), a mail (`email`) or work of another product (`billing`)."
               },
               "free": {
                 "$ref": "#/components/schemas/FreeReason"
+              },
+              "note": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What another product's work was for; null otherwise."
               },
               "uncharged_credits": {
                 "type": "number",
@@ -3301,6 +3309,7 @@
               "quantity",
               "source",
               "free",
+              "note",
               "uncharged_credits"
             ],
             "description": "Set on a `use`."
@@ -9333,6 +9342,113 @@
           "locale"
         ]
       },
+      "ProductHold": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "held",
+              "settled",
+              "released"
+            ]
+          },
+          "credits": {
+            "type": "number",
+            "minimum": 0,
+            "description": "What was held."
+          },
+          "charged": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "What the work took; null until it is settled. Less than was asked when it was settled after `expires_at` and less was left."
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "org_id",
+          "status",
+          "credits",
+          "charged",
+          "purpose",
+          "expires_at",
+          "created_at"
+        ],
+        "description": "Credits set aside for another product's own AI work."
+      },
+      "ProductHoldCreate": {
+        "type": "object",
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The business's organization, which the product enrolled."
+          },
+          "credits": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "description": "The most the work may cost. What it costs is said once it is done."
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "What the work is, in words the business reads in its credit history, such as `Page text in French`. Nothing about its customers."
+          },
+          "seconds": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 86400,
+            "default": 900,
+            "description": "How long the work may take. The credits come back by themselves after it."
+          }
+        },
+        "required": [
+          "org_id",
+          "credits",
+          "purpose"
+        ]
+      },
+      "ProductHoldSettle": {
+        "type": "object",
+        "properties": {
+          "credits": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 1000,
+            "description": "What the work cost, at most what was held."
+          }
+        },
+        "required": [
+          "credits"
+        ]
+      },
       "OpsOrgPage": {
         "type": "object",
         "properties": {
@@ -9924,9 +10040,10 @@
                     "instant_answers",
                     "emails",
                     "emails_received",
-                    "amd"
+                    "amd",
+                    "product_work"
                   ],
-                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
+                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow."
                 },
                 "vendor": {
                   "type": "string"
@@ -11057,9 +11174,10 @@
                     "instant_answers",
                     "emails",
                     "emails_received",
-                    "amd"
+                    "amd",
+                    "product_work"
                   ],
-                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow."
+                  "description": "Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow."
                 },
                 "paid_by": {
                   "type": "string",
@@ -32591,6 +32709,385 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/holds": {
+      "post": {
+        "operationId": "createProductHold",
+        "tags": [
+          "Enrolments"
+        ],
+        "summary": "Set credits aside for the product's own AI work for a business",
+        "description": "All of them or none: `conflict` when the organization has fewer left, `not_allowed` when it is suspended, `not_found` when the product didn't enrol it.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "enrolments",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.enrolments.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductHoldCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The credits are held.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductHold"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/holds/{id}/settle": {
+      "post": {
+        "operationId": "settleProductHold",
+        "tags": [
+          "Enrolments"
+        ],
+        "summary": "Charge what the work cost and give the rest back",
+        "description": "The same again changes nothing. `conflict` when the credits were released, or charged otherwise.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "enrolments",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.enrolments.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductHoldSettle"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The hold as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductHold"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/billing/holds/{id}/release": {
+      "post": {
+        "operationId": "releaseProductHold",
+        "tags": [
+          "Enrolments"
+        ],
+        "summary": "Give the credits back: the work didn't happen",
+        "description": "The same again changes nothing. `conflict` when they were charged.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "enrolments",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.enrolments.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The hold as it is now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductHold"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {

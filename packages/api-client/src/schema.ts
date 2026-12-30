@@ -649,6 +649,66 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/holds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Set credits aside for the product's own AI work for a business
+         * @description All of them or none: `conflict` when the organization has fewer left, `not_allowed` when it is suspended, `not_found` when the product didn't enrol it.
+         */
+        post: operations["createProductHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/holds/{id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Give the credits back: the work didn't happen
+         * @description The same again changes nothing. `conflict` when they were charged.
+         */
+        post: operations["releaseProductHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/holds/{id}/settle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Charge what the work cost and give the rest back
+         * @description The same again changes nothing. `conflict` when the credits were released, or charged otherwise.
+         */
+        post: operations["settleProductHold"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/invoices": {
         parameters: {
             query?: never;
@@ -6308,13 +6368,15 @@ export type components = {
             use: {
                 free: components["schemas"]["FreeReason"];
                 /**
-                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow.
                  * @enum {string}
                  */
-                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd" | "product_work";
+                /** @description What another product's work was for; null otherwise. */
+                note: string | null;
                 /** @description In the unit of its kind. Below 0 on a correction that counts fewer. */
                 quantity: number;
-                /** @description What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`). */
+                /** @description What it was: a call (`calls`), a text (`sms`), a chat message (`chat`), a mail (`email`) or work of another product (`billing`). */
                 source: {
                     id: string;
                     module: string;
@@ -6782,10 +6844,10 @@ export type components = {
         OpsUsage: {
             lines: {
                 /**
-                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow.
                  * @enum {string}
                  */
-                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd" | "product_work";
                 org_id: string;
                 /** @enum {string} */
                 paid_by: "deployment" | "org";
@@ -6949,6 +7011,39 @@ export type components = {
             status: number;
             title: string;
             type: string;
+        };
+        /** @description Credits set aside for another product's own AI work. */
+        ProductHold: {
+            /** @description What the work took; null until it is settled. Less than was asked when it was settled after `expires_at` and less was left. */
+            charged: number | null;
+            /** Format: date-time */
+            created_at: string;
+            /** @description What was held. */
+            credits: number;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            org_id: string;
+            purpose: string;
+            /** @enum {string} */
+            status: "held" | "settled" | "released";
+        };
+        ProductHoldCreate: {
+            /** @description The most the work may cost. What it costs is said once it is done. */
+            credits: number;
+            /** @description The business's organization, which the product enrolled. */
+            org_id: string;
+            /** @description What the work is, in words the business reads in its credit history, such as `Page text in French`. Nothing about its customers. */
+            purpose: string;
+            /**
+             * @description How long the work may take. The credits come back by themselves after it.
+             * @default 900
+             */
+            seconds: number;
+        };
+        ProductHoldSettle: {
+            /** @description What the work cost, at most what was held. */
+            credits: number;
         };
         PromoCampaign: {
             /** @description Off each payment; null for a discount in percent. */
@@ -7454,10 +7549,10 @@ export type components = {
         Usage: {
             lines: {
                 /**
-                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, answering-machine checks (`amd`), and pieces of work of another DevResponse product, such as AlloPages (`product_work`). The list may grow.
                  * @enum {string}
                  */
-                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd" | "product_work";
                 /** @enum {string} */
                 paid_by: "deployment" | "org";
                 quantity: number;
@@ -10750,6 +10845,249 @@ export interface operations {
             };
             /** @description The token lacks the permissions this request needs. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createProductHold: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductHoldCreate"];
+            };
+        };
+        responses: {
+            /** @description The credits are held. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductHold"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    releaseProductHold: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The hold as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductHold"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    settleProductHold: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductHoldSettle"];
+            };
+        };
+        responses: {
+            /** @description The hold as it is now. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductHold"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
