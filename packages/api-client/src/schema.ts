@@ -693,6 +693,46 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/promo-codes/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * What a promo code gives, without using it
+         * @description A wrong, ended or used-up code answers `invalid_input`, always the same. 10 codes an hour can be tried for an organization, and 20 by one person.
+         */
+        post: operations["checkPromoCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/promo-codes/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Use a promo code for bonus credits, a longer trial or a plan at no charge
+         * @description A discount goes in the checkout's `promo_code` instead. A wrong, ended or used-up code answers `invalid_input`, always the same. 10 codes an hour can be tried for an organization, and 20 by one person.
+         */
+        post: operations["redeemPromoCode"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/billing/trial": {
         parameters: {
             query?: never;
@@ -2459,6 +2499,93 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/promo-campaigns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Promo campaigns with how often their codes were used, newest first */
+        get: operations["listPromoCampaigns"];
+        put?: never;
+        /** Start a promo campaign. Nobody can use it before it has a code */
+        post: operations["createPromoCampaign"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/promo-campaigns/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Stop a campaign, start it again, or change its end or its number of uses */
+        patch: operations["patchPromoCampaign"];
+        trace?: never;
+    };
+    "/v1/ops/billing/promo-campaigns/{id}/codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A campaign's codes, newest first */
+        get: operations["listPromoCodes"];
+        put?: never;
+        /** Add a code of your own to a campaign, or new ones nobody can guess */
+        post: operations["createPromoCodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/promo-campaigns/{id}/codes/{code}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Switch one code off for good. What it gave stays */
+        delete: operations["disablePromoCode"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/promo-campaigns/{id}/redemptions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Who used a campaign's codes, newest first */
+        get: operations["listPromoRedemptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/provider": {
         parameters: {
             query?: never;
@@ -3552,6 +3679,11 @@ export type components = {
             features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys" | "one_time_codes")[];
             /**
              * Format: date-time
+             * @description Set while a promo code gives the tier at no charge, which ends then by itself. The state is `canceled`.
+             */
+            free_until: string | null;
+            /**
+             * Format: date-time
              * @description A payment failed: the tier is kept until then, and outbound calls pause at once.
              */
             grace_ends_at: string | null;
@@ -3593,6 +3725,19 @@ export type components = {
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             /** @description What the organization pays for its tier; null on Free, on a trial and on an agreed tier. */
             subscription: {
+                /** @description The promo code's discount, which `next_amount` has off already. It ends when a plan starts that the code doesn't go with. */
+                discount: {
+                    /** @description Off each payment; null for a discount in percent. */
+                    amount_off: {
+                        amount_minor: number;
+                        currency: string;
+                    } | null;
+                    /** @description What the receipt calls it. */
+                    name: string;
+                    /** @description How many more payments it comes off; null for all of them. */
+                    payments_left: number | null;
+                    percent_off: number | null;
+                } | null;
                 /**
                  * Format: date-time
                  * @description When a canceled plan ends; null otherwise.
@@ -4521,6 +4666,7 @@ export type components = {
         Checkout: {
             /** @description What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it. */
             item: string;
+            /** @description A code that takes money off a plan. It is held for this purchase while the page is open. */
             promo_code?: string;
             /**
              * Format: uri
@@ -6519,6 +6665,219 @@ export type components = {
             status: number;
             title: string;
             type: string;
+        };
+        PromoCampaign: {
+            /** @description Off each payment; null for a discount in percent. */
+            amount_off: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            /** @description How many codes it has. */
+            codes: number;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            credits: number | null;
+            /** @description How long bonus credits last, or how long the trial is. */
+            days: number | null;
+            /** Format: date-time */
+            ends_at: string | null;
+            id: string;
+            kind: components["schemas"]["PromoKind"];
+            /** @description Of all its codes together; null for no limit. */
+            max_uses: number | null;
+            /** @description For how long that plan is at no charge. */
+            months: number | null;
+            /** @description What the receipt calls it. */
+            name: string;
+            new_subscribers_only: boolean;
+            /** @description A discount: off how many monthly payments, the first included; null for every payment. */
+            payments: number | null;
+            percent_off: number | null;
+            /** @description A discount: the periods; null for both. */
+            periods: ("month" | "year")[] | null;
+            /** @description The `key` of the plan at no charge. */
+            plan: string | null;
+            /** @description A discount: the plans it goes with; null for all. */
+            plans: string[] | null;
+            /** Format: date-time */
+            starts_at: string;
+            /**
+             * Format: date-time
+             * @description Set while its codes are switched off.
+             */
+            stopped_at: string | null;
+            uses: components["schemas"]["PromoUses"];
+            uses_per_org: number;
+        };
+        PromoCampaignPage: {
+            items: components["schemas"]["PromoCampaign"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
+        /** @description What a campaign gives never changes. Who has it keeps it, whatever is changed here. */
+        PromoCampaignPatch: {
+            /** Format: date-time */
+            ends_at?: string | null;
+            max_uses?: number | null;
+            /** @description Switches its codes off, or on again. */
+            stopped?: boolean;
+        };
+        /** @description `discount` takes `percent_off` or `amount_off`, and may take `payments`, `plans` and `periods`. `credits` takes `credits` and `days`, `trial` takes `days`, `plan` takes `plan` and `months`. */
+        PromoCampaignPost: {
+            /** @description Off each payment. */
+            amount_off?: {
+                amount_minor: number;
+                currency: string;
+            };
+            credits?: number;
+            /** @description How long bonus credits last, or the trial's length: 60 at most. */
+            days?: number;
+            /**
+             * Format: date-time
+             * @description Never, when left out.
+             */
+            ends_at?: string;
+            kind: components["schemas"]["PromoKind"];
+            max_uses?: number;
+            months?: number;
+            /** @description What customers see, on the page to pay and on the receipt. */
+            name: string;
+            /**
+             * @description Only for organizations that never had a paid plan.
+             * @default false
+             */
+            new_subscribers_only: boolean;
+            /** @description A discount: off so many monthly payments. Left out: off every payment. Yearly plans take only those. */
+            payments?: number;
+            percent_off?: number;
+            periods?: ("month" | "year")[];
+            /** @description The `key` of the plan at no charge. */
+            plan?: string;
+            /** @description A discount: the `key` of each plan it goes with. */
+            plans?: string[];
+            /**
+             * Format: date-time
+             * @description Now, when left out.
+             */
+            starts_at?: string;
+            /** @default 1 */
+            uses_per_org: number;
+        };
+        PromoCheck: {
+            /** @description As it was typed: spaces, hyphens and small letters are fine. */
+            code: string;
+            /** @description What the person is about to buy: the `id` of a plan's price, for `first_payment`. */
+            item?: string;
+        };
+        PromoCode: {
+            code: string;
+            /** Format: date-time */
+            created_at: string;
+            created_by: string;
+            /** Format: date-time */
+            disabled_at: string | null;
+            id: string;
+            max_uses: number | null;
+            /** @description The one organization it works for; null for any. */
+            org_id: string | null;
+            uses: components["schemas"]["PromoUses"];
+        };
+        PromoCodePage: {
+            items: components["schemas"]["PromoCode"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
+        PromoCodes: {
+            items: components["schemas"]["PromoCode"][];
+        };
+        PromoCodesPost: {
+            /** @description 6 to 32 letters and digits. Left out: new ones nobody can guess. */
+            code?: string;
+            /**
+             * @description How many new ones.
+             * @default 1
+             */
+            count: number;
+            /** @description Of each code, besides the campaign's own limit. */
+            max_uses?: number;
+            /** @description The one organization they work for. */
+            org_id?: string;
+        };
+        /**
+         * @description `discount`: money off a plan, at the checkout. `credits`: bonus credits. `trial`: a longer free trial. `plan`: a plan at no charge for some months.
+         * @enum {string}
+         */
+        PromoKind: "discount" | "credits" | "trial" | "plan";
+        /** @description What a promo code gives this organization. */
+        PromoOffer: {
+            /** @description Off each payment; null for a discount in percent. */
+            amount_off: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            credits: number | null;
+            /** @description How long bonus credits last, or how long the trial is. */
+            days: number | null;
+            /**
+             * Format: date-time
+             * @description The last moment to use the code; null for no end.
+             */
+            ends_at: string | null;
+            /** @description What the first payment of `item` is with the discount, before sales tax; null without one. */
+            first_payment: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            kind: components["schemas"]["PromoKind"];
+            /** @description For how long that plan is at no charge. */
+            months: number | null;
+            /** @description What the receipt calls it. */
+            name: string;
+            /** @description A discount: off how many monthly payments, the first included; null for every payment. */
+            payments: number | null;
+            percent_off: number | null;
+            /** @description A discount: the periods; null for both. */
+            periods: ("month" | "year")[] | null;
+            /** @description The `key` of the plan at no charge. */
+            plan: string | null;
+            /** @description A discount: the plans it goes with; null for all. */
+            plans: string[] | null;
+        };
+        PromoRedeem: {
+            /** @description As it was typed: spaces, hyphens and small letters are fine. */
+            code: string;
+        };
+        PromoRedeemed: {
+            account: components["schemas"]["BillingAccount"];
+            given: components["schemas"]["PromoOffer"];
+        };
+        PromoRedemption: {
+            code: string;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            order_id: string | null;
+            org_id: string;
+            org_name: string;
+            redeemed_by: string;
+            /**
+             * @description `held`: for a checkout that is open.
+             * @enum {string}
+             */
+            status: "held" | "used";
+            /** Format: date-time */
+            used_at: string | null;
+        };
+        PromoRedemptionPage: {
+            items: components["schemas"]["PromoRedemption"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
+        PromoUses: {
+            /** @description For checkouts that are open now. They count too. */
+            held: number;
+            used: number;
         };
         Refund: {
             /** @description Before sales tax. */
@@ -10233,6 +10592,168 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BillingPortal"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    checkPromoCode: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoCheck"];
+            };
+        };
+        responses: {
+            /** @description What it gives. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoOffer"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    redeemPromoCode: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoRedeem"];
+            };
+        };
+        responses: {
+            /** @description The account, with what the code gave. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoRedeemed"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
@@ -20448,6 +20969,521 @@ export interface operations {
             };
             /** @description A request with this Idempotency-Key is still running. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPromoCampaigns: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of campaigns. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoCampaignPage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createPromoCampaign: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoCampaignPost"];
+            };
+        };
+        responses: {
+            /** @description The campaign. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoCampaign"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchPromoCampaign: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoCampaignPatch"];
+            };
+        };
+        responses: {
+            /** @description The campaign. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoCampaign"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPromoCodes: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of codes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoCodePage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createPromoCodes: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoCodesPost"];
+            };
+        };
+        responses: {
+            /** @description The new codes. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoCodes"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    disablePromoCode: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Switched off. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listPromoRedemptions: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of uses. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PromoRedemptionPage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
