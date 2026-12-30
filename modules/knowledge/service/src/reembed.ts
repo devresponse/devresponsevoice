@@ -8,7 +8,8 @@
 // embedder's vectors while n keeps answering, by keyword only, since its vectors can't be compared with
 // the question's (src/search.ts). Writes made meanwhile go to both (src/processing.ts,
 // src/fact-chunks.ts). Once every chunk has its vector in n+1, the organization flips: n+1 becomes
-// `active`, n is `retired`, and n's vectors are deleted. Documents stay `ready` and send no events;
+// `active`, n is `retired`, and n's vectors are deleted. Documents stay `ready` and send no events, but one
+// that loses its keyword-only warning (Q43);
 // `search_index.progress` shows the rebuild on the operator's stream (contracts Q27).
 //
 // The same run mends a generation of the active embedder that lacks some vectors, such as a document
@@ -28,9 +29,11 @@ import { domain, type Services } from '@devresponse/voice-api-kit';
 import { DOC_PROGRESS_EVENT_MIN_INTERVAL_MS, type OrgTransaction } from '@devresponse/voice-contracts';
 import { sql } from 'kysely';
 import { kdb, withKnowledge, withKnowledgePlatform } from './db.ts';
+import { emitDocument, updateDocument } from './documents.ts';
 import { POSTGRES_INDEX } from './generations.ts';
 import { orgState } from './org-state.ts';
 import { type ChunkRef, queueUpserts, retireExternalSpaces, startExternalGeneration } from './outbox.ts';
+import { KEYWORD_ONLY_WARNING } from './processing.ts';
 import { isVector, vectorText } from './vectors.ts';
 
 /** Chunks per embedding request, as document processing sends them. */
@@ -362,6 +365,26 @@ async function fillPass(
 }
 
 /**
+ * Takes the keyword-only warning (src/processing.ts; QUESTIONS.md Q43) off the organization's documents,
+ * once every chunk holds its vector.
+ */
+async function clearKeywordOnly(s: Services, tx: OrgTransaction): Promise<void> {
+  const rows = await db(tx)
+    .selectFrom('knowledge.docs')
+    .select(['id', 'warnings'])
+    .where('status', '=', 'ready')
+    .where(sql<boolean>`warnings @> ${JSON.stringify([KEYWORD_ONLY_WARNING])}::jsonb`)
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  for (const row of rows) {
+    const warnings = (row.warnings as string[]).filter((warning) => warning !== KEYWORD_ONLY_WARNING);
+    const updated = await updateDocument(tx, row.id, { warnings });
+    await emitDocument(domain(s, 'events'), tx, 'knowledge_document.updated', updated);
+  }
+}
+
+/**
  * Ends a pass: when every chunk of the organization holds its vector in the generation, a building one
  * becomes the active one and the one it replaces is retired (7.6 "Each organization flips to n+1 once
  * its counts match, and n is dropped"); an active one only records its counts.
@@ -379,6 +402,7 @@ async function finish(
     if (row === undefined || row.status === 'retired' || row.fingerprint !== fingerprint) return 'superseded';
     const counts = await countGeneration(tx, row.generation);
     if (counts.embedded < counts.total) return 'missing';
+    await clearKeywordOnly(s, tx);
     if (row.status === 'active' && embedded === 0 && row.verified_at !== null) return 'complete';
 
     if (row.status === 'building') {

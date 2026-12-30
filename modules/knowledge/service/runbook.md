@@ -24,6 +24,10 @@ Every switch of the embeddings, automatic or an operator's, queues `knowledge.re
 
 Its chunk is rewritten with each change and found by keyword at once; its vector comes from the `knowledge.embed_fact` job, keyed by the fact (QUESTIONS.md Q21). Look for that job in `GET /v1/ops/jobs`: it retries 5 times while the embedder fails, and a failed one can be retried by ID. FAQs and services saved before search was built get their chunk from the next daily drift run (04:13 UTC), and that run queues the organization's re-embed for any chunk still without its vector (QUESTIONS.md Q34).
 
+## A document is `ready` with a warning that it is found by its words only
+
+The embedder failed while the document was processed (QUESTIONS.md Q43). The log line `document saved by keyword only` names the cause: `auth` means the OpenAI key is missing or wrong, `quota` that its account has no credit. Fix that, then `POST /v1/ops/search-index/orgs/{id}/resync` queues the organization's re-embed at once; otherwise its own retries or the next daily drift run do. The warning goes once every chunk has its vector.
+
 ## A document stays `processing`
 
 At stage `indexing` with progress 100, it is saved and waits for the active external index to confirm its chunks (QUESTIONS.md Q16): see "The search index outbox is behind". Otherwise, look at its `attempts` and `error` (`GET /v1/knowledge/documents/{id}`). With `stage` `extracting` and a `progress` set, it waits for the OCR queue (`knowledge.ocr`), which works one document at a time per runner; check that queue's age in `GET /v1/ops/jobs`. A retryable error (`embedding_unavailable`, `ocr_failed`, `internal_error`) is retried by the job up to 3 times, then the document fails and an admin may reprocess it. If the job went to the dead letters without settling the document (QUESTIONS.md Q18), retry the job by ID, or set nothing by hand: the daily drift job fails a document unchanged for a day as `processing_timeout` (`knowledge.document_stuck`), and an admin may then reprocess it (Q30).

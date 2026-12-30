@@ -1,5 +1,5 @@
-// PDF (7.7 "Text extraction"): unpdf's pdf.js reads each page's text layer in reading order, one
-// line per text line, so a table row stays on one line and a price beside its service.
+// PDF (7.7 "Text extraction"): unpdf's pdf.js reads each page's text layer, which layout.ts
+// lays out one line per text line, a table row's cells apart, so a price stays beside its service.
 // pdf-inspector checks every page (not a sample) and flags those without a usable text layer, which
 // go back flagged `needsOcr` for the OCR queue; a page whose text layer pdf.js finds empty is flagged
 // too. The page count is checked before any page is read. A locked PDF is `encrypted_file`.
@@ -8,6 +8,7 @@
 // would load, and with images capped at `maxImagePixels`.
 
 import type { DocErrorCode, ParseLimits } from '@devresponse/voice-contracts';
+import { layoutPage } from './layout.ts';
 import { hasText, normalizeText } from './normalize.ts';
 
 export class PdfRefused extends Error {
@@ -34,7 +35,6 @@ export interface PdfPageProxy {
 
 interface TextItem {
   str: string;
-  hasEOL: boolean;
   transform: number[];
   width: number;
   height: number;
@@ -96,7 +96,7 @@ export async function readPdf(bytes: Uint8Array, limits: ParseLimits): Promise<P
       let text = '';
       try {
         const page = await doc.getPage(n);
-        text = normalizeText(lines((await page.getTextContent()).items));
+        text = normalizeText(textOf((await page.getTextContent()).items));
         page.cleanup();
       } catch {
         warnings.push(`page ${n}: the text layer can't be read`);
@@ -121,35 +121,21 @@ async function inspect(bytes: Uint8Array): Promise<Set<number>> {
   }
 }
 
-/**
- * Text items in content order, one line per text line: a line break where pdf.js marks one or where
- * the baseline moves, a space where items on one line are apart.
- */
-function lines(items: ReadonlyArray<TextItem | { type: string }>): string {
-  let out = '';
-  let last: { y: number; endX: number; height: number } | null = null;
-  for (const item of items) {
-    if (!('str' in item)) continue;
-    const x = item.transform[4] ?? 0;
-    const y = item.transform[5] ?? 0;
-    if (last !== null) {
-      const tolerance = Math.max(1, Math.min(last.height, item.height || last.height) * 0.5);
-      if (Math.abs(y - last.y) > tolerance) out += '\n';
-      else if (
-        x - last.endX > Math.max(0.5, (item.height || last.height) * 0.15) &&
-        !/\s$/.test(out) &&
-        item.str !== ''
-      ) {
-        out += ' ';
-      }
-    }
-    out += item.str;
-    if (item.hasEOL) {
-      out += '\n';
-      last = null;
-    } else {
-      last = { y, endX: x + item.width, height: item.height > 0 ? item.height : 10 };
-    }
-  }
-  return out;
+/** The page's text items, laid out line by line (layout.ts). Marked-content entries carry no text. */
+function textOf(items: ReadonlyArray<TextItem | { type: string }>): string {
+  return layoutPage(
+    items.flatMap((item) =>
+      'str' in item
+        ? [
+            {
+              str: item.str,
+              x: item.transform[4] ?? 0,
+              y: item.transform[5] ?? 0,
+              width: item.width,
+              height: item.height,
+            },
+          ]
+        : [],
+    ),
+  );
 }

@@ -148,3 +148,8 @@ mammoth decodes every part as UTF-8. The parts it reads as they are, not rewritt
 
 Tables nested in tables are read once each: a table's own rows and cells become its Markdown, and a table inside a cell is part of that cell's text. Reading every descendant row and cell of every table took cubic time (200 nested tables, a few kilobytes, took 19 s) and repeated the inner text in every outer table.
 
+### Q24. How is a PDF page's text laid out?
+
+**Design.** 7.7 "Text extraction" wants one table row per line. It doesn't say how a row's cells, footnote marks or wrapped labels read.
+
+**Reading.** As the current product reads PDFs (Yuri, 30 December 2026: "use very similar parser that we use in lobby stack"), by the rules in `src/child/layout.ts`: cells split by more than 7 PDF units (more for text over 10 points, whose word spaces are wider) are written with ` | `; a small raised mark is a footnote (`$25,000 [^2]`), where it used to fuse into the amount (`$25,0002`); a row's values stay on its label's first line when the label wraps; a blank line marks a new column or paragraph. The words OCR finds go through the same rules. The rest of the parser stays Voice's own, because it is stricter than the current product's: a child process per file, the ZIP and XML checks, OCR page by page, and Word tables kept as tables.

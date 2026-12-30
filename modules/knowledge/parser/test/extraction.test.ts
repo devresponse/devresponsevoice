@@ -37,8 +37,8 @@ async function textOf(bytes: Uint8Array, type: 'pdf' | 'docx' | 'txt' | 'md'): P
 describe('extraction corpus (16 "Extraction quality")', () => {
   it('reads a born-digital PDF page by page, a table row per line, French accents intact', async () => {
     const [first, second] = await textOf(textPdf(), 'pdf');
-    expect(first?.split('\n')).toContain('Whitening 350 dollars');
-    expect(second?.split('\n')).toContain('Chauffe-eau (installation) 1 299,00 $');
+    expect(first?.split('\n')).toContain('Whitening | 350 dollars');
+    expect(second?.split('\n')).toContain('Chauffe-eau (installation) | 1 299,00 $');
     expect(second).toContain('Nettoyage dentaire : 120 $ par visite, ouvert le samedi');
   });
 

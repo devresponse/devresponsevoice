@@ -275,3 +275,9 @@ No `deletions` row per document: the organization's own record covers them.
 - the drift job leaves out its steps that would embed, 2 (FAQ and service chunks) and 5 (chunks without the active embedder's vector). Steps 1 (stuck documents), 3 (unanswered questions past the retention, which the deletion doesn't suspend) and 4 (orphaned files) still run, and 6 has nothing to compare (Q38).
 
 Once its purge starts, the drift job leaves the organization out altogether (Q41). Should the kit's status of the organization become `active` again, the next drift run finds the chunks without the active embedder's vector and queues its re-embed (Q34), and the sweep starts its spaces in any external index (Q39). An organization that is only suspended, by the kit or by the operator, is kept current: it may come back.
+
+### Q43. What becomes of a document while the embedder fails?
+
+**Design.** 7.7 "Errors" lists `embedding_unavailable` as retryable: the document fails once its retries are used up. The failure table (13) says of an embeddings provider that is down: "Keyword search alone until switched".
+
+**Reading.** The document becomes `ready`, by keyword. Failing it threw away text already read, though keyword search needs no embedder and FAQs already answer that way until their vector exists (Q21). When a batch fails, the chunks left are saved without a vector, `KEYWORD_ONLY_WARNING` joins the document's `warnings`, and the organization's re-embed is queued in the same transaction. That run retries for about a day, the daily drift job queues it again (Q34), and once every chunk has its vector it takes the warning off and sends `knowledge_document.updated`. `embedding_unavailable` remains for a document that must be confirmed in an active external index, which takes a chunk only with its vector (Q16), and for an embeddings switch in the middle of a document.

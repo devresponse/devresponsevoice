@@ -32,6 +32,8 @@ import type { z } from 'zod';
 import { CHUNK_MAX_TOKENS, chunkLanguage, chunkPages } from '../src/chunking.ts';
 import { kdb, withKnowledge, withKnowledgePlatform } from '../src/db.ts';
 import { ocrDocumentJob, processDocumentJob } from '../src/jobs.ts';
+import { KEYWORD_ONLY_WARNING } from '../src/processing.ts';
+import { reembedOrg } from '../src/reembed.ts';
 import { routes } from '../src/routes.ts';
 import { clearUploads, seedUpload } from './support.ts';
 
@@ -482,19 +484,22 @@ describe('processing a document', () => {
 
   it('keeps a retryable failure inside processing, fails it on the last attempt, and reprocesses it', async () => {
     const id = await create(await upload(ORG_A, PRICE_LIST));
-    embedder.failNext('unavailable');
+    extractor.failNext('internal_error');
     await expect(process(id, ORG_A, 1)).rejects.toThrow();
     const retrying = await call('GET', `/v1/knowledge/documents/${id}`, 'admin');
     expect(retrying.body).toMatchObject({
       status: 'processing',
-      error: { code: 'embedding_unavailable', retryable: true, stage: 'embedding' },
+      error: { code: 'internal_error', retryable: true, stage: 'extracting' },
     });
     // The last attempt fails the document; reprocess queues it again.
-    embedder.failNext('unavailable');
+    extractor.failNext('internal_error');
     await process(id, ORG_A, processDocumentJob.retry.limit + 1);
     const failed = await call('GET', `/v1/knowledge/documents/${id}`, 'admin');
     expect(failed.body.status).toBe('failed');
-    expect(failed.body.error).toMatchObject({ code: 'embedding_unavailable', retryable: true });
+    expect(failed.body.error).toMatchObject({ code: 'internal_error', retryable: true });
+    // The message promises another try only while there is one.
+    expect(retrying.body.error.message).toContain('It will be tried again');
+    expect(failed.body.error.message).not.toContain('It will be tried again');
     const reprocess = await call('POST', `/v1/knowledge/documents/${id}/reprocess`, 'admin');
     expect(reprocess.status).toBe(202);
     expect(reprocess.body).toMatchObject({ status: 'queued', error: null });
@@ -502,10 +507,36 @@ describe('processing a document', () => {
     expect(sent.filter((s) => s.name === 'knowledge.process' && s.inTx)).toHaveLength(2);
     await process(id);
     expect((await call('GET', `/v1/knowledge/documents/${id}`, 'admin')).body.status).toBe('ready');
-    // The saved extraction is reused: the parser read the file once.
-    expect(extractor.calls).toHaveLength(1);
     const last = docEvents(id).at(-1)?.data as { attempts: number };
     expect(last.attempts).toBe(3);
+  });
+
+  it('makes the document ready by keyword when the embedder fails, warns, and queues the vectors (Q43)', async () => {
+    const id = await create(await upload(ORG_A, PRICE_LIST));
+    sent = [];
+    embedder.failNext('auth');
+    await process(id);
+    const doc = await call('GET', `/v1/knowledge/documents/${id}`, 'admin');
+    expect(doc.body).toMatchObject({
+      status: 'ready',
+      error: null,
+      warnings: [KEYWORD_ONLY_WARNING],
+      counts: { pages: 2, ocr_pages: 0, chunks: 2 },
+    });
+    expect(trail(id).at(-1)).toBe('ready:ready');
+    const vectors = await withKnowledge(database.db, ORG_A, (tx) =>
+      kdb(tx).selectFrom('knowledge.vectors').select(['generation', 'fingerprint', 'embedding']).execute(),
+    );
+    expect(vectors).toEqual([
+      { generation: 1, fingerprint: embedder.fingerprint, embedding: null },
+      { generation: 1, fingerprint: embedder.fingerprint, embedding: null },
+    ]);
+    expect(sent).toEqual([{ name: 'knowledge.reembed_org', data: { orgId: ORG_A }, key: ORG_A, inTx: true }]);
+    // The embedder answers again: the re-embed adds the vectors, and the warning goes.
+    expect(await reembedOrg(services, ORG_A)).toMatchObject({ outcome: 'complete', embedded: 2 });
+    const mended = await call('GET', `/v1/knowledge/documents/${id}`, 'admin');
+    expect(mended.body).toMatchObject({ status: 'ready', warnings: [] });
+    expect(trail(id).at(-1)).toBe('updated:ready');
   });
 
   it('stops when the document is deleted while it waits, and saves no chunk', async () => {
