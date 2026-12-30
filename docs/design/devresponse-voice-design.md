@@ -933,7 +933,7 @@ Every UI, the CLI and every integration use these endpoints and nothing else ([1
 | Campaigns | `POST/GET /v1/campaigns`; `POST …/contacts` (with `consent_source`); `POST …/start\|pause\|cancel`; `GET …/results` |
 | Appointments | CRUD; `reminder_call: true`; `GET /v1/appointments/{id}` also lists the changes callers asked for that wait for the staff (`change_requests`) |
 | Messages | List; update status; `GET /v1/messages/{id}/recording` (a safety-net voicemail's recording: redirects to a signed URL valid 5 minutes) |
-| Dashboard | `GET /v1/dashboard?days=` (1 to 90, default 7): totals of calls, chats, appointments, messages, contacts, agents and setup in the organization's time zone, with the same span before for comparison, counted once so the screen, the API and the MCP tool agree (NF-21). Each section needs the permission of what it counts, and is null without it |
+| Dashboard | `GET /v1/dashboard?days=` (1 to 90, default 7): totals of calls, chats, texts, emails, inbox conversations that need action, appointments, messages, contacts, agents and setup in the organization's time zone, with the same span before for comparison, counted once so the screen, the API and the MCP tool agree (NF-21). Each section needs the permission of what it counts, and is null without it |
 | Usage | `GET /v1/usage?period=` (per vendor and payer) |
 | Billing | `/v1/billing/*` and `/v1/ops/billing/*` ([14.6](#146-billing-api)) |
 | Webhooks | CRUD; delivery log and replay (API keys are issued in the kit) |
