@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { orgTrunkName, usePublicOrigin } from '../src/numbers.ts';
 import { keepOrgTrunks } from '../src/org-trunks.ts';
 import { caller, type TestApi, testApi } from './api-harness.ts';
-import { asOrg, asPlatform, ManualClock, madeUp } from './helpers.ts';
+import { asOrg, asPlatform, ManualClock, madeUp, memoryLogger } from './helpers.ts';
 
 const database = useTestDatabase();
 const ORG = 'org_numbers_a';
@@ -307,6 +307,29 @@ describe('/v1/numbers', () => {
       { adapter: 'twilio', account: 'default', ok: false },
     ]);
     expect(failover.samples.map((s) => (s.ok ? null : s.failure))).toEqual(['invalid_request', 'unavailable']);
+  });
+
+  it('writes down why the carrier failed, without the number, while the customer only reads to try again', async () => {
+    managed(ORG, 2);
+    const { lines, logger } = memoryLogger();
+    api.services.logger = logger;
+    carrier.failNext('searchNumbers', 'auth');
+    const search = await api.call('GET', '/v1/numbers/available?country=CA', 'buyer');
+    expect(search.status).toBe(503);
+    expect(search.body.detail).toBe("The carrier couldn't list numbers just now. Try again in a minute.");
+    expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+19995550100' })).status).toBe(409);
+    expect(lines.map(({ level, msg, org_id, carrier: at, kind }) => ({ level, msg, org_id, at, kind }))).toEqual([
+      { level: 'warn', msg: "the carrier couldn't list numbers", org_id: ORG, at: 'twilio', kind: 'auth' },
+      {
+        level: 'warn',
+        msg: "the carrier couldn't sell that number",
+        org_id: ORG,
+        at: 'twilio',
+        kind: 'invalid_request',
+      },
+    ]);
+    expect(lines.every((line) => typeof line.error_message === 'string' && line.error_message !== '')).toBe(true);
+    expect(JSON.stringify(lines)).not.toContain('9995550100');
   });
 
   it('releases a number in the account that holds it, and treats one already gone as released', async () => {

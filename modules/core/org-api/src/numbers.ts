@@ -24,7 +24,7 @@ import {
   type TrunkRef,
   VendorError,
 } from '@devresponse/voice-contracts';
-import { newId } from '@devresponse/voice-core';
+import { errorReason, newId } from '@devresponse/voice-core';
 import { type CorePhoneNumbersTable, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Selectable, sql } from 'kysely';
 import { core } from './db.ts';
@@ -92,8 +92,12 @@ function isCountry(value: string): value is Country {
   return (COUNTRIES as readonly string[]).includes(value);
 }
 
-/** Maps a carrier's failure to the API's answer: the request's fault is 409, the carrier's 503. */
-export function carrierProblem(error: unknown, what: string): unknown {
+/**
+ * Maps a carrier's failure to the API's answer: the request's fault is 409, the carrier's 503. The
+ * customer reads only that it didn't work, so the reason goes to the log: a refused key would
+ * otherwise look like a carrier that is busy for a minute.
+ */
+export function carrierProblem(s: Services, orgId: string, error: unknown, what: string): unknown {
   if (error instanceof OwnCarrierUnavailableError) {
     return new DomainError(
       'unavailable',
@@ -102,6 +106,13 @@ export function carrierProblem(error: unknown, what: string): unknown {
     );
   }
   if (!(error instanceof VendorError)) return error;
+  s.logger.warn(`the carrier couldn't ${what}`, {
+    org_id: orgId,
+    carrier: error.adapter,
+    kind: error.kind,
+    status: error.status,
+    error_message: errorReason(error),
+  });
   if (error.kind === 'invalid_request' || error.kind === 'not_found') {
     return new DomainError('conflict', `The carrier refused to ${what}. Pick another number and try again.`, {
       cause: error,
@@ -130,7 +141,7 @@ export async function searchAvailable(
     );
     return found.slice(0, query.limit);
   } catch (error) {
-    throw carrierProblem(error, 'list numbers');
+    throw carrierProblem(s, orgId, error, 'list numbers');
   }
 }
 
@@ -373,7 +384,7 @@ export async function buyNumber(
       { orgId: orgId as OrgId },
     );
   } catch (error) {
-    throw carrierProblem(error, 'sell that number');
+    throw carrierProblem(s, orgId, error, 'sell that number');
   }
   const { carrier, credential, trunk } = purchase;
   const bought = { numberId: purchase.numberId };
@@ -460,7 +471,7 @@ export async function releaseNumber(s: Services, orgId: string, id: string): Pro
       }
     }
   } catch (error) {
-    throw carrierProblem(error, 'release that number');
+    throw carrierProblem(s, orgId, error, 'release that number');
   }
   await withOrg(s.db, orgId, (tx) =>
     core(tx, (db) => db.deleteFrom('core.phone_numbers').where('id', '=', row.id).execute()),
