@@ -5596,6 +5596,93 @@
           "created_at"
         ]
       },
+      "Margins": {
+        "type": "object",
+        "properties": {
+          "cycle": {
+            "type": "string",
+            "format": "date"
+          },
+          "orgs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "org_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "org_name": {
+                  "type": "string"
+                },
+                "revenue": {
+                  "type": "object",
+                  "properties": {
+                    "amount_minor": {
+                      "type": "integer"
+                    },
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    }
+                  },
+                  "required": [
+                    "amount_minor",
+                    "currency"
+                  ],
+                  "additionalProperties": false
+                },
+                "cost": {
+                  "type": "object",
+                  "properties": {
+                    "amount_minor": {
+                      "type": "integer"
+                    },
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    }
+                  },
+                  "required": [
+                    "amount_minor",
+                    "currency"
+                  ],
+                  "additionalProperties": false
+                },
+                "margin": {
+                  "type": "object",
+                  "properties": {
+                    "amount_minor": {
+                      "type": "integer"
+                    },
+                    "currency": {
+                      "type": "string",
+                      "pattern": "^[A-Z]{3}$"
+                    }
+                  },
+                  "required": [
+                    "amount_minor",
+                    "currency"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "org_id",
+                "org_name",
+                "revenue",
+                "cost",
+                "margin"
+              ]
+            }
+          }
+        },
+        "required": [
+          "cycle",
+          "orgs"
+        ]
+      },
       "BillingChecks": {
         "type": "object",
         "properties": {
@@ -15120,89 +15207,6 @@
           "started_at",
           "ended_at"
         ]
-      },
-      "Margins": {
-        "type": "object",
-        "properties": {
-          "cycle": {
-            "type": "string",
-            "format": "date"
-          },
-          "orgs": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "org_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "revenue": {
-                  "type": "object",
-                  "properties": {
-                    "amount_minor": {
-                      "type": "integer"
-                    },
-                    "currency": {
-                      "type": "string",
-                      "pattern": "^[A-Z]{3}$"
-                    }
-                  },
-                  "required": [
-                    "amount_minor",
-                    "currency"
-                  ],
-                  "additionalProperties": false
-                },
-                "cost": {
-                  "type": "object",
-                  "properties": {
-                    "amount_minor": {
-                      "type": "integer"
-                    },
-                    "currency": {
-                      "type": "string",
-                      "pattern": "^[A-Z]{3}$"
-                    }
-                  },
-                  "required": [
-                    "amount_minor",
-                    "currency"
-                  ],
-                  "additionalProperties": false
-                },
-                "margin": {
-                  "type": "object",
-                  "properties": {
-                    "amount_minor": {
-                      "type": "integer"
-                    },
-                    "currency": {
-                      "type": "string",
-                      "pattern": "^[A-Z]{3}$"
-                    }
-                  },
-                  "required": [
-                    "amount_minor",
-                    "currency"
-                  ],
-                  "additionalProperties": false
-                }
-              },
-              "required": [
-                "org_id",
-                "revenue",
-                "cost",
-                "margin"
-              ]
-            }
-          }
-        },
-        "required": [
-          "cycle",
-          "orgs"
-        ]
       }
     },
     "parameters": {}
@@ -23496,6 +23500,107 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromoRedemptionPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/margins": {
+      "get": {
+        "operationId": "getMargins",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Revenue from the ledger and costs, per organization",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.margins",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.read",
+              "voice.ops.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "format": "date",
+              "description": "A month's first day; this month when left out."
+            },
+            "required": false,
+            "description": "A month's first day; this month when left out.",
+            "name": "cycle",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The margins.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Margins"
                 }
               }
             }
@@ -47212,107 +47317,6 @@
           },
           "409": {
             "description": "A request with this Idempotency-Key is still running.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "The request failed validation, or a header is missing or malformed; see errors.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "429": {
-            "description": "Too many requests from this token source; see Retry-After.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "default": {
-            "description": "Any other error, as problem+json.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/v1/ops/billing/margins": {
-      "get": {
-        "operationId": "getMargins",
-        "tags": [
-          "Operator billing"
-        ],
-        "summary": "Revenue from the ledger and costs, per organization",
-        "security": [
-          {
-            "kitToken": []
-          }
-        ],
-        "x-voice-scope": {
-          "group": "ops.billing.margins",
-          "rule": {
-            "kind": "any",
-            "permissions": [
-              "voice.ops.read",
-              "voice.ops.manage"
-            ]
-          },
-          "act_as": "refused",
-          "act_as_rule": null
-        },
-        "parameters": [
-          {
-            "schema": {
-              "type": "string",
-              "format": "date",
-              "description": "A month's first day; this month when left out."
-            },
-            "required": false,
-            "description": "A month's first day; this month when left out.",
-            "name": "cycle",
-            "in": "query"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "The margins.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Margins"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "No token, or an invalid or expired one.",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Problem"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "The token lacks the permissions this request needs.",
             "content": {
               "application/problem+json": {
                 "schema": {
