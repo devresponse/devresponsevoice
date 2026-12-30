@@ -218,6 +218,7 @@ export const ROUTE_GROUPS = [
   'ops.credentials',
   'ops.usage',
   'ops.chat',
+  'ops.qr',
   'ops.jobs',
   'ops.calls',
   'ops.dncl',
@@ -550,6 +551,8 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   'ops.usage': { api: 'ops', paths: ['/v1/ops/usage'], read: OPS_READ, write: null, actAs: 'refused' },
   /** 21.4 "Operators": the free AI replies are an allowance, so a change is a billing change (14.9). */
   'ops.chat': { api: 'ops', paths: ['/v1/ops/chat'], read: OPS_READ, write: OPS_BILLING_MANAGE, actAs: 'refused' },
+  /** 22.3: whose a printed code is, and blocking one that leads to a harmful page. */
+  'ops.qr': { api: 'ops', paths: ['/v1/ops/qr'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   'ops.jobs': { api: 'ops', paths: ['/v1/ops/jobs'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   'ops.calls': { api: 'ops', paths: ['/v1/ops/calls'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },
   'ops.dncl': { api: 'ops', paths: ['/v1/ops/dncl'], read: OPS_READ, write: OPS_MANAGE, actAs: 'refused' },

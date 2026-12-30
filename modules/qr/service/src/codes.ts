@@ -41,6 +41,15 @@ export interface CodeView extends Selectable<QrCodesTable> {
 
 const notFound = () => new DomainError('not_found', 'No QR code with that ID in this organization.');
 
+/** Who changes something, and what Voice's own addresses are. */
+export interface ChangeContext {
+  actor: string;
+  origin: string;
+  /** Host names that serve /q/, or did. */
+  ownHosts: ReadonlySet<string>;
+  now: Date;
+}
+
 export function newSlug(): string {
   let slug = '';
   for (let i = 0; i < QR_SLUG_LENGTH; i++) slug += QR_SLUG_ALPHABET.charAt(randomInt(QR_SLUG_ALPHABET.length));
@@ -52,15 +61,21 @@ export function destination(row: Pick<CodeView, 'target' | 'target_url' | 'profi
   return row.target === 'url' ? row.target_url : row.profile_url;
 }
 
+/** What the paper holds: the origin the code was made with. `origin` is today's, for one older than the column. */
+export function scanUrl(row: Pick<CodeView, 'origin' | 'slug'>, origin: string): string {
+  return `${row.origin ?? origin}/q/${row.slug}`;
+}
+
 export function codeJson(row: CodeView, origin: string) {
   return {
     id: row.id,
     name: row.name,
-    scan_url: `${origin}/q/${row.slug}`,
+    scan_url: scanUrl(row, origin),
     target: row.target,
     target_url: row.target_url,
-    opens_url: row.enabled ? destination(row) : null,
+    opens_url: row.enabled && row.blocked_at === null ? destination(row) : null,
     enabled: row.enabled,
+    blocked: row.blocked_at !== null,
     sign: {
       template: row.template,
       size: row.size,
@@ -84,14 +99,29 @@ export function codeEtag(json: ReturnType<typeof codeJson>): string {
   return etagOf(json, { name, target, target_url, enabled, sign, updated_at });
 }
 
+/** An address's host name as it is looked up: a dot at the end says nothing new. */
+export const hostOf = (url: URL): string => url.hostname.replace(/\.$/, '');
+
+/** Whether the path is a code's, however it is written: `/%71/`, `//q/`. */
+function isCodePath(path: string): boolean {
+  let plain = path;
+  try {
+    plain = decodeURIComponent(path);
+  } catch {
+    // Not UTF-8: no server reads it as /q/.
+  }
+  return /^\/+q\//i.test(plain);
+}
+
 /**
  * The address to keep for one a person typed. A code that opens another code's address could go round in
- * circles, so Voice's own are refused.
+ * circles, so Voice's own are refused, on every host that serves them.
  */
-function checkedUrl(field: string, text: string, origin: string): string {
+function checkedUrl(field: string, text: string, { ownHosts }: Pick<ChangeContext, 'ownHosts'>): string {
   const url = qrTargetUrl(text);
   if (url === null) throw new DomainError('invalid_input', `${field} is not a web address.`);
-  if (url.startsWith(`${new URL(origin).origin}/q/`)) {
+  const parsed = new URL(url);
+  if (ownHosts.has(hostOf(parsed)) && isCodePath(parsed.pathname)) {
     throw new DomainError('invalid_input', `${field} is the address of a QR code. Give the page it opens instead.`);
   }
   return url;
@@ -163,8 +193,7 @@ export async function createCode(
   tx: OrgTransaction,
   orgId: OrgId,
   input: CodeInput,
-  origin: string,
-  now: Date,
+  context: ChangeContext,
 ): Promise<CodeView> {
   requireUrl(input.target, input.target_url);
   const id = newId('qrCode');
@@ -190,21 +219,21 @@ export async function createCode(
         slug: newSlug(),
         name: input.name,
         target: input.target,
-        target_url: input.target_url === null ? null : checkedUrl('target_url', input.target_url, origin),
+        target_url: input.target_url === null ? null : checkedUrl('target_url', input.target_url, context),
         enabled: input.enabled,
+        origin: context.origin,
         ...input.sign,
       })
       .execute();
   });
-  return getCode(tx, id, now);
+  return getCode(tx, id, context.now);
 }
 
 export async function updateCode(
   tx: OrgTransaction,
   row: CodeView,
   change: CodeChange,
-  origin: string,
-  now: Date,
+  context: ChangeContext,
 ): Promise<CodeView> {
   requireUrl(change.target ?? row.target, change.target_url === undefined ? row.target_url : change.target_url);
   const { sign, target_url, ...rest } = change;
@@ -212,12 +241,30 @@ export async function updateCode(
     Object.entries({
       ...rest,
       ...sign,
-      target_url: typeof target_url === 'string' ? checkedUrl('target_url', target_url, origin) : target_url,
+      target_url: typeof target_url === 'string' ? checkedUrl('target_url', target_url, context) : target_url,
     }).filter(([, value]) => value !== undefined),
   );
   if (Object.keys(set).length === 0) return row;
   await scoped(tx, (trx) => trx.updateTable('qr.codes').set(set).where('id', '=', row.id).execute());
-  return getCode(tx, row.id, now);
+  const changed = await getCode(tx, row.id, context.now);
+  if (changed.target !== row.target || changed.target_url !== row.target_url) {
+    await scoped(tx, (trx) =>
+      trx
+        .insertInto('qr.target_changes')
+        .values({
+          org_id: row.org_id,
+          code_id: row.id,
+          actor: context.actor,
+          old_target: row.target,
+          old_url: row.target_url,
+          new_target: changed.target,
+          new_url: changed.target_url,
+          at: context.now,
+        })
+        .execute(),
+    );
+  }
+  return changed;
 }
 
 /** The row stays, so nobody is ever given an address that is on somebody's paper. */
@@ -225,22 +272,48 @@ export async function deleteCode(tx: OrgTransaction, id: string, now: Date): Pro
   await scoped(tx, (trx) => trx.updateTable('qr.codes').set({ deleted_at: now }).where('id', '=', id).execute());
 }
 
-export async function getSettings(tx: OrgTransaction, lock = false): Promise<{ profile_url: string | null }> {
-  const row = await scoped(tx, (trx) => {
-    const query = trx.selectFrom('qr.org_settings').select('profile_url');
-    return (lock ? query.forUpdate() : query).executeTakeFirst();
+/** The settings. For a change, `lock` holds off every other one, also the first, which has no row to lock yet. */
+export async function getSettings(
+  tx: OrgTransaction,
+  lock?: { orgId: OrgId },
+): Promise<{ profile_url: string | null }> {
+  const row = await scoped(tx, async (trx) => {
+    if (lock !== undefined) {
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`qr.org_settings:${lock.orgId}`}, 0))`.execute(trx);
+    }
+    return trx.selectFrom('qr.org_settings').select('profile_url').executeTakeFirst();
   });
   return { profile_url: row?.profile_url ?? null };
 }
 
-export async function setProfileUrl(tx: OrgTransaction, orgId: OrgId, typed: string | null, origin: string) {
-  const profile_url = typed === null ? null : checkedUrl('profile_url', typed, origin);
-  await scoped(tx, (trx) =>
-    trx
+export async function setProfileUrl(
+  tx: OrgTransaction,
+  orgId: OrgId,
+  old: string | null,
+  typed: string | null,
+  context: ChangeContext,
+) {
+  const profile_url = typed === null ? null : checkedUrl('profile_url', typed, context);
+  if (profile_url === old) return { profile_url };
+  await scoped(tx, async (trx) => {
+    await trx
       .insertInto('qr.org_settings')
       .values({ org_id: orgId, profile_url })
       .onConflict((oc) => oc.column('org_id').doUpdateSet({ profile_url }))
-      .execute(),
-  );
+      .execute();
+    await trx
+      .insertInto('qr.target_changes')
+      .values({
+        org_id: orgId,
+        code_id: null,
+        actor: context.actor,
+        old_target: null,
+        old_url: old,
+        new_target: null,
+        new_url: profile_url,
+        at: context.now,
+      })
+      .execute();
+  });
   return { profile_url };
 }

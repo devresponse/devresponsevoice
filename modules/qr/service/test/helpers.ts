@@ -7,7 +7,7 @@ import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, inModule, withPlatform } from '@devresponse/voice-db';
 import type { TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import { routes } from '../src/routes.ts';
-import { type QrRuntime, setQrRuntime } from '../src/runtime.ts';
+import { type QrRuntime, qrRuntime, setQrRuntime } from '../src/runtime.ts';
 import { scoped } from '../src/scope.ts';
 
 export const ORG_A = 'org_a';
@@ -32,7 +32,7 @@ export interface Harness {
   /** A code of `orgId` that opens https://www.example.com/menu, with `fields` instead. */
   // biome-ignore lint/suspicious/noExplicitAny: as above
   code(orgId?: string, fields?: Record<string, unknown>): Promise<any>;
-  /** Opens a printed address, as a phone does. */
+  /** Opens a printed address, as a phone does, and has the scan written. */
   scan(url: string, init?: RequestInit): Promise<Response>;
 }
 
@@ -98,7 +98,9 @@ export function harness(database: Pick<TestDatabaseHandle, 'db'>, runtime: Parti
       return made.body;
     },
     async scan(url, init) {
-      return app.request(url, init);
+      const answer = await app.request(url, init);
+      await qrRuntime(services).scans.flush();
+      return answer;
     },
   };
   return self;
@@ -110,6 +112,7 @@ export async function clearCodes(database: Pick<TestDatabaseHandle, 'db'>): Prom
     scoped(tx, async (trx) => {
       await trx.deleteFrom('qr.codes').execute();
       await trx.deleteFrom('qr.org_settings').execute();
+      await trx.deleteFrom('qr.target_changes').execute();
     }),
   );
   for (const id of [ORG_A, ORG_B]) await setOrg(database, id, { kit_status: 'active', operator_suspended_at: null });

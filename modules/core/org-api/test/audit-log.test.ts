@@ -4,9 +4,10 @@
 
 import { createApiApp, createRouter, type KitTokenVerifier, opsPlatform } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
+import { withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { afterEach, beforeAll, describe, expect, it } from '@devresponse/voice-testing';
-import { auditRow, createAuditLog } from '../src/audit-log.ts';
+import { auditRow, createAuditLog, qrCodeOrg } from '../src/audit-log.ts';
 import { routes } from '../src/routes.ts';
 import { asOrg, asPlatform, servicesFor, silentLogger } from './helpers.ts';
 
@@ -20,6 +21,12 @@ beforeAll(async () => {
   for (const id of [ORG, OTHER, OPERATOR]) await database.seedOrg(id);
   await asOrg(database, OTHER, 'core', (db) =>
     db.insertInto('core.agents').values({ id: 'agt_audit_b', org_id: OTHER, name: 'Front desk' }).execute(),
+  );
+  await asOrg(database, OTHER, 'qr', (db) =>
+    db
+      .insertInto('qr.codes')
+      .values({ id: 'qrc_audit_b', org_id: OTHER, slug: 'abcdefghjk', name: 'Door', target: 'profile' })
+      .execute(),
   );
   await asOrg(database, OTHER, 'calls', async (db) => {
     await db
@@ -170,6 +177,23 @@ describe('the audit log writer', () => {
       [OTHER, '/v1/ops/calls/{id}/hangup', 'call_audit_b'],
       [null, '/v1/ops/health', null],
     ]);
+  });
+
+  it("records an operator's block of a printed code under the code's organization", async () => {
+    const row = auditRow({
+      caller: CALLERS.operator as KitCaller,
+      orgId: OPERATOR,
+      actAs: false,
+      method: 'PATCH',
+      status: 200,
+      at: NOW,
+      path: '/v1/ops/qr/codes/ABCDEFGHJK',
+      route: '/v1/ops/qr/codes/{slug}',
+      params: { slug: 'ABCDEFGHJK' },
+      group: 'ops.qr',
+    });
+    expect(await withPlatform(database.db, (tx) => qrCodeOrg(tx, 'abcdefghjk'))).toBe(OTHER);
+    expect(row).toMatchObject({ org_id: null, qr_slug: 'abcdefghjk', target_id: 'ABCDEFGHJK', module: 'qr' });
   });
 
   it("shows an organization its own rows only (12; AGENTS.md 'Tenant isolation')", async () => {

@@ -1,4 +1,4 @@
-import { QR_LIMITS } from '@devresponse/voice-contracts';
+import { type OrgId, QR_LIMITS } from '@devresponse/voice-contracts';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -66,6 +66,7 @@ describe('/v1/qr/codes', () => {
   });
 
   it('takes any web page, and nothing else', async () => {
+    h = harness(database, { ownHosts: new Set(['voice.example.test', 'voice-api.example.test']) });
     const answer = (target_url: unknown) =>
       h.as(ORG_A, 'POST', '/v1/qr/codes', { name: 'Door', target: 'url', target_url });
     for (const [typed, kept] of [
@@ -90,6 +91,13 @@ describe('/v1/qr/codes', () => {
       `https://example.com/${'a'.repeat(QR_LIMITS.URL_MAX_CHARS)}`,
       // Another code, or itself, could go round in circles.
       `${ORIGIN}/q/abcdefghjk`,
+      `${ORIGIN.replace('https', 'http')}/q/abcdefghjk`,
+      `${ORIGIN}./q/abcdefghjk`,
+      `${ORIGIN}:8443/%71/abcdefghjk`,
+      `${ORIGIN}//q/abcdefghjk`,
+      'https://voice-api.example.test/q/abcdefghjk',
+      // 1,020 characters that become more than 2,000 once encoded.
+      `https://example.com/${'メ'.repeat(1_000)}`,
       null,
     ]) {
       expect([typed, (await answer(typed)).status]).toEqual([typed, 422]);
@@ -131,6 +139,35 @@ describe('/v1/qr/codes', () => {
     await h.code();
   });
 
+  it('keeps the address a code was made with when the origin changes', async () => {
+    const { id, scan_url } = await h.code();
+    const moved = harness(database, { origin: 'https://go.example.test' });
+    expect((await moved.as(ORG_A, 'GET', `/v1/qr/codes/${id}`)).body.scan_url).toBe(scan_url);
+    expect((await moved.code()).scan_url).toMatch(/^https:\/\/go\.example\.test\/q\//);
+  });
+
+  it('refuses a name Postgres could not store', async () => {
+    const made = await h.as(ORG_A, 'POST', '/v1/qr/codes', { name: 'a\0b', target: 'profile' });
+    expect(made.status).toBe(422);
+  });
+
+  it('keeps where a code and the public page led before', async () => {
+    const { id } = await h.code();
+    await h.as(ORG_A, 'PATCH', `/v1/qr/codes/${id}`, { target_url: 'https://other.example/' });
+    await h.as(ORG_A, 'PATCH', `/v1/qr/codes/${id}`, { name: 'Window' });
+    await h.as(ORG_A, 'PATCH', '/v1/qr/settings', { profile_url: 'https://www.example.com/p/maple' });
+    const kept = await withOrg(database.db, ORG_A as OrgId, (tx) =>
+      scoped(tx, (trx) =>
+        trx.selectFrom('qr.target_changes').select(['code_id', 'actor', 'old_url', 'new_url']).orderBy('id').execute(),
+      ),
+    );
+    const actor = `usr_${ORG_A}`;
+    expect(kept).toEqual([
+      { code_id: id, actor, old_url: 'https://www.example.com/menu', new_url: 'https://other.example/' },
+      { code_id: null, actor, old_url: null, new_url: 'https://www.example.com/p/maple' },
+    ]);
+  });
+
   it('answers 503 on a server that knows no public address', async () => {
     const lost = harness(database, { origin: undefined });
     const answer = await lost.as(ORG_A, 'POST', '/v1/qr/codes', { name: 'A', target: 'profile' });
@@ -156,6 +193,48 @@ describe('/v1/qr/settings', () => {
   });
 });
 
+describe('two first changes of the settings at once', () => {
+  it('let only one of them through', async () => {
+    const { etag } = await h.as(ORG_A, 'GET', '/v1/qr/settings');
+    const set = (page: string) =>
+      h.as(ORG_A, 'PATCH', '/v1/qr/settings', { profile_url: `https://example.com/${page}` }, { 'if-match': etag });
+    const answers = await Promise.all([set('a'), set('b')]);
+    expect(answers.map((answer) => answer.status).sort()).toEqual([200, 412]);
+  });
+});
+
+describe('/v1/ops/qr/codes/{slug}', () => {
+  it('finds whose a printed code is, and blocks it so that its organization cannot lift the block', async () => {
+    const { id, scan_url } = await h.code();
+    const path = `/v1/ops/qr/codes/${scan_url.split('/').at(-1)}`;
+    const own = `/v1/qr/codes/${id}`;
+    expect((await h.as(ORG_A, 'GET', path)).status).toBe(403);
+    h.permissions = ['voice.ops.read'];
+    expect((await h.as(ORG_B, 'GET', path.toUpperCase().replace(/^.*\//, '/v1/ops/qr/codes/'))).body).toMatchObject({
+      id,
+      org_id: ORG_A,
+      scan_url,
+      opens_url: 'https://www.example.com/menu',
+      blocked_at: null,
+    });
+    expect((await h.as(ORG_B, 'PATCH', path, { blocked: true })).status).toBe(403);
+    expect((await h.as(ORG_B, 'GET', '/v1/ops/qr/codes/2222222222')).status).toBe(404);
+    expect((await h.as(ORG_B, 'GET', '/v1/ops/qr/codes/a%00b')).status).toBe(404);
+    h.permissions = ['voice.ops.manage'];
+    const blocked = await h.as(ORG_B, 'PATCH', path, { blocked: true });
+    expect(blocked.body.blocked_at).toBe(h.now.toISOString());
+
+    h.permissions = ['voice.agents.manage'];
+    const tried = await h.as(ORG_A, 'PATCH', own, { enabled: true, target_url: 'https://other.example/' });
+    expect(tried.body).toMatchObject({ enabled: true, blocked: true, opens_url: null });
+    expect((await h.scan(scan_url)).status).toBe(404);
+
+    h.permissions = ['voice.ops.manage'];
+    expect((await h.as(ORG_B, 'PATCH', path, { blocked: false })).body.blocked_at).toBeNull();
+    expect((await h.scan(scan_url)).headers.get('location')).toBe('https://other.example/');
+  });
+});
+
 describe('who may', () => {
   it('needs voice.agents.manage', async () => {
     h.permissions = ['voice.calls.read'];
@@ -174,13 +253,13 @@ describe('who may', () => {
     const count = (orgId: string) =>
       withOrg(database.db, orgId, (tx) =>
         scoped(tx, async (trx) => {
-          const tables = ['qr.codes', 'qr.scan_days', 'qr.org_settings'] as const;
+          const tables = ['qr.codes', 'qr.scan_days', 'qr.org_settings', 'qr.target_changes'] as const;
           return Promise.all(tables.map(async (t) => (await trx.selectFrom(t).select('org_id').execute()).length));
         }),
       );
     expect([await count(ORG_A), await count(ORG_B)]).toEqual([
-      [1, 1, 1],
-      [0, 0, 0],
+      [1, 1, 1, 1],
+      [0, 0, 0, 0],
     ]);
   });
 });

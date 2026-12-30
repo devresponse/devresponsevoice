@@ -21,3 +21,7 @@ AlloPages knows a business by an internal number when it opens the account in Vo
 ## Q5. What is kept about a scan?
 
 Reading: a count per day and the time of the last one. No address, device, place or cookie, so no consent is needed.
+
+## Q6. How long are deleted codes, daily counts and old addresses kept?
+
+Reading: as long as the organization. A deleted code's row keeps its slug from being given again, and its old addresses say where paper led if somebody misused it. The design names no period; setting one is Yuri's.

@@ -33,7 +33,14 @@ export const IdParams = z.object({ id: Id.meta({ param: { name: 'id', in: 'path'
 
 /** A free-text field a person types: trimmed by the client, never empty, bounded. */
 export function text(max: number) {
-  return z.string().min(1).max(max);
+  return (
+    z
+      .string()
+      .min(1)
+      .max(max)
+      // Postgres can't store it, which would be a 500.
+      .refine((value) => !value.includes('\0'), 'text without the NUL character')
+  );
 }
 
 /** When the API created and last changed a resource; every resource carries both. */
