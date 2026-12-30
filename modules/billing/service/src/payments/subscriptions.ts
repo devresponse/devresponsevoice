@@ -389,12 +389,12 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
     }));
   });
   if (row !== undefined) {
-    if (org.kit_status === 'deleted') {
-      await endSubscription(deps, row, 'deleted');
-      return 'ended';
-    }
     if (lost !== undefined) {
       await endPlan(deps, row, { reason: 'claim_lost', refund: 'The business left this organization', by: null });
+      return 'ended';
+    }
+    if (org.kit_status === 'deleted') {
+      await endSubscription(deps, row, 'deleted');
       return 'ended';
     }
     const unpaid =

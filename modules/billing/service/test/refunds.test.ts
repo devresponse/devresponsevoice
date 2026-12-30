@@ -402,6 +402,17 @@ describe('an organization that is not there any more', () => {
     await expect(enrolments.end(ORG, OTHER)).rejects.toMatchObject({ code: 'not_found' });
   });
 
+  it('gets the unused time back too when it was closed in the kit meanwhile', async () => {
+    const enrolments = new EnrolmentService({ db: database.db as never, limits: shop.h.limits });
+    await enrolments.enrol(ORG, { productOrgId: OPERATOR, business: 'allopages:9', claimFinalAt: null, version: 1 });
+    await shop.bought(PRO);
+    await enrolments.end(ORG, OPERATOR);
+    await kitStatus('deleted');
+    await shop.sweep();
+    expect(await shop.subscription()).toMatchObject({ status: 'ended', end_reason: 'claim_lost' });
+    expect(await refunds()).toMatchObject([{ kind: 'unused_time', status: 'paid' }]);
+  });
+
   it('that was deleted ends without a refund', async () => {
     await shop.bought(PRO);
     await kitStatus('deleted');
