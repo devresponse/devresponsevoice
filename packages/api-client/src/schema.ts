@@ -3805,8 +3805,13 @@ export type components = {
                 /** @description The last payment didn't go through. */
                 late: {
                     /**
+                     * Format: date-time
+                     * @description When the card is tried again; null when the provider decides that, and after the last try.
+                     */
+                    next_try_at: string | null;
+                    /**
                      * Format: uri
-                     * @description The provider's page to pay it on by hand.
+                     * @description The provider's page to pay it on by hand; null where there is none: change the card, and it is tried again.
                      */
                     pay_url: string | null;
                     /** Format: date-time */
@@ -3849,6 +3854,10 @@ export type components = {
             } | null;
             /** @description The organization is suspended: nothing may use credits. */
             suspended: boolean;
+            /** @description Where the business said it is, for the sales tax: ISO 3166-2, such as `CA-ON`. */
+            tax_region: string | null;
+            /** @description Whether a checkout needs `region`: the payment provider adds no sales tax, and nobody has said it. */
+            tax_region_needed: boolean;
             trial: components["schemas"]["TrialOffer"];
             /** Format: date-time */
             trial_ends_at: string | null;
@@ -3987,6 +3996,10 @@ export type components = {
             };
         };
         BillingPortal: {
+            /** @description Null: open `url` as a link. Otherwise the page only opens by posting these fields to `url` as a form, and works for some minutes. */
+            fields: {
+                [key: string]: string;
+            } | null;
             /** Format: uri */
             url: string;
         };
@@ -4725,15 +4738,21 @@ export type components = {
         Checkout: {
             /** @description What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it. */
             item: string;
-            /** @description A code that takes money off a plan. It is held for this purchase while the page is open. */
+            /** @description A code that takes money off a plan. */
             promo_code?: string;
+            /** @description Where the business is, such as `CA-ON`. Needed when the account says `tax_region_needed`. */
+            region?: string;
             /**
              * Format: uri
-             * @description Where the provider's page sends the person back to. The billing screen when left out.
+             * @description Where the person comes back to. The billing screen when left out.
              */
             return_url?: string;
         };
         CheckoutResult: {
+            /** @description Null: open `url` as a link. Otherwise the page only opens by posting these fields to `url` as a form, and works for some minutes. */
+            fields: {
+                [key: string]: string;
+            } | null;
             order: components["schemas"]["BillingOrder"];
             /**
              * Format: uri
@@ -6577,8 +6596,11 @@ export type components = {
             }[];
             period: string;
         };
-        /** @enum {string} */
-        OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+        /**
+         * @description `renewal`: one try to charge a plan's next period, where the payment provider renews nothing.
+         * @enum {string}
+         */
+        OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number" | "renewal";
         OrderResolvePost: {
             /**
              * @description `refund`: pay all of it back. `close`: keep the money; what was bought is given another way, such as a gift of credits. Both end a subscription the payment started that nothing here holds.

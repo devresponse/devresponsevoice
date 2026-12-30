@@ -1734,12 +1734,21 @@
                       "null"
                     ],
                     "format": "uri",
-                    "description": "The provider's page to pay it on by hand."
+                    "description": "The provider's page to pay it on by hand; null where there is none: change the card, and it is tried again."
+                  },
+                  "next_try_at": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "When the card is tried again; null when the provider decides that, and after the last try."
                   }
                 },
                 "required": [
                   "since",
-                  "pay_url"
+                  "pay_url",
+                  "next_try_at"
                 ],
                 "description": "The last payment didn't go through."
               }
@@ -1857,6 +1866,17 @@
               "stopped"
             ],
             "description": "Null until somebody has set it up."
+          },
+          "tax_region": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the business said it is, for the sales tax: ISO 3166-2, such as `CA-ON`."
+          },
+          "tax_region_needed": {
+            "type": "boolean",
+            "description": "Whether a checkout needs `region`: the payment provider adds no sales tax, and nobody has said it."
           }
         },
         "required": [
@@ -1879,7 +1899,9 @@
           "paid_until",
           "free_until",
           "subscription",
-          "auto_top_up"
+          "auto_top_up",
+          "tax_region",
+          "tax_region_needed"
         ]
       },
       "CreditBalance": {
@@ -2096,11 +2118,22 @@
             ],
             "format": "uri",
             "description": "The provider's page where the person pays; null when nothing is left to pay there."
+          },
+          "fields": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Null: open `url` as a link. Otherwise the page only opens by posting these fields to `url` as a form, and works for some minutes."
           }
         },
         "required": [
           "order",
-          "url"
+          "url",
+          "fields"
         ]
       },
       "BillingOrder": {
@@ -2178,8 +2211,10 @@
           "upgrade",
           "pack",
           "top_up",
-          "extra_number"
-        ]
+          "extra_number",
+          "renewal"
+        ],
+        "description": "`renewal`: one try to charge a plan's next period, where the payment provider renews nothing."
       },
       "Checkout": {
         "type": "object",
@@ -2194,12 +2229,17 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 40,
-            "description": "A code that takes money off a plan. It is held for this purchase while the page is open."
+            "description": "A code that takes money off a plan."
           },
           "return_url": {
             "type": "string",
             "format": "uri",
-            "description": "Where the provider's page sends the person back to. The billing screen when left out."
+            "description": "Where the person comes back to. The billing screen when left out."
+          },
+          "region": {
+            "type": "string",
+            "pattern": "^[A-Z]{2}-[A-Z0-9]{1,3}$",
+            "description": "Where the business is, such as `CA-ON`. Needed when the account says `tax_region_needed`."
           }
         },
         "required": [
@@ -2605,10 +2645,21 @@
           "url": {
             "type": "string",
             "format": "uri"
+          },
+          "fields": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Null: open `url` as a link. Otherwise the page only opens by posting these fields to `url` as a form, and works for some minutes."
           }
         },
         "required": [
-          "url"
+          "url",
+          "fields"
         ]
       },
       "InvoicePage": {
