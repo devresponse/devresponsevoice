@@ -503,8 +503,29 @@ export const BILLING_JOBS = {
   DAILY_CHECK_INTERVAL_MS: 86_400_000,
 } as const;
 
-/** 14.9: "Checkout limited to 10 an hour per organization, and the portal to 20". */
+/** Buying and paying (docs/design/billing-design.md, section 5). */
+export const BILLING_PAYMENTS = {
+  /** How long the provider's page takes a payment: under the day a provider allows at most. */
+  PAGE_OPEN_MS: 82_800_000,
+  /** How long an upgrade whose card was refused can still be paid by hand. */
+  UPGRADE_OPEN_MS: 86_400_000,
+  /** "A new buyer can spend at most CA$100 on packs in the first 30 days", in cents. */
+  NEW_BUYER_DAYS: 30,
+  NEW_BUYER_PACKS_MINOR: 10_000,
+  /** "Renewal fails: an email at once and on days 3 and 6". Day 7 is BILLING_LIMITS.PAST_DUE_GRACE_DAYS. */
+  LATE_REMINDER_DAYS: [3, 6],
+  /** A subscription that stays unpaid this long ends at the provider too: no later payment brings it back. */
+  LATE_ENDS_DAYS: 30,
+  /** When a renewal nobody told us about is asked for. */
+  RENEWAL_LOOK_MS: 7_200_000,
+} as const;
+
+/**
+ * 14.9: "Checkout limited to 10 an hour per organization, and the portal to 20"; 20 checkouts per person
+ * (docs/design/billing-design.md, section 7).
+ */
 export const BILLING_RATE_LIMITS = {
   CHECKOUTS_PER_HOUR: 10,
+  CHECKOUTS_PER_PERSON_PER_HOUR: 20,
   PORTAL_SESSIONS_PER_HOUR: 20,
 } as const;

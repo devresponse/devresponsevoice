@@ -344,6 +344,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
         cancels: false,
         paused: false,
         endedAt: null,
+        lastChargeId: null,
         discount: request.discount,
         discounted: 1,
         anchor: now,
@@ -525,6 +526,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
       paidAt: null,
     };
     this.#charges.set(id, charge);
+    if (subscription !== undefined) subscription.lastChargeId = id;
     return charge;
   }
 

@@ -5,7 +5,7 @@
 // organization's own row is read from core.orgs, which every module may read.
 
 import { type AnyTransaction, inModule, type ModuleTables } from '@devresponse/voice-db';
-import type { ColumnType, Generated, Transaction } from 'kysely';
+import type { ColumnType, Generated, RawBuilder, Transaction, Updateable } from 'kysely';
 
 type BigInt = ColumnType<string, number | string, number | string>;
 type DefaultBigInt = ColumnType<string, number | string | undefined, number | string>;
@@ -146,11 +146,24 @@ export interface BillingTables {
   'billing.enrolments': WithNumbers<Generated_['billing.enrolments'], 'version'>;
   'billing.trials': WithNumbers<Generated_['billing.trials'], 'credits_milli'>;
   'billing.notices': Omit<Generated_['billing.notices'], 'data'> & { data: Json<Record<string, unknown>> };
+  'billing.orders': WithNumbers<Generated_['billing.orders'], 'amount_minor'>;
+  'billing.invoices': Omit<
+    WithNumbers<Generated_['billing.invoices'], 'amount_minor' | 'tax_minor'>,
+    'refunded_minor'
+  > & {
+    refunded_minor: DefaultBigInt;
+  };
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */
 export type BillingDatabase = Omit<Generated_, keyof BillingTables> & BillingTables;
 export type LimitsDatabase = BillingDatabase;
+/** What an update of a table may set: values, or expressions of them. */
+export type ChangeOf<T extends keyof BillingDatabase> = {
+  [C in keyof Updateable<BillingDatabase[T]>]?:
+    | Updateable<BillingDatabase[T]>[C]
+    | RawBuilder<NonNullable<Updateable<BillingDatabase[T]>[C]>>;
+};
 export type BillingTransaction = Transaction<BillingDatabase>;
 
 /** Runs `work` as the billing module in `tx` (inModule), the only way this package reaches its tables. */

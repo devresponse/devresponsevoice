@@ -74,7 +74,12 @@ export const trialView = (trial: TrialOffer) => ({
   ends_at: trial.endsAt?.toISOString() ?? null,
 });
 
-export function accountView(snapshot: LimitsSnapshot, balance: CreditBalance, { trial, heldUntil }: TrialState) {
+export function accountView<S>(
+  snapshot: LimitsSnapshot,
+  balance: CreditBalance,
+  { trial, heldUntil }: TrialState,
+  subscription: S,
+) {
   const { account, effect, month, terms } = snapshot;
   return {
     state: account.state,
@@ -94,6 +99,7 @@ export function accountView(snapshot: LimitsSnapshot, balance: CreditBalance, { 
     held_until: heldUntil?.toISOString() ?? null,
     grace_ends_at: effect.graceEndsAt?.toISOString() ?? null,
     paid_until: effect.paidUntil?.toISOString() ?? null,
+    subscription,
   };
 }
 
@@ -119,7 +125,7 @@ export function entitlementsView(snapshot: LimitsSnapshot, balance: CreditBalanc
 
 // The tiers on offer ----------------------------------------------------------------------------------
 
-const priceView = (price: PriceTerms) => ({
+export const priceView = (price: PriceTerms) => ({
   id: price.id,
   period: price.period as BillingPeriod,
   amount: { amount_minor: price.amountMinor, currency: price.currency },
@@ -138,7 +144,11 @@ const UNITS: Record<CreditEvent, 'second' | 'transfer' | 'segment' | 'reply'> = 
 };
 
 /** What is on sale, with prices in the account's currency. */
-export function plansView(catalog: Catalog, snapshot: Pick<LimitsSnapshot, 'terms' | 'account'>) {
+export function plansView(
+  catalog: Catalog,
+  snapshot: Pick<LimitsSnapshot, 'terms' | 'account'>,
+  paymentsOpen: boolean,
+) {
   const { currency } = snapshot.account;
   const offered = catalog.prices.filter((price) => price.onSale && price.currency === currency);
   const extra = offered.find((price) => price.plan === null);
@@ -172,6 +182,7 @@ export function plansView(catalog: Catalog, snapshot: Pick<LimitsSnapshot, 'term
       return { event, credits: credits(rate.milli), per: rate.per, unit: UNITS[event] };
     }),
     trial: { plan_key: trial.plan, credits: trial.credits, days: trial.days },
+    payments_open: paymentsOpen,
   };
 }
 
@@ -188,7 +199,9 @@ export function opsAccountView(
   catalog: Catalog,
 ) {
   const { account, effect, month, terms } = snapshot;
-  const { currency } = account;
+  const { currency, priceId } = account;
+  // key@version
+  const at = priceId?.lastIndexOf('@') ?? -1;
   return {
     org_id: orgId,
     org_name: snapshot.orgName,
@@ -197,8 +210,8 @@ export function opsAccountView(
     plan_key: terms.key,
     plan_name: terms.name,
     plan_version: terms.version,
-    price_key: null,
-    price_version: null,
+    price_key: priceId?.slice(0, at) ?? null,
+    price_version: priceId === null ? null : Number(priceId.slice(at + 1)),
     currency,
     cycle_start: account.cycleStart.toISOString(),
     cycle_end: account.cycleEnd.toISOString(),

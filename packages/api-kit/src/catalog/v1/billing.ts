@@ -84,6 +84,9 @@ export const BillingPlansSchema = z
       credits: Credits,
       days: z.number().int().positive(),
     }),
+    payments_open: z.boolean().meta({
+      description: 'Whether anything can be bought here now. False on a server with no payment provider set up.',
+    }),
   })
   .meta({ id: 'BillingPlans', description: "The tiers and packs on offer, with prices in the account's currency." });
 
@@ -144,6 +147,33 @@ export const MonthUsageSchema = z
   })
   .meta({ id: 'BillingMonthUsage' });
 
+export const BillingSubscriptionSchema = z
+  .object({
+    price: BillingPriceSchema.meta({ description: 'What the plan is paid by.' }),
+    plan: PlanRefSchema.meta({
+      description: 'The tier it pays for, also while a late payment put the account on Free.',
+    }),
+    renews_at: Timestamp.nullable().meta({
+      description: 'When the next payment is due; null when the plan was canceled and ends instead.',
+    }),
+    ends_at: Timestamp.nullable().meta({ description: 'When a canceled plan ends; null otherwise.' }),
+    next_amount: Money.nullable().meta({
+      description: 'What the next payment charges, before sales tax; null when there is none.',
+    }),
+    next: z
+      .object({ price: BillingPriceSchema, plan: PlanRefSchema, starts_at: Timestamp })
+      .nullable()
+      .meta({ description: 'Another tier or period that starts with the next payment. It can be undone until then.' }),
+    late: z
+      .object({
+        since: Timestamp,
+        pay_url: z.url().nullable().meta({ description: "The provider's page to pay it on by hand." }),
+      })
+      .nullable()
+      .meta({ description: "The last payment didn't go through." }),
+  })
+  .meta({ id: 'BillingSubscription' });
+
 export const BillingAccountSchema = z
   .object({
     state: BillingAccountStateSchema,
@@ -168,6 +198,9 @@ export const BillingAccountSchema = z
       description: 'A payment failed: the tier is kept until then, and outbound calls pause at once.',
     }),
     paid_until: Timestamp.nullable().meta({ description: 'Canceled: the tier is kept until then.' }),
+    subscription: BillingSubscriptionSchema.nullable().meta({
+      description: 'What the organization pays for its tier; null on Free, on a trial and on an agreed tier.',
+    }),
   })
   .meta({ id: 'BillingAccount' });
 
@@ -268,6 +301,19 @@ export const ChangePlanResultSchema = z
     url: z.url().nullable().meta({ description: "Set when the card's bank asks the person to confirm the payment." }),
   })
   .meta({ id: 'ChangePlanResult' });
+
+export const PlanChangePreviewSchema = z
+  .object({
+    price: BillingPriceSchema,
+    plan: PlanRefSchema,
+    when: z.enum(['now', 'renewal', 'stays']).meta({
+      description:
+        '`now`: a higher tier starts at once. `renewal`: it starts with the next payment. `stays`: the present price; choosing it undoes a change or a cancellation that waits.',
+    }),
+    starts_at: Timestamp.nullable().meta({ description: 'When a later change starts; null for the others.' }),
+    amount: Money.meta({ description: 'What it charges now, before sales tax.' }),
+  })
+  .meta({ id: 'PlanChangePreview' });
 
 export const BillingCycleSchema = z
   .object({
@@ -397,6 +443,32 @@ export const checkout = defineRoute(
   },
 );
 
+export const getBillingOrder = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'get',
+    path: '/v1/billing/orders/{id}',
+    operationId: 'getBillingOrder',
+    tags: ['Billing'],
+    summary: 'What became of a purchase: the page a person comes back to asks this',
+    request: { params: z.object({ id: Id }) },
+    responses: { 200: jsonResponse(BillingOrderSchema, 'The order.') },
+  },
+);
+
+export const previewPlanChange = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'get',
+    path: '/v1/billing/change-plan',
+    operationId: 'previewPlanChange',
+    tags: ['Billing'],
+    summary: 'What moving to another tier would do and charge, without doing it',
+    request: { query: ChangePlanSchema },
+    responses: { 200: jsonResponse(PlanChangePreviewSchema, 'The change.') },
+  },
+);
+
 export const startTrial = defineRoute(
   { group: 'billing.checkout' },
   {
@@ -507,7 +579,9 @@ export const BILLING_ROUTES = [
   getBillingCredits,
   getEntitlements,
   checkout,
+  getBillingOrder,
   startTrial,
+  previewPlanChange,
   changePlan,
   cancelPlan,
   openBillingPortal,

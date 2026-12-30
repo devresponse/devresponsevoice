@@ -29,6 +29,10 @@ const TABLES = [
   'billing.enrolments',
   'billing.trials',
   'billing.notices',
+  'billing.provider_customers',
+  'billing.subscriptions',
+  'billing.orders',
+  'billing.invoices',
 ] as const;
 
 let h: Harness;
@@ -95,6 +99,41 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
           .values({ id: 'bnotice_iso', org_id: ORG_A, kind: 'trial_ending', notice_key: 'iso', data: '{}' })
           .execute(),
       ),
+    );
+
+    await withOrg(database.db, ORG_A, (tx) =>
+      inModule(tx, 'billing', async (trx) => {
+        const at = { provider: 'stripe', mode: 'test' };
+        const now = h.clock.now();
+        const later = new Date(now.getTime() + 86_400_000);
+        await trx
+          .insertInto('billing.provider_customers')
+          .values({ org_id: ORG_A, ...at, customer_id: 'cus_iso' })
+          .execute();
+        const price_id = 'pro-month-cad@1';
+        await trx
+          .insertInto('billing.subscriptions')
+          .values({
+            id: 'bsub_iso',
+            org_id: ORG_A,
+            ...at,
+            status: 'active',
+            price_id,
+            period_start: now,
+            period_end: later,
+          })
+          .execute();
+        const money = { currency: 'CAD', amount_minor: '8700' };
+        await trx
+          .insertInto('billing.orders')
+          .values({ id: 'order_iso', org_id: ORG_A, ...at, kind: 'plan', item_id: price_id, ...money, status: 'open' })
+          .execute();
+        const invoice = { charge_id: 'ch_iso', kind: 'plan', description: 'Pro', status: 'open', issued_at: now };
+        await trx
+          .insertInto('billing.invoices')
+          .values({ id: 'inv_iso', org_id: ORG_A, ...at, ...money, tax_minor: '0', ...invoice })
+          .execute();
+      }),
     );
 
     // A used all its credits and raised its alerts; B is untouched.

@@ -138,6 +138,28 @@ export const emailInboundHook = defineCallRoute(
   },
 );
 
+export const billingHook = defineCallRoute(
+  { kind: 'hook' },
+  {
+    method: 'post',
+    path: '/hooks/billing/{provider}',
+    operationId: 'billingHook',
+    tags: ['Webhooks'],
+    summary: "A payment provider's message",
+    description:
+      "Something about a purchase, a renewal, a refund or a dispute changed (docs/design/billing-design.md, sections 5 and 8), signed with the provider's own webhook secret. It is stored once before the answer, without personal details; a job then asks the provider for the record it names. A provider that isn't set up here is a 404.",
+    request: {
+      params: z.object({
+        provider: z
+          .string()
+          .regex(/^[a-z]{1,40}$/)
+          .meta({ description: 'The payment provider, such as the one a purchase was made at.' }),
+      }),
+    },
+    responses: handled('Stored, a repeat of a message stored before, or one about nothing we follow.'),
+  },
+);
+
 export const mcpTools = defineCallRoute(
   { kind: 'tool' },
   {
@@ -179,6 +201,7 @@ export const CALL_ROUTE_CATALOG = [
   telnyxHook,
   chatChannelHook,
   emailInboundHook,
+  billingHook,
   mcpTools,
   runTool,
 ] as const;

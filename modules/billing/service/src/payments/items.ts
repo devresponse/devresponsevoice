@@ -1,0 +1,66 @@
+// What we sell, as a provider's page, renewal and receipt name it, and what it costs.
+
+import type { Money, SoldItem, SoldLine } from '@devresponse/voice-contracts';
+import type { Catalog, PackTerms, PriceTerms } from '../catalog/catalog.ts';
+import { planTerms, priceTerms } from '../catalog/catalog.ts';
+import { DEFAULT_CURRENCY } from '../months.ts';
+import type { BillingTransaction } from '../tables.ts';
+import { credits } from '../views.ts';
+
+/** What a purchase is called: a tier's name, or a number of credits. */
+export async function priceName(db: BillingTransaction, catalog: Catalog, price: PriceTerms): Promise<string> {
+  return price.plan === null
+    ? 'Extra phone number'
+    : (await planTerms(db, catalog, price.plan.key, price.plan.version)).name;
+}
+
+export const packName = (pack: PackTerms): string => `${credits(pack.creditsMilli).toLocaleString('en-CA')} AI credits`;
+
+const money = (item: { amountMinor: number; currency: string }): Money => ({
+  amountMinor: item.amountMinor,
+  currency: item.currency,
+});
+
+export function soldPack(pack: PackTerms): SoldItem {
+  return { id: pack.id, name: packName(pack), interval: null, amount: money(pack) };
+}
+
+/**
+ * What a subscription charges each period: the tier, and the extra phone numbers. A provider's
+ * subscription has one length of period, so on a yearly plan an extra number is sold by the year too, at
+ * twelve times its month.
+ */
+export async function subscriptionLines(
+  db: BillingTransaction,
+  catalog: Catalog,
+  sold: { priceId: string; extraNumbers: number },
+): Promise<SoldLine[]> {
+  const price = await priceTerms(db, catalog, sold.priceId);
+  const name = await priceName(db, catalog, price);
+  const lines: SoldLine[] = [
+    { item: { id: price.id, name, interval: price.period, amount: money(price) }, quantity: 1 },
+  ];
+  if (sold.extraNumbers > 0) {
+    const number = catalog.extraNumber(price.currency);
+    if (number === undefined) throw new Error(`the catalog sells no extra phone number in ${price.currency}`);
+    const yearly = price.period === 'year';
+    lines.push({
+      item: {
+        id: yearly ? `${number.id}:year` : number.id,
+        name: await priceName(db, catalog, number),
+        interval: price.period,
+        amount: { amountMinor: number.amountMinor * (yearly ? 12 : 1), currency: number.currency },
+      },
+      quantity: sold.extraNumbers,
+    });
+  }
+  return lines;
+}
+
+/** What the lines cost together. */
+export function linesAmount(lines: readonly SoldLine[]): Money {
+  return {
+    amountMinor: lines.reduce((sum, { item, quantity }) => sum + item.amount.amountMinor * quantity, 0),
+    currency: lines[0]?.item.amount.currency ?? DEFAULT_CURRENCY,
+  };
+}

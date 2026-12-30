@@ -15,6 +15,13 @@
 //   without the client that may write plans.
 // - `billing.trials`: every hour, sends one `billing.trial` per organization whose trial ended or ends
 //   within three days; `billing.trial` sends the reminder or moves the account to Free (trials.ts).
+// - `billing.payments`: every minute, sends one `billing.payment` per message, order or subscription to
+//   look at; `billing.payment` reads the provider's record and settles it (payments/messages.ts).
+// - `billing.plans_due`: every 10 minutes, sends one `billing.plan_due` per organization whose payment
+//   is late or whose canceled plan ran out; `billing.plan_due` reminds, moves the account to Free, or
+//   ends the subscription (payments/subscriptions.ts).
+// - `billing.payments_stuck`: every hour, pages an operator about payments that wait for them, or for a
+//   provider that hasn't answered in an hour.
 // - `billing.email_notices`: every minute, sends one `billing.email_notice` per one-time email not sent
 //   yet (notices.ts).
 
@@ -28,6 +35,9 @@ import { ensureCatalog } from './catalog/apply.ts';
 import { catalog } from './catalog/catalog.ts';
 import { limitsOf } from './context.ts';
 import { emailNotice, pendingNotices } from './notices.ts';
+import { paymentDeps } from './payments/deps.ts';
+import { lookAtWork, PaymentWorkSchema, paymentsDue, paymentsStuck, workKey } from './payments/messages.ts';
+import { lookAtPlan, plansDue } from './payments/subscriptions.ts';
 import { plansToSend, sendPlan } from './plan-roles.ts';
 import { scoped } from './tables.ts';
 import { lookAtTrial, trialsToLookAt } from './trials.ts';
@@ -210,6 +220,72 @@ export const trialsJob = defineJob({
   },
 });
 
+// Payments ------------------------------------------------------------------------------------------
+
+export const paymentJob = defineJob({
+  name: 'billing.payment',
+  data: PaymentWorkSchema,
+  policy: 'exclusive',
+  // A provider that doesn't answer doesn't fail the job: `billing.payments` sends the work again.
+  retry: { limit: 3, delaySeconds: 30, backoff: true, maxDelaySeconds: 300 },
+  timeoutSeconds: 120,
+  async run(job) {
+    const outcome = await lookAtWork(paymentDeps(jobServices(job), job.logger), job.data);
+    if (outcome !== 'waits' && outcome !== 'gone') {
+      job.logger.info('payment work', { about: job.data.kind, id: job.data.id, outcome });
+    }
+  },
+});
+
+export const paymentsJob = defineJob({
+  name: 'billing.payments',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const due = await paymentsDue(job.db, jobServices(job).now());
+    for (const work of due) await job.send(paymentJob, work, { singletonKey: workKey(work) });
+  },
+});
+
+export const planDueJob = defineJob({
+  name: 'billing.plan_due',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'exclusive',
+  retry: { limit: 3, delaySeconds: 60, backoff: true, maxDelaySeconds: 300 },
+  timeoutSeconds: 120,
+  async run(job) {
+    const outcome = await lookAtPlan(paymentDeps(jobServices(job), job.logger), job.data.orgId);
+    if (outcome !== 'nothing') job.logger.info('paid plan', { outcome });
+  },
+});
+
+export const plansDueJob = defineJob({
+  name: 'billing.plans_due',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '*/10 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const due = await plansDue(job.db, jobServices(job).now());
+    for (const orgId of due) await job.send(planDueJob, { orgId }, { singletonKey: orgId });
+  },
+});
+
+export const paymentsStuckJob = defineJob({
+  name: 'billing.payments_stuck',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 60,
+  schedules: [{ cron: '20 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const stuck = await paymentsStuck(job.db, jobServices(job).now());
+    if (Object.values(stuck).every((count) => count === 0)) return;
+    job.logger.error('payments wait for an operator or for a provider', { alert: 'billing', ...stuck });
+  },
+});
+
 export const emailNoticeJob = defineJob({
   name: 'billing.email_notice',
   data: z.strictObject({ orgId: z.string().min(1), noticeId: z.string().min(1) }),
@@ -247,6 +323,11 @@ export const jobs = [
   emailAlertsJob,
   emailNoticeJob,
   emailNoticesJob,
+  paymentJob,
+  paymentsJob,
+  paymentsStuckJob,
+  planDueJob,
+  plansDueJob,
   rollCycleJob,
   rollCyclesJob,
   sendPlanJob,

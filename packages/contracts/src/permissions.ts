@@ -472,8 +472,14 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
   },
   'billing.checkout': {
     api: 'v1',
-    paths: ['/v1/billing/checkout', '/v1/billing/change-plan', '/v1/billing/cancel', '/v1/billing/trial'],
-    read: null,
+    paths: [
+      '/v1/billing/checkout',
+      '/v1/billing/orders/{id}',
+      '/v1/billing/change-plan',
+      '/v1/billing/cancel',
+      '/v1/billing/trial',
+    ],
+    read: BILLING_READ,
     write: BILLING_MANAGE,
     actAs: 'read_only',
   },

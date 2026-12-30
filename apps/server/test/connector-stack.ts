@@ -17,6 +17,7 @@ import {
   type VoicePermission,
 } from '@devresponse/voice-contracts';
 import {
+  FakeBillingProvider,
   FakeBlobStore,
   FakeCarrier,
   FakeChatChannel,
@@ -153,9 +154,19 @@ export class StandInKit {
       const member = [...this.people.values()].flatMap((one) => one.organizations).find((one) => one.id === id);
       const name = this.organizations.get(id) ?? member?.name;
       if (name === undefined) return new Response(null, { status: 404 });
+      const billing_managers = [...this.people.values()]
+        .filter((one) =>
+          one.organizations.some((held) => held.id === id && held.permissions.includes('voice.billing.manage')),
+        )
+        .map((one) => ({ user_id: one.id }));
       return Response.json({
-        organization: { id: org, name, status: 'active', owners: [], billing_managers: [], call_readers: [] },
+        organization: { id: org, name, status: 'active', owners: [], billing_managers, call_readers: [] },
       });
+    }
+    const user = input.split('/api/v1/users/')[1];
+    if (user !== undefined) {
+      const id = decodeURIComponent(user);
+      return Response.json({ user: { id, primary_email: `${id}@example.com`, display_name: null } });
     }
     if (input !== `${KIT}/api/v1/auth/token`) return new Response(null, { status: 404 });
     if (new URLSearchParams(String(init.body)).get('grant_type') === 'client_credentials') {
@@ -265,6 +276,7 @@ export async function startConnectorStack(
   const now = () => new Date();
   const parser = createParserApp({ logger });
   const storage = new FakeBlobStore({ id: 'r2', now });
+  const payments = new FakeBillingProvider({ now });
   let carrier: FakeCarrier | undefined;
   const adapters = (context: CodedAdaptersOptions): AdapterFactories => {
     const { credentials } = context;
@@ -286,6 +298,7 @@ export async function startConnectorStack(
       embeddings: { openai: (bind) => new FakeEmbedder({ id: 'openai', vendor: 'openai', credentials }).bound(bind) },
       'search.index': { postgres: () => createPostgresSearchIndex({ db: context.db }) },
       storage: { r2: () => storage },
+      payments: { stripe: () => payments },
       'document.extraction': { local: () => extractor },
     };
   };

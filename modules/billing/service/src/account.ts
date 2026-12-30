@@ -30,6 +30,8 @@ export interface LimitsAccount {
   cycleAnchor: Date;
   /** On a trial and on a paid tier, also while its payment is late or its last period runs out. */
   plan: { key: string; version: number } | null;
+  /** The price a subscriber pays; null on Free, on a trial and on a managed account. */
+  priceId: string | null;
   managed: ManagedAllowances | null;
   /** The operator's call limit on a managed account; null for the tier's own. */
   callLimitSeconds: number | null;
@@ -106,6 +108,7 @@ export function parseAccount(row: Selectable<BillingAccountsTable>): LimitsAccou
     cycleEnd: row.cycle_end,
     cycleAnchor: row.cycle_anchor,
     plan: row.plan_key === null || row.plan_version === null ? null : { key: row.plan_key, version: row.plan_version },
+    priceId: row.price_id,
     managed: row.managed_allowances === null ? null : allowancesFromStored(row.managed_allowances),
     callLimitSeconds: row.call_limit_seconds,
     managedOutbound: row.outbound !== 'off',

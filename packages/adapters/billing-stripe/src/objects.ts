@@ -94,6 +94,7 @@ export interface StripeSubscription {
     price: StripePrice;
     quantity?: number;
   }>;
+  latest_invoice?: Ref<{ id: string }>;
   metadata: Metadata;
   pause_collection: { behavior: string } | null;
 }
@@ -246,6 +247,7 @@ export function subscriptionRecord(subscription: StripeSubscription): Subscripti
     cancels: subscription.cancel_at_period_end,
     paused: subscription.pause_collection !== null,
     endedAt: orNull(subscription.ended_at),
+    lastChargeId: idOf(subscription.latest_invoice),
   };
 }
 

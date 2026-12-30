@@ -199,6 +199,8 @@ export interface SubscriptionRecord {
   cancels: boolean;
   paused: boolean;
   endedAt: Date | null;
+  /** Its newest charge, for a look that no message asked for; null before the first. */
+  lastChargeId: string | null;
 }
 
 export interface RefundRecord {

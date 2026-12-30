@@ -12,13 +12,24 @@
 | `src/account.ts` | An account and its month as read from the database, and the terms they come to |
 | `src/months.ts` | The arithmetic of months (BL-6) |
 | `src/alerts.ts` | The billing managers' emails at 80% and 100% of the month's credits |
-| `src/routes.ts` | `/v1/billing/plans`, `account`, `credits`, `entitlements`, `cycles` and `ledger`; `/v1/ops/billing/catalog`, `accounts`, managed plans and gifts |
+| `src/enrolments.ts`, `src/trials.ts` | Another product's businesses, and the free trial |
+| `src/notices.ts` | The emails about a trial or a payment, one per occasion |
+| `src/payments/deps.ts` | Which payment provider a piece of work uses, and the page a person comes back to |
+| `src/payments/items.ts` | What is sold, as the provider's lines: tiers, extra numbers and packs |
+| `src/payments/customers.ts` | The organization as the provider's customer, and the provider's page for its card |
+| `src/payments/orders.ts` | The checkout: who may buy what, and one open page per organization |
+| `src/payments/settle.ts` | What a provider's record changes here: a paid order, a renewal, a refused card |
+| `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
+| `src/payments/changes.ts` | Another tier or period, and canceling |
+| `src/payments/invoices.ts` | Our copy of each charge, and the organization's list of them |
+| `src/payments/messages.ts` | The provider's signed messages, and the job that asks when none came |
+| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, changes and invoices; `/v1/ops/billing/…`: the catalog, accounts, managed plans, trials and gifts; `/hooks/billing/{provider}` |
 | `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
-| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan` |
+| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
@@ -26,6 +37,8 @@
 | `db/migrations/20261230130000_billing_metering.sql` | The tier an account is on, the month's counters in credits, and what each use cost |
 | `db/migrations/20261230140000_billing_gifts.sql` | `billing.credit_gifts` |
 | `db/migrations/20261230150000_billing_plan_pushes.sql` | `billing.plan_pushes`: the last tier sent to AUTH for each organization |
+| `db/migrations/20261230160000_billing_enrolments.sql` | `billing.enrolments`, `billing.trials` and `billing.notices` |
+| `db/migrations/20261230180000_billing_payments.sql` | `billing.provider_customers`, `billing.subscriptions`, `billing.orders`, `billing.invoices` and `billing.provider_messages` |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -93,6 +106,26 @@ What a tier has is in `catalog.json`: features (yes or no) and limits (how many)
 - **The trial** (`trials.ts`). `POST /v1/billing/trial` gives the tier, credits and days of `catalog.json`'s `trial`, once per business: `billing.trials` has a unique row for each product and business, whichever organization holds it, and outlives the organization's purge. An organization nobody enrolled has one of its own. The credits are a lot that ends with the trial, beside Free's month.
 - **An operator's trial** (`POST /v1/ops/billing/accounts/{org}/trial`) is one more, with a reason.
 - **The end.** `billing.trials` runs every hour: a reminder three days before the end and one on the last day (the event `billing.trial_ending` and a `billing.notices` row that `billing.email_notices` emails), then the account goes to Free. Free's terms apply from the trial's last second, whether or not the job has come by.
+
+## Payments
+
+A payment provider is one more vendor behind an interface (contracts Q286, `BillingProvider`): the `payments` binding names the one of new purchases (`modules/ops/failover`, switched by hand), and everything sold earlier stays with the provider that holds it. Voice decides what is sold, for how much, and what a payment gives. The provider takes the card, charges it and sends the receipt; no card data comes here.
+
+| Step | What happens |
+| --- | --- |
+| `POST /v1/billing/checkout` | An order is written, and the provider's page is opened for it. Asked again for the same thing, it answers the same page |
+| The person pays | Nothing changes until the provider says so. The page they come back to reads `GET /v1/billing/orders/{id}` |
+| `POST /hooks/billing/{provider}` | The signed message is stored once and answered at once |
+| `billing.payment` | Reads the record at the provider and settles it, under the lock on the account: credits, tier, invoice and event in one transaction |
+| `billing.payments` | Each minute, sends what is still to be looked at: a message whose job was lost, an order nobody told us about, a renewal that is due, terms the provider doesn't have |
+
+- **Never twice.** An order names its sale at the provider, and every change is keyed by the charge, so a repeated request, message or job changes nothing. An older message can't bring back an old state: the job reads the record as it is now.
+- **Never held.** The provider is asked outside every transaction. A provider that doesn't answer delays a purchase and never a call.
+- **The month.** A tier starts with its first payment, and the credits go up by the difference to what Free gave. Later months start with the renewal; a yearly plan gives its credits each month.
+- **Another tier.** A higher one starts at once: the card on file pays the full difference in price, and the difference in credits comes with it. A lower one, or the other period, starts with the renewal and can be undone until then. `GET /v1/billing/change-plan?price=…` says what a change would do and cost.
+- **A renewal that fails.** The tier stays for 7 days, with outbound paused, and emails go out at once and on days 3 and 6. Then the organization is on Free. Paying the invoice in the next 23 days brings the tier back; after 30 days the subscription ends.
+- **Canceled.** The tier runs until the paid period ends. Packs stay.
+- **What an operator hears.** A payment that doesn't fit its order gives nothing and waits in `review` (runbook.md).
 
 ## The API
 

@@ -162,6 +162,7 @@ describe('the OpenAPI document', () => {
   it('routes only /v1, /hooks, /mcp, /tools and /chat/v1 (10.8, 21.3)', () => {
     expect(v1Operations.length).toBeGreaterThan(60);
     expect(callOperations.map((op) => `${op.method} ${op.path}`).sort()).toEqual([
+      'POST /hooks/billing/{provider}',
       'POST /hooks/chat/{routeToken}',
       'POST /hooks/elevenlabs/{routeToken}/{kind}',
       'POST /hooks/email/{routeToken}',
@@ -333,7 +334,8 @@ describe('webhooks and tools (10.1, 10.3)', () => {
       const concrete = path
         .replace('{routeToken}', 'rt_1')
         .replace('{name}', 'getOrgHours')
-        .replace('{kind}', path.startsWith('/hooks/elevenlabs/') ? 'post-call' : 'sms');
+        .replace('{kind}', path.startsWith('/hooks/elevenlabs/') ? 'post-call' : 'sms')
+        .replace('{provider}', 'stripe');
       if (callRouteKindForPath(path) === 'hook') {
         const answer = await post(concrete);
         expect([path, answer.status]).toEqual([path, 501]);

@@ -279,6 +279,9 @@ describe('purging an organization (7.7)', () => {
       expect(refused).toEqual([]);
     }
     for (const kept of KEPT_TABLES) expect(all).not.toContain(kept);
+    // Payment records stay seven years; the provider's own ID of the organization goes.
+    expect(all).not.toContain('billing.invoices');
+    expect(all).toContain('billing.provider_customers');
     const at = (name: string) => all.indexOf(name);
     expect(at('calls.turns')).toBeLessThan(at('calls.calls'));
     expect(at('calls.calls')).toBeLessThan(at('core.agents'));

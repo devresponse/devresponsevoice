@@ -84,7 +84,7 @@ import {
   storedAllowances,
   termsAt,
 } from './account.ts';
-import { type Catalog, type PlanTerms, catalog as shippedCatalog } from './catalog/catalog.ts';
+import { type Catalog, type PlanTerms, priceTerms, catalog as shippedCatalog } from './catalog/catalog.ts';
 import {
   type CreditBalance,
   type CreditLot,
@@ -119,8 +119,19 @@ export const LIMITS_CHANGED_EVENT = 'billing.limits.changed.v1';
 /** The internal event of an alert about the month's credits, once per month and kind (billing.outbox). */
 export const ALERT_RAISED_EVENT = 'billing.alert.raised.v1';
 
-/** What changed an account's terms: the operator's PUT or DELETE, changeManagedTerms, or a trial. */
-export type LimitsChange = 'managed_put' | 'managed_terms' | 'managed_ended' | 'trial_started' | 'trial_ended';
+/** What changed an account's terms: the operator's PUT or DELETE, changeManagedTerms, a trial, or a subscription. */
+export type LimitsChange =
+  | 'managed_put'
+  | 'managed_terms'
+  | 'managed_ended'
+  | 'trial_started'
+  | 'trial_ended'
+  | 'plan_started'
+  | 'plan_changed'
+  | 'plan_renewed'
+  | 'plan_canceled'
+  | 'plan_ended'
+  | 'payment_late';
 
 /** Everything one method reads of the account, at the service's clock. */
 export interface LimitsSnapshot {
@@ -659,20 +670,19 @@ export class BillingLimitsService implements BillingLimits {
 
   /**
    * Says that the account's terms changed, in the transaction of the change: the internal event for the
-   * other modules, and `billing.plan_changed` for the organization when its tier or its state is another
-   * one than `before`. Answers the account as it is now. The caller holds the lock.
+   * other modules, and `billing.plan_changed` for the organization when its tier, its price or its state is
+   * another one than `before`. Answers the account as it is now. The caller holds the lock.
    */
   async announce(tx: OrgTransaction, before: LimitsSnapshot, change: LimitsChange): Promise<LimitsSnapshot> {
     const after = await this.snapshot(tx, { lock: true });
     await limitsChanged(tx, after, change);
-    if (before.terms.key !== after.terms.key || before.account.state !== after.account.state) {
-      const data = {
-        plan: after.terms.key,
-        previous_plan: before.terms.key,
-        interval: null,
-        state: after.account.state,
-      };
-      await scoped(tx, () => this.#events.emit(tx, { type: 'billing.plan_changed', data }));
+    const { state, priceId } = after.account;
+    if (before.terms.key !== after.terms.key || before.account.state !== state || before.account.priceId !== priceId) {
+      await scoped(tx, async (db) => {
+        const interval = priceId === null ? null : (await priceTerms(db, this.#catalog, priceId)).period;
+        const data = { plan: after.terms.key, previous_plan: before.terms.key, interval, state };
+        await this.#events.emit(tx, { type: 'billing.plan_changed', data });
+      });
     }
     return after;
   }
