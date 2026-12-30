@@ -1,10 +1,11 @@
-// `/v1/numbers` (design 10.4 "Numbers"): the organization's numbers, numbers on offer, buying one
-// and releasing one (numbers.ts). The API kit's `authorize` asks for `voice.billing.manage` on a
-// purchase as well, since a number past the allowance is billed.
+// `/v1/numbers` (design 10.4 "Numbers"): the organization's numbers, numbers on offer, buying one,
+// choosing the agent that answers one, and releasing one (numbers.ts). The API kit's `authorize` asks
+// for `voice.billing.manage` on a purchase and a release as well, since a number past the allowance is
+// billed.
 
 import { calls, type createRouter, decodeCursor, encodeCursor, services } from '@devresponse/voice-api-kit';
 import { withOrg } from '@devresponse/voice-db';
-import { buyNumber, listNumbers, numberJson, releaseNumber, searchAvailable } from './numbers.ts';
+import { assignNumber, buyNumber, listNumbers, numberJson, releaseNumber, searchAvailable } from './numbers.ts';
 
 export function registerNumberRoutes(routes: ReturnType<typeof createRouter>): void {
   routes.openapi(calls.listNumbers, async (c) => {
@@ -38,6 +39,13 @@ export function registerNumberRoutes(routes: ReturnType<typeof createRouter>): v
     const body = c.req.valid('json');
     const row = await buyNumber(services(c), c.get('orgId'), { phone: body.phone, agentId: body.agent_id });
     return c.json(numberJson(row), 201);
+  });
+
+  routes.openapi(calls.patchNumber, async (c) => {
+    const { id } = c.req.valid('param');
+    const { agent_id: agentId } = c.req.valid('json');
+    const row = await withOrg(services(c).db, c.get('orgId'), (tx) => assignNumber(tx, id, agentId));
+    return c.json(numberJson(row), 200);
   });
 
   routes.openapi(calls.releaseNumber, async (c) => {

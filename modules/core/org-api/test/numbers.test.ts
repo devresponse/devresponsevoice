@@ -322,6 +322,37 @@ describe('/v1/numbers', () => {
     expect((await api.call('GET', '/v1/numbers', 'agents')).body.items).toEqual([]);
   });
 
+  it('gives a number to another agent, or to none, without the permission to buy', async () => {
+    managed(ORG, 1);
+    const agent = async (orgId: string, id: string, deletedAt: Date | null = null) => {
+      await asOrg(database, orgId, 'core', (db) =>
+        db
+          .insertInto('core.agents')
+          .values({ id, org_id: orgId, name: id, languages: ['en-CA'], deleted_at: deletedAt })
+          .execute(),
+      );
+    };
+    await agent(ORG, 'agt_numbers_day');
+    await agent(ORG, 'agt_numbers_gone', NOW);
+    await agent(OTHER, 'agt_numbers_theirs');
+    const id = (await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).body.id;
+    const given = await api.call('PATCH', `/v1/numbers/${id}`, 'agents', { agent_id: 'agt_numbers_day' });
+    expect(given.status).toBe(200);
+    expect(given.body).toMatchObject({ id, phone: '+15145550101', agent_id: 'agt_numbers_day' });
+    expect((await api.call('GET', '/v1/numbers', 'agents')).body.items[0].agent_id).toBe('agt_numbers_day');
+    // An agent that is deleted, another organization's, or made up is refused, and the number keeps its agent.
+    for (const agentId of ['agt_numbers_gone', 'agt_numbers_theirs', 'agt_nobody']) {
+      expect((await api.call('PATCH', `/v1/numbers/${id}`, 'agents', { agent_id: agentId })).status).toBe(404);
+    }
+    expect((await api.call('PATCH', `/v1/numbers/${id}`, 'agents', {})).status).toBe(422);
+    expect((await api.call('PATCH', `/v1/numbers/${id}`, 'other', { agent_id: null })).status).toBe(404);
+    expect((await api.call('GET', '/v1/numbers', 'agents')).body.items[0].agent_id).toBe('agt_numbers_day');
+    const none = await api.call('PATCH', `/v1/numbers/${id}`, 'agents', { agent_id: null });
+    expect(none.status).toBe(200);
+    expect(none.body.agent_id).toBeNull();
+    expect((await api.call('PATCH', '/v1/numbers/pn_nothing', 'agents', { agent_id: null })).status).toBe(404);
+  });
+
   it('keeps a number whose release the carrier could not do', async () => {
     managed(ORG, 2);
     const id = (await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).body.id;

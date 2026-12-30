@@ -271,6 +271,10 @@ describe("an organization's connector", () => {
       expect(bought.results[0]).toMatchObject({ ok: true, data: { phone } });
       done.add('buyNumber');
       ids.number = bought.results[0].data.id;
+      // Another agent answers it, or none; that costs nothing, so it asks for no confirmation.
+      await run('save_agent', 'patchNumber', { id: ids.number, agent_id: null });
+      const again = await run('save_agent', 'patchNumber', { id: ids.number, agent_id: ids.agent });
+      expect(again.data).toMatchObject({ phone, agent_id: ids.agent });
       // The same call again, as after a timeout, buys nothing more.
       await ask(client, 'buy_number', { ...call, confirm: preview.confirm });
       expect((await run('get_overview', 'listNumbers')).data.items).toHaveLength(1);

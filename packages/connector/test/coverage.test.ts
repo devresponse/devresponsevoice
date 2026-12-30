@@ -102,10 +102,11 @@ describe('the tools', () => {
   it('leave room for the conversation', () => {
     const size = (kind: 'organization' | 'operator') =>
       JSON.stringify([...boxes[kind].tools.values()].map((tool) => tool.listing)).length;
-    // About four characters a token: 20,500 and 8,500 tokens at most. The organization's budget grew from
-    // 18,000 tokens when the unified inbox's tools came (Dec 29, 2026), and the operator's from 6,000 with
-    // the orders, invoices and refunds of every customer, and the promo campaigns (Dec 30, 2026).
-    expect(size('organization')).toBeLessThan(82_000);
+    // About four characters a token: 20,600 and 8,500 tokens at most. The organization's budget grew from
+    // 18,000 tokens when the unified inbox's tools came (Dec 29, 2026) and by 100 with the change of a
+    // number's agent, and the operator's from 6,000 with the orders, invoices and refunds of every
+    // customer, and the promo campaigns (Dec 30, 2026).
+    expect(size('organization')).toBeLessThan(82_400);
     expect(size('operator')).toBeLessThan(34_000);
     expect(boxes.organization.tools.size).toBeLessThanOrEqual(40);
     // Claude Code cuts a server's instructions off after 2 KB.
