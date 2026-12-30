@@ -2233,7 +2233,11 @@ export type paths = {
         delete: operations["releaseNumber"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change which agent answers a number
+         * @description From the next call on. Null is no agent: callers get the organization's safety net. It costs nothing.
+         */
+        patch: operations["patchNumber"];
         trace?: never;
     };
     "/v1/numbers/available": {
@@ -6487,6 +6491,9 @@ export type components = {
         NumberBuy: {
             agent_id?: string;
             phone: string;
+        };
+        NumberPatch: {
+            agent_id: string | null;
         };
         OpenAiCredentialPut: {
             api_key: string;
@@ -20142,6 +20149,80 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patchNumber: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NumberPatch"];
+            };
+        };
+        responses: {
+            /** @description The number as changed. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PhoneNumber"];
+                };
             };
             /** @description No token, or an invalid or expired one. */
             401: {

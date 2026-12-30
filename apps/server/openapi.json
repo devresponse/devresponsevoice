@@ -10031,6 +10031,22 @@
           "phone"
         ]
       },
+      "NumberPatch": {
+        "type": "object",
+        "properties": {
+          "agent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "required": [
+          "agent_id"
+        ]
+      },
       "Usage": {
         "type": "object",
         "properties": {
@@ -34943,6 +34959,131 @@
       }
     },
     "/v1/numbers/{id}": {
+      "patch": {
+        "operationId": "patchNumber",
+        "tags": [
+          "Numbers"
+        ],
+        "summary": "Change which agent answers a number",
+        "description": "From the next call on. Null is no agent: callers get the organization's safety net. It costs nothing.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "numbers",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.agents.manage"
+            ]
+          },
+          "act_as": "read_write",
+          "act_as_rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.ops.manage"
+            ]
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "description": "Operators only: the kit ID of the organization to act as. Every use is audited."
+            },
+            "required": false,
+            "description": "Operators only: the kit ID of the organization to act as. Every use is audited.",
+            "name": "dr-act-as",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NumberPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The number as changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PhoneNumber"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
       "delete": {
         "operationId": "releaseNumber",
         "tags": [
