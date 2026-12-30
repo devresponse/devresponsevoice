@@ -36,7 +36,7 @@ describe('the catalog file', () => {
     expect(summary).toEqual([
       { key: 'free', credits: 300, agents: 1, features: 0 },
       { key: 'starter', credits: 2000, agents: 2, features: 5 },
-      { key: 'pro', credits: 6000, agents: 5, features: PLAN_FEATURES.length },
+      { key: 'pro', credits: 6000, agents: 5, features: PLAN_FEATURES.length - 1 },
       { key: 'enterprise', credits: null, agents: null, features: PLAN_FEATURES.length },
     ]);
     expect(catalog.prices.map((price) => [price.id, price.amountMinor])).toEqual([
@@ -56,6 +56,14 @@ describe('the catalog file', () => {
   it('names the lowest tier that has a feature', () => {
     expect(catalog.lowestWith('texts')?.key).toBe('starter');
     expect(catalog.lowestWith('campaigns')?.key).toBe('pro');
+    // Texts and calls that cost no credits are never part of a tier someone can buy.
+    expect(catalog.lowestWith('one_time_codes')?.key).toBe('enterprise');
+  });
+
+  it('names the lowest tier with room for more', () => {
+    expect(catalog.lowestWithRoom('phone_numbers', 1)?.key).toBe('starter');
+    expect(catalog.lowestWithRoom('agents', 3)?.key).toBe('pro');
+    expect(catalog.lowestWithRoom('agents', 6)?.key).toBe('enterprise');
   });
 
   it('prices a whole use once, rounded up', () => {

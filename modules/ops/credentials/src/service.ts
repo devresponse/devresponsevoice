@@ -106,6 +106,13 @@ export interface OrgCredentialsOptions {
    * answer. Left out, such a credential waits for the daily re-check.
    */
   queueRecheck?: (orgId: OrgId, credentialId: CredentialId) => Promise<void>;
+  /**
+   * Whether the organization's tier has its own vendor keys (`own_keys`). Asked at each use of one, so a
+   * change of tier applies at once: without it, work runs on the operator's account and its price. A
+   * phone carrier's account is used whatever the tier, since the organization's numbers are in it.
+   * Default: always.
+   */
+  mayUseOwnKeys?: (orgId: OrgId) => Promise<boolean>;
   logger: Logger;
   now?: () => Date;
   /** Default ORG_CREDENTIALS.CACHE_TTL_MS. */
@@ -152,6 +159,8 @@ export class OrgCredentials implements CredentialResolver {
   readonly #current = new Map<string, { until: number; current: Current | null }>();
   readonly #dataKeys = new Map<string, Promise<AesKey>>();
 
+  readonly #mayUseOwnKeys: (orgId: OrgId) => Promise<boolean>;
+
   constructor(options: OrgCredentialsOptions) {
     this.#db = options.db as Kysely<unknown>;
     this.#wrapper = options.wrapper;
@@ -165,6 +174,7 @@ export class OrgCredentials implements CredentialResolver {
     this.#now = options.now ?? (() => new Date());
     this.#ttlMs = options.cacheTtlMs ?? ORG_CREDENTIALS.CACHE_TTL_MS;
     this.#onAlert = options.onAlert;
+    this.#mayUseOwnKeys = options.mayUseOwnKeys ?? (async () => true);
   }
 
   /** Runs `work` as the ops module in a platform transaction of its own. */
@@ -185,7 +195,7 @@ export class OrgCredentials implements CredentialResolver {
     options: CredentialForOptions = {},
   ): Promise<CredentialOf<V>> {
     const current = await this.#currentOf(orgId, vendor);
-    if (current !== null) {
+    if (current !== null && (CARRIER_VENDORS.includes(vendor) || (await this.#mayUseOwnKeys(orgId)))) {
       // The breaker is asked only about a valid credential: a half-open breaker lets a set number of
       // callers through, and a credential that can't be used must not take one (7.3). A caller that
       // records no outcome reads it without taking a probe place (`probe: false`; contracts Q272).

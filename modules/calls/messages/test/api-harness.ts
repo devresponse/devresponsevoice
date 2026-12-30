@@ -3,7 +3,7 @@
 
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import type { KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { FakeNotifications, type VoiceDatabase } from '@devresponse/voice-db';
 import { inModuleSend, sendNothing, type TestDatabaseHandle } from '@devresponse/voice-db/testing';
 import type { JobSender } from '@devresponse/voice-jobs';
@@ -46,6 +46,8 @@ export function servicesFor(
     now: h.clock.now,
     logger: silentLogger,
     domains: {
+      // On Pro: contacts are in the paid tiers only.
+      limits: new FakeBillingLimits({ now: h.clock.now, unseeded: { state: 'active' } }),
       contacts: h.contacts as unknown as NonNullable<Services['domains']['contacts']>,
       tasks: h.tasks,
       events: h.events,

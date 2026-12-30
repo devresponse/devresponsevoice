@@ -11,9 +11,20 @@ export const MILLI_PER_CREDIT = 1_000;
 
 /**
  * What a tier can unlock. A person also needs the permission key `voice.plan.<feature>` from the kit
- * where a screen asks for it; Voice itself refuses by this list (`plan_required`).
+ * where a screen asks for it; Voice itself refuses by this list (`plan_required`). `one_time_codes` is
+ * `POST /v1/code-messages`, whose texts and calls cost no credits: for DevResponse's own products and by
+ * agreement, never in a tier that is bought.
  */
-export const PLAN_FEATURES = ['texts', 'email', 'contacts', 'webhooks', 'outbound', 'campaigns', 'own_keys'] as const;
+export const PLAN_FEATURES = [
+  'texts',
+  'email',
+  'contacts',
+  'webhooks',
+  'outbound',
+  'campaigns',
+  'own_keys',
+  'one_time_codes',
+] as const;
 export const PlanFeatureSchema = z.enum(PLAN_FEATURES);
 export type PlanFeature = z.infer<typeof PlanFeatureSchema>;
 

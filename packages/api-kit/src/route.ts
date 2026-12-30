@@ -12,6 +12,8 @@
 
 import {
   ACT_AS_HEADER,
+  isReadMethod,
+  type PlanFeature,
   ROUTE_SCOPES,
   type RouteGroup,
   type RouteMethod,
@@ -53,6 +55,8 @@ export interface VoiceRouteMeta {
   /** The rule with `DR-Act-As`, or null when the header is refused on this route. */
   actAsRule: ScopeRule | null;
   extraPermissions: readonly ExtraPermission[];
+  /** The feature the organization's tier must have, or null (plan-gate.ts). */
+  planFeature: PlanFeature | null;
 }
 
 const META = new WeakMap<object, VoiceRouteMeta>();
@@ -71,6 +75,11 @@ export interface VoiceRouteOptions {
   /** Declares `If-Match` (a change to one resource; etag.ts). */
   ifMatch?: boolean;
   extraPermissions?: readonly ExtraPermission[];
+  /**
+   * The feature the organization's tier must have (docs/design/billing-design.md, section 3): on what
+   * creates, changes or uses it. Never on a GET, a DELETE, or what stops or blocks something.
+   */
+  planFeature?: PlanFeature;
 }
 
 function ruleJson(rule: ScopeRule | null): unknown {
@@ -111,6 +120,10 @@ export function defineRoute<const R extends RouteConfig>(options: VoiceRouteOpti
   const scope = ROUTE_SCOPES[options.group];
   const actAsRule = requiredScope(method, options.group, { actAs: true, path: config.path });
   const extraPermissions = options.extraPermissions ?? [];
+  const planFeature = options.planFeature ?? null;
+  if (planFeature !== null && (isReadMethod(method) || method === 'DELETE')) {
+    throw new Error(`${label}: reading and deleting work on every tier, so it names no plan feature`);
+  }
 
   const headers: Record<string, z.ZodType> = {};
   if (method === 'POST') {
@@ -142,7 +155,11 @@ export function defineRoute<const R extends RouteConfig>(options: VoiceRouteOpti
   const responses: RouteConfig['responses'] = {
     ...config.responses,
     401: problem('No token, or an invalid or expired one.'),
-    403: problem('The token lacks the permissions this request needs.'),
+    403: problem(
+      planFeature === null
+        ? 'The token lacks the permissions this request needs.'
+        : "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
+    ),
     429: problem('Too many requests from this token source; see Retry-After.'),
     default: problem('Any other error, as problem+json.'),
   };
@@ -164,8 +181,17 @@ export function defineRoute<const R extends RouteConfig>(options: VoiceRouteOpti
       act_as_rule: ruleJson(actAsRule),
     },
     ...(extraPermissions.length === 0 ? {} : { 'x-voice-extra-permissions': extraPermissions.map((p) => ({ ...p })) }),
+    ...(planFeature === null ? {} : { 'x-voice-plan-feature': planFeature }),
   } as R);
-  META.set(declared.responses, { group: options.group, method, path: config.path, rule, actAsRule, extraPermissions });
+  META.set(declared.responses, {
+    group: options.group,
+    method,
+    path: config.path,
+    rule,
+    actAsRule,
+    extraPermissions,
+    planFeature,
+  });
   return declared;
 }
 

@@ -21,6 +21,7 @@ import {
   listAgents,
   type QueueGreeting,
   updateAgent,
+  workingAgents,
 } from './agents.ts';
 import { convertGreetingJob } from './jobs.ts';
 
@@ -38,13 +39,14 @@ export function registerAgentRoutes(routes: Router): void {
   routes.openapi(org.listAgents, async (c) => {
     const query = c.req.valid('query');
     const after = query.cursor === undefined ? undefined : decodeCursor(query.cursor).id;
-    const { db } = services(c);
-    const page = await withOrg(db, c.get('orgId'), (tx) =>
-      listAgents(tx, { limit: query.limit, ...(typeof after === 'string' ? { after } : {}) }),
-    );
+    const s = services(c);
+    const { page, working } = await withOrg(s.db, c.get('orgId'), async (tx) => ({
+      page: await listAgents(tx, { limit: query.limit, ...(typeof after === 'string' ? { after } : {}) }),
+      working: await workingAgents(s, tx),
+    }));
     return c.json(
       {
-        items: page.items.map(agentJson),
+        items: page.items.map((row) => agentJson(row, working)),
         next_cursor: page.nextAfter === null ? null : encodeCursor({ id: page.nextAfter }),
       },
       200,
@@ -54,27 +56,33 @@ export function registerAgentRoutes(routes: Router): void {
   routes.openapi(org.createAgent, async (c) => {
     const body = c.req.valid('json');
     const s = services(c);
-    const row = await withOrg(s.db, c.get('orgId'), (tx) => createAgent(s, tx, body, greetingQueue(s)));
-    return c.json(agentJson(row), 201);
+    const agent = await withOrg(s.db, c.get('orgId'), async (tx) => {
+      const row = await createAgent(s, tx, body, greetingQueue(s));
+      return agentJson(row, await workingAgents(s, tx));
+    });
+    return c.json(agent, 201);
   });
 
   routes.openapi(org.getAgent, async (c) => {
     const { id } = c.req.valid('param');
-    const { db } = services(c);
-    const row = await withOrg(db, c.get('orgId'), (tx) => getAgent(tx, id));
-    return c.json(agentJson(row), 200);
+    const s = services(c);
+    const agent = await withOrg(s.db, c.get('orgId'), async (tx) =>
+      agentJson(await getAgent(tx, id), await workingAgents(s, tx)),
+    );
+    return c.json(agent, 200);
   });
 
   routes.openapi(org.patchAgent, async (c) => {
     const { id } = c.req.valid('param');
     const body = c.req.valid('json');
     const s = services(c);
-    const row = await withOrg(s.db, c.get('orgId'), async (tx) => {
+    const agent = await withOrg(s.db, c.get('orgId'), async (tx) => {
       const current = await getAgent(tx, id, true);
-      assertIfMatch(c, etagOf(agentJson(current)));
-      return updateAgent(s, tx, current, body, greetingQueue(s));
+      const working = await workingAgents(s, tx);
+      assertIfMatch(c, etagOf(agentJson(current, working)));
+      return agentJson(await updateAgent(s, tx, current, body, greetingQueue(s)), working);
     });
-    return c.json(agentJson(row), 200);
+    return c.json(agent, 200);
   });
 
   routes.openapi(org.deleteAgent, async (c) => {
@@ -82,7 +90,7 @@ export function registerAgentRoutes(routes: Router): void {
     const s = services(c);
     await withOrg(s.db, c.get('orgId'), async (tx) => {
       const current = await getAgent(tx, id, true);
-      assertIfMatch(c, etagOf(agentJson(current)));
+      assertIfMatch(c, etagOf(agentJson(current, await workingAgents(s, tx))));
       await deleteAgent(s, tx, current);
     });
     return c.body(null, 204);

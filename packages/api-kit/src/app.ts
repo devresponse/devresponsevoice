@@ -41,6 +41,7 @@ import {
   MemoryIdempotencyStore,
 } from './idempotency.ts';
 import type { KitTokenVerifier } from './kit-token.ts';
+import { planGate } from './plan-gate.ts';
 import { ApiProblem, fieldErrors, internalErrorResponse, problemFor, problemResponse } from './problem.ts';
 import { CHAT_SESSION_SECURITY_SCHEME, PUBLIC_PATHS, publicCors, publicRouteMeta } from './public-routes.ts';
 import { MemoryRateLimitStore, type RateLimitPolicy, type RateLimitStore, rateLimit } from './rate-limit.ts';
@@ -244,6 +245,18 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
   );
   app.use('/v1/*', authorize());
   app.use('/v1/*', auditRequests({ audit: options.audit ?? loggingRequestAudit(logger), logger, now }));
+  // Before the idempotency keys, so a refusal isn't replayed once the organization has the tier.
+  const implemented = new Set<string>();
+  for (const route of ROUTE_CATALOG) {
+    const feature = voiceRouteMeta(route)?.planFeature ?? null;
+    if (feature === null) continue;
+    const key = routeKey(route.method, route.path);
+    app.on(
+      route.method.toUpperCase(),
+      honoPath(route.path),
+      planGate(feature, () => implemented.has(key)),
+    );
+  }
   app.use(
     '/v1/*',
     idempotency({
@@ -281,7 +294,6 @@ export function createApiApp(options: ApiAppOptions): ApiApp {
       (route) => [routeKey(route.method, route.path), route] as const,
     ),
   );
-  const implemented = new Set<string>();
   let cached: OpenApiDocument | null = null;
   const document = (): OpenApiDocument => {
     cached ??= app.getOpenAPI31Document({ openapi: '3.1.0', info: { ...OPENAPI_INFO } });

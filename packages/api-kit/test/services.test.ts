@@ -54,6 +54,7 @@ function ownersRouter() {
         greeting: { text: 'Hello', upload_id: null },
         instructions: null,
         transfer_targets: [],
+        paused: false,
         created_at: found.now().toISOString(),
         updated_at: found.now().toISOString(),
       },

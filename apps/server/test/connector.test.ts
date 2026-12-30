@@ -730,6 +730,10 @@ describe("the operator's connector", () => {
       await run('restrict_customer', 'suspendOpsOrg', { id: SECOND_ORG, reason: 'Unpaid.' });
       await run('restrict_customer', 'resumeOpsOrg', { id: SECOND_ORG, reason: 'Paid.' });
       await run('restrict_customer', 'deleteManagedAccount', { org: SECOND_ORG });
+      // Back on it for the tests below: Free has none of what they use.
+      await asUi(stack, operator, OPERATOR_ORG, 'PUT', `/v1/ops/billing/accounts/${SECOND_ORG}/managed`, {
+        allowances: { voice_minutes: 100, text_segments: 10, transfers: 1, phone_numbers: 1 },
+      });
       await run('update_platform_settings', 'patchOpsChatSettings', { monthly_ai_replies: 300 });
     },
     LONG,
@@ -949,6 +953,18 @@ describe('signing in and who may do what', () => {
     },
     LONG,
   );
+
+  it("says which plan has what the organization's own plan lacks", async () => {
+    const cedar = stack.kit.person([{ id: 'org_connector_new', name: 'Cedar Spa', permissions: ORG_PERMISSIONS }]);
+    const client = await connect(await stack.kit.appToken(cedar));
+    const step = { action: 'createContact', phone: '+14165550187', name: 'Sam', timezone: 'America/Toronto' };
+    const answer = await ask(client, 'save_contact', { steps: [step], idempotency_key: 'plan-lacks-0001' });
+    const error = answer.error ?? answer.results[0].error;
+    expect(error).toMatchObject({ status: 403, code: 'plan_required' });
+    expect(error.message).toContain('The Starter plan has it.');
+    expect(error.message).toContain('billing manager can change the plan');
+    expect(error.message).not.toContain('role');
+  });
 
   it('ends with the approval, and waits when the kit is out', async () => {
     const leaver = stack.kit.person([{ id: ORG, name: 'Maple Dental', permissions: ORG_PERMISSIONS }]);

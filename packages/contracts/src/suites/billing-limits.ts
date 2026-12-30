@@ -20,6 +20,8 @@ import {
   type CreditEvent,
   creditPrice,
   MILLI_PER_CREDIT,
+  PLAN_FEATURES,
+  type PlanFeature,
   unitsFor,
 } from '../domains/billing-catalog.ts';
 import {
@@ -39,6 +41,7 @@ import {
   type OutboundReservation,
   type OutboundReservationRefusal,
 } from '../domains/billing-limits.ts';
+import { isPlanRequiredError, type PlanLimitName, type PlanRequiredError } from '../domains/entitlements.ts';
 import { type DomainErrorCode, isDomainError } from '../domains/errors.ts';
 import { planOnSale, rateOf } from '../fakes/billing-catalog.ts';
 import type { OutboundPurpose } from '../tools.ts';
@@ -692,6 +695,98 @@ export function billingLimitsContract(name: string, options: BillingLimitsContra
         await c.seed({ remainingMilli: price('ai_chat_reply') });
         const answers = await Promise.all([c.hold(use('ai_chat_reply', 'a')), c.hold(use('ai_chat_reply', 'b'))]);
         expect(answers.filter((answer) => answer.allowed)).toHaveLength(1);
+      });
+    });
+
+    describe('the tier: features and limits', () => {
+      const refusal = async (work: Promise<unknown>): Promise<PlanRequiredError> => {
+        const error = await work.then(
+          () => null,
+          (thrown: unknown) => thrown,
+        );
+        if (!isPlanRequiredError(error)) throw new Error(`expected PlanRequiredError, got ${String(error)}`);
+        return error;
+      };
+      const has = (c: Case, feature: PlanFeature) => c.run((s, tx) => s.hasFeature(tx, feature));
+      const limit = (c: Case, name: PlanLimitName) => c.run((s, tx) => s.limitOf(tx, name));
+
+      test('has the features of its tier, and refuses the others with the lowest tier that has them', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ plan: 'starter' });
+        const { features } = planOnSale(catalog, 'starter');
+        for (const feature of PLAN_FEATURES) {
+          expect(await has(c, feature)).toBe(features.includes(feature));
+          const asked = c.run((s, tx) => s.requireFeature(tx, feature));
+          if (features.includes(feature)) await asked;
+          else {
+            const error = await refusal(asked);
+            const lowest = catalog.plans.find((plan) =>
+              plan.versions.some((version) => version.on_sale && version.features.includes(feature)),
+            );
+            expect(error.code).toBe('not_allowed');
+            expect(error.details).toEqual({
+              feature,
+              limit: null,
+              plan: lowest === undefined ? null : { key: lowest.key, name: lowest.name },
+            });
+            expect(error.message).toContain('Starter');
+          }
+        }
+      });
+
+      test('an organization with no account has what Free has', async (c) => {
+        await c.setNow(NOW);
+        const free = planOnSale(catalog, 'free');
+        expect(await has(c, 'webhooks')).toBe(free.features.includes('webhooks'));
+        expect(await limit(c, 'agents')).toBe(free.limits?.agents ?? null);
+      });
+
+      test('allows as many as the tier says and names the lowest tier with room for more', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ plan: 'starter' });
+        const allowed = planOnSale(catalog, 'starter').limits?.agents ?? 0;
+        expect(await limit(c, 'agents')).toBe(allowed);
+        await c.run((s, tx) => s.requireRoom(tx, 'agents', allowed));
+        const error = await refusal(c.run((s, tx) => s.requireRoom(tx, 'agents', allowed + 1)));
+        expect(error.details).toEqual({ feature: null, limit: 'agents', plan: { key: 'pro', name: 'Pro' } });
+        expect(error.message).toContain(String(allowed));
+      });
+
+      test('a managed account has every feature, the numbers the operator allows, and no other limit', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ state: 'managed' });
+        for (const feature of PLAN_FEATURES) expect(await has(c, feature)).toBe(true);
+        expect(await limit(c, 'agents')).toBe(null);
+        expect(await limit(c, 'knowledge_mb')).toBe(null);
+        expect(await limit(c, 'phone_numbers')).toBe(MANAGED.allowances.phoneNumbers);
+        const wanted = MANAGED.allowances.phoneNumbers + 1;
+        const error = await refusal(c.run((s, tx) => s.requireRoom(tx, 'phone_numbers', wanted)));
+        expect(error.details).toEqual({ feature: null, limit: 'phone_numbers', plan: null });
+      });
+
+      test('is Free once a trial, the grace of a late payment or the last paid period ends', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ state: 'trial', trialEndsAt: after(NOW, DAY_MS) });
+        expect(await has(c, 'own_keys')).toBe(true);
+        await c.setNow(after(NOW, DAY_MS));
+        expect(await has(c, 'own_keys')).toBe(false);
+        await c.seed({ state: 'past_due', pastDueSince: NOW }, ORG_B);
+        const later = () => c.run((s, tx) => s.hasFeature(tx, 'own_keys'), ORG_B);
+        expect(await later()).toBe(true);
+        await c.setNow(after(NOW, GRACE_MS));
+        expect(await later()).toBe(false);
+      });
+
+      test('texts and mail wait for a tier that has them; what arrives and free chat answers do not', async (c) => {
+        await c.setNow(NOW);
+        await c.seed({ state: 'free' });
+        for (const kind of ['text_sent', 'ai_text_reply', 'email', 'ai_email_reply'] as const) {
+          expect(await c.check({ kind, paidBy: 'deployment' })).toEqual({ allowed: false, reason: 'plan_required' });
+          expect(await c.hold(use(kind, kind))).toEqual({ allowed: false, reason: 'plan_required' });
+        }
+        for (const kind of ['text_received', 'ai_chat_reply', 'instant_answer', 'email_received'] as const) {
+          expect(await c.hold(use(kind, kind))).toEqual({ allowed: true });
+        }
       });
     });
 

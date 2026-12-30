@@ -16,6 +16,7 @@ import {
   type ChatStreamEvent,
   type FoundPassage,
   isVendorError,
+  type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { withOrg } from '@devresponse/voice-db';
@@ -62,17 +63,7 @@ async function gather(s: Services, session: Session, query: string, keywordOnly:
     const ctx = { orgId: session.orgId };
     const hours = await knowledge.getOrgHours(tx, ctx, {});
     const { services } = await knowledge.getServices(tx, ctx, {});
-    const agent =
-      session.widget.agent_id === null
-        ? undefined
-        : await scoped(tx, (trx) =>
-            trx
-              .selectFrom('core.agents')
-              .select(['name', 'extra_instructions'])
-              .where('id', '=', session.widget.agent_id as string)
-              .where('deleted_at', 'is', null)
-              .executeTakeFirst(),
-          );
+    const agent = session.widget.agent_id === null ? undefined : await workingAgent(s, tx, session.widget.agent_id);
     // Last: a search that fails answers from the hours and services alone.
     let passages: FoundPassage[] = [];
     try {
@@ -83,6 +74,34 @@ async function gather(s: Services, session: Session, query: string, keywordOnly:
     const facts: Facts = { hours, services, passages };
     return { facts, agent: agent && { name: agent.name, extraInstructions: agent.extra_instructions } };
   });
+}
+
+/**
+ * The widget's agent, or the organization's first one when the tier has room for fewer agents than there
+ * are (docs/design/billing-design.md, section 3): the oldest keep working, as on calls.
+ */
+async function workingAgent(s: Services, tx: OrgTransaction, assignedId: string) {
+  const limit = await domain(s, 'limits').limitOf(tx, 'agents');
+  const agents = await scoped(tx, (trx) => {
+    const live = trx
+      .selectFrom('core.agents')
+      .select(['id', 'name', 'extra_instructions'])
+      .where('deleted_at', 'is', null);
+    if (limit === null) return live.where('id', '=', assignedId).execute();
+    return live.orderBy('created_at').orderBy('id').limit(limit).execute();
+  });
+  const assigned = agents.find((agent) => agent.id === assignedId);
+  if (assigned !== undefined || agents.length === 0) return assigned;
+  // Deleted: the widget has no agent, as before. Paused: the first one answers.
+  const paused = await scoped(tx, (trx) =>
+    trx
+      .selectFrom('core.agents')
+      .select('id')
+      .where('id', '=', assignedId)
+      .where('deleted_at', 'is', null)
+      .executeTakeFirst(),
+  );
+  return paused === undefined ? undefined : agents[0];
 }
 
 /** Counts a reply, holds its credit and asks the model; null when the answer has to be instant. */

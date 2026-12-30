@@ -102,9 +102,8 @@ export function world(
     adapters: { carrier: { twilio: (bind) => twilio.bound(bind), telnyx: (bind) => telnyx.bound(bind) } },
     now: clock.now,
   });
-  const limits = new FakeBillingLimits({ now: clock.now });
-  limits.seedAccount(ORG_A, { state: 'free' });
-  limits.seedAccount(ORG_B, { state: 'free' });
+  // On Pro: texts are in the paid tiers only.
+  const limits = new FakeBillingLimits({ now: clock.now, unseeded: { state: 'active' } });
   const consent = new FakeConsentService({ now: clock.now });
   const jobs: SentJob[] = [];
   const { logger, lines } = memoryLogger();

@@ -211,9 +211,10 @@ async function decide(
   to: string,
   tx: OrgTransaction,
   phoneNumberId: string,
-  agentId: string,
+  assignedId: string,
 ): Promise<Decision> {
   const { services: s, hook } = ctx;
+  const agentId = await workingAgent(tx, await domain(s, 'limits').limitOf(tx, 'agents'), assignedId);
   const from = E164Schema.safeParse(call.from).success ? call.from : null;
   const read = await scoped(tx, async (db) => {
     const org = await db
@@ -317,6 +318,26 @@ async function decide(
     }),
     hasTransferTargets: agent.transfer_targets.length > 0,
   };
+}
+
+/**
+ * Who answers for the number's agent: itself, or the organization's first one when the tier has room for
+ * fewer agents than there are (docs/design/billing-design.md, section 3, "After a downgrade"). The
+ * oldest agents keep working.
+ */
+async function workingAgent(tx: OrgTransaction, limit: number | null, assignedId: string): Promise<string> {
+  if (limit === null) return assignedId;
+  const working = await scoped(tx, (db) =>
+    db
+      .selectFrom('core.agents')
+      .select('id')
+      .where('deleted_at', 'is', null)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(limit)
+      .execute(),
+  );
+  return working.some((agent) => agent.id === assignedId) ? assignedId : (working[0]?.id ?? assignedId);
 }
 
 /** A call that was never answered, as the billing module settles it: no credits, and none held any more. */

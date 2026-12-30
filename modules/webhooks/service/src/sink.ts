@@ -41,6 +41,11 @@ export type VoiceEventSink = EventSink<OrgTransaction> & EventSink<PlatformTrans
 
 export interface EventSinkOptions {
   /**
+   * Whether the organization's tier has webhooks: without it, its events still reach the stream and the
+   * other modules, and no endpoint. Asked only when an endpoint wants the event. Default: always.
+   */
+  webhooksAllowed?: (tx: OrgTransaction) => Promise<boolean>;
+  /**
    * Sends the wake-up notification in `trx`. Default: `pg_notify('events', '')`. Tests wrap it to
    * count notifications; it runs at most once per transaction.
    */
@@ -126,7 +131,11 @@ export function createEventSink(options: EventSinkOptions = {}): VoiceEventSink 
           org_id: orgId,
           data: parsed,
         } as EventEnvelope;
-        await queueDeliveries(trx, orgId, envelope);
+        await queueDeliveries(trx, orgId, envelope, async () =>
+          orgId === null || options.webhooksAllowed === undefined
+            ? true
+            : options.webhooksAllowed(tx as OrgTransaction),
+        );
       }
 
       if (!notified.has(tx)) {
@@ -172,6 +181,7 @@ async function queueDeliveries(
   trx: ModuleTransaction<'webhooks'>,
   orgId: string | null,
   envelope: EventEnvelope,
+  allowed: () => Promise<boolean>,
 ): Promise<void> {
   let query = trx.selectFrom('webhooks.endpoints').select(['id', 'event_types']).where('enabled', '=', true);
   query = orgId === null ? query.where('org_id', 'is', null) : query.where('org_id', '=', orgId);
@@ -179,7 +189,7 @@ async function queueDeliveries(
   // foreign keys can't fail and roll back the change that emitted.
   const endpoints = await query.forKeyShare().execute();
   const wanted = endpoints.filter((endpoint) => endpointWants(endpoint.event_types, envelope.type));
-  if (wanted.length === 0) return;
+  if (wanted.length === 0 || !(await allowed())) return;
   const retryUntil = sql<Date>`now() + make_interval(secs => ${EVENT_DELIVERY.WEBHOOK_RETRY_WINDOW_MS / 1000})`;
   await trx
     .insertInto('webhooks.deliveries')

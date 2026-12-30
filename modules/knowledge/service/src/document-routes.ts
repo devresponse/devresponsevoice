@@ -8,6 +8,7 @@ import {
   domain,
   encodeCursor,
   files,
+  type Services,
   services,
   signedUrlExpiry,
 } from '@devresponse/voice-api-kit';
@@ -21,7 +22,8 @@ import {
   uploadFolder,
 } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
-import { withKnowledge } from './db.ts';
+import { sql } from 'kysely';
+import { kdb, withKnowledge } from './db.ts';
 import {
   type DocRow,
   docs,
@@ -58,6 +60,24 @@ async function servedDocument(tx: OrgTransaction, id: string): Promise<DocRow> {
   return row;
 }
 
+const MB = 1_000_000;
+
+/**
+ * Refuses the document when the files the organization keeps, this one among them, are more than its
+ * tier stores (`plan_required`). Documents over the limit after a downgrade stay, and stay searchable.
+ */
+async function checkRoom(s: Services, tx: OrgTransaction): Promise<void> {
+  // Two documents added at once count one after the other.
+  await sql`select pg_advisory_xact_lock(hashtextextended(${`knowledge.storage:${tx.orgId}`}, 0))`.execute(kdb(tx));
+  const { bytes } = await kdb(tx)
+    .selectFrom('core.uploads')
+    .select((eb) => eb.fn.coalesce(eb.fn.sum<string>('size_bytes'), sql<string>`'0'`).as('bytes'))
+    .where('kind', '=', 'knowledge_document')
+    .where('status', '=', 'attached')
+    .executeTakeFirstOrThrow();
+  await domain(s, 'limits').requireRoom(tx, 'knowledge_mb', Math.ceil(Number(bytes) / MB));
+}
+
 export function registerDocumentRoutes(routes: Router): void {
   routes.openapi(files.createKnowledgeDocument, async (c) => {
     const body = c.req.valid('json');
@@ -66,6 +86,7 @@ export function registerDocumentRoutes(routes: Router): void {
     const row = await withKnowledge(s.db, orgId, async (tx) => {
       // Attach, create and queue in one transaction: the job exists only once the document does (7.7).
       const upload = await domain(s, 'uploads').attach(tx, body.upload_id, 'knowledge_document');
+      await checkRoom(s, tx);
       const created = (await docs(tx)
         .insertInto('knowledge.docs')
         .values({

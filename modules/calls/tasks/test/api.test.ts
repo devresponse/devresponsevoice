@@ -4,7 +4,7 @@
 
 import { createApiApp, type KitTokenVerifier, type Services } from '@devresponse/voice-api-kit';
 import type { E164, KitCaller, OrgId, VoicePermission } from '@devresponse/voice-contracts';
-import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { createLogger } from '@devresponse/voice-core';
 import { FakeNotifications, withOrg } from '@devresponse/voice-db';
 import { sendNothing, useTestDatabase } from '@devresponse/voice-db/testing';
@@ -68,6 +68,8 @@ beforeEach(async () => {
     now: h.clock.now,
     logger: createLogger({ write: () => {} }),
     domains: {
+      // On Pro: outbound calls are in the paid tiers only.
+      limits: new FakeBillingLimits({ now: h.clock.now, unseeded: { state: 'active' } }),
       tasks: h.service,
       events: h.events,
       contacts: new DbContacts() as unknown as NonNullable<Services['domains']['contacts']>,

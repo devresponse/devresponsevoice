@@ -14,7 +14,8 @@ import { z } from 'zod';
 import type { CallId, CallTaskId, Direction, OrgTransaction, PaidBy } from '../common.ts';
 import type { OutboundPurpose } from '../tools.ts';
 import type { BillingAccountState } from '../vendors/billing-provider.ts';
-import { type CreditRate, creditPrice, MILLI_PER_CREDIT } from './billing-catalog.ts';
+import { type CreditRate, creditPrice, MILLI_PER_CREDIT, type PlanFeature } from './billing-catalog.ts';
+import type { Entitlements } from './entitlements.ts';
 import { MayCallReasonSchema } from './rules.ts';
 
 /**
@@ -252,6 +253,17 @@ export const MeteredUseKindSchema = z.enum([
 ]);
 export type MeteredUseKind = z.infer<typeof MeteredUseKindSchema>;
 
+/**
+ * The feature a use needs before it may happen (BillingLimits.checkUse and holdUse). What only arrives
+ * is counted whatever the tier.
+ */
+export const USE_FEATURES: Readonly<Partial<Record<MeteredUseKind, PlanFeature>>> = {
+  text_sent: 'texts',
+  ai_text_reply: 'texts',
+  email: 'email',
+  ai_email_reply: 'email',
+};
+
 /** One text, reply or email, named by the module that keeps it, so it is held and charged once. */
 export interface MeteredUse {
   kind: MeteredUseKind;
@@ -285,11 +297,18 @@ export type AllowanceUseInput =
 /**
  * Why a use is refused:
  * - `suspended`: the organization is suspended.
+ * - `plan_required`: the tier lacks it: texts need `texts`, mail that Voice sends needs `email`.
  * - `allowance_used`: the credits left don't pay for it.
  * - `fair_use`: free, but more in a day than BILLING_CREDITS.FREE_EMAILS_PER_DAY (claim codes don't count).
  * - `cap_reached`: refused before credits replaced overage; nothing answers it any more.
  */
-export const AllowanceUseRefusalSchema = z.enum(['suspended', 'allowance_used', 'fair_use', 'cap_reached']);
+export const AllowanceUseRefusalSchema = z.enum([
+  'suspended',
+  'plan_required',
+  'allowance_used',
+  'fair_use',
+  'cap_reached',
+]);
 export type AllowanceUseRefusal = z.infer<typeof AllowanceUseRefusalSchema>;
 
 export type AllowanceUseCheck = { allowed: true } | { allowed: false; reason: AllowanceUseRefusal };
@@ -350,7 +369,7 @@ export type ManagedTermsChanges = Partial<ManagedTerms>;
  * An organization the operator has just enabled has no account yet: every method treats it as `free`,
  * with its first month starting when the service first reads it (QUESTIONS.md Q253).
  */
-export interface BillingLimits {
+export interface BillingLimits extends Entitlements {
   /**
    * The account state's effect now (BillingAccountEffect). Refuses nothing. Called at call setup, by
    * W2-DIAL for mayCall's feature check (11.2 step 1) and by TaskService.createCallback, which holds a
@@ -420,7 +439,7 @@ export interface BillingLimits {
 
   /**
    * Holds what a text or reply will cost before it is sent, all of it or none. Refused `suspended`,
-   * `allowance_used`, or for a free use `fair_use`; a use on the organization's own account, or free by
+   * `plan_required`, `allowance_used`, or for a free use `fair_use`; a use on the organization's own account, or free by
    * its kind, holds nothing and is allowed. The same source again keeps one hold; one already counted is
    * allowed and holds nothing. A hold lapses after BILLING_CREDITS.HOLD_MS.
    */

@@ -10,7 +10,7 @@ import type {
   OrgTransaction,
   VoicePermission,
 } from '@devresponse/voice-contracts';
-import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import {
   FakeNotifications,
@@ -93,7 +93,11 @@ export function testServices(
     notifications: options.notifications ?? new FakeNotifications(),
     now: options.now ?? (() => new Date()),
     logger: silentLogger,
-    domains: options.keys == null ? {} : { keys: options.keys },
+    domains: {
+      // On Pro: webhooks are in the paid tiers only.
+      limits: new FakeBillingLimits({ now: options.now, unseeded: { state: 'active' } }),
+      ...(options.keys == null ? {} : { keys: options.keys }),
+    },
   };
   if (options.overrides !== undefined) overrideEvents(services, options.overrides);
   return services;

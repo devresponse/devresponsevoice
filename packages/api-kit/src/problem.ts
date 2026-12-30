@@ -3,7 +3,7 @@
 // API adds only `ApiProblem`, the throwable that middleware and handlers raise with a core code, and
 // the Hono glue that answers it.
 
-import { isDomainError } from '@devresponse/voice-contracts';
+import { isDomainError, isPlanRequiredError, type PlanRequiredDetails } from '@devresponse/voice-contracts';
 import {
   ProblemFieldErrorSchema as CoreProblemFieldErrorSchema,
   ProblemSchema as CoreProblemSchema,
@@ -38,10 +38,18 @@ export class ApiProblem extends Error {
   readonly errors: ProblemFieldError[] | undefined;
   /** `not_callable`'s reason (core ProblemSchema `reason`). */
   readonly reason: string | undefined;
+  /** What `plan_required` is about, and the tier that has it. */
+  readonly planRequired: PlanRequiredDetails | undefined;
 
   constructor(
     code: ProblemCode,
-    options: { detail?: string; headers?: Record<string, string>; errors?: ProblemFieldError[]; reason?: string } = {},
+    options: {
+      detail?: string;
+      headers?: Record<string, string>;
+      errors?: ProblemFieldError[];
+      reason?: string;
+      planRequired?: PlanRequiredDetails;
+    } = {},
   ) {
     super(options.detail ?? code);
     this.name = 'ApiProblem';
@@ -51,6 +59,7 @@ export class ApiProblem extends Error {
     this.headers = options.headers ?? {};
     this.errors = options.errors;
     this.reason = options.reason;
+    this.planRequired = options.planRequired;
   }
 
   toProblem(instance?: string): Problem {
@@ -59,6 +68,7 @@ export class ApiProblem extends Error {
       ...(instance === undefined ? {} : { instance }),
       ...(this.errors === undefined ? {} : { errors: this.errors }),
       ...(this.reason === undefined ? {} : { reason: this.reason }),
+      ...(this.planRequired === undefined ? {} : { planRequired: this.planRequired }),
     });
   }
 }
@@ -66,6 +76,9 @@ export class ApiProblem extends Error {
 /** Turns anything thrown into the problem to answer; null for an error nobody can act on (a 500). */
 export function problemFor(error: unknown): ApiProblem | null {
   if (error instanceof ApiProblem) return error;
+  if (isPlanRequiredError(error)) {
+    return new ApiProblem('plan_required', { detail: error.message, planRequired: error.details });
+  }
   if (isDomainError(error)) return new ApiProblem(error.code, { detail: error.message });
   if (isUnknownOrg(error)) {
     return new ApiProblem('not_found', { detail: 'Voice is not enabled for this organization.' });

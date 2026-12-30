@@ -79,7 +79,7 @@ export const CodeMessageCreateSchema = z
   .meta({ id: 'CodeMessageCreate' });
 
 export const createCodeMessage = defineRoute(
-  { group: 'code_messages' },
+  { group: 'code_messages', planFeature: 'one_time_codes' },
   {
     method: 'post',
     path: '/v1/code-messages',

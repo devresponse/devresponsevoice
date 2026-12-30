@@ -96,6 +96,18 @@ describe('section 16, Credentials', () => {
     expect(credential.vendor === 'openai' && credential.apiKey.reveal()).toBe(openAi(ORG_A, 1).apiKey);
   });
 
+  it("leaves an organization's own key unused while its tier has none, but never its phone carrier's account", async () => {
+    let allowed = false;
+    const h = harness(database, { mayUseOwnKeys: async () => allowed });
+    const { id } = await h.service.save(openAi(ORG_A, 1));
+    const carrier = await h.service.save(twilio(ORG_A, 1));
+    expect(await h.service.credentialFor(ORG_A, 'openai')).toMatchObject({ id: 'env:openai', source: 'default' });
+    // The organization's numbers are in that account.
+    expect(await h.service.credentialFor(ORG_A, 'twilio')).toMatchObject({ id: carrier.id, source: 'org' });
+    allowed = true;
+    expect(await h.service.credentialFor(ORG_A, 'openai')).toMatchObject({ id, source: 'org' });
+  });
+
   it("uses the operator's default when the organization has no key (7.5 Resolution)", async () => {
     const h = harness(database);
     const credential = await h.service.credentialFor(ORG_A, 'openai');

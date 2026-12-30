@@ -58,7 +58,7 @@ export const FAKE_BILLING_CATALOG: BillingCatalog = BillingCatalogSchema.parse({
           version: 1,
           on_sale: true,
           credits: 6_000,
-          features: [...PLAN_FEATURES],
+          features: PLAN_FEATURES.filter((feature) => feature !== 'one_time_codes'),
           limits: { agents: 5, knowledge_mb: 50, phone_numbers: 1, directory_posts: 300 },
           call_limit_seconds: 1_800,
           prices: month('pro-month-cad', 8_700),
@@ -102,6 +102,13 @@ export const FAKE_BILLING_CATALOG: BillingCatalog = BillingCatalogSchema.parse({
   ],
   trial: { plan: 'pro', credits: 500, days: 14, number_kept_days: 14 },
 });
+
+/** What an account an operator set up has. */
+export function agreedTier(catalog: BillingCatalog): CatalogPlanVersion {
+  const agreed = catalog.plans.find((plan) => plan.agreed);
+  if (agreed === undefined) throw new TypeError('the catalog has no agreed tier');
+  return planOnSale(catalog, agreed.key);
+}
 
 /** The version of a tier on sale. */
 export function planOnSale(catalog: BillingCatalog, key: string = FREE_PLAN_KEY): CatalogPlanVersion {

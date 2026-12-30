@@ -167,15 +167,31 @@ describe('/v1/numbers', () => {
     );
     expect(row).toMatchObject({ trunk_id: PLATFORM_TRUNK, credential_id: 'env:twilio', carrier: 'twilio' });
     const full = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' });
-    expect(full.status).toBe(409);
+    expect(full.status).toBe(403);
+    expect(full.body).toMatchObject({ code: 'plan_required', limit: 'phone_numbers' });
     expect(carrier.numbers).toHaveLength(1);
     const list = await api.call('GET', '/v1/numbers', 'agents');
     expect(list.body.items.map((n: { phone: string }) => n.phone)).toEqual(['+15145550101']);
     expect((await api.call('GET', '/v1/numbers', 'other')).body.items).toEqual([]);
   });
 
-  it('refuses an account that is not managed, and an agent the organization does not have', async () => {
-    expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(409);
+  it('refuses a number on a tier without one, naming the tier that has it', async () => {
+    const res = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' });
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: 'plan_required', limit: 'phone_numbers', plan: { key: 'starter' } });
+    expect(carrier.numbers).toEqual([]);
+  });
+
+  it('buys the numbers a paid tier has, and no more', async () => {
+    limits.seedAccount(ORG, { state: 'active', plan: 'starter' });
+    expect((await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101' })).status).toBe(201);
+    const more = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550102' });
+    expect(more.status).toBe(403);
+    expect(more.body).toMatchObject({ code: 'plan_required', limit: 'phone_numbers' });
+    expect(carrier.numbers).toHaveLength(1);
+  });
+
+  it('refuses an agent the organization does not have', async () => {
     managed(ORG, 2);
     const res = await api.call('POST', '/v1/numbers', 'buyer', { phone: '+15145550101', agent_id: 'agt_nobody' });
     expect(res.status).toBe(404);

@@ -309,15 +309,6 @@ export async function chooseTrunk(
   return { id: row.id, ref };
 }
 
-/** The managed allowance of numbers, refusing an account that may not buy one now. */
-async function allowance(s: Services, tx: OrgTransaction): Promise<number> {
-  const terms = await domain(s, 'limits').managedTerms(tx);
-  if (terms === null) {
-    throw new DomainError('conflict', 'Numbers can be bought on a managed plan only for now. Ask DevResponse support.');
-  }
-  return terms.allowances.phoneNumbers;
-}
-
 async function countNumbers(tx: OrgTransaction): Promise<number> {
   const row = await core(tx, (db) =>
     db
@@ -328,11 +319,9 @@ async function countNumbers(tx: OrgTransaction): Promise<number> {
   return Number(row.n);
 }
 
-function fullError(limit: number): DomainError {
-  return new DomainError(
-    'conflict',
-    `The plan allows ${limit} number${limit === 1 ? '' : 's'}, and they are in use. Release one first, or ask DevResponse support for more.`,
-  );
+/** Refuses one number more than the tier allows (`plan_required`). */
+async function checkRoom(s: Services, tx: OrgTransaction): Promise<void> {
+  await domain(s, 'limits').requireRoom(tx, 'phone_numbers', (await countNumbers(tx)) + 1);
 }
 
 async function checkAgent(tx: OrgTransaction, agentId: string | undefined): Promise<void> {
@@ -356,8 +345,7 @@ export async function buyNumber(
 ): Promise<NumberRow> {
   const origin = publicOrigin(s);
   await withOrg(s.db, orgId, async (tx) => {
-    const limit = await allowance(s, tx);
-    if ((await countNumbers(tx)) >= limit) throw fullError(limit);
+    await checkRoom(s, tx);
     await checkAgent(tx, input.agentId);
   });
   if (origin === undefined) {
@@ -391,8 +379,7 @@ export async function buyNumber(
       // Locks the organization, so two purchases at once count one after the other. The organization's
       // own role may update core.orgs (its time zone), so it may lock its row: FOR NO KEY UPDATE.
       await core(tx, (db) => sql`select 1 from core.orgs where id = ${orgId} for no key update`.execute(db));
-      const limit = await allowance(s, tx);
-      if ((await countNumbers(tx)) >= limit) throw fullError(limit);
+      await checkRoom(s, tx);
       await checkAgent(tx, input.agentId);
       return core(tx, (db) =>
         db

@@ -12,7 +12,7 @@ import { domain } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newId } from '@devresponse/voice-core';
 import { type AnyTransaction, type CoreAgentsTable, inModule } from '@devresponse/voice-db';
-import type { Selectable } from 'kysely';
+import { type Selectable, sql } from 'kysely';
 import { core } from './db.ts';
 
 /** A transfer target as `core.agents.transfer_targets` holds it. */
@@ -37,8 +37,28 @@ export interface AgentFields {
   transfer_targets?: Array<{ name: string; phone: string }> | undefined;
 }
 
+/**
+ * The agents the tier has room for, the oldest first; null when it sets no limit. The others are
+ * paused: the first agent answers for them (call setup, the chat), and none is deleted.
+ */
+export async function workingAgents(s: Services, tx: OrgTransaction): Promise<ReadonlySet<string> | null> {
+  const limit = await domain(s, 'limits').limitOf(tx, 'agents');
+  if (limit === null) return null;
+  const rows = await core(tx, (db) =>
+    db
+      .selectFrom('core.agents')
+      .select('id')
+      .where('deleted_at', 'is', null)
+      .orderBy('created_at')
+      .orderBy('id')
+      .limit(limit)
+      .execute(),
+  );
+  return new Set(rows.map((row) => row.id));
+}
+
 /** The agent as the API shows it (AgentSchema). */
-export function agentJson(row: AgentRow) {
+export function agentJson(row: AgentRow, working: ReadonlySet<string> | null) {
   return {
     id: row.id,
     name: row.name,
@@ -47,6 +67,7 @@ export function agentJson(row: AgentRow) {
     greeting: { text: row.greeting, upload_id: row.greeting_upload_id },
     instructions: row.extra_instructions,
     transfer_targets: row.transfer_targets.map((target) => ({ name: target.name, phone: target.e164 })),
+    paused: working !== null && !working.has(row.id),
     created_at: row.created_at.toISOString(),
     updated_at: row.updated_at.toISOString(),
   };
@@ -122,6 +143,17 @@ export async function listAgents(
   return { items, nextAfter: rows.length > options.limit ? (items.at(-1)?.id ?? null) : null };
 }
 
+async function countAgents(tx: OrgTransaction): Promise<number> {
+  const row = await core(tx, (db) =>
+    db
+      .selectFrom('core.agents')
+      .select((eb) => eb.fn.countAll<string>().as('n'))
+      .where('deleted_at', 'is', null)
+      .executeTakeFirstOrThrow(),
+  );
+  return Number(row.n);
+}
+
 /** A live agent, or `not_found`. `lock` reads it FOR UPDATE, for a change that compares it first (If-Match). */
 export async function getAgent(tx: OrgTransaction, id: string, lock = false): Promise<AgentRow> {
   const row = await core(tx, (db) => {
@@ -141,6 +173,9 @@ export async function createAgent(
   const text = fields.greeting?.text ?? null;
   const uploadId = fields.greeting?.upload_id ?? null;
   checkGreeting(text, uploadId);
+  // Locks the organization, so two agents made at once count one after the other.
+  await core(tx, (db) => sql`select 1 from core.orgs where id = ${tx.orgId} for no key update`.execute(db));
+  await domain(s, 'limits').requireRoom(tx, 'agents', (await countAgents(tx)) + 1);
   const id = newId('agent', s.now().getTime());
   const row = await core(tx, (db) =>
     db

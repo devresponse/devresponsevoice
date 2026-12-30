@@ -5,7 +5,7 @@
 
 import type { Services } from '@devresponse/voice-api-kit';
 import type { AdapterLookup, KitOrganizationStatus, OrgId } from '@devresponse/voice-contracts';
-import { FakeAdapterLookup } from '@devresponse/voice-contracts/fakes';
+import { FakeAdapterLookup, FakeBillingLimits } from '@devresponse/voice-contracts/fakes';
 import { createLogger, type Logger } from '@devresponse/voice-core';
 import {
   FakeNotifications,
@@ -181,7 +181,14 @@ export function servicesFor(
     },
     now: options.now ?? (() => new Date('2026-12-09T09:00:00Z')),
     logger: options.logger ?? silentLogger,
-    domains: options.domains ?? {},
+    domains: {
+      // On Enterprise, with no limit, where a test isn't about the tier.
+      limits: new FakeBillingLimits({
+        ...(options.now === undefined ? {} : { now: options.now }),
+        unseeded: { state: 'managed' },
+      }),
+      ...options.domains,
+    },
   };
 }
 
