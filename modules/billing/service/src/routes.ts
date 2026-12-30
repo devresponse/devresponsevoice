@@ -52,7 +52,7 @@ import {
   type ProviderPage,
 } from '@devresponse/voice-contracts';
 import { withOrg } from '@devresponse/voice-db';
-import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
+import { checkCallLimit, checkManagedCredits, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
 import { type CatalogRun, ensureCatalog, lastCatalogRun } from './catalog/apply.ts';
 import { providersNow, runCatalogEverywhere } from './catalog/providers.ts';
@@ -661,13 +661,15 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
   const body = c.req.valid('json');
   const { db } = services(c);
   const limits = limitsOf(services(c));
-  const allowances = storedAllowances({
+  const asked = {
     voiceMinutes: body.allowances.voice_minutes,
     textSegments: body.allowances.text_segments,
     transfers: body.allowances.transfers,
     phoneNumbers: body.allowances.phone_numbers,
     ...(body.allowances.ai_credits === undefined ? {} : { aiCredits: body.allowances.ai_credits }),
-  });
+  };
+  const allowances = storedAllowances(asked);
+  checkManagedCredits(limits.catalog, asked);
   if (body.call_limit_seconds !== undefined) checkCallLimit(body.call_limit_seconds);
   const view = await withOrg(db, org, async (tx) => {
     const { snapshot: before, isPaid } = await lockedForChange(c, limits, tx);

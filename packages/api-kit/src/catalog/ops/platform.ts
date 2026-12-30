@@ -36,10 +36,10 @@ const tags = ['Operator'];
 /** The allowances of a managed account (14.7 `billing_accounts`), per cycle. */
 export const ManagedAllowancesSchema = z
   .object({
-    voice_minutes: z.number().int().nonnegative().max(1_000_000),
-    text_segments: z.number().int().nonnegative().max(1_000_000),
-    transfers: z.number().int().nonnegative().max(1_000_000),
-    phone_numbers: z.number().int().nonnegative().max(10_000),
+    voice_minutes: z.number().int().nonnegative(),
+    text_segments: z.number().int().nonnegative(),
+    transfers: z.number().int().nonnegative(),
+    phone_numbers: z.number().int().nonnegative(),
     ai_credits: z.number().int().nonnegative().max(100_000_000).optional().meta({
       description: 'AI credits a month. Left out, what the minutes, texts and transfers cost.',
     }),

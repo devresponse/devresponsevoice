@@ -215,6 +215,11 @@ describe('PUT /v1/ops/billing/accounts/{org}/managed', () => {
     expect(
       (await api.app.request(request('PUT', `/v1/ops/billing/accounts/${OTHER}/managed`, 'operator', negative))).status,
     ).toBe(422);
+    // More than a month's credits can be counted in.
+    const enormous = { allowances: { ...PUT_BODY.allowances, voice_minutes: Number.MAX_SAFE_INTEGER } };
+    expect(
+      (await api.app.request(request('PUT', `/v1/ops/billing/accounts/${OTHER}/managed`, 'operator', enormous))).status,
+    ).toBe(422);
   });
 
   it("needs the operator's voice.billing.manage, never an organization's own", async () => {
