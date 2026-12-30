@@ -162,6 +162,30 @@
           },
           "reason": {
             "type": "string"
+          },
+          "feature": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "string"
+          },
+          "plan": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "key",
+              "name"
+            ]
           }
         },
         "required": [
@@ -1167,7 +1191,8 @@
                 "webhooks",
                 "outbound",
                 "campaigns",
-                "own_keys"
+                "own_keys",
+                "one_time_codes"
               ]
             }
           },
@@ -1421,7 +1446,8 @@
                 "webhooks",
                 "outbound",
                 "campaigns",
-                "own_keys"
+                "own_keys",
+                "one_time_codes"
               ]
             }
           },
@@ -1755,7 +1781,8 @@
                     "webhooks",
                     "outbound",
                     "campaigns",
-                    "own_keys"
+                    "own_keys",
+                    "one_time_codes"
                   ]
                 },
                 "included": {
@@ -1839,7 +1866,7 @@
           "call_limit_seconds",
           "credits_left"
         ],
-        "description": "What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys; the list may grow. A person needs their own permission besides."
+        "description": "What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys, one_time_codes; the list may grow. A person needs their own permission besides."
       },
       "BillingPlanRef": {
         "type": "object",
@@ -2143,7 +2170,8 @@
                             "webhooks",
                             "outbound",
                             "campaigns",
-                            "own_keys"
+                            "own_keys",
+                            "one_time_codes"
                           ]
                         }
                       },
@@ -6554,6 +6582,10 @@
               "$ref": "#/components/schemas/TransferTarget"
             }
           },
+          "paused": {
+            "type": "boolean",
+            "description": "The plan allows fewer agents than there are, and this one is past the limit: the organization's first agent answers in its place. The oldest agents keep working."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -6571,6 +6603,7 @@
           "greeting",
           "instructions",
           "transfer_targets",
+          "paused",
           "created_at",
           "updated_at"
         ]
@@ -19231,6 +19264,7 @@
             ]
           }
         },
+        "x-voice-plan-feature": "contacts",
         "parameters": [
           {
             "schema": {
@@ -19280,7 +19314,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19454,6 +19488,7 @@
           "act_as": "read_only",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "one_time_codes",
         "parameters": [
           {
             "schema": {
@@ -19501,7 +19536,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -20435,6 +20470,7 @@
           "act_as": "listed_writes",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "outbound",
         "parameters": [
           {
             "schema": {
@@ -20482,7 +20518,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24474,6 +24510,7 @@
             ]
           }
         },
+        "x-voice-plan-feature": "contacts",
         "parameters": [
           {
             "schema": {
@@ -24533,7 +24570,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -24728,6 +24765,7 @@
             ]
           }
         },
+        "x-voice-plan-feature": "contacts",
         "parameters": [
           {
             "schema": {
@@ -24795,7 +24833,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -29304,6 +29342,7 @@
             ]
           }
         },
+        "x-voice-plan-feature": "email",
         "parameters": [
           {
             "schema": {
@@ -29363,7 +29402,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -29558,6 +29597,7 @@
             ]
           }
         },
+        "x-voice-plan-feature": "email",
         "parameters": [
           {
             "schema": {
@@ -29625,7 +29665,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -35958,6 +35998,7 @@
           "act_as": "refused",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "own_keys",
         "requestBody": {
           "required": true,
           "content": {
@@ -35990,7 +36031,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -36055,6 +36096,7 @@
           "act_as": "refused",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "own_keys",
         "requestBody": {
           "required": true,
           "content": {
@@ -36087,7 +36129,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -37946,6 +37988,7 @@
           "act_as": "read_only",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "webhooks",
         "parameters": [
           {
             "schema": {
@@ -37993,7 +38036,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -38183,6 +38226,7 @@
           "act_as": "read_only",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "webhooks",
         "parameters": [
           {
             "schema": {
@@ -38238,7 +38282,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -38564,6 +38608,7 @@
           "act_as": "read_only",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "webhooks",
         "parameters": [
           {
             "schema": {
@@ -38621,7 +38666,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -38696,6 +38741,7 @@
           "act_as": "listed_writes",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "campaigns",
         "parameters": [
           {
             "schema": {
@@ -38743,7 +38789,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -38954,6 +39000,7 @@
           "act_as": "listed_writes",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "campaigns",
         "parameters": [
           {
             "schema": {
@@ -39011,7 +39058,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -39086,6 +39133,7 @@
           "act_as": "listed_writes",
           "act_as_rule": null
         },
+        "x-voice-plan-feature": "campaigns",
         "parameters": [
           {
             "schema": {
@@ -39133,7 +39181,7 @@
             }
           },
           "403": {
-            "description": "The token lacks the permissions this request needs.",
+            "description": "The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it).",
             "content": {
               "application/problem+json": {
                 "schema": {

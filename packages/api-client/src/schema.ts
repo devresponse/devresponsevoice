@@ -3139,6 +3139,8 @@ export type components = {
             instructions: string | null;
             languages: string[];
             name: string;
+            /** @description The plan allows fewer agents than there are, and this one is past the limit: the organization's first agent answers in its place. The oldest agents keep working. */
+            paused: boolean;
             transfer_targets: components["schemas"]["TransferTarget"][];
             /** Format: date-time */
             updated_at: string;
@@ -3359,7 +3361,7 @@ export type components = {
             call_limit_seconds: number;
             credits: components["schemas"]["CreditBalance"];
             currency: string;
-            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys" | "one_time_codes")[];
             /**
              * Format: date-time
              * @description A payment failed: the tier is kept until then, and outbound calls pause at once.
@@ -3486,7 +3488,7 @@ export type components = {
             credits: number | null;
             /** @description The tier this organization has now. */
             current: boolean;
-            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys" | "one_time_codes")[];
             /** @description Such as `free`, `starter`, `pro` or `enterprise`. */
             key: string;
             /** @description Null when they are agreed. */
@@ -3820,7 +3822,7 @@ export type components = {
                 versions: {
                     call_limit_seconds: number;
                     credits: number | null;
-                    features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+                    features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys" | "one_time_codes")[];
                     limits: {
                         agents: number;
                         directory_posts: number;
@@ -5067,14 +5069,14 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
-        /** @description What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys; the list may grow. A person needs their own permission besides. */
+        /** @description What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys, one_time_codes; the list may grow. A person needs their own permission besides. */
         Entitlements: {
             call_limit_seconds: number;
             /** @description Whether any AI credits are available now. */
             credits_left: boolean;
             features: {
                 /** @enum {string} */
-                feature: "texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys";
+                feature: "texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys" | "one_time_codes";
                 included: boolean;
                 /** @description The lowest tier on offer that has the feature. */
                 plan: {
@@ -6026,7 +6028,13 @@ export type components = {
                 detail: string;
                 pointer: string;
             }[];
+            feature?: string;
             instance?: string;
+            limit?: string;
+            plan?: {
+                key: string;
+                name: string;
+            } | null;
             reason?: string;
             status: number;
             title: string;
@@ -9656,7 +9664,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10338,7 +10346,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10502,7 +10510,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -10732,7 +10740,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12496,7 +12504,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -12804,7 +12812,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13036,7 +13044,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13273,7 +13281,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13689,7 +13697,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -13758,7 +13766,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14266,7 +14274,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -14500,7 +14508,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23264,7 +23272,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23494,7 +23502,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -23649,7 +23657,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
-            /** @description The token lacks the permissions this request needs. */
+            /** @description The token lacks the permissions this request needs, or the organization's plan lacks the feature (`plan_required`, with the lowest plan that has it). */
             403: {
                 headers: {
                     [name: string]: unknown;
