@@ -253,7 +253,10 @@ describe('the card on file', () => {
     expect((await failure(blind.charge(ask))).kind).toBe('unavailable');
     hides = false;
     expect((await blind.charge(ask)).id).toBe(first.id);
-    const made = await world.subject.charges(new Date(world.now().getTime() - HOUR_MS), world.now());
+    const made = await world.subject.charges(
+      new Date(world.now().getTime() - HOUR_MS),
+      new Date(world.now().getTime() + 1_000),
+    );
     expect(made.filter((charge) => charge.orderId === ask.orderId)).toHaveLength(1);
   });
 
