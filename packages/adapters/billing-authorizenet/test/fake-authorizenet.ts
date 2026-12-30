@@ -155,6 +155,9 @@ interface Card {
   digits: string;
 }
 
+/** Kept here, because nothing else holds a request nobody answers: once collected, it is never aborted. */
+const unanswered: Request[] = [];
+
 export class FakeAuthorizeNet implements BillingProviderDriver {
   /** Every request, by its name, without the keys. */
   readonly requests: Array<{ name: string; parts: Json }> = [];
@@ -166,7 +169,6 @@ export class FakeAuthorizeNet implements BillingProviderDriver {
   currencies = ['CAD'];
   readonly #options: FakeAuthorizeNetOptions;
   readonly #customers = new Map<string, { merchantCustomerId: string; name: string; email: string; cards: Card[] }>();
-  readonly #unanswered: Request[] = [];
   readonly #tokens = new Map<string, { at: number; customerId: string; sale: Json | null }>();
   readonly #transactions = new Map<string, Json>();
   readonly #batches = new Map<string, { at: Date; ids: string[] }>();
@@ -189,8 +191,7 @@ export class FakeAuthorizeNet implements BillingProviderDriver {
       case 'rate_limited':
         return new Response('', { status: 429, headers: { 'retry-after': '7' } });
       case 'timeout':
-        // Kept, because nothing else holds a request nobody answers: once collected, it is never aborted.
-        this.#unanswered.push(request);
+        unanswered.push(request);
         await new Promise((_, reject) => {
           request.signal.addEventListener('abort', () => reject(new Error('aborted')));
         });
