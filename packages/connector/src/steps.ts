@@ -177,6 +177,10 @@ const ADVICE: Readonly<Record<number, string>> = {
   501: 'This part of DevResponse Voice is not built yet.',
 };
 
+/** The same for a refusal that isn't about the person's role: the organization's plan lacks it. */
+const PLAN_ADVICE =
+  "Don't retry, and don't work around it. An owner or billing manager can change the plan in DevResponse Voice.";
+
 /** The same for the outbound rules' reasons that are about the organization, not the person called. */
 const REASONS: Readonly<Record<string, string>> = {
   outbound_disabled: "Outbound calls aren't turned on for this organization. Don't retry; DevResponse turns them on.",
@@ -195,7 +199,7 @@ async function errorOf(res: Response): Promise<StepError> {
       ? null
       : `Reason: ${problem.reason}.`,
     REASONS[String(problem.reason)],
-    ADVICE[res.status],
+    problem.code === 'plan_required' ? PLAN_ADVICE : ADVICE[res.status],
   ];
   return {
     status: res.status,
