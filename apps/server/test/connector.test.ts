@@ -574,6 +574,17 @@ describe("an organization's connector", () => {
 
   it('shows usage and who changed what, with the approval as the source', async () => {
     await run('get_usage_and_audit', 'getUsage');
+    const account = (await run('get_billing', 'getBillingAccount')).data;
+    expect(account).toMatchObject({ state: 'managed', credits: { used: 0 } });
+    expect((await run('get_billing', 'getBillingCredits')).data.lots.length).toBeGreaterThan(0);
+    expect((await run('get_billing', 'getEntitlements')).data.features).toContainEqual({
+      feature: 'own_keys',
+      included: true,
+      plan: { key: 'pro', name: 'Pro' },
+    });
+    expect((await run('get_billing', 'listBillingPlans')).data.plans.length).toBeGreaterThan(1);
+    expect((await run('get_billing', 'listBillingCycles')).data.items).toHaveLength(1);
+    await run('get_billing', 'listLedger');
     expect((await run('get_dashboard', 'getDashboard', { days: 30 })).data.period.days).toBe(30);
     const audit = await run('get_usage_and_audit', 'listAudit', { limit: 5 });
     expect(JSON.stringify(audit.data)).toContain('connected_app');
@@ -673,12 +684,15 @@ describe("the operator's connector", () => {
       expect((await run('list_customers', 'listOpsOrgs')).data.items.length).toBeGreaterThan(0);
       await run('list_customers', 'getOpsOrg', { id: ORG });
       await run('list_customers', 'getOpsChatOrg', { id: ORG });
+      expect((await run('list_customers', 'listOpsBillingAccounts')).data.items.length).toBeGreaterThan(0);
+      expect((await run('list_customers', 'getOpsBillingAccount', { org: ORG })).data.org_id).toBe(ORG);
       await run('search_all_calls', 'listOpsCalls', { org: ORG });
       for (const action of ['listJobs', 'listDeadLetters', 'listOpsAudit', 'listOpsCredentials']) {
         await run('get_platform_activity', action);
       }
       await run('get_platform_costs', 'getOpsUsage');
       await run('get_platform_costs', 'getOpsChatSettings');
+      await run('get_platform_costs', 'getOpsCatalog');
     },
     LONG,
   );
@@ -696,6 +710,16 @@ describe("the operator's connector", () => {
         org: SECOND_ORG,
         allowances: { voice_minutes: 100, text_segments: 10, transfers: 1, phone_numbers: 1 },
       });
+      const gift = await run('save_customer', 'addCredits', { org: SECOND_ORG, credits: 100, reason: 'A slow start.' });
+      expect(gift.data).toMatchObject({ status: 'given', credits: 100 });
+      const large = await run('save_customer', 'addCredits', { org: SECOND_ORG, credits: 9000, reason: 'A fair.' });
+      const waiting = await run('list_customers', 'listCreditGifts', { status: 'waiting' });
+      expect(waiting.data.items).toMatchObject([{ id: large.data.id, status: 'waiting' }]);
+      // Nobody approves their own.
+      const own = { org: SECOND_ORG, id: large.data.id };
+      await refusal(run('save_customer', 'approveCreditGift', own), 'not_allowed');
+      done.add('approveCreditGift');
+      await run('save_customer', 'declineCreditGift', own);
       await run('save_customer', 'patchOpsOrg', { id: SECOND_ORG, outbound_allowed: false });
       const call = {
         steps: [{ action: 'suspendOpsOrg', id: SECOND_ORG, reason: 'Unpaid.' }],
