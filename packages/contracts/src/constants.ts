@@ -549,6 +549,26 @@ export const BILLING_PAYMENTS = {
   RENEWAL_STOPPED_MS: 86_400_000,
 } as const;
 
+/** The nightly check (docs/design/billing-design.md, section 9). */
+export const BILLING_CHECKS = {
+  /** What happened since then may still be on its way: a check looks at what is older. */
+  SETTLED_AFTER_MS: 3_600_000,
+  /** How far back calls, texts and replies are looked at: a night or two may fail. */
+  USES_BACK_MS: 3 * 86_400_000,
+  /** The same for payments: a renewal is paid up to BILLING_PAYMENTS.LATE_ENDS_DAYS after it was asked for. */
+  PAYMENTS_BACK_MS: 32 * 86_400_000,
+  /**
+   * A tier is a mismatch once AUTH has refused it this often in a row, or hasn't confirmed it for this long:
+   * it is sent every few minutes until it is taken, and then once a day.
+   */
+  PLAN_ROLE_TRIES: 12,
+  PLAN_ROLE_LATE_MS: 2 * 86_400_000,
+  /** The most findings one check writes down. */
+  FINDINGS_MAX: 500,
+  /** How long the record of a check, and of a finding that is over, is kept. */
+  KEEP_MS: 400 * 86_400_000,
+} as const;
+
 /** Automatic top-up (docs/design/billing-design.md, section 4). */
 export const BILLING_TOP_UPS = {
   /** "After three declined payments in a row it turns itself off". */

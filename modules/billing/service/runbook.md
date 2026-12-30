@@ -118,7 +118,7 @@ Whoever used a code keeps what it gave. To end that too, end the plan (below) or
 
 ## A customer says automatic top-up didn't buy
 
-`GET /v1/billing/account` with `DR-Act-As` has `auto_top_up`. `stopped` says why it is off: `card` (refused three times; they change the card and switch it on again), `pack` (not sold any more) or `plan` (they have another plan since). If it is on, look at `month_spent` against `month_max`, at the CA$100 of packs a new buyer may have in the first 30 days, and at the plan: it rests while that is canceled or late, or a payment is disputed. `billing.orders` of the kind `top_up` has each try, and `next_try_at` in `billing.auto_top_ups` when the next one may be.
+`GET /v1/billing/account` with `DR-Act-As` has `auto_top_up`. `stopped` says why it is off: `card` (refused three times; they change the card and switch it on again), `pack` (not sold any more) or `plan` (they have another plan since). If it is on, look at `month_spent` against `month_max`, at the CA$100 of packs a new buyer may have in the first 30 days, and at the plan: it rests while that is canceled or late, or a payment is disputed. Nobody is topped up while the nightly check has a finding about balances or payments open. `billing.orders` of the kind `top_up` has each try, and `next_try_at` in `billing.auto_top_ups` when the next one may be.
 
 ## A customer says their promo code doesn't work
 
@@ -147,6 +147,24 @@ The cardholder asked their bank for the money back. The credits it paid for are 
 Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `ends`: plans that ended or moved here more than a day ago, and that a provider we leave hasn't ended yet. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above.
 
 `this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
+
+## `the nightly check of billing found something that does not agree`
+
+`GET /v1/ops/billing/checks` has the open findings, each with the IDs and amounts that disagree. While one of `balances` or `payments` is open (`top_ups_paused`), nobody is topped up automatically: look today.
+
+| Finding | What it means | What to do |
+| --- | --- | --- |
+| `lot_differs`, `use_differs`, `month_differs` | Credits changed without an entry, or an entry without the credits. Only a bug or somebody in the database does that | Compare `billing.credit_entries` of the lot or use (`says_milli` is the balance, `rows_milli` its rows). The rows are right as a rule. Give missing credits as a gift; fix the cause |
+| `call_not_counted`, `text_not_counted`, `reply_not_counted` | Something ran and nobody was charged | Look for a new way to send or answer that doesn't call `countUse` or `countCall`. Nothing is charged later by itself |
+| `free_without_reason` | A priced use that cost nothing | The same |
+| `payment_not_here` | The provider was paid for an order of ours, and we have no invoice | See "A customer paid and has nothing". In live mode also after a restore of the database: the order is gone |
+| `payment_differs`, `payment_not_there`, `order_without_payment` | An amount or a state that differs, or something given for money nobody paid | Look the charge up at the provider. Somebody may have voided or changed it there |
+| `database_differs`, `price_differs` | The terms in the database, or a price at the provider, aren't the file's | "Compare the catalog with the payment provider's" |
+| `plan_role_late`, `plan_role_incomplete` | AUTH hasn't taken the tier, or has no permission for a part of it | "`plan not taken by AUTH`" |
+
+Repaired, run it again with `POST /v1/ops/billing/checks`: what is right now is over. Explained but not to be repaired, accept it with `POST /v1/ops/billing/findings/{id}/accept` and a `note`. That changes no balance and no payment, and top-ups go on once nothing about them is open.
+
+`the nightly check of billing could not look at everything` names the provider that didn't answer. It is tried again twice, 15 minutes apart, and the next night. What was open stays open.
 
 ## An organization went to Free though it has a plan
 

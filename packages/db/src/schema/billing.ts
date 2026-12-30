@@ -75,6 +75,14 @@ export interface BillingCatalogRunsTable {
   ended_at: Date | null;
 }
 
+export interface BillingChecksTable {
+  id: string;
+  requested_by: string | null;
+  started_at: Date;
+  ended_at: Date;
+  result: Json;
+}
+
 export interface BillingConsumedEventsTable {
   consumer: string;
   event_id: string;
@@ -192,6 +200,22 @@ export interface BillingEventVersionsTable {
   aggregate_id: string;
   version: string;
   updated_at: Generated<Date>;
+}
+
+export interface BillingFindingsTable {
+  id: string;
+  check_name: string;
+  kind: string;
+  subject: string;
+  org_id: string | null;
+  detail: Json;
+  about_at: Date | null;
+  found_at: Date;
+  seen_at: Date;
+  gone_at: Date | null;
+  accepted_at: Date | null;
+  accepted_by: string | null;
+  accepted_note: string | null;
 }
 
 export interface BillingInvoicesTable {
@@ -600,6 +624,7 @@ export interface BillingTables {
   'billing.alerts': BillingAlertsTable;
   'billing.auto_top_ups': BillingAutoTopUpsTable;
   'billing.catalog_runs': BillingCatalogRunsTable;
+  'billing.checks': BillingChecksTable;
   'billing.consumed_events': BillingConsumedEventsTable;
   'billing.consumed_versions': BillingConsumedVersionsTable;
   'billing.counted_calls': BillingCountedCallsTable;
@@ -610,6 +635,7 @@ export interface BillingTables {
   'billing.disputes': BillingDisputesTable;
   'billing.enrolments': BillingEnrolmentsTable;
   'billing.event_versions': BillingEventVersionsTable;
+  'billing.findings': BillingFindingsTable;
   'billing.invoices': BillingInvoicesTable;
   'billing.live_calls': BillingLiveCallsTable;
   'billing.notices': BillingNoticesTable;

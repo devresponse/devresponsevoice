@@ -26,6 +26,8 @@
 //   the number its automatic top-up has; `billing.top_up` charges the card (payments/top-ups.ts).
 // - `billing.payments_stuck`: every hour, pages an operator about payments that wait for them, or for a
 //   provider that hasn't answered in an hour.
+// - `billing.nightly_check`: every night, compares balances, uses, payments, prices and the tiers AUTH has,
+//   and pages an operator while something doesn't agree (checks/run.ts).
 // - `billing.email_notices`: every minute, sends one `billing.email_notice` per one-time email not sent
 //   yet (notices.ts).
 
@@ -37,6 +39,8 @@ import { z } from 'zod';
 import { emailAlert, pendingAlerts, type TellManagersDeps } from './alerts.ts';
 import { ensureCatalog } from './catalog/apply.ts';
 import { catalog } from './catalog/catalog.ts';
+import { topUpsPaused } from './checks/findings.ts';
+import { runChecks } from './checks/run.ts';
 import { limitsOf } from './context.ts';
 import { emailNotice, pendingNotices } from './notices.ts';
 import { paymentDeps } from './payments/deps.ts';
@@ -311,6 +315,12 @@ export const topUpsJob = defineJob({
   schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
   async run(job) {
     const due = await topUpsDue(job.db, jobServices(job).now());
+    if (due.length > 0 && (await topUpsPaused(job.db))) {
+      job.logger.warn('automatic top-ups wait for an operator: the nightly check found a mismatch', {
+        count: due.length,
+      });
+      return;
+    }
     for (const orgId of due) await job.send(topUpJob, { orgId }, { singletonKey: orgId });
   },
 });
@@ -325,6 +335,23 @@ export const paymentsStuckJob = defineJob({
     const stuck = await paymentsStuck(job.db, jobServices(job).now());
     if (Object.values(stuck).every((count) => count === 0)) return;
     job.logger.error('payments wait for an operator or for a provider', { alert: 'billing', ...stuck });
+  },
+});
+
+export const nightlyCheckJob = defineJob({
+  name: 'billing.nightly_check',
+  data: z.strictObject({ by: z.string().min(1).nullable() }),
+  policy: 'exclusive',
+  // A provider that doesn't answer fails it, after what the other checks found is written down.
+  retry: { limit: 2, delaySeconds: 900 },
+  timeoutSeconds: 3_600,
+  // 5:30 in Toronto in winter: after the backups, before anybody works.
+  schedules: [{ cron: '30 10 * * *', tz: 'UTC', data: { by: null } }],
+  async run(job) {
+    const services = jobServices(job);
+    const { db, adapters, now } = services;
+    const planRoles = domain(services, 'planRoles');
+    await runChecks({ db, adapters, catalog, planRoles, now, logger: job.logger }, job.data.by);
   },
 });
 
@@ -365,6 +392,7 @@ export const jobs = [
   emailAlertsJob,
   emailNoticeJob,
   emailNoticesJob,
+  nightlyCheckJob,
   paymentJob,
   paymentsJob,
   paymentsStuckJob,

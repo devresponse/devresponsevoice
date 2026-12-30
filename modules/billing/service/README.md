@@ -37,13 +37,16 @@
 | `src/promos/codes.ts` | Finding a code, counting the tries, and holding and using it under the campaign's lock |
 | `src/promos/redeem.ts` | A code that stands by itself: bonus credits, a longer trial, a tier at no charge |
 | `src/promos/campaigns.ts` | The operator's campaigns, their codes, and who used them |
-| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, promo codes, changes and invoices; `/v1/ops/billing/…`: the catalog and the providers, accounts, managed plans, trials, gifts, promo campaigns, orders, invoices and refunds; `/hooks/billing/{provider}` |
+| `src/checks/run.ts` | The nightly check: its five comparisons, what is written down, and when an operator is paged |
+| `src/checks/balances.ts`, `usage.ts`, `payments.ts`, `copies.ts` | Credits against their entries; calls, texts and replies against what was charged; payments against the provider's; prices and tiers against the copies others keep |
+| `src/checks/findings.ts` | What was found, until it is right again or an operator accepts it |
+| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, promo codes, changes and invoices; `/v1/ops/billing/…`: the catalog and the providers, accounts, managed plans, trials, gifts, promo campaigns, orders, invoices and refunds, and the nightly check; `/hooks/billing/{provider}` |
 | `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
 | `src/gifts.ts` | Credits an operator gives, and the second operator a large gift waits for |
 | `src/plan-roles.ts` | Which tier AUTH is told each organization is on, when, and what it answered |
-| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.top_ups` (every minute) and `billing.top_up`; `billing.payments_stuck` (hourly); `billing.email_notices` (every minute) and `billing.email_notice` |
+| `src/jobs.ts` | `billing.apply_catalog` (every 5 minutes); `limits.email_alerts` (every minute) and `limits.email_alert`; `limits.roll_cycles` (every 5 minutes) and `limits.roll_cycle`; `billing.send_plans` (every minute) and `billing.send_plan`; `billing.trials` (hourly) and `billing.trial`; `billing.promo_attempts` (hourly); `billing.payments` (every minute) and `billing.payment`; `billing.plans_due` (every 10 minutes) and `billing.plan_due`; `billing.top_ups` (every minute) and `billing.top_up`; `billing.payments_stuck` (hourly); `billing.nightly_check` (nightly); `billing.email_notices` (every minute) and `billing.email_notice` |
 | `src/factories.ts` | `createBillingLimits`, the `limits` service |
 | `src/tables.ts` | The types of the billing module's limits tables, and `scoped`: every query runs in it, as the billing module |
 | `db/migrations/20261229000800_billing_baseline.sql` | `billing.accounts`, `billing.periods`, `billing.live_calls`, `billing.counted_calls`, `billing.text_counts` and `billing.alerts` (QUESTIONS.md Q1) |
@@ -59,6 +62,7 @@
 | `db/migrations/20261230220000_billing_own_renewals.sql` | Renewals as orders of ours, and where the customer pays sales tax |
 | `db/migrations/20261230230000_billing_moves.sql` | `billing.provider_exits`, and what a plan leaves behind at the provider it left |
 | `db/migrations/20261231000000_billing_extra_numbers.sql` | How many phone numbers were bought beside the tier, and at what price |
+| `db/migrations/20261231020000_billing_checks.sql` | `billing.checks` and `billing.findings` |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -175,6 +179,23 @@ A campaign says what its codes give and to whom. A code is what a person types. 
 - **A tier at no charge** is an account in the state `canceled` with `free_until`. It gives each month's credits, and emails go out three days before the end and on the last day. Subscribing meanwhile starts the paid month at once.
 - **Guessing.** 10 tries an hour for an organization and 20 for one person, right ones included. A code that doesn't exist, ended, is used up or belongs to another organization answers the same.
 - **Codes are secrets of a kind.** They are only in the database: never in this repository, a log line or an event.
+
+## The nightly check
+
+`billing.nightly_check` runs at 10:30 UTC, and when an operator asks (`POST /v1/ops/billing/checks`). It repairs nothing.
+
+| Check | Compares | Over |
+| --- | --- | --- |
+| `balances` | Each lot with its entries, each use with what its entries took, each month's counter with its uses | Every lot; uses and months of 3 days |
+| `usage` | Each finished call, text and AI reply with the row that charged it, or that says why it was free | 3 days, but not before the server had the catalog |
+| `payments` | Each payment at every provider whose keys are set with our invoices, both ways, and each paid order with its invoice | 32 days: a late renewal is paid up to 30 days after it was asked for |
+| `catalog` | The file, the database and the provider's prices | Everything on sale |
+| `plan_roles` | The tier with what AUTH last took | Every organization |
+
+- **What happened in the last hour** isn't looked at: its news may still be on its way.
+- **A finding** is one row however many nights it is found. It is over when a later check finds the same thing right. An operator can accept one that is explained; with other amounts it opens again.
+- **While one is open** an error is logged each night with `alert: 'billing'`, which pages an operator. While one about balances or payments is open, no card is charged by automatic top-up. Everything a person buys goes on.
+- **A provider that doesn't answer** fails the job, which tries again twice. The other checks are written down all the same.
 
 ## The API
 

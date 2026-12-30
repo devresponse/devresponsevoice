@@ -22,6 +22,8 @@
 // operator does about payments (payments/operator.ts and refunds.ts). /v1/ops/billing/catalog/* and
 // /v1/ops/billing/provider: the catalog at the providers, and whether they answer (catalog/providers.ts).
 //
+// /v1/ops/billing/checks and /v1/ops/billing/findings: the nightly check (checks/).
+//
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 //
 // /v1/billing/auto-top-up: buying packs without anybody there (payments/top-ups.ts).
@@ -38,6 +40,7 @@ import {
   encodeCursor,
   etagOf,
   opsBilling,
+  opsBillingChecks,
   opsPromos,
   type Services,
   services,
@@ -53,10 +56,12 @@ import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
 import { type CatalogRun, ensureCatalog, lastCatalogRun } from './catalog/apply.ts';
 import { providersNow, runCatalogEverywhere } from './catalog/providers.ts';
+import { acceptFinding } from './checks/findings.ts';
+import { checksView } from './checks/run.ts';
 import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
 import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
-import { paymentJob } from './jobs.ts';
+import { nightlyCheckJob, paymentJob } from './jobs.ts';
 import { cancelPlan, changePlan, previewChange } from './payments/changes.ts';
 import { portal } from './payments/customers.ts';
 import { asksRegion, isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
@@ -601,6 +606,23 @@ routes.openapi(opsPromos.listPromoRedemptions, async (c) => {
   const place = { limit: query.limit, after: placeOf(query.cursor) };
   const page = await redemptionsPage(db, now(), c.req.valid('param').id, place);
   return c.json({ items: page.items, next_cursor: nextOf(page) }, 200);
+});
+
+routes.openapi(opsBillingChecks.getBillingChecks, async (c) => {
+  return c.json(await checksView(services(c).db), 200);
+});
+
+routes.openapi(opsBillingChecks.runBillingChecks, async (c) => {
+  const { db, jobs } = services(c);
+  await jobs.send(nightlyCheckJob, { by: c.get('caller').userId }, { singletonKey: 'by_hand' });
+  return c.json(await checksView(db), 202);
+});
+
+routes.openapi(opsBillingChecks.acceptBillingFinding, async (c) => {
+  const { db, now } = services(c);
+  const { id } = c.req.valid('param');
+  const { note } = c.req.valid('json');
+  return c.json(await acceptFinding(db, { id, note, by: c.get('caller').userId, now: now() }), 200);
 });
 
 /** The account as the operator's routes show it. */

@@ -32,7 +32,7 @@ export const PLAN_RESEND_MS = 86_400_000;
 /** The error kept for an organization AUTH doesn't have. */
 const UNKNOWN_ORGANIZATION = 'unknown_organization';
 /** The one kept when AUTH took the tier but has no permission for some feature: an older release. */
-const UNKNOWN_FEATURES = 'unknown_features';
+export const UNKNOWN_FEATURES = 'unknown_features';
 
 const OUTBOUND_FEATURES: readonly PlanFeature[] = ['outbound', 'campaigns'];
 

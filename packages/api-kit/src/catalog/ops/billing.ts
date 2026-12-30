@@ -543,7 +543,7 @@ export const stayAtBillingProvider = defineRoute(
     path: '/v1/ops/billing/provider/stay',
     operationId: 'stayAtBillingProvider',
     tags,
-    summary: "Stop asking a provider's subscribers to move; who has moved stays where they are",
+    summary: "Stop asking a provider's subscribers to move",
     request: { body: { content: { 'application/json': { schema: ProviderStaySchema } }, required: true } },
     responses: { 200: jsonResponse(BillingProviderStatusSchema, 'The providers.') },
   },

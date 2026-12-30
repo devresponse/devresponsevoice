@@ -225,6 +225,7 @@ export const ROUTE_GROUPS = [
   'ops.billing.accounts',
   'ops.billing.promos',
   'ops.billing.margins',
+  'ops.billing.checks',
   'ops.billing.provider',
 ] as const;
 export type RouteGroup = (typeof ROUTE_GROUPS)[number];
@@ -582,6 +583,14 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
     paths: ['/v1/ops/billing/margins'],
     read: OPS_READ,
     write: null,
+    actAs: 'refused',
+  },
+  /** The nightly check and what it found; accepting a finding lets automatic top-ups go on. */
+  'ops.billing.checks': {
+    api: 'ops',
+    paths: ['/v1/ops/billing/checks', '/v1/ops/billing/findings'],
+    read: OPS_READ,
+    write: OPS_BILLING_MANAGE,
     actAs: 'refused',
   },
   'ops.billing.provider': {
