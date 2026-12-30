@@ -20,7 +20,7 @@ describe('the design (docs/design)', () => {
     expect(find('infra', '20.5')?.owner).toBe('W1-INFRA');
     expect(find('infra/aws', '20.5')?.owner).toBe('W3-AWS');
     expect(find('infra/dns-2', '20.5')?.owner).toBe('W3-AWS');
-    expect(find('modules/billing/catalog', '20.2')?.owner).toBe('W4-CAT');
+    expect(find('modules/billing/service', '20.2')?.owner).toBe('W4-BILL');
     expect(find('packages/adapters/email-postmark', '20.5')?.owner).toBe('W1-SUPA');
     expect(find('packages/adapters/search-postgres', '20.5')?.owner).toBe('W1-KNOW');
     expect(find('modules/ops/drills', '20.5')?.owner).toBe('W3-DRILL');
