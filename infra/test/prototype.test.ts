@@ -645,6 +645,11 @@ const VOICE_FILE_SETTINGS = [
   'STRIPE_TAX',
   'STRIPE_SECRET_KEY',
   'STRIPE_WEBHOOK_SECRET',
+  'AUTHORIZENET_MODE',
+  'AUTHORIZENET_CURRENCY',
+  'AUTHORIZENET_API_LOGIN_ID',
+  'AUTHORIZENET_TRANSACTION_KEY',
+  'AUTHORIZENET_SIGNATURE_KEY',
   'VOICE_PRODUCT_ORG_IDS',
 ];
 /** An R2 account ID in the form Cloudflare gives one (32 hexadecimal characters): made up. */
@@ -2446,6 +2451,9 @@ describe("the deploy command with Voice's own settings: storage, email, alerts a
     'ANTHROPIC_API_KEY',
     'STRIPE_SECRET_KEY',
     'STRIPE_WEBHOOK_SECRET',
+    'AUTHORIZENET_API_LOGIN_ID',
+    'AUTHORIZENET_TRANSACTION_KEY',
+    'AUTHORIZENET_SIGNATURE_KEY',
   ];
   const STORAGE_NAMES = [
     'R2_ACCOUNT_ID',

@@ -96,6 +96,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Optional: where Voice's pages and its daily digest go, comma separated. Empty: neither is sent |
 | `ANTHROPIC_TEXT_MODEL` | Optional: the model of the LLM jobs' fallback (default `claude-haiku-5-5`), with `ANTHROPIC_API_KEY` in the secrets file |
 | `STRIPE_TAX` | Optional, with Stripe's two keys in the secrets file: `on` once Stripe Tax is set up there. Empty: no sales tax is added ([Payments and other products](#payments-and-other-products)) |
+| `AUTHORIZENET_MODE`, `AUTHORIZENET_CURRENCY` | Optional, with Authorize.net's three keys in the secrets file: `test` (the default) or `live`, and the one currency the account takes (default `CAD`) |
 | `VOICE_PRODUCT_ORG_IDS` | Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma separated. Empty: no product can open a Voice account |
 
 ### 3. The secrets
@@ -113,6 +114,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `POSTMARK_SERVER_TOKEN` | The Server API token of the Postmark server that sends |
 | `ANTHROPIC_API_KEY` | An Anthropic API key, for the LLM jobs' fallback |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe's secret key, a test one (`sk_test_…`), and the `whsec_…` secret of its webhook endpoint. Empty: nothing can be bought |
+| `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`, `AUTHORIZENET_SIGNATURE_KEY` | Optional: the keys of an Authorize.net sandbox account, the second payment provider |
 
 Below them, `up` writes what it makes and what the kit gives it, so a later run, `reset` included, sets the same values. Leave these lines as they are:
 
@@ -288,6 +290,8 @@ Without payments, organizations use the Free tier, trials, gifted credits and th
 
 A live key (`sk_live_…`) charges real cards: never give one to a prototype.
 
+**Authorize.net**, the second provider, is optional. Give the three keys of a sandbox account and set its webhook as [packages/adapters/billing-authorizenet/runbook.md](../../packages/adapters/billing-authorizenet/runbook.md) says. New purchases still go to Stripe until an operator prepares Authorize.net and switches `payments` to it.
+
 Another DevResponse product, such as AlloPages, may open a Voice account for a business it verified once `VOICE_PRODUCT_ORG_IDS` has the kit ID of the product's own organization, and its client in the kit holds `voice.enrolments.manage` (modules/core/org-api runbook).
 
 ## Changing a setting
@@ -407,6 +411,8 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `ANTHROPIC_API_KEY` | The secrets file | Anthropic's key |
 | `STRIPE_TAX` | The settings file | Whether Stripe adds the sales tax |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | The secrets file | Stripe's key and its webhook's secret |
+| `AUTHORIZENET_MODE`, `AUTHORIZENET_CURRENCY` | The settings file | Authorize.net's mode and currency |
+| `AUTHORIZENET_API_LOGIN_ID`, `AUTHORIZENET_TRANSACTION_KEY`, `AUTHORIZENET_SIGNATURE_KEY` | The secrets file | Authorize.net's keys |
 | `VOICE_PRODUCT_ORG_IDS` | The settings file | The products that may open a Voice account |
 
 Every other variable Voice reads ([infra/runbook.md](../../infra/runbook.md), "The app services' variables": the later vendors, storage's fallback, KMS, the probe calls, the OTLP export and the tuning settings) is declared on both, with no value: Voice uses its defaults, the parts they turn on stay off, and an apply never removes one set by hand. The image sets `VOICE_VERSION`.

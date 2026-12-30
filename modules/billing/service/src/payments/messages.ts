@@ -318,6 +318,8 @@ export async function paymentsStuck(
             .select((eb) => eb.fn.countAll<string>().as('count'))
             .where('status', '=', 'waiting')
             .where('provider_refund_id', 'is', null)
+            // One with a total has an answer: it waits until the bank has the payment.
+            .where('total_minor', 'is', null)
             .where('created_at', '<', before),
         ),
         review: await count(

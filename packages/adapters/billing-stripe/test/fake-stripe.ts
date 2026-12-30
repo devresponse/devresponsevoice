@@ -873,6 +873,9 @@ export function decode(form: string): Json {
 const answer = (status: number, body: Json, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
+/** Kept here, because nothing else holds a request nobody answers: once collected, it is never aborted. */
+const unanswered: Request[] = [];
+
 /** The failure as Stripe sends it. */
 function failure(kind: VendorFailureKind, request: Request): Response | Promise<Response> {
   const refused = (status: number, type: string, code?: string) =>
@@ -889,6 +892,7 @@ function failure(kind: VendorFailureKind, request: Request): Response | Promise<
         { 'retry-after': '2' },
       );
     case 'timeout':
+      unanswered.push(request);
       return new Promise((_, reject) => {
         request.signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
       });
