@@ -1,7 +1,11 @@
-// /v1/ops/billing/accounts/{org}/managed (design 14.6, 14.7; 14.3 Enterprise "Set by the operator";
-// contracts Q196, Q253). The catalog's own route objects carry the schemas and the scope: the
-// operator's `voice.ops.manage` and `voice.billing.manage` (14.9). W1-OPS's operator screen calls them.
+// Billing's API (design 14.6, as docs/design/billing-design.md changed it). The catalog's own route objects
+// carry the schemas and the scopes; views.ts shapes the answers.
 //
+// /v1/billing: the tiers on offer, the account, its credits, months and history, and what the tier has.
+// An operator reads them too, acting as the organization.
+//
+// /v1/ops/billing/accounts/{org}/managed (14.7; 14.3 Enterprise "Set by the operator"; contracts Q196,
+// Q253):
 // - PUT puts the organization on a managed plan with its allowances and call limit, or changes a
 //   managed account's; the month and what it used stay, and its credits move by the difference, as with
 //   changeManagedTerms. Turning a Free account managed gives it outbound `all` (14.3 Enterprise "All");
@@ -9,46 +13,205 @@
 //   tier is refused (QUESTIONS.md Q11).
 // - DELETE ends a managed plan: Free's terms and credits apply at once.
 // Both take `If-Match` with the account's ETag (10.4 "Concurrency").
+//
+// /v1/ops/billing/accounts/{org}/credits: gifts of credits (gifts.ts).
 
-import { assertIfMatch, createRouter, etagOf, opsBilling, services } from '@devresponse/voice-api-kit';
-import { DomainError, type OrgTransaction, unitsFor } from '@devresponse/voice-contracts';
-import { withOrg } from '@devresponse/voice-db';
+import {
+  assertIfMatch,
+  billing,
+  createRouter,
+  decodeCursor,
+  encodeCursor,
+  etagOf,
+  opsBilling,
+  services,
+} from '@devresponse/voice-api-kit';
+import { DomainError, type OrgTransaction } from '@devresponse/voice-contracts';
+import { withOrg, withPlatform } from '@devresponse/voice-db';
 import { checkCallLimit, storedAllowances } from './account.ts';
-import type { Catalog } from './catalog/catalog.ts';
+import { accountsPage } from './accounts.ts';
 import { limitsOf } from './context.ts';
+import { decideGift, giftsPage, giveCredits } from './gifts.ts';
+import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
 import { type BillingLimitsService, type LimitsSnapshot, limitsChanged } from './service.ts';
 import { scoped } from './tables.ts';
+import {
+  accountView,
+  balanceView,
+  credits,
+  entitlementsView,
+  lotView,
+  opsAccountView,
+  plansView,
+  usageView,
+} from './views.ts';
 
 export const routes = createRouter();
 
-/**
- * The account as /v1/ops/billing/accounts shows it (OpsBillingAccountSchema). Its `usage` is in seconds
- * of calls, from before credits: the month's credits as the inbound seconds they pay for.
- */
-export function opsAccountView(orgId: string, snapshot: LimitsSnapshot, catalog: Catalog) {
-  const { account, effect, month, terms } = snapshot;
-  const { currency } = account;
-  return {
-    org_id: orgId,
-    plan_key: terms.key,
-    price_key: null,
-    price_version: null,
-    state: account.state,
-    currency,
-    cycle_start: account.cycleStart.toISOString(),
-    cycle_end: account.cycleEnd.toISOString(),
-    usage: {
-      included_seconds: unitsFor(catalog.rate('voice_in'), month.includedMilli),
-      used_seconds: month.callSeconds,
-      outbound_seconds: month.outboundSeconds,
-      overage_amount: { amount_minor: 0, currency },
-    },
-    cap: null,
-    call_limit_seconds: effect.callLimitSeconds,
-    grace_ends_at: effect.graceEndsAt?.toISOString() ?? null,
-    paid_until: effect.paidUntil?.toISOString() ?? null,
-    allowances: account.managed === null ? null : storedAllowances(account.managed),
-  };
+// The organization's own ------------------------------------------------------------------------------
+
+routes.openapi(billing.listBillingPlans, async (c) => {
+  const limits = limitsOf(services(c));
+  const snapshot = await withOrg(services(c).db, c.get('orgId'), (tx) => limits.snapshot(tx));
+  return c.json(plansView(limits.catalog, snapshot), 200);
+});
+
+routes.openapi(billing.getBillingAccount, async (c) => {
+  const limits = limitsOf(services(c));
+  const { snapshot, balance } = await withOrg(services(c).db, c.get('orgId'), (tx) => limits.statement(tx));
+  return c.json(accountView(snapshot, balance), 200);
+});
+
+routes.openapi(billing.getBillingCredits, async (c) => {
+  const limits = limitsOf(services(c));
+  const { balance, lots } = await withOrg(services(c).db, c.get('orgId'), async (tx) => ({
+    balance: (await limits.statement(tx)).balance,
+    lots: await limits.lots(tx),
+  }));
+  return c.json({ balance: balanceView(balance), lots: lots.map(lotView) }, 200);
+});
+
+routes.openapi(billing.getEntitlements, async (c) => {
+  const limits = limitsOf(services(c));
+  const { snapshot, balance } = await withOrg(services(c).db, c.get('orgId'), (tx) => limits.statement(tx));
+  return c.json(entitlementsView(snapshot, balance, limits.catalog), 200);
+});
+
+routes.openapi(billing.listBillingCycles, async (c) => {
+  const query = c.req.valid('query');
+  const limits = limitsOf(services(c));
+  const before = query.cursor === undefined ? undefined : new Date(String(decodeCursor(query.cursor).start));
+  if (before !== undefined && Number.isNaN(before.getTime())) throw badCursor();
+  const page = await withOrg(services(c).db, c.get('orgId'), async (tx) => {
+    // Opens the account and its month when nothing has read them before.
+    await limits.snapshot(tx);
+    return monthsPage(tx, { limit: query.limit, before });
+  });
+  const items = page.months.map(({ start, end, month }) => ({
+    month_start: start.toISOString(),
+    month_end: end.toISOString(),
+    month_credits: credits(month.includedMilli),
+    usage: usageView(month),
+  }));
+  const next = page.next === null ? null : encodeCursor({ start: page.next.toISOString() });
+  return c.json({ items, next_cursor: next }, 200);
+});
+
+routes.openapi(billing.listLedger, async (c) => {
+  const query = c.req.valid('query');
+  const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
+    ledgerPage(tx, {
+      limit: query.limit,
+      after: query.cursor === undefined ? undefined : ledgerPosition(decodeCursor(query.cursor)),
+      monthStart: query.month_start === undefined ? undefined : new Date(query.month_start),
+      type: query.type,
+    }),
+  );
+  return c.json({ items: page.lines, next_cursor: page.next === null ? null : encodeCursor({ ...page.next }) }, 200);
+});
+
+const badCursor = (): DomainError =>
+  new DomainError('invalid_input', 'Pass back the next_cursor of the page before, unchanged.');
+
+/** A time as Postgres writes one, which is what a cursor of ours holds. */
+const PG_TIME = /^\d{4,6}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2}){0,2}$/;
+
+function ledgerPosition(cursor: Record<string, string | number>): LedgerPosition {
+  const { at, side, id } = cursor;
+  if (typeof at !== 'string' || !PG_TIME.test(at)) throw badCursor();
+  if (side !== 'use' && side !== 'credits') throw badCursor();
+  if (typeof id !== 'string' || !/^\d{1,18}$/.test(id)) throw badCursor();
+  return { at, side, id };
+}
+
+// The operator's --------------------------------------------------------------------------------------
+
+routes.openapi(opsBilling.getOpsCatalog, async (c) => {
+  const { catalog } = limitsOf(services(c));
+  const run = await withPlatform(services(c).db, (tx) =>
+    scoped(tx, (db) =>
+      db.selectFrom('billing.catalog_runs').selectAll().orderBy('started_at', 'desc').limit(1).executeTakeFirst(),
+    ),
+  );
+  const last =
+    run === undefined
+      ? null
+      : {
+          id: run.id,
+          kind: run.kind as 'plan' | 'apply' | 'verify',
+          file_hash: run.file_hash,
+          status: run.status as 'running' | 'done' | 'failed',
+          result: run.result as Record<string, unknown> | null,
+          started_at: run.started_at.toISOString(),
+          ended_at: run.ended_at?.toISOString() ?? null,
+        };
+  return c.json({ catalog: catalog.file, file_hash: catalog.hash, last_run: last }, 200);
+});
+
+routes.openapi(opsBilling.listOpsBillingAccounts, async (c) => {
+  const query = c.req.valid('query');
+  const { db, now } = services(c);
+  const after = query.cursor === undefined ? undefined : String(decodeCursor(query.cursor).org);
+  const page = await accountsPage(db, limitsOf(services(c)).catalog, now(), {
+    limit: query.limit,
+    after,
+    state: query.state,
+  });
+  return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor({ org: page.next }) }, 200);
+});
+
+routes.openapi(opsBilling.getOpsBillingAccount, async (c) => {
+  const { org } = c.req.valid('param');
+  const limits = limitsOf(services(c));
+  return c.json(await withOrg(services(c).db, org, (tx) => opsAccount(limits, tx)), 200);
+});
+
+routes.openapi(opsBilling.addCredits, async (c) => {
+  const { org } = c.req.valid('param');
+  const body = c.req.valid('json');
+  const limits = limitsOf(services(c));
+  const gift = await withOrg(services(c).db, org, (tx) =>
+    giveCredits(limits, tx, {
+      credits: body.credits,
+      reason: body.reason,
+      endsAt: body.ends_at === undefined ? null : new Date(body.ends_at),
+      by: c.get('caller').userId,
+    }),
+  );
+  return c.json(gift, 201);
+});
+
+routes.openapi(opsBilling.listCreditGifts, async (c) => {
+  const query = c.req.valid('query');
+  const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
+  if (cursor !== undefined && !PG_TIME.test(String(cursor.at))) throw badCursor();
+  const page = await giftsPage(services(c).db, {
+    limit: query.limit,
+    after: cursor === undefined ? undefined : { at: String(cursor.at), id: String(cursor.id) },
+    status: query.status,
+    orgId: query.org_id,
+  });
+  return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor(page.next) }, 200);
+});
+
+routes.openapi(opsBilling.approveCreditGift, async (c) => {
+  const { org, id } = c.req.valid('param');
+  const limits = limitsOf(services(c));
+  const decision = { giftId: id, approve: true, by: c.get('caller').userId };
+  return c.json(await withOrg(services(c).db, org, (tx) => decideGift(limits, tx, decision)), 200);
+});
+
+routes.openapi(opsBilling.declineCreditGift, async (c) => {
+  const { org, id } = c.req.valid('param');
+  const limits = limitsOf(services(c));
+  const decision = { giftId: id, approve: false, by: c.get('caller').userId };
+  return c.json(await withOrg(services(c).db, org, (tx) => decideGift(limits, tx, decision)), 200);
+});
+
+/** The account as the operator's routes show it. */
+async function opsAccount(limits: BillingLimitsService, tx: OrgTransaction, options: { lock?: boolean } = {}) {
+  const { snapshot, balance } = await limits.statement(tx, options);
+  return opsAccountView(tx.orgId, snapshot, balance, limits.catalog);
 }
 
 /** Reads the account under the organization's lock and checks `If-Match` against it. */
@@ -57,9 +220,9 @@ async function lockedForChange(
   limits: BillingLimitsService,
   tx: OrgTransaction,
 ): Promise<LimitsSnapshot> {
-  const before = await limits.snapshot(tx, { lock: true });
-  assertIfMatch(c, etagOf(opsAccountView(tx.orgId, before, limits.catalog)));
-  return before;
+  const before = await limits.statement(tx, { lock: true });
+  assertIfMatch(c, etagOf(opsAccountView(tx.orgId, before.snapshot, before.balance, limits.catalog)));
+  return before.snapshot;
 }
 
 routes.openapi(opsBilling.putManagedAccount, async (c) => {
@@ -99,9 +262,8 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
         .execute(),
     );
     await limits.fitMonth(tx);
-    const after = await limits.snapshot(tx);
-    await limitsChanged(tx, after, 'managed_put');
-    return opsAccountView(org, after, limits.catalog);
+    await limitsChanged(tx, await limits.snapshot(tx), 'managed_put');
+    return opsAccount(limits, tx);
   });
   c.header('etag', etagOf(view));
   return c.json(view, 200);

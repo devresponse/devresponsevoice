@@ -17,7 +17,17 @@ import {
 import { z } from '@hono/zod-openapi';
 import { PageQuerySchema, pageSchema } from '../../paging.ts';
 import { defineRoute, emptyResponse, jsonResponse, redirectResponse } from '../../route.ts';
-import { E164, Id, IdParams, SIGNED_URL_DESCRIPTION, SignedUrlSchema, Stamps, Timestamp, text } from '../shared.ts';
+import {
+  E164,
+  Id,
+  IdParams,
+  SIGNED_URL_DESCRIPTION,
+  SignedUrlSchema,
+  Stamps,
+  Timestamp,
+  text,
+  UsageKindSchema,
+} from '../shared.ts';
 
 // Numbers ----------------------------------------------------------------------------------------
 
@@ -578,7 +588,7 @@ export const UsageSchema = z
     period: z.string().meta({ description: "The month, YYYY-MM, in the organization's time zone." }),
     lines: z.array(
       z.object({
-        kind: z.enum(['voice_in_seconds', 'voice_out_seconds', 'transfers', 'sms', 'amd']),
+        kind: UsageKindSchema,
         vendor: z.string(),
         paid_by: PaidBySchema,
         quantity: z.number().int().nonnegative(),

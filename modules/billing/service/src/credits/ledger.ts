@@ -54,21 +54,29 @@ export async function lockAccount(db: BillingTransaction, orgId: OrgId): Promise
   if (row === undefined) throw new Error('credits belong to an open billing account');
 }
 
-/** The lots a use may take from at `now`, in the order it does. */
-export async function usableLots(db: BillingTransaction, orgId: OrgId, now: Date): Promise<CreditLot[]> {
+/** The lots with credits left that haven't ended at `now`, those that end first before the others. */
+export async function openLots(db: BillingTransaction, orgId: OrgId, now: Date): Promise<CreditLot[]> {
   const rows = await db
     .selectFrom('billing.credit_lots')
     .selectAll()
     .where('org_id', '=', orgId)
     .where('remaining', '>', '0')
-    .where('frozen_at', 'is', null)
-    .where('starts_at', '<=', now)
     .where((eb) => eb.or([eb('expires_at', 'is', null), eb('expires_at', '>', now)]))
     .orderBy(sql`expires_at asc nulls last`)
     .orderBy('starts_at')
     .orderBy('id')
     .execute();
   return rows.map(lotOf);
+}
+
+/** The lots a use may take from at `now`, in the order it does. */
+export async function usableLots(db: BillingTransaction, orgId: OrgId, now: Date): Promise<CreditLot[]> {
+  return (await openLots(db, orgId, now)).filter((lot) => isUsable(lot, now));
+}
+
+/** Whether a use may take from an open lot: it has started, and its payment isn't disputed. */
+export function isUsable(lot: Pick<CreditLot, 'startsAt' | 'frozenAt'>, now: Date): boolean {
+  return lot.frozenAt === null && lot.startsAt <= now;
 }
 
 export function lotOf(row: {

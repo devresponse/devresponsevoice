@@ -157,7 +157,7 @@ describe("an organization's connector", () => {
     expect(tools.get('delete_record').annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true });
     // Campaigns and billing aren't built, so no tool offers them.
     expect(tools.has('manage_campaign')).toBe(false);
-    expect(tools.has('change_plan')).toBe(false);
+    expect(tools.has('get_payment_link')).toBe(false);
   });
 
   it(

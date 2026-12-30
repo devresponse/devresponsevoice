@@ -4,6 +4,7 @@
 import { inModule } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeEach, describe, expect, it } from '@devresponse/voice-testing';
+import { giveCredits } from '../src/gifts.ts';
 import { accountSeed, clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -19,6 +20,7 @@ const TABLES = [
   'billing.credit_lots',
   'billing.credit_entries',
   'billing.credit_holds',
+  'billing.credit_gifts',
   'billing.alerts',
 ] as const;
 
@@ -68,6 +70,9 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
         vendor: 'fake',
       }),
     );
+
+    // A's gift comes last, so its credits are spent above.
+    await a((tx) => giveCredits(h.limits, tx, { credits: 10, reason: 'Sorry', endsAt: null, by: 'usr_operator' }));
 
     // A used all its credits and raised its alerts; B is untouched.
     const counters = await database.driver.inTransaction(ORG_B, (tx) => h.limits.counters(tx));
