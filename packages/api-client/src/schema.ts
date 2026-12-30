@@ -475,7 +475,7 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** Plan, state, cycle, usage, cap and currency */
+        /** The tier, the AI credits left, and this month's use */
         get: operations["getBillingAccount"];
         put?: never;
         post?: never;
@@ -494,25 +494,8 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Cancel the plan at the end of the paid period */
+        /** Cancel the tier at the end of the paid period */
         post: operations["cancelPlan"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/v1/billing/cap": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /** Set or remove the overage cap */
-        put: operations["putBillingCap"];
-        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -528,7 +511,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Move to another plan */
+        /** Move to another tier: a higher one at once, a lower one when the paid period ends */
         post: operations["changePlan"];
         delete?: never;
         options?: never;
@@ -545,8 +528,25 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Buy a plan: the provider's page, or the change made at once */
+        /** Buy a tier or a pack of credits: answers the provider's page to pay on */
         post: operations["checkout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/credits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The AI credits left, by where they came from and when they end */
+        get: operations["getBillingCredits"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -560,8 +560,25 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** Usage per cycle, newest first */
+        /** Credits and use per billing month, newest first */
         get: operations["listBillingCycles"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/entitlements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the organization may use now, and the tier each locked feature needs */
+        get: operations["getEntitlements"];
         put?: never;
         post?: never;
         delete?: never;
@@ -594,7 +611,7 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** A cycle's ledger lines, back to the calls */
+        /** The history of the credits, newest first: every use, and the credits that came and went */
         get: operations["listLedger"];
         put?: never;
         post?: never;
@@ -611,7 +628,7 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        /** The plans on offer, in the account's currency */
+        /** The tiers and packs on offer, in the account's currency, and what each use costs */
         get: operations["listBillingPlans"];
         put?: never;
         post?: never;
@@ -2088,6 +2105,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/accounts/{org}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One organization's billing account */
+        get: operations["getOpsBillingAccount"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/accounts/{org}/credits": {
         parameters: {
             query?: never;
@@ -2097,8 +2131,45 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Give extra seconds for this cycle, with a reason */
+        /**
+         * Give an organization AI credits, with a reason
+         * @description One operator gives an organization up to 5,000 credits in 30 days alone. A gift past that waits (`waiting`) until another operator approves it.
+         */
         post: operations["addCredits"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/accounts/{org}/credits/{id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Approve a gift another operator asked for: its credits are usable at once */
+        post: operations["approveCreditGift"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/accounts/{org}/credits/{id}/decline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decline a gift that waits */
+        post: operations["declineCreditGift"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2185,6 +2256,23 @@ export type paths = {
         put?: never;
         /** Compare the provider with the catalog */
         post: operations["verifyCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/gifts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Credits operators gave or asked to give, newest first */
+        get: operations["listCreditGifts"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3267,114 +3355,198 @@ export type components = {
             items: components["schemas"]["AvailableNumber"][];
         };
         BillingAccount: {
-            /** @description The longest one call may last (14.3). */
+            /** @description The longest one call may last. */
             call_limit_seconds: number;
-            /** @description The most overage a cycle may cost; null for no cap. */
-            cap: {
-                amount_minor: number;
-                currency: string;
-            } | null;
+            credits: components["schemas"]["CreditBalance"];
             currency: string;
-            /** Format: date-time */
-            cycle_end: string;
-            /** Format: date-time */
-            cycle_start: string;
-            /** Format: date-time */
+            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+            /**
+             * Format: date-time
+             * @description A payment failed: the tier is kept until then, and outbound calls pause at once.
+             */
             grace_ends_at: string | null;
+            /** @description Null on an agreed tier. */
+            limits: {
+                agents: number;
+                /** @description Messages posted on AlloPages each month. AlloPages counts them. */
+                directory_posts: number;
+                knowledge_mb: number;
+                /** @description Phone numbers the price includes. */
+                phone_numbers: number;
+            } | null;
+            /** @description What the month brought: the tier's credits, or the trial's. */
+            month_credits: number;
+            /**
+             * Format: date-time
+             * @description When the month's unused credits end and the next month's come.
+             */
+            month_end: string;
             /** Format: date-time */
+            month_start: string;
+            /**
+             * Format: date-time
+             * @description Canceled: the tier is kept until then.
+             */
             paid_until: string | null;
-            /** @description Null on Free limits with no plan. */
-            plan_key: string | null;
-            price_key: string | null;
-            price_version: number | null;
+            /** @description The tier whose terms apply now. */
+            plan: {
+                key: string;
+                name: string;
+                version: number;
+            };
             /** @enum {string} */
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
-            usage: {
-                included_seconds: number;
-                outbound_seconds: number;
-                overage_amount: {
-                    amount_minor: number;
-                    currency: string;
-                };
-                used_seconds: number;
-            };
+            /** @description The organization is suspended: nothing may use credits. */
+            suspended: boolean;
+            /** Format: date-time */
+            trial_ends_at: string | null;
+            usage: components["schemas"]["BillingMonthUsage"];
         };
-        BillingCapPut: {
-            cap: {
-                amount_minor: number;
-                currency: string;
-            } | null;
+        BillingCredits: {
+            balance: components["schemas"]["CreditBalance"];
+            /** @description The credits not used up or ended, in the order they are used: those that end first, first. */
+            lots: components["schemas"]["CreditLot"][];
         };
         BillingCycle: {
+            /** @description What the month brought. */
+            month_credits: number;
             /** Format: date-time */
-            cycle_end: string;
+            month_end: string;
             /** Format: date-time */
-            cycle_start: string;
-            included_seconds: number;
-            outbound_seconds: number;
-            overage_amount: {
-                amount_minor: number;
-                currency: string;
-            };
-            own_key_seconds: number;
-            text_segments: number;
-            transfers: number;
-            used_seconds: number;
+            month_start: string;
+            usage: components["schemas"]["BillingMonthUsage"];
         };
         BillingCyclePage: {
             items: components["schemas"]["BillingCycle"][];
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
-        BillingPlan: {
-            allowances: {
-                phone_numbers: number;
-                text_segments: number;
-                transfers: number;
-                voice_minutes: number;
-            } | null;
-            call_limit_seconds: number | null;
-            key: string;
-            managed: boolean;
-            name: string;
-            /** @enum {string} */
-            outbound: "off" | "callbacks_and_reminders" | "all";
-            prices: {
+        BillingMonthUsage: {
+            ai_chat_replies: number;
+            ai_email_replies: number;
+            ai_text_replies: number;
+            call_seconds: number;
+            /** @description The credits the month used, of every kind. */
+            credits: number;
+            /** @description Free. */
+            emails_received: number;
+            /** @description Mails people sent. Free. */
+            emails_sent: number;
+            /** @description Chat answers given without AI. Free. */
+            instant_answers: number;
+            /** @description Of all call seconds, those of outbound calls. */
+            outbound_seconds: number;
+            /** @description Of all call seconds, those on the organization's own vendor keys. */
+            own_key_seconds: number;
+            /** @description Text segments received. */
+            texts_received: number;
+            /** @description Text segments sent. */
+            texts_sent: number;
+            transfers: number;
+            /** @description What uses cost past the last credit. Nobody pays it: a call is never cut off for it. */
+            uncharged_credits: number;
+        };
+        /** @description One purchase, from the click to the payment. */
+        BillingOrder: {
+            /** @description Before sales tax, after any promo code. */
+            amount: {
                 amount_minor: number;
                 currency: string;
-                extras: {
-                    key: string;
-                    version: number;
-                }[];
-                /** @enum {string} */
-                interval: "month" | "year";
-                key: string;
-                overage: {
-                    per_minute: {
-                        amount_minor: number;
-                        currency: string;
-                    };
-                    per_text_segment: {
-                        amount_minor: number;
-                        currency: string;
-                    };
-                    per_transfer: {
-                        amount_minor: number;
-                        currency: string;
-                    };
-                } | null;
-                retired: boolean;
-                version: number;
-            }[];
+            };
+            /** Format: date-time */
+            completed_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            /** @description What it buys, as in `Checkout`. */
+            item: string;
+            /** @enum {string} */
+            kind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+            /**
+             * @description `open` until the provider confirms the payment. Coming back from its page changes nothing by itself.
+             * @enum {string}
+             */
+            status: "open" | "paid" | "failed" | "expired" | "canceled";
         };
-        /** @description The plans on offer, with prices in the account's currency only. */
+        /** @description Credits bought once. They never end while the account is open. */
+        BillingPack: {
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            credits: number;
+            id: string;
+        };
+        BillingPlan: {
+            /** @description Set up by DevResponse for one organization; not bought on the page. */
+            agreed: boolean;
+            /** @description The longest one call may last. */
+            call_limit_seconds: number;
+            /** @description AI credits each month; null when they are agreed. */
+            credits: number | null;
+            /** @description The tier this organization has now. */
+            current: boolean;
+            features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+            /** @description Such as `free`, `starter`, `pro` or `enterprise`. */
+            key: string;
+            /** @description Null when they are agreed. */
+            limits: {
+                agents: number;
+                /** @description Messages posted on AlloPages each month. AlloPages counts them. */
+                directory_posts: number;
+                knowledge_mb: number;
+                /** @description Phone numbers the price includes. */
+                phone_numbers: number;
+            } | null;
+            name: string;
+            /** @description Empty for the free tier and an agreed one. */
+            prices: components["schemas"]["BillingPrice"][];
+            version: number;
+        };
+        BillingPlanRef: {
+            key: string;
+            name: string;
+            version: number;
+        };
+        /** @description The tiers and packs on offer, with prices in the account's currency. */
         BillingPlans: {
             currency: string;
+            /** @description What one more phone number costs. */
+            extra_number: {
+                amount: {
+                    amount_minor: number;
+                    currency: string;
+                };
+                /** @description The price and its version, such as `pro-month-cad@1`. */
+                id: string;
+                /** @enum {string} */
+                period: "month" | "year";
+            } | null;
+            packs: components["schemas"]["BillingPack"][];
+            /** @description The tiers on offer, the lowest first. */
             plans: components["schemas"]["BillingPlan"][];
+            /** @description What each kind of use costs now. */
+            rates: components["schemas"]["CreditRate"][];
+            trial: {
+                credits: number;
+                days: number;
+                plan_key: string;
+            };
         };
         BillingPortal: {
             /** Format: uri */
             url: string;
+        };
+        /** @description What is paid every month or every year, before sales tax. */
+        BillingPrice: {
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** @description The price and its version, such as `pro-month-cad@1`. */
+            id: string;
+            /** @enum {string} */
+            period: "month" | "year";
         };
         /** @description Switching uses the vendor failover endpoints with dependency `payments`. */
         BillingProviderStatus: {
@@ -3622,61 +3794,133 @@ export type components = {
         };
         /** @enum {string} */
         CampaignStatus: "draft" | "running" | "paused" | "done" | "cancelled";
+        /** @description This release's catalog file. */
         Catalog: {
-            extras: {
+            extra_numbers: {
                 amount_minor: number;
                 currency: string;
                 key: string;
+                on_sale: boolean;
                 /** @enum {string} */
-                kind: "extra_phone_number_monthly" | "own_key_minute";
-                retired: boolean;
+                period: "month" | "year";
+                version: number;
+            }[];
+            packs: {
+                amount_minor: number;
+                credits: number;
+                currency: string;
+                key: string;
+                on_sale: boolean;
                 version: number;
             }[];
             plans: {
-                allowances: {
-                    phone_numbers: number;
-                    text_segments: number;
-                    transfers: number;
-                    voice_minutes: number;
-                } | null;
-                call_limit_seconds: number | null;
+                agreed: boolean;
                 key: string;
-                managed: boolean;
                 name: string;
-                /** @enum {string} */
-                outbound: "off" | "callbacks_and_reminders" | "all";
-                prices: {
-                    amount_minor: number;
-                    currency: string;
-                    extras: {
+                versions: {
+                    call_limit_seconds: number;
+                    credits: number | null;
+                    features: ("texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys")[];
+                    limits: {
+                        agents: number;
+                        directory_posts: number;
+                        knowledge_mb: number;
+                        phone_numbers: number;
+                    } | null;
+                    on_sale: boolean;
+                    prices: {
+                        amount_minor: number;
+                        currency: string;
                         key: string;
+                        on_sale: boolean;
+                        /** @enum {string} */
+                        period: "month" | "year";
                         version: number;
                     }[];
-                    /** @enum {string} */
-                    interval: "month" | "year";
-                    key: string;
-                    overage: {
-                        per_minute: {
-                            amount_minor: number;
-                            currency: string;
-                        };
-                        per_text_segment: {
-                            amount_minor: number;
-                            currency: string;
-                        };
-                        per_transfer: {
-                            amount_minor: number;
-                            currency: string;
-                        };
-                    } | null;
-                    retired: boolean;
                     version: number;
                 }[];
             }[];
-            version: number;
+            rates: {
+                events: {
+                    ai_chat_reply?: {
+                        milli: number;
+                        per: number;
+                    };
+                    ai_email_reply?: {
+                        milli: number;
+                        per: number;
+                    };
+                    ai_text_reply?: {
+                        milli: number;
+                        per: number;
+                    };
+                    text_received?: {
+                        milli: number;
+                        per: number;
+                    };
+                    text_sent?: {
+                        milli: number;
+                        per: number;
+                    };
+                    transfer?: {
+                        milli: number;
+                        per: number;
+                    };
+                    voice_in?: {
+                        milli: number;
+                        per: number;
+                    };
+                    voice_out?: {
+                        milli: number;
+                        per: number;
+                    };
+                    voice_own_keys?: {
+                        milli: number;
+                        per: number;
+                    };
+                };
+                version: number;
+            }[];
+            trial: {
+                credits: number;
+                days: number;
+                number_kept_days: number;
+                plan: string;
+            };
         };
         ChangePlan: {
-            price_key: string;
+            /** @description The `id` of a tier's price, as `/v1/billing/plans` lists it. */
+            price: string;
+        };
+        ChangePlanResult: {
+            account: components["schemas"]["BillingAccount"];
+            /** @description What an upgrade charges now; null for a later change. */
+            order: {
+                /** @description Before sales tax, after any promo code. */
+                amount: {
+                    amount_minor: number;
+                    currency: string;
+                };
+                /** Format: date-time */
+                completed_at: string | null;
+                /** Format: date-time */
+                created_at: string;
+                id: string;
+                /** @description What it buys, as in `Checkout`. */
+                item: string;
+                /** @enum {string} */
+                kind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+                /**
+                 * @description `open` until the provider confirms the payment. Coming back from its page changes nothing by itself.
+                 * @enum {string}
+                 */
+                status: "open" | "paid" | "failed" | "expired" | "canceled";
+            } | null;
+            /**
+             * Format: uri
+             * @description Set when the card's bank asks the person to confirm the payment.
+             */
+            url: string | null;
         };
         ChatChannel: {
             /** Format: date-time */
@@ -4021,8 +4265,9 @@ export type components = {
             title: string | null;
         };
         Checkout: {
-            discount_code?: string;
-            price_key: string;
+            /** @description What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it. */
+            item: string;
+            promo_code?: string;
             /**
              * Format: uri
              * @description Where the provider's page sends the person back to.
@@ -4030,17 +4275,12 @@ export type components = {
             return_url?: string;
         };
         CheckoutResult: {
-            /** @enum {string} */
-            result: "redirect";
+            order: components["schemas"]["BillingOrder"];
             /**
              * Format: uri
-             * @description The provider's checkout page.
+             * @description The provider's page where the person pays; null when nothing is left to pay there.
              */
-            url: string;
-        } | {
-            account: components["schemas"]["BillingAccount"];
-            /** @enum {string} */
-            result: "changed";
+            url: string | null;
         };
         /** @description Days the organization is closed, both dates included. */
         Closure: {
@@ -4256,10 +4496,88 @@ export type components = {
         Credentials: {
             items: components["schemas"]["Credential"][];
         };
-        /** @description Extra seconds for this cycle. */
-        Credit: {
+        CreditBalance: {
+            /** @description What new use may take now: what is left, less what is held. */
+            available: number;
+            /** @description What is left of each kind, in the order it is used. */
+            by_kind: {
+                kind: components["schemas"]["CreditKind"];
+                left: number;
+            }[];
+            /** @description Set aside for calls, texts and replies that are still running. */
+            held: number;
+            /** @description Everything left, of every kind. */
+            left: number;
+        };
+        CreditGift: {
+            /** Format: date-time */
+            created_at: string;
+            credits: number;
+            /** Format: date-time */
+            decided_at: string | null;
+            /** @description The second operator; null while it waits, or when none was needed. */
+            decided_by: string | null;
+            /** Format: date-time */
+            ends_at: string | null;
+            id: string;
+            org_id: string;
+            org_name: string;
             reason: string;
-            seconds: number;
+            /** @description The operator's kit user ID. */
+            requested_by: string;
+            status: components["schemas"]["CreditGiftStatus"];
+        };
+        CreditGiftPage: {
+            items: components["schemas"]["CreditGift"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
+        /** @description AI credits given to one organization, usable at once. */
+        CreditGiftPost: {
+            credits: number;
+            /**
+             * Format: date-time
+             * @description When unused ones end; never when left out.
+             */
+            ends_at?: string;
+            /** @description Shown to the organization in its credits' history. */
+            reason: string;
+        };
+        /**
+         * @description `waiting`: for another operator to approve or decline it.
+         * @enum {string}
+         */
+        CreditGiftStatus: "given" | "waiting" | "declined";
+        /**
+         * @description Where credits came from: `plan` is the month's own.
+         * @enum {string}
+         */
+        CreditKind: "trial" | "promo" | "plan" | "pack" | "gift";
+        /** @description Credits that came together, with one end. */
+        CreditLot: {
+            /**
+             * Format: date-time
+             * @description Null: never, while the account is open.
+             */
+            ends_at: string | null;
+            /** @description Their payment is disputed: kept, and not usable for now. */
+            frozen: boolean;
+            granted: number;
+            id: string;
+            kind: components["schemas"]["CreditKind"];
+            left: number;
+            note: string | null;
+            /** Format: date-time */
+            starts_at: string;
+        };
+        /** @description What one kind of use costs: `credits` for every `per` units. */
+        CreditRate: {
+            credits: number;
+            /** @enum {string} */
+            event: "voice_in" | "voice_out" | "voice_own_keys" | "transfer" | "text_sent" | "text_received" | "ai_chat_reply" | "ai_email_reply" | "ai_text_reply";
+            per: number;
+            /** @enum {string} */
+            unit: "second" | "transfer" | "segment" | "reply";
         };
         /** @description A section is null when the token may not read what it counts. */
         Dashboard: {
@@ -4749,6 +5067,35 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /** @description What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys; the list may grow. A person needs their own permission besides. */
+        Entitlements: {
+            call_limit_seconds: number;
+            /** @description Whether any AI credits are available now. */
+            credits_left: boolean;
+            features: {
+                /** @enum {string} */
+                feature: "texts" | "email" | "contacts" | "webhooks" | "outbound" | "campaigns" | "own_keys";
+                included: boolean;
+                /** @description The lowest tier on offer that has the feature. */
+                plan: {
+                    key: string;
+                    name: string;
+                } | null;
+            }[];
+            /** @description Null on an agreed tier: no limit. */
+            limits: {
+                agents: number;
+                /** @description Messages posted on AlloPages each month. AlloPages counts them. */
+                directory_posts: number;
+                knowledge_mb: number;
+                /** @description Phone numbers the price includes. */
+                phone_numbers: number;
+            } | null;
+            plan: components["schemas"]["BillingPlanRef"];
+            /** @enum {string} */
+            state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
+            suspended: boolean;
+        };
         Faq: {
             answer: string;
             /** Format: date-time */
@@ -4771,6 +5118,11 @@ export type components = {
             answer?: string;
             question?: string;
         };
+        /**
+         * @description Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price.
+         * @enum {string|null}
+         */
+        FreeReason: "own_account" | "rejected" | "unanswered" | "under_10_seconds" | "verification_code" | "not_priced" | null;
         Greeting: {
             /** @description Spoken after the platform's fixed notice (IN-1). */
             text: string | null;
@@ -5183,22 +5535,40 @@ export type components = {
             }[];
         };
         LedgerLine: {
-            amount: {
-                amount_minor: number;
-                currency: string;
-            };
             /** Format: date-time */
             at: string;
-            /** @description The call the line comes from (BL-9). */
-            call_id: string | null;
+            /** @description What the line changed: below 0 for credits used or gone. */
+            credits: number;
             id: string;
-            /** @enum {string} */
-            kind: "overage_minutes" | "own_key_minutes" | "text_segments" | "transfers" | "extra_numbers";
-            quantity: number;
-            unit_price: {
-                amount_minor: number;
-                currency: string;
-            };
+            /** @description The credits that came or went; null on a `use`, which may take from several. */
+            lot: {
+                id: string;
+                kind: components["schemas"]["CreditKind"];
+                note: string | null;
+            } | null;
+            /**
+             * @description `use`: a call, text, reply or mail, or its correction. `grant`: credits that came. `end`: unused credits that ended. `refund`: credits whose payment went back. `correction`: a change an operator made.
+             * @enum {string}
+             */
+            type: "use" | "grant" | "end" | "refund" | "correction";
+            /** @description Set on a `use`. */
+            use: {
+                free: components["schemas"]["FreeReason"];
+                /**
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @enum {string}
+                 */
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
+                /** @description In the unit of its kind. Below 0 on a correction that counts fewer. */
+                quantity: number;
+                /** @description What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`). */
+                source: {
+                    id: string;
+                    module: string;
+                };
+                /** @description What it cost past the last credit. Nobody pays it. */
+                uncharged_credits: number;
+            } | null;
         };
         LedgerLinePage: {
             items: components["schemas"]["LedgerLine"][];
@@ -5351,11 +5721,12 @@ export type components = {
             } | null;
             /** @description The longest one call may last (14.3). */
             call_limit_seconds: number;
-            /** @description The most overage a cycle may cost; null for no cap. */
+            /** @description From before AI credits. Always null. */
             cap: {
                 amount_minor: number;
                 currency: string;
             } | null;
+            credits: components["schemas"]["CreditBalance"];
             currency: string;
             /** Format: date-time */
             cycle_end: string;
@@ -5363,24 +5734,39 @@ export type components = {
             cycle_start: string;
             /** Format: date-time */
             grace_ends_at: string | null;
+            /** @description What the month brought. */
+            month_credits: number;
             org_id: string;
+            org_name: string;
             /** Format: date-time */
             paid_until: string | null;
-            /** @description Null on Free limits with no plan. */
+            /** @description The tier whose terms apply now. */
             plan_key: string | null;
+            plan_name: string;
+            plan_version: number;
             price_key: string | null;
             price_version: number | null;
             /** @enum {string} */
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
+            suspended: boolean;
+            /** Format: date-time */
+            trial_ends_at: string | null;
+            /** @description What uses cost past the last credit this month. */
+            uncharged_credits: number;
+            /** @description From before AI credits. */
             usage: {
+                /** @description The month's credits, as the inbound seconds they pay for. */
                 included_seconds: number;
                 outbound_seconds: number;
+                /** @description From before AI credits. Always 0. */
                 overage_amount: {
                     amount_minor: number;
                     currency: string;
                 };
                 used_seconds: number;
             };
+            /** @description What the month used. */
+            used_credits: number;
         };
         OpsBillingAccountPage: {
             items: components["schemas"]["OpsBillingAccount"][];
@@ -5424,6 +5810,7 @@ export type components = {
         };
         OpsCatalog: {
             catalog: components["schemas"]["Catalog"];
+            file_hash: string;
             last_run: components["schemas"]["BillingRun"];
         };
         OpsChatOrg: {
@@ -5519,8 +5906,11 @@ export type components = {
         };
         OpsUsage: {
             lines: {
-                /** @enum {string} */
-                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "amd";
+                /**
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @enum {string}
+                 */
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
                 org_id: string;
                 /** @enum {string} */
                 paid_by: "deployment" | "org";
@@ -5874,8 +6264,11 @@ export type components = {
         };
         Usage: {
             lines: {
-                /** @enum {string} */
-                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "amd";
+                /**
+                 * @description Seconds of calls in and out, connected transfers, text segments sent (`sms`) and received (`sms_in`), AI replies in chats, emails and texts, chat answers given without AI, emails sent and received, and answering-machine checks (`amd`). The list may grow.
+                 * @enum {string}
+                 */
+                kind: "voice_in_seconds" | "voice_out_seconds" | "transfers" | "sms" | "sms_in" | "ai_chat_replies" | "ai_email_replies" | "ai_text_replies" | "instant_answers" | "emails" | "emails_received" | "amd";
                 /** @enum {string} */
                 paid_by: "deployment" | "org";
                 quantity: number;
@@ -8488,75 +8881,6 @@ export interface operations {
             };
         };
     };
-    putBillingCap: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BillingCapPut"];
-            };
-        };
-        responses: {
-            /** @description The account. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BillingAccount"];
-                };
-            };
-            /** @description No token, or an invalid or expired one. */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The token lacks the permissions this request needs. */
-            403: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description The request failed validation, or a header is missing or malformed; see errors. */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Too many requests from this token source; see Retry-After. */
-            429: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-            /** @description Any other error, as problem+json. */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/problem+json": components["schemas"]["Problem"];
-                };
-            };
-        };
-    };
     changePlan: {
         parameters: {
             query?: never;
@@ -8573,13 +8897,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The account, or the provider's page. */
+            /** @description The account, and what is charged now. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["CheckoutResult"];
+                    "application/json": components["schemas"]["ChangePlanResult"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
@@ -8654,7 +8978,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Where to go next. */
+            /** @description The order, and where to pay. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -8719,6 +9043,74 @@ export interface operations {
             };
         };
     };
+    getBillingCredits: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The credits. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingCredits"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     listBillingCycles: {
         parameters: {
             query?: {
@@ -8736,13 +9128,81 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A page of cycles. */
+            /** @description A page of months. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["BillingCyclePage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getEntitlements: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The features and limits. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Entitlements"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
@@ -8870,10 +9330,12 @@ export interface operations {
             query?: {
                 /** @description The `next_cursor` of the page before; leave out for the first page. */
                 cursor?: string;
-                /** @description The cycle's first day; the current cycle when left out. */
-                cycle?: string;
                 /** @description At most this many items (1 to 200). */
                 limit?: number;
+                /** @description One month, by the `month_start` its account or cycle shows; every month's when left out. */
+                month_start?: string;
+                /** @description Only the uses, or only the credits that came and went. */
+                type?: "use" | "credits";
             };
             header?: {
                 /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
@@ -8952,7 +9414,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The plans. */
+            /** @description The tiers. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -17823,6 +18285,73 @@ export interface operations {
             };
         };
     };
+    getOpsBillingAccount: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The account. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsBillingAccount"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     addCredits: {
         parameters: {
             query?: never;
@@ -17837,17 +18366,177 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["Credit"];
+                "application/json": components["schemas"]["CreditGiftPost"];
             };
         };
         responses: {
-            /** @description The account. */
+            /** @description The gift: given, or waiting for another operator. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditGift"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approveCreditGift: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The gift, given. */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OpsBillingAccount"];
+                    "application/json": components["schemas"]["CreditGift"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    declineCreditGift: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The gift, declined. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditGift"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
@@ -18317,6 +19006,80 @@ export interface operations {
             };
             /** @description A request with this Idempotency-Key is still running. */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listCreditGifts: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+                /** @description One organization's. */
+                org_id?: string;
+                /** @description `waiting`: for another operator to approve or decline it. */
+                status?: components["schemas"]["CreditGiftStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of gifts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreditGiftPage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
