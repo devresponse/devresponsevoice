@@ -120,10 +120,10 @@ The adapters W3-UV, W3-EL, W3-TX, W3-TPUF and W3-KOSHA can start any time after 
 
 | ID | Package | Owner | Branch | State | Blockers and change requests |
 | --- | --- | --- | --- | --- | --- |
-| W4-BILL | Billing service: credits, tiers, trials, promo codes, orders | Integrator | `wp/integrator-billing-*` | In progress | Design approved December 30, 2026; steps in `docs/briefs/W4-BILL.md` |
-| W4-STRIPE | Stripe adapter (live) | | | Not started | |
-| W4-ANET | Authorize.net adapter (Coded) | | | Not started | |
-| W4-UI | Plan and billing screens, in `devresponse/devresponseapps` | | | Not started | |
+| W4-BILL | Billing service: credits, tiers, trials, promo codes, orders | Integrator | `wp/integrator-billing-*` | Merged (#238 to #259) | Built from the approved design, all 11 steps of `docs/briefs/W4-BILL.md`. Never tried with a real payment account. Yuri: a Stripe account and its keys, the accountant's word on sales tax, the terms of service, and what each use costs us (`BILLING_UNIT_COSTS`) |
+| W4-STRIPE | Stripe adapter (live) | Integrator | `wp/integrator-billing-stripe` | Merged (#247) | Waits for a test account's keys: until then only the shared suite and made-up answers have tried it |
+| W4-ANET | Authorize.net adapter (Coded) | Integrator | `wp/integrator-billing-authorizenet` | Merged (#252) | With our own renewals (#253) and the move of customers between providers (#254). Waits for a sandbox account |
+| W4-UI | Plan and billing screens, in `devresponse/devresponseapps` | Integrator | `claude/project-thread-b8e7k1` there | Merged (devresponseapps #85, #86) | `/app/voice/billing` for customers, `/app/voice/ops-billing` for the operator |
 
 ## Wave 5: API, screens and campaigns (release 5)
 

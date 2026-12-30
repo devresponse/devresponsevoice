@@ -35,7 +35,7 @@ Each brief has two parts: the text block to paste, and notes on the repository a
 | [W1-OPS.md](W1-OPS.md) | Observability and probes | Building (Wave 1, fifth batch): telemetry, the dead man's switches, probe calls and API checks are merged (#143 to #145) |
 | [W2-CONS.md](W2-CONS.md) | Consent and do-not-call | Handed out (Wave 2, started with Wave 1 for the pilot): builder thread "Build consent and do-not-call" |
 | [W2-TASK.md](W2-TASK.md) | Call tasks, the held callbacks first | Handed out (Wave 2, started with Wave 1 for the pilot): builder thread "Build call tasks and held callbacks" |
-| [W4-BILL.md](W4-BILL.md) | Billing: tiers, AI credits and payments | In progress, by the integrator, from the billing design Yuri approved on December 30, 2026 |
+| [W4-BILL.md](W4-BILL.md) | Billing: tiers, AI credits and payments | Merged (#238 to #259), by the integrator, from the billing design Yuri approved on December 30, 2026 |
 
 Give the agent read access to this repository, then paste the text block from its brief. For any other package, copy the template below and fill it in from the package's card.
 
