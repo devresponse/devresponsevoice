@@ -154,6 +154,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/hooks/billing/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * A payment provider's message
+         * @description Something about a purchase, a renewal, a refund or a dispute changed (docs/design/billing-design.md, sections 5 and 8), signed with the provider's own webhook secret. It is stored once before the answer, without personal details; a job then asks the provider for the record it names. A provider that isn't set up here is a 404.
+         */
+        post: operations["billingHook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/hooks/chat/{routeToken}": {
         parameters: {
             query?: never;
@@ -509,7 +529,8 @@ export type paths = {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** What moving to another tier would do and charge, without doing it */
+        get: operations["previewPlanChange"];
         put?: never;
         /** Move to another tier: a higher one at once, a lower one when the paid period ends */
         post: operations["changePlan"];
@@ -613,6 +634,23 @@ export type paths = {
         };
         /** The history of the credits, newest first: every use, and the credits that came and went */
         get: operations["listLedger"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/billing/orders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What became of a purchase: the page a person comes back to asks this */
+        get: operations["getBillingOrder"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3461,6 +3499,58 @@ export type components = {
             };
             /** @enum {string} */
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
+            /** @description What the organization pays for its tier; null on Free, on a trial and on an agreed tier. */
+            subscription: {
+                /**
+                 * Format: date-time
+                 * @description When a canceled plan ends; null otherwise.
+                 */
+                ends_at: string | null;
+                /** @description The last payment didn't go through. */
+                late: {
+                    /**
+                     * Format: uri
+                     * @description The provider's page to pay it on by hand.
+                     */
+                    pay_url: string | null;
+                    /** Format: date-time */
+                    since: string;
+                } | null;
+                /** @description Another tier or period that starts with the next payment. It can be undone until then. */
+                next: {
+                    plan: components["schemas"]["BillingPlanRef"];
+                    price: components["schemas"]["BillingPrice"];
+                    /** Format: date-time */
+                    starts_at: string;
+                } | null;
+                /** @description What the next payment charges, before sales tax; null when there is none. */
+                next_amount: {
+                    amount_minor: number;
+                    currency: string;
+                } | null;
+                /** @description The tier it pays for, also while a late payment put the account on Free. */
+                plan: {
+                    key: string;
+                    name: string;
+                    version: number;
+                };
+                /** @description What the plan is paid by. */
+                price: {
+                    amount: {
+                        amount_minor: number;
+                        currency: string;
+                    };
+                    /** @description The price and its version, such as `pro-month-cad@1`. */
+                    id: string;
+                    /** @enum {string} */
+                    period: "month" | "year";
+                };
+                /**
+                 * Format: date-time
+                 * @description When the next payment is due; null when the plan was canceled and ends instead.
+                 */
+                renews_at: string | null;
+            } | null;
             /** @description The organization is suspended: nothing may use credits. */
             suspended: boolean;
             trial: components["schemas"]["TrialOffer"];
@@ -3588,6 +3678,8 @@ export type components = {
                 period: "month" | "year";
             } | null;
             packs: components["schemas"]["BillingPack"][];
+            /** @description Whether anything can be bought here now. False on a server with no payment provider set up. */
+            payments_open: boolean;
             /** @description The tiers on offer, the lowest first. */
             plans: components["schemas"]["BillingPlan"][];
             /** @description What each kind of use costs now. */
@@ -6148,6 +6240,25 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        PlanChangePreview: {
+            /** @description What it charges now, before sales tax. */
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            plan: components["schemas"]["BillingPlanRef"];
+            price: components["schemas"]["BillingPrice"];
+            /**
+             * Format: date-time
+             * @description When a later change starts; null for the others.
+             */
+            starts_at: string | null;
+            /**
+             * @description `now`: a higher tier starts at once. `renewal`: it starts with the next payment. `stays`: the present price; choosing it undoes a change or a cancellation that waits.
+             * @enum {string}
+             */
+            when: "now" | "renewal" | "stays";
+        };
         Probes: {
             results: {
                 /** Format: date-time */
@@ -7053,6 +7164,72 @@ export interface operations {
                 };
             };
             /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    billingHook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The payment provider, such as the one a purchase was made at. */
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Stored, a repeat of a message stored before, or one about nothing we follow. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The signature is missing or doesn't match the credential's secret. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credential has this route token, or the kind is unknown. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The body is larger than this webhook takes. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A path parameter is malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. The vendor retries as its webhooks do. */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -9046,6 +9223,77 @@ export interface operations {
             };
         };
     };
+    previewPlanChange: {
+        parameters: {
+            query: {
+                /** @description The `id` of a tier's price, as `/v1/billing/plans` lists it. */
+                price: string;
+            };
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The change. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanChangePreview"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     changePlan: {
         parameters: {
             query?: never;
@@ -9518,6 +9766,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LedgerLinePage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getBillingOrder: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingOrder"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
