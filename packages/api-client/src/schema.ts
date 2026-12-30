@@ -2234,6 +2234,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/accounts/{org}/end-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End an organization's paid plan now
+         * @description The subscription ends at the provider, the organization is on Free at once, and the unused credits of the plan go. Packs stay.
+         */
+        post: operations["endOpsPlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/accounts/{org}/managed": {
         parameters: {
             query?: never;
@@ -2354,6 +2374,40 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/invoices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Invoices of every organization with their refunds and disputes, newest first */
+        get: operations["listOpsInvoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/invoices/{id}/refund": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pay an invoice back, in whole or in part */
+        post: operations["refundOpsInvoice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/margins": {
         parameters: {
             query?: never;
@@ -2365,6 +2419,40 @@ export type paths = {
         get: operations["getMargins"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Purchases of every organization, newest first; `status=review` for those that wait for an operator */
+        get: operations["listOpsBillingOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/ops/billing/orders/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Settle a payment that didn't fit its order */
+        post: operations["resolveOpsBillingOrder"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2978,7 +3066,11 @@ export type paths = {
          */
         put: operations["putEnrolment"];
         post?: never;
-        delete?: never;
+        /**
+         * Say that the business left the organization for good: its claim was lost, or it is gone
+         * @description A paid plan ends within minutes, and the unused part of its period is paid back. The organization can never be enrolled again.
+         */
+        delete: operations["deleteEnrolment"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3710,11 +3802,17 @@ export type components = {
             /** @enum {string} */
             active: "stripe" | "authorizenet";
             providers: {
+                /** @description It answered just now. False without its keys. */
                 healthy: boolean;
                 /** @enum {string} */
                 id: "stripe" | "authorizenet";
                 /** @enum {string} */
                 level: "coded" | "ready" | "live";
+                /**
+                 * @description Whether its keys move real money; null until they are set on this server.
+                 * @enum {string|null}
+                 */
+                mode: "test" | "live" | null;
             }[];
         };
         BillingRun: {
@@ -5223,6 +5321,12 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        EndPlanPost: {
+            /** @description A refund says it, so the customer reads it. */
+            reason: string;
+            /** @description Pay back the unused part of the paid period, by the time left. */
+            refund: boolean;
+        };
         /** @description A business another product verified, and the account it has in Voice. */
         Enrolment: {
             business: string;
@@ -5638,6 +5742,11 @@ export type components = {
             };
             /** @description Such as `Pro, each month`. */
             description: string;
+            /**
+             * @description `open`: the cardholder disputes the payment at the bank, and its unused credits are frozen. `won`: it stays paid. `lost`: the bank took it back. Null when nobody did.
+             * @enum {string|null}
+             */
+            dispute: "open" | "won" | "lost" | null;
             id: string;
             /** Format: date-time */
             issued_at: string;
@@ -5996,6 +6105,49 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        OpsBillingOrder: {
+            /** @description Before sales tax, after any promo code. */
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** @description The payment at the provider, by the provider's own ID. */
+            charge_id: string | null;
+            /** Format: date-time */
+            completed_at: string | null;
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            /** @description What it buys, as in `Checkout`. */
+            item: string;
+            kind: components["schemas"]["OrderKind"];
+            /** @enum {string} */
+            mode: "test" | "live";
+            org_id: string;
+            org_name: string;
+            provider: string;
+            /** @description Why it is in review, failed or was canceled, such as `another_amount` (billing's runbook). */
+            reason: string | null;
+            /** @description The kit user who asked; null when nobody did. */
+            requested_by: string | null;
+            /**
+             * @description What an operator did about it.
+             * @enum {string|null}
+             */
+            resolution: "refunded" | "closed" | null;
+            resolved_by: string | null;
+            resolved_note: string | null;
+            /**
+             * @description `open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it.
+             * @enum {string}
+             */
+            status: "open" | "review" | "paid" | "failed" | "expired" | "canceled";
+        };
+        OpsBillingOrderPage: {
+            items: components["schemas"]["OpsBillingOrder"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
         OpsCall: {
             agent_id: string | null;
             /** Format: date-time */
@@ -6077,6 +6229,76 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        OpsInvoice: {
+            /** @description Before sales tax, after any promo code. */
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** @description Such as `Pro, each month`. */
+            description: string;
+            /**
+             * @description `open`: the cardholder disputes the payment at the bank, and its unused credits are frozen. `won`: it stays paid. `lost`: the bank took it back. Null when nobody did.
+             * @enum {string|null}
+             */
+            dispute: "open" | "won" | "lost" | null;
+            id: string;
+            /** Format: date-time */
+            issued_at: string;
+            /** @description What it is for. */
+            kind: components["schemas"]["OrderKind"] | "renewal";
+            /** @enum {string} */
+            mode: "test" | "live";
+            /** @description The receipt's number; null until it has one. */
+            number: string | null;
+            org_id: string;
+            org_name: string;
+            /** Format: date-time */
+            paid_at: string | null;
+            /**
+             * Format: uri
+             * @description The provider's page to pay an open one by hand.
+             */
+            pay_url: string | null;
+            /** @description The payment at the provider, by the provider's own ID. */
+            payment_id: string | null;
+            provider: string;
+            /** @description What the rules give back of a pack: its unused credits' share of the price, for 90 days. */
+            refund_offer: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+            /** @description What is left to pay back, before sales tax. */
+            refundable: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** @description What went back, with its tax. */
+            refunded: {
+                amount_minor: number;
+                currency: string;
+            };
+            refunds: components["schemas"]["Refund"][];
+            /**
+             * @description `open`: not paid yet, also when a card was refused. `void`: given up; nothing is owed.
+             * @enum {string}
+             */
+            status: "open" | "paid" | "void";
+            tax: {
+                amount_minor: number;
+                currency: string;
+            };
+            /**
+             * Format: uri
+             * @description The provider's page for the receipt.
+             */
+            url: string | null;
+        };
+        OpsInvoicePage: {
+            items: components["schemas"]["OpsInvoice"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
         OpsOrg: {
             /** @description Set on a managed account; null otherwise. */
             allowances: {
@@ -6152,6 +6374,14 @@ export type components = {
         };
         /** @enum {string} */
         OrderKind: "plan" | "upgrade" | "pack" | "top_up" | "extra_number";
+        OrderResolvePost: {
+            /**
+             * @description `refund`: pay all of it back. `close`: keep the money; what was bought is given another way, such as a gift of credits. Both end a subscription the payment started that nothing here holds.
+             * @enum {string}
+             */
+            decision: "refund" | "close";
+            reason: string;
+        };
         Org: {
             /** @description Where the safety net forwards calls when Voice can't answer. */
             backup_number: string | null;
@@ -6289,6 +6519,37 @@ export type components = {
             status: number;
             title: string;
             type: string;
+        };
+        Refund: {
+            /** @description Before sales tax. */
+            amount: {
+                amount_minor: number;
+                currency: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            id: string;
+            /**
+             * @description `unused_credits`: a pack's. `unused_time`: of a plan that ended early. `amount`: what an operator named. `order`: a payment that didn't fit its order. `provider`: made at the provider by hand.
+             * @enum {string}
+             */
+            kind: "unused_credits" | "unused_time" | "amount" | "order" | "provider";
+            reason: string;
+            /** @description The operator; null when a rule or the provider made it. */
+            requested_by: string | null;
+            /** @enum {string} */
+            status: "waiting" | "paid" | "failed";
+            /** @description With its tax; null until the provider has answered. */
+            total: {
+                amount_minor: number;
+                currency: string;
+            } | null;
+        };
+        RefundPost: {
+            /** @description Cents to pay back before sales tax, whose share goes back too. Left out for a pack, it is `refund_offer`. A pack's unused credits go either way. */
+            amount_minor?: number;
+            /** @description The credit note says it, so the customer reads it. */
+            reason: string;
         };
         Retention: {
             recordings_days: number;
@@ -19155,6 +19416,89 @@ export interface operations {
             };
         };
     };
+    endOpsPlan: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EndPlanPost"];
+            };
+        };
+        responses: {
+            /** @description The account, on Free. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsBillingAccount"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     putManagedAccount: {
         parameters: {
             query?: never;
@@ -19759,6 +20103,162 @@ export interface operations {
             };
         };
     };
+    listOpsInvoices: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                dispute?: "open" | "won" | "lost";
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+                /** @description One organization's. */
+                org_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of invoices. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsInvoicePage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    refundOpsInvoice: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RefundPost"];
+            };
+        };
+        responses: {
+            /** @description The refund; `waiting` until the provider has paid it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Refund"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getMargins: {
         parameters: {
             query?: {
@@ -19791,6 +20291,163 @@ export interface operations {
             };
             /** @description The token lacks the permissions this request needs. */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listOpsBillingOrders: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+                /** @description One organization's. */
+                org_id?: string;
+                /** @description `open` until the provider confirms the payment: coming back from its page changes nothing by itself. `review`: the payment doesn't match the order, and DevResponse looks at it. */
+                status?: "open" | "review" | "paid" | "failed" | "expired" | "canceled";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of orders. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsBillingOrderPage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resolveOpsBillingOrder: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderResolvePost"];
+            };
+        };
+        responses: {
+            /** @description The order, canceled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsBillingOrder"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -22725,6 +23382,71 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Enrolment"];
                 };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    deleteEnrolment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Noted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description No token, or an invalid or expired one. */
             401: {
