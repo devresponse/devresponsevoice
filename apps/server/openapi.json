@@ -9535,6 +9535,14 @@
             "type": "boolean",
             "description": "It may be shown as the caller ID on outbound calls."
           },
+          "releases_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The plan has no room for it any more: it works until then and is released, unless the plan gets room. Null for a number that stays."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -9549,6 +9557,7 @@
           "phone",
           "agent_id",
           "verified_caller_id",
+          "releases_at",
           "created_at",
           "updated_at"
         ]

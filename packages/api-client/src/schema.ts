@@ -6793,6 +6793,11 @@ export type components = {
             created_at: string;
             id: string;
             phone: string;
+            /**
+             * Format: date-time
+             * @description The plan has no room for it any more: it works until then and is released, unless the plan gets room. Null for a number that stays.
+             */
+            releases_at: string | null;
             /** Format: date-time */
             updated_at: string;
             /** @description It may be shown as the caller ID on outbound calls. */
