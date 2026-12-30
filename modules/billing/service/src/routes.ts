@@ -39,7 +39,6 @@ import {
   createRouter,
   decodeCursor,
   encodeCursor,
-  etagOf,
   opsBilling,
   opsBillingChecks,
   opsPromos,
@@ -97,6 +96,7 @@ import {
   credits,
   entitlementsView,
   lotView,
+  opsAccountTag,
   opsAccountView,
   plansView,
   usageView,
@@ -470,7 +470,9 @@ routes.openapi(opsBilling.listOpsBillingAccounts, async (c) => {
 routes.openapi(opsBilling.getOpsBillingAccount, async (c) => {
   const { org } = c.req.valid('param');
   const limits = limitsOf(services(c));
-  return c.json(await withOrg(services(c).db, org, (tx) => opsAccount(limits, tx)), 200);
+  const view = await withOrg(services(c).db, org, (tx) => opsAccount(limits, tx));
+  c.header('etag', opsAccountTag(view));
+  return c.json(view, 200);
 });
 
 routes.openapi(opsBilling.startOpsTrial, async (c) => {
@@ -634,20 +636,24 @@ routes.openapi(opsBillingChecks.acceptBillingFinding, async (c) => {
 });
 
 /** The account as the operator's routes show it. */
-async function opsAccount(limits: BillingLimitsService, tx: OrgTransaction, options: { lock?: boolean } = {}) {
-  const { snapshot, balance } = await limits.statement(tx, options);
-  return opsAccountView(tx.orgId, snapshot, balance, limits.catalog);
+async function opsAccount(limits: BillingLimitsService, tx: OrgTransaction) {
+  const { snapshot, balance } = await limits.statement(tx);
+  return opsAccountView(tx.orgId, snapshot, balance, limits.catalog, await hasSubscription(tx));
 }
 
-/** Reads the account under the organization's lock and checks `If-Match` against it. */
+const hasSubscription = async (tx: OrgTransaction): Promise<boolean> =>
+  (await scoped(tx, (db) => liveSubscription(db, tx.orgId))) !== undefined;
+
+/** Reads the account under the organization's lock and checks `If-Match` against its terms. */
 async function lockedForChange(
   c: Parameters<typeof assertIfMatch>[0],
   limits: BillingLimitsService,
   tx: OrgTransaction,
-): Promise<LimitsSnapshot> {
-  const before = await limits.statement(tx, { lock: true });
-  assertIfMatch(c, etagOf(opsAccountView(tx.orgId, before.snapshot, before.balance, limits.catalog)));
-  return before.snapshot;
+): Promise<{ snapshot: LimitsSnapshot; isPaid: boolean }> {
+  const { snapshot, balance } = await limits.statement(tx, { lock: true });
+  const isPaid = await hasSubscription(tx);
+  assertIfMatch(c, opsAccountTag(opsAccountView(tx.orgId, snapshot, balance, limits.catalog, isPaid)));
+  return { snapshot, isPaid };
 }
 
 routes.openapi(opsBilling.putManagedAccount, async (c) => {
@@ -664,11 +670,10 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
   });
   if (body.call_limit_seconds !== undefined) checkCallLimit(body.call_limit_seconds);
   const view = await withOrg(db, org, async (tx) => {
-    const before = await lockedForChange(c, limits, tx);
+    const { snapshot: before, isPaid } = await lockedForChange(c, limits, tx);
     const { account } = before;
-    const paid = await scoped(tx, (db) => liveSubscription(db, org));
     const isFree = ['free', 'managed', 'trial'].includes(account.state) || account.freeUntil !== null;
-    if (paid !== undefined || !isFree) {
+    if (isPaid || !isFree) {
       throw new DomainError(
         'conflict',
         'This organization has a paid subscription. End it first, then put the organization on a managed plan.',
@@ -707,7 +712,7 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
     await limits.announce(tx, before, 'managed_put');
     return opsAccount(limits, tx);
   });
-  c.header('etag', etagOf(view));
+  c.header('etag', opsAccountTag(view));
   return c.json(view, 200);
 });
 
@@ -716,7 +721,7 @@ routes.openapi(opsBilling.deleteManagedAccount, async (c) => {
   const { db } = services(c);
   const limits = limitsOf(services(c));
   await withOrg(db, org, async (tx) => {
-    const before = await lockedForChange(c, limits, tx);
+    const { snapshot: before } = await lockedForChange(c, limits, tx);
     if (before.account.state !== 'managed') {
       throw new DomainError('conflict', "This organization isn't on a managed plan.");
     }

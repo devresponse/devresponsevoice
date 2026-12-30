@@ -448,7 +448,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'list_customers',
     title: 'List customers',
     description:
-      'Lists the organizations that use Voice, or reads one, its chat allowance, the billing accounts with their AI credits, the gifts of credits, such as those that wait for a second operator (listCreditGifts, status: waiting), the purchases, such as those that wait for an operator (listOpsBillingOrders, status: review), or the invoices with their refunds and disputes.',
+      'Lists the organizations that use Voice, or reads one, its chat allowance, billing accounts with their AI credits, gifts of credits (listCreditGifts, status: waiting, for a second operator to approve), purchases (listOpsBillingOrders, status: review, for an operator to settle), or invoices with refunds and disputes.',
     kind: 'read',
     actions: [
       'listOpsOrgs',
@@ -509,7 +509,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'save_promo_code',
     title: 'Make or stop promo codes',
     description:
-      'Starts a promo campaign, stops one or changes its end and its number of uses, adds codes to it, or switches a code off. A new campaign gives nothing before it has a code. Starting one, adding codes and switching one off ask for confirmation.',
+      'Starts a promo campaign, stops one or changes its end and number of uses, adds codes to it, or switches a code off. A campaign gives nothing before it has a code. Starting one, adding codes and switching one off ask for confirmation.',
     kind: 'delete',
     actions: ['createPromoCampaign', 'patchPromoCampaign', 'createPromoCodes', 'disablePromoCode'],
   },
@@ -517,7 +517,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'save_customer',
     title: 'Set up or change a customer',
     description:
-      'Turns Voice on for an organization, or changes its outbound permission, allowances, chat replies or managed plan, or gives it a free trial or AI credits. A large gift of credits waits until another operator approves it. Giving and approving ask for confirmation.',
+      'Turns Voice on for an organization, changes its outbound permission, allowances, chat replies or managed plan, or gives it a trial or AI credits. A large gift waits until another operator approves it. Giving and approving ask for confirmation.',
     kind: 'write',
     actions: [
       'enableOpsOrg',
@@ -542,7 +542,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'settle_payment',
     title: 'Refund a payment or end a paid plan',
     description:
-      "Pays an invoice back in whole or in part, settles a payment that didn't fit its order, ends a customer's paid plan now, or accepts a finding of the nightly billing check. Look the payment up first with list_customers. Each asks for confirmation, and money that went back doesn't come again.",
+      "Pays an invoice back in whole or in part, settles a payment that didn't fit its order, ends a customer's paid plan now, or accepts a finding of the nightly billing check. Look it up first with list_customers. Each asks for confirmation; money paid back doesn't come again.",
     kind: 'delete',
     actions: ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan', 'acceptBillingFinding'],
   },
@@ -550,7 +550,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'switch_vendor',
     title: 'Switch a vendor',
     description:
-      'Prepares another vendor for a dependency, moves all its traffic there, or switches back. It affects every customer and asks for confirmation. After `payments` switched, it can ask the subscribers of the old provider, by email, to enter their card at the new one.',
+      'Prepares another vendor for a dependency, moves all its traffic there, or switches back. It affects every customer and asks for confirmation. After `payments` switched, it can email the subscribers of the old provider to enter their card at the new one.',
     kind: 'delete',
     actions: ['prepareVendor', 'failoverVendor', 'switchBackVendor', 'leaveBillingProvider', 'stayAtBillingProvider'],
   },

@@ -159,6 +159,23 @@ Before production takes calls, staging gets a kit of its own (Yuri, 9 December 2
      railway config apply --file infra/railway/project.ts
      ```
      The file refuses production without both, and refuses a tag or another registry in place of the digest. Read the plan against "Reading a plan" first. The edge and the runner migrate before the new copies start, as on staging.
+- **The release that brings billing** (migrations `20261230120000` and later), once in each environment that has organizations already. It holds everybody to a tier from its first minute, and tells nobody:
+  1. Before it, put our own organizations on a managed plan: DevResponse's, AlloPages' and each other product's (modules/billing/service runbook, "Put an organization on a managed plan, or end it"). The version before it has the same route. Without one, `POST /v1/code-messages` answers 403, and their numbers get a warning and are released after 14 days.
+  2. See who else has more than Free gives, with the query below on the environment's database. Agree a managed plan with each, give it a trial (`POST /v1/ops/billing/accounts/{org}/trial`), or tell it before: on Free only the oldest agent answers, webhooks get nothing, mailboxes, texts, own model keys and scheduled calls are off, and 300 credits a month pay for calls and chat together. Nothing is deleted but numbers, after two emails.
+     ```sql
+     SELECT o.id, o.name, a.state,
+            (SELECT count(*) FROM core.agents g WHERE g.org_id = o.id AND g.deleted_at IS NULL) AS agents,
+            (SELECT count(*) FROM core.phone_numbers n WHERE n.org_id = o.id AND n.released_at IS NULL) AS numbers,
+            (SELECT count(*) FROM webhooks.endpoints w WHERE w.org_id = o.id AND w.enabled) AS webhooks,
+            (SELECT count(*) FROM email.mailboxes m WHERE m.org_id = o.id AND m.disabled_at IS NULL) AS mailboxes,
+            (SELECT string_agg(c.vendor, ', ') FROM ops.credentials c
+              WHERE c.org_id = o.id AND c.superseded_at IS NULL AND c.removed_at IS NULL) AS own_keys
+       FROM core.orgs o LEFT JOIN billing.accounts a ON a.org_id = o.id
+      WHERE coalesce(a.state, 'free') <> 'managed'
+      ORDER BY o.name;
+     ```
+  3. Deploy it while no call runs. The migrations change how a call's use is recorded, so a runner of the version before can't write down the calls it still finishes, and they are found by the nightly check instead.
+  4. After it, `GET /v1/ops/billing/accounts?state=managed` shows each managed plan with the `ai_credits` the migration worked out for it (modules/billing/service QUESTIONS.md Q20). Change the ones that are off.
 - **Roll back:** promote the previous digest the same way (Railway, production, the previous deployment's image), or redeploy the previous production deployment in Railway. A migration doesn't roll back: the previous image runs on the newer schema.
 
 ## Backups (4.4, 7.7)

@@ -40,7 +40,7 @@ export async function accountsPage(
         (
           await trx
             .selectFrom('core.orgs')
-            .select(['id', 'name', 'operator_suspended_at', 'kit_status'])
+            .select(['id', 'name', 'timezone', 'operator_suspended_at', 'kit_status'])
             .where('id', 'in', ids)
             .execute()
         ).map((org) => [org.id, org]),
@@ -67,6 +67,16 @@ export async function accountsPage(
             .groupBy('org_id')
             .execute()
         ).map((row) => [row.org_id, Number(row.milli)]),
+      );
+      const subscribed = new Set(
+        (
+          await trx
+            .selectFrom('billing.subscriptions')
+            .select('org_id')
+            .where('org_id', 'in', ids)
+            .where('status', '<>', 'ended')
+            .execute()
+        ).map((row) => row.org_id),
       );
       const lots = new Map<string, CreditLot[]>();
       const open = await trx
@@ -99,9 +109,10 @@ export async function accountsPage(
           month: months.get(row.org_id) ?? NOTHING_USED,
           effect: effectOf(account, terms, isSuspended(org), now),
           orgName: org.name,
+          timeZone: org.timezone,
         };
         const balance = { remaining, held: holds, available: Math.max(0, remaining - holds), lots: mine };
-        items.push(opsAccountView(row.org_id, snapshot, balance, catalog));
+        items.push(opsAccountView(row.org_id, snapshot, balance, catalog, subscribed.has(row.org_id)));
       }
       return { items, next };
     }),

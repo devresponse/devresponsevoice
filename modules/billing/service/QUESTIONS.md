@@ -94,15 +94,19 @@ What the design and the contracts left open while building the limits and then t
 
 **Reading.** The month's lot lives until the next month's credits come, and at most 24 hours past the month's end. Otherwise every organization would have no credits for up to 5 minutes a month, and a subscriber none until the payment for the next month arrives.
 
+While that payment is late, the last credits stay until the tier ends, at most the seven days of grace. Section 6 keeps the tier for those days, and a tier whose calls nobody answers is none. They are the credits that were paid for: the late month brings its own only once it is paid. A trial's credits always end with the trial.
+
 ### Q20. What does an organization on a managed plan get when the operator names no credits?
 
 **Reading.** What its minutes, texts and transfers cost at the price list (`managedCreditsMilli`), so a managed plan made before credits keeps its size. `ai_credits` in the allowances replaces that sum.
+
+Before credits, calls on the organization's own model keys and texts it received had no limit, and AI chat had an allowance of its own. One balance now pays for all of it, so the migration `billing_review` gave each managed plan of that time a number of `ai_credits` that covers what it could use: 11 for a minute, 3 for a text, 2 for a transfer, one for each AI chat reply it had, and 135,000 more with its own model key (two calls at every hour of a month). An operator sees the number and can change it.
 
 ### Q21. Who may give an organization credits, and how many?
 
 **Design.** Section 11, question 11: "Who approves gifts above 5,000 credits, and who gets billing alerts? I need a name for each". Yuri answered "YES Business Owner" (30 December 2026), which names no person.
 
-**Reading.** Any operator with `voice.ops.manage` and `voice.billing.manage` gives up to 5,000 credits to one organization in 30 days alone, all gifts given alone counted together, so a large one can't be given as several small ones. A gift past that waits, gives nothing, and needs another operator than the one who asked. Whoever asked may take it back. Each gift is in the audit log and in the organization's own credit history with its reason. The alerts about an organization's credits go to its owner and billing managers, as before.
+**Reading.** Any operator with `voice.ops.manage` and `voice.billing.manage` gives up to 5,000 credits to one organization in 30 days alone, all gifts given alone counted together, so a large one can't be given as several small ones. A gift past that waits, gives nothing, and needs another operator than the one who asked. Whoever asked may take it back. The credits of a trial an operator gave and of promo codes the organization used in those 30 days count too, and one campaign gives an organization 5,000 at most, all its uses together. The rule catches a slip, not a dishonest operator, who could make several campaigns or agree a managed plan: those are in the audit log. Each gift is there as well, and in the organization's own credit history with its reason. The alerts about an organization's credits go to its owner and billing managers, as before.
 
 ### Q22. How far does a tier reach?
 
@@ -252,7 +256,8 @@ What the design and the contracts left open while building the limits and then t
 - **Whose payments.** The account at the provider may sell other things. A payment that names no order, organization or subscription of ours is left out. With test keys, which several servers often share, so is one that names an order this server doesn't have; with live keys that is a finding.
 - **A price the provider doesn't have** is no mismatch: it learns of an item when it first sells it.
 - **AUTH isn't asked** which tier it has. Voice tells it each day, and it answers with the version it holds, so a refusal for an hour, or no answer for two days, is the mismatch.
-- **Emails** cost nothing and aren't in the design's list, so a missing row for one isn't looked for.
+- **Emails** cost nothing and aren't in the design's list, so a missing row for one isn't looked for. Neither is one for an instant answer.
+- **What cost nothing has a row too**: a refused call, and an AI reply that broke off (`free_reason` `broken_off`). So a call or reply without a row is always a mismatch, and the operator needn't know why it was free.
 - **Other modules' tables.** The check reads the IDs of finished calls, texts and replies as those modules, the way the observability module reads the calls. A list each module offers would only repeat what it counted, and the check is about what it forgot.
 
 ### Q32. How margins are worked out

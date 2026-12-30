@@ -209,6 +209,12 @@ export async function releaseHold(db: BillingTransaction, orgId: OrgId, key: str
   await db.deleteFrom('billing.credit_holds').where('org_id', '=', orgId).where('hold_key', '=', key).execute();
 }
 
+/** Deletes the holds that ran out a day ago or more: nothing counts them. Runs as the platform. */
+export async function forgetHolds(db: BillingTransaction, now: Date): Promise<void> {
+  const before = new Date(now.getTime() - 86_400_000);
+  await db.deleteFrom('billing.credit_holds').where('expires_at', '<', before).execute();
+}
+
 export interface CreditUse {
   orgId: OrgId;
   key: string;

@@ -20,7 +20,7 @@ AlloPages opens a verified business's account with `PUT /v1/orgs/{id}/enrolment`
 2. That organization's kit ID in `VOICE_PRODUCT_ORG_IDS` (separated by commas) on the edge.
 3. Voice turned on for that organization, on a managed plan if it also sends codes.
 
-`conflict` says that another product, or another business of the same one, has the organization, or that the business left it for good (`ended_at`): `billing.enrolments` shows which. When a claim is lost, the product calls `DELETE` on the same path: a paid plan ends within minutes and its unused time is paid back.
+`conflict` says that another product, or another business of the same one, has the organization, or that the business left it for good (`ended_at`): `billing.enrolments` shows which. When a claim is lost, the product calls `DELETE` on the same path: a paid plan ends within minutes and its unused time is paid back. From then on the organization can't buy, use a code or start a trial, and an operator can't give it one; its business has its trial in the organization it is in now. A managed plan is still possible.
 
 ## A product can't charge its own AI work
 

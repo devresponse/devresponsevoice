@@ -91,6 +91,19 @@ export async function ensureOrg(
   );
 }
 
+/** Suspends the organization, or lifts it, as an operator does. */
+export async function suspendOrg(database: TestDatabaseHandle, orgId: OrgId, isSuspended = true): Promise<void> {
+  await withPlatform(database.db, (tx) =>
+    inModule(tx, 'core', (db) =>
+      db
+        .updateTable('core.orgs')
+        .set({ operator_suspended_at: isSuspended ? sql<Date>`now()` : null })
+        .where('id', '=', orgId)
+        .execute(),
+    ),
+  );
+}
+
 /** Deletes every row of the limits tables and the billing outbox and lifts every suspension, as the platform. */
 export async function clearLimits(database: TestDatabaseHandle): Promise<void> {
   await withPlatform(database.db, async (tx) => {

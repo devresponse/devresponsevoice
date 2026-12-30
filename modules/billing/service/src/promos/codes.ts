@@ -90,11 +90,9 @@ interface Found {
 }
 
 async function find(db: BillingTransaction, orgId: OrgId, typed: string, now: Date, lock: boolean): Promise<Found> {
-  const code = await db
-    .selectFrom('billing.promo_codes')
-    .selectAll()
-    .where('code', '=', normalCode(typed))
-    .executeTakeFirst();
+  const asked = normalCode(typed);
+  if (!isCode(asked)) throw unusable();
+  const code = await db.selectFrom('billing.promo_codes').selectAll().where('code', '=', asked).executeTakeFirst();
   if (code === undefined || code.disabled_at !== null || (code.org_id !== null && code.org_id !== orgId)) {
     throw unusable();
   }
@@ -263,11 +261,22 @@ export async function useCode(
   return row !== undefined;
 }
 
-/** Lets go of a hold that led to nothing. */
+/**
+ * Lets go of a hold that led to nothing. One that an earlier order had goes back to that order while its
+ * page can still be paid; one that has an order stays.
+ */
 export async function letGo(db: BillingTransaction, orgId: OrgId, redemptionId: string, now: Date): Promise<void> {
+  const earlier = await db
+    .selectFrom('billing.orders')
+    .select('id')
+    .where('org_id', '=', orgId)
+    .where('promo_redemption_id', '=', redemptionId)
+    .where('status', 'in', ['open', 'review'])
+    .limit(1)
+    .executeTakeFirst();
   await db
     .updateTable('billing.promo_redemptions')
-    .set({ reserved_until: now })
+    .set(earlier === undefined ? { reserved_until: now } : { order_id: earlier.id })
     .where('org_id', '=', orgId)
     .where('id', '=', redemptionId)
     .where('status', '=', 'reserved')

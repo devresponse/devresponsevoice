@@ -1,8 +1,8 @@
 // Credits an operator gives an organization (docs/design/billing-design.md, section 11, question 11;
-// QUESTIONS.md Q21). One operator gives up to BILLING_CREDITS.GIFT_ALONE_CREDITS alone. All gifts given
-// alone in the window count together, so a large one can't be given as several small ones. A gift past
-// that is a request: its credits come once another operator approves it. Every step runs under the lock
-// on the organization's account.
+// QUESTIONS.md Q21). One operator gives up to BILLING_CREDITS.GIFT_ALONE_CREDITS alone. What was given
+// alone in the window counts together, trials and codes too, so a large gift can't be given as several
+// small ones. A gift past that is a request: its credits come once another operator approves it. Every
+// step runs under the lock on the organization's account.
 
 import { BILLING_CREDITS, DomainError, MILLI_PER_CREDIT, type OrgTransaction } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
@@ -34,6 +34,45 @@ export function giftView(row: GiftRow, orgName: string) {
   };
 }
 
+/** What the organization got in the window without a second operator, in thousandths of a credit. */
+async function givenAlone(db: BillingTransaction, orgId: string, now: Date): Promise<number> {
+  const since = new Date(now.getTime() - BILLING_CREDITS.GIFT_WINDOW_DAYS * DAY_MS);
+  const gifts = await db
+    .selectFrom('billing.credit_gifts')
+    .select((eb) => eb.fn.sum<string | null>('milli').as('sum'))
+    .where('org_id', '=', orgId)
+    .where('status', '=', 'given')
+    .where('decided_by', 'is', null)
+    .where('decided_at', '>', since)
+    .executeTakeFirst();
+  const trials = await db
+    .selectFrom('billing.trials')
+    .select((eb) => eb.fn.sum<string | null>('credits_milli').as('sum'))
+    .where('org_id', '=', orgId)
+    .where('given_reason', 'is not', null)
+    .where('started_at', '>', since)
+    .executeTakeFirst();
+  const codes = await db
+    .selectFrom('billing.promo_redemptions')
+    .select((eb) => eb.fn.sum<string | null>('credits_milli').as('sum'))
+    .where('org_id', '=', orgId)
+    .where('kind', '=', 'credits')
+    .where('status', '=', 'used')
+    .where('used_at', '>', since)
+    .executeTakeFirst();
+  return [gifts, trials, codes].reduce((all, row) => all + Number(row?.sum ?? 0), 0);
+}
+
+/** Whether `milli` more needs a second operator. Under the lock on the organization's account. */
+export async function needsSecondOperator(
+  db: BillingTransaction,
+  orgId: string,
+  milli: number,
+  now: Date,
+): Promise<boolean> {
+  return (await givenAlone(db, orgId, now)) + milli > BILLING_CREDITS.GIFT_ALONE_CREDITS * MILLI_PER_CREDIT;
+}
+
 export async function giveCredits(
   limits: BillingLimitsService,
   tx: OrgTransaction,
@@ -45,15 +84,7 @@ export async function giveCredits(
   }
   const milli = gift.credits * MILLI_PER_CREDIT;
   return scoped(tx, async (db) => {
-    const alone = await db
-      .selectFrom('billing.credit_gifts')
-      .select((eb) => eb.fn.sum<string | null>('milli').as('sum'))
-      .where('org_id', '=', tx.orgId)
-      .where('status', '=', 'given')
-      .where('decided_by', 'is', null)
-      .where('decided_at', '>', new Date(now.getTime() - BILLING_CREDITS.GIFT_WINDOW_DAYS * DAY_MS))
-      .executeTakeFirst();
-    const waits = Number(alone?.sum ?? 0) + milli > BILLING_CREDITS.GIFT_ALONE_CREDITS * MILLI_PER_CREDIT;
+    const waits = await needsSecondOperator(db, tx.orgId, milli, now);
     const row = await db
       .insertInto('billing.credit_gifts')
       .values({

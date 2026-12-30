@@ -42,6 +42,7 @@ import { catalog } from './catalog/catalog.ts';
 import { topUpsPaused } from './checks/findings.ts';
 import { runChecks } from './checks/run.ts';
 import { limitsOf } from './context.ts';
+import { forgetHolds } from './credits/ledger.ts';
 import { emailNotice, pendingNotices } from './notices.ts';
 import { paymentDeps } from './payments/deps.ts';
 import { lookAtWork, PaymentWorkSchema, paymentsDue, paymentsStuck, workKey } from './payments/messages.ts';
@@ -230,6 +231,7 @@ export const trialsJob = defineJob({
   },
 });
 
+/** Deletes what nothing counts any more: tries of promo codes, and holds on credits that ran out. */
 export const promoAttemptsJob = defineJob({
   name: 'billing.promo_attempts',
   data: z.strictObject({}),
@@ -237,7 +239,9 @@ export const promoAttemptsJob = defineJob({
   timeoutSeconds: 60,
   schedules: [{ cron: '40 * * * *', tz: 'UTC', data: {} }],
   async run(job) {
-    await forgetAttempts(job.db, jobServices(job).now());
+    const now = jobServices(job).now();
+    await forgetAttempts(job.db, now);
+    await withPlatform(job.db, (tx) => scoped(tx, (db) => forgetHolds(db, now)));
   },
 });
 

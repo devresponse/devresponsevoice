@@ -6,16 +6,26 @@
 //   when another change came first. A change without `If-Match` goes ahead (QUESTIONS.md Q4).
 // A handler computes the current ETag with `etagOf(representation)`, the same function the GET's
 // ETag comes from, so the two always agree for the same JSON.
+// - Where the resource also shows what goes on by itself, such as a balance, its ETag is `etagOf` with
+//   the part a change replaces (`replaced`). `If-Match` then looks at that part alone, so a change isn't
+//   refused because of a call that came in between; `If-None-Match` still looks at everything.
 
 import { createHash } from 'node:crypto';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { ApiEnv } from './context.ts';
 import { ApiProblem } from './problem.ts';
 
-/** The strong ETag of a JSON body: what `c.json(value)` sends for `value`. */
-export function etagOf(value: unknown): string {
-  return etagOfText(JSON.stringify(value));
+/**
+ * The strong ETag of a JSON body: what `c.json(value)` sends for `value`. With `replaced`, the part of it
+ * that a change replaces, the ETag says that part's version too; the GET then sets the header itself.
+ */
+export function etagOf(value: unknown, replaced?: unknown): string {
+  const whole = etagOfText(JSON.stringify(value));
+  return replaced === undefined ? whole : `${etagOfText(JSON.stringify(replaced)).slice(0, -1)}.${whole.slice(1)}`;
 }
+
+/** The version of the part that a change replaces; the whole tag when it says none. */
+const replacedPart = (tag: string): string => tag.split('.', 1)[0] ?? tag;
 
 export function etagOfText(text: string): string {
   return `"${createHash('sha256').update(text).digest('base64url').slice(0, 27)}"`;
@@ -42,7 +52,7 @@ export function ifMatchSatisfied(header: string, current: string): boolean {
     .split(',')
     .map((tag) => tag.trim())
     .filter((tag) => tag !== '');
-  return tags.includes('*') || tags.includes(current);
+  return tags.includes('*') || tags.some((tag) => replacedPart(tag) === replacedPart(current));
 }
 
 /**

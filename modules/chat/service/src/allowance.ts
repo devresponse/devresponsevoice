@@ -128,14 +128,15 @@ export async function releaseReply(s: Services, orgId: OrgId, messageId: string)
   await withOrg(s.db, orgId, (tx) => domain(s, 'limits').releaseUse(tx, replyUse(messageId, 'deployment')));
 }
 
-/** Charges the AI reply stored as `messageId`, in the transaction that stores it. */
+/** Charges the AI reply stored as `messageId`, in the transaction that stores it. One that broke off is free. */
 export async function countReply(
   s: Services,
   tx: OrgTransaction,
   messageId: string,
-  ai: { vendor: string; paidBy: PaidBy },
+  ai: { vendor: string; paidBy: PaidBy; brokeOff: boolean },
 ): Promise<void> {
-  await domain(s, 'limits').countUse(tx, { ...replyUse(messageId, ai.paidBy), vendor: ai.vendor });
+  const free = ai.brokeOff ? ('broken_off' as const) : undefined;
+  await domain(s, 'limits').countUse(tx, { ...replyUse(messageId, ai.paidBy), vendor: ai.vendor, free });
 }
 
 /** Records an answer from the saved facts, which costs nothing. */

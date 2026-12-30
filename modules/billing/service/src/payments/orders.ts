@@ -19,11 +19,11 @@ import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db
 import type { Kysely, Selectable } from 'kysely';
 import { ensureCatalog } from '../catalog/apply.ts';
 import type { PackTerms, PriceTerms } from '../catalog/catalog.ts';
-import { countAttempt, holdCode, holdForOrder, selectRedemption } from '../promos/codes.ts';
+import { countAttempt, holdCode, holdForOrder, letGo, selectRedemption } from '../promos/codes.ts';
 import { covers, lessDiscount, type PromoTerms, type RedemptionRow, saleDiscount } from '../promos/terms.ts';
 import type { LimitsSnapshot } from '../service.ts';
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
-import { trialState } from '../trials.ts';
+import { BUSINESS_LEFT, trialState } from '../trials.ts';
 import { savedCustomer } from './customers.ts';
 import {
   askProvider,
@@ -154,7 +154,8 @@ async function mayBuy(
   if (account.state === 'managed') {
     throw new DomainError('conflict', 'This organization has terms agreed with DevResponse. Ask us to change them.');
   }
-  const { heldUntil } = await trialState(db, orgId, account, now);
+  const { heldUntil, businessLeft } = await trialState(db, orgId, account, now);
+  if (businessLeft) throw new DomainError('conflict', BUSINESS_LEFT);
   if (heldUntil !== null) {
     throw new DomainError('conflict', "Buying opens when this business's claim is final.");
   }
@@ -291,9 +292,18 @@ export async function checkout(deps: PaymentDeps, orgId: OrgId, input: CheckoutI
       refuse: (terms) => refusePromo(terms, deps.limits.catalog.price(input.item)),
     });
   }
-  return pageAfter(deps, provider, () =>
-    withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited, promo })),
-  );
+  try {
+    return await pageAfter(deps, provider, () =>
+      withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited, promo })),
+    );
+  } catch (error) {
+    // Refused before there was an order: the code's use is free again at once.
+    if (promo !== null) {
+      const { id } = promo;
+      await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => letGo(db, orgId, id, deps.now())));
+    }
+    throw error;
+  }
 }
 
 /** Takes the steps until there is a page to open. */

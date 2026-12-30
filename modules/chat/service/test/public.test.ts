@@ -413,7 +413,8 @@ describe('the allowance', () => {
     expect(await credits()).toMatchObject({ remainingMilli: start, heldMilli: 0, aiChatReplies: 0 });
     h.model.answer({ text: 'Yes, behind the', breaksWith: 'unavailable' });
     expect((await h.say(session, 'Is there parking?')).at(-1)?.type).toBe('RUN_ERROR');
-    expect(await credits()).toMatchObject({ remainingMilli: start, heldMilli: 0, aiChatReplies: 0 });
+    // What was shown of it is recorded, and free.
+    expect(await credits()).toMatchObject({ remainingMilli: start, heldMilli: 0, aiChatReplies: 1 });
   });
 
   it('stops at the platform day limit without spending the month of the organization', async () => {

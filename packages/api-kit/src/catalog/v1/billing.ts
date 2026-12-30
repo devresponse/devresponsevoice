@@ -101,7 +101,7 @@ export const TrialOfferSchema = z
   .object({
     status: z.enum(TRIAL_STATUSES).meta({
       description:
-        "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one.",
+        "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one, or its business left it.",
     }),
     available_from: Timestamp.nullable().meta({ description: 'When a waiting trial may start.' }),
     ends_at: Timestamp.nullable().meta({ description: 'When the running trial ends.' }),
@@ -231,6 +231,7 @@ export const BillingAccountSchema = z
   .object({
     state: BillingAccountStateSchema,
     suspended: z.boolean().meta({ description: 'The organization is suspended: nothing may use credits.' }),
+    time_zone: z.string().meta({ description: "The organization's time zone (IANA), which its emails' dates use." }),
     plan: PlanRefSchema.meta({ description: 'The tier whose terms apply now.' }),
     currency: CurrencySchema,
     month_start: Timestamp,
@@ -520,11 +521,11 @@ export const InvoiceSchema = z
 
 /** Why a finished use cost nothing. */
 export const FreeReasonSchema = z
-  .enum(['own_account', 'rejected', 'unanswered', 'under_10_seconds', 'verification_code', 'not_priced'])
+  .enum(['own_account', 'rejected', 'unanswered', 'under_10_seconds', 'verification_code', 'broken_off', 'not_priced'])
   .meta({
     id: 'FreeReason',
     description:
-      "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, or a kind of use that has no price.",
+      "Why it cost nothing: sent on the organization's own account, a refused call, nobody answered, a call under 10 seconds, a one-time code, an AI reply that broke off, or a kind of use that has no price.",
   });
 
 export const LedgerLineSchema = z

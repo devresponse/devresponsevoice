@@ -207,10 +207,6 @@ export class Shop {
     this.h.people.setPeople(OTHER, 'billing_managers', [{ userId: 'other', email: 'other@example.com', name: null }]);
   }
 
-  put(path: string, token: string, etag: string, body: unknown): Promise<Answer> {
-    return this.call('PUT', path, token, body, { 'if-match': etag });
-  }
-
   async call(
     method: string,
     path: string,

@@ -842,18 +842,20 @@ export function billingLimitsContract(name: string, options: BillingLimitsContra
         });
       });
 
-      test('a month that isn’t paid yet brings nothing, and keeps the last credits for a day', async (c) => {
+      test('a month that isn’t paid yet brings nothing, and the last credits stay', async (c) => {
         await c.seed({ remainingMilli: 5_000 });
         await c.setNow(CYCLE_END);
         expect(await c.roll()).toMatchObject({ cycleStart: CYCLE_END, includedMilli: 0, remainingMilli: 5_000 });
-        await c.setNow(after(CYCLE_END, BILLING_CREDITS.LATE_PAYMENT_MS));
-        expect((await c.counters()).remainingMilli).toBe(0);
+        await c.setNow(after(CYCLE_END, 3 * DAY_MS));
+        expect(await c.counters()).toMatchObject({ includedMilli: 0, remainingMilli: 5_000 });
       });
 
       test('a payment that keeps failing leaves the organization on Free, with Free’s credits', async (c) => {
         await c.seed({ state: 'past_due', pastDueSince: CYCLE_END, remainingMilli: 5_000 });
         await c.setNow(CYCLE_END);
         await c.roll();
+        await c.setNow(after(CYCLE_END, GRACE_MS - 1));
+        expect(await c.counters()).toMatchObject({ includedMilli: 0, remainingMilli: 5_000 });
         await c.setNow(after(CYCLE_END, GRACE_MS));
         expect(await c.counters()).toMatchObject({ includedMilli: month('free'), remainingMilli: month('free') });
       });

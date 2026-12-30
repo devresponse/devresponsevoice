@@ -7,7 +7,7 @@ import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
 import { EnrolmentService } from '../src/enrolments.ts';
 import { promoAttemptsJob } from '../src/jobs.ts';
-import { clearLimits, ensureOrg } from './helpers.ts';
+import { clearLimits, ensureOrg, suspendOrg } from './helpers.ts';
 import {
   type Answer,
   type CreateProvider,
@@ -226,6 +226,23 @@ describe('the uses of a code', () => {
     expect((await buy(STARTER, 'LASTONE', 'other')).status).toBe(200);
   });
 
+  it('comes back at once when the purchase is refused, or goes back to the page it was held for', async () => {
+    const id = await code('LASTONE', { percent_off: 50, max_uses: 1 });
+    await suspendOrg(database, ORG);
+    expect((await buy(STARTER, 'LASTONE')).status).toBe(403);
+    expect(await usesOf(id)).toEqual({ used: 0, held: 0 });
+    await suspendOrg(database, ORG, false);
+
+    const order = (await buy(STARTER, 'LASTONE')).body.order as Json;
+    await suspendOrg(database, ORG);
+    expect((await buy(PRO, 'LASTONE')).status).toBe(403);
+    // The first page can still be paid, so its use stays taken for as long.
+    shop.h.clock.advance(HOUR_MS / 2);
+    expect(await usesOf(id)).toEqual({ used: 0, held: 1 });
+    expect(items(await ops('GET', `/${id}/redemptions`))).toMatchObject([{ status: 'held', order_id: order.id }]);
+    expect(detail(await buy(STARTER, 'LASTONE', 'other'))).toEqual(UNUSABLE);
+  });
+
   it('is counted for each organization, each code and each campaign', async () => {
     const id = await code('SHARED', { kind: 'credits', credits: 100, days: 30, max_uses: 2 }, { max_uses: 1 });
     shop.h.clock.advance(1_000);
@@ -260,7 +277,7 @@ describe('the uses of a code', () => {
     expect((await ops('DELETE', `/${off}/codes/${one?.id}`)).status).toBe(204);
     expect((await check('SHORT1')).body.ends_at).toBe(at(HOUR_MS));
     shop.h.clock.advance(HOUR_MS);
-    for (const wrong of ['NOTYET', 'SHORT1', 'STOPPED', 'OFF123', 'NOSUCHCODE', '?']) {
+    for (const wrong of ['NOTYET', 'SHORT1', 'STOPPED', 'OFF123', 'NOSUCHCODE', '?', 'SHORT\u00001']) {
       expect([wrong, ...detail(await check(wrong))]).toEqual([wrong, ...UNUSABLE]);
     }
     await ops('PATCH', `/${stopped}`, { stopped: false });
@@ -295,9 +312,23 @@ describe('the uses of a code', () => {
     const kept = () =>
       shop.asPlatform((db) => db.selectFrom('billing.promo_attempts').select('id').execute()).then((all) => all.length);
     expect(await kept()).toBe(21);
+    // Credits a process that died was holding go with them.
+    const hold = { org_id: ORG, hold_key: 'call:gone', milli: 1_000 };
+    await shop.read(ORG, (db) =>
+      db
+        .insertInto('billing.credit_holds')
+        .values([
+          { ...hold, expires_at: shop.h.clock.now() },
+          { ...hold, hold_key: 'call:on', expires_at: new Date(shop.h.clock.now().getTime() + 2 * DAY_MS) },
+        ])
+        .execute(),
+    );
     shop.h.clock.advance(DAY_MS + 1);
     await shop.run(promoAttemptsJob);
     expect(await kept()).toBe(0);
+    expect(await shop.read(ORG, (db) => db.selectFrom('billing.credit_holds').select('hold_key').execute())).toEqual([
+      { hold_key: 'call:on' },
+    ]);
   });
 });
 
@@ -418,6 +449,11 @@ describe("the operator's side", () => {
       [
         { kind: 'credits', credits: 100, days: 30, ends_at: at(-DAY_MS) },
         'ends_at must be after starts_at, and not over yet.',
+      ],
+      // Past what one operator gives alone, in small steps.
+      [
+        { kind: 'credits', credits: 1_000, days: 30, uses_per_org: 6 },
+        'A campaign gives one organization at most 5000 credits, all its uses together.',
       ],
     ];
     for (const [body, message] of wrong) {

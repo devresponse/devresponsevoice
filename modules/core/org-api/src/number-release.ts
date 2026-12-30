@@ -5,7 +5,8 @@
 //
 // Only numbers in the operator's account count and are released: one in the organization's own account at
 // the carrier is theirs. The oldest ones are kept. A number is released only after both emails went out,
-// and never while the organization is suspended.
+// and never while the organization is suspended: it can't buy a plan then, so the last week starts again
+// with each day of the suspension, and with it the last email.
 
 import { domain, type Services } from '@devresponse/voice-api-kit';
 import { type Mail, type OrgId, type OrgTransaction, PHONE_NUMBER_RELEASE } from '@devresponse/voice-contracts';
@@ -41,14 +42,19 @@ interface Warning {
   releaseAt: Date;
 }
 
-/** Sets or clears when each number goes. Answers what is due now; null while the organization is suspended. */
-async function plan(s: Services, tx: OrgTransaction): Promise<{ warnings: Warning[]; release: NumberRow[] } | null> {
+const isDue = (row: NumberRow, now: Date): boolean =>
+  row.release_warnings === 2 && row.release_at !== null && row.release_at <= now;
+
+/** The organization's numbers, and the newest ones that its plan has no room for; null while it is suspended. */
+async function numbersOf(
+  s: Services,
+  tx: OrgTransaction,
+): Promise<{ rows: NumberRow[]; extra: NumberRow[]; keepDays: number | null } | null> {
   const limits = domain(s, 'limits');
   const { suspended } = await limits.effect(tx);
   if (suspended) return null;
   const allowed = await limits.limitOf(tx, 'phone_numbers');
   const keepDays = await limits.numberKeepDays(tx);
-  const now = s.now();
   return core(tx, async (db) => {
     // The same lock as buying a number: neither counts while the other changes the count.
     await sql`select 1 from core.orgs where id = ${tx.orgId} for no key update`.execute(db);
@@ -60,7 +66,35 @@ async function plan(s: Services, tx: OrgTransaction): Promise<{ warnings: Warnin
       .orderBy('created_at')
       .orderBy('id')
       .execute();
-    const extra = allowed === null || keepDays === null ? [] : rows.slice(allowed);
+    return { rows, extra: allowed === null || keepDays === null ? [] : rows.slice(allowed), keepDays };
+  });
+}
+
+/** Leaves the last week, and the last email, for after the suspension. */
+async function postpone(tx: OrgTransaction, now: Date): Promise<void> {
+  const until = new Date(now.getTime() + PHONE_NUMBER_RELEASE.LAST_WARNING_DAYS * DAY_MS);
+  await core(tx, (db) =>
+    db
+      .updateTable('core.phone_numbers')
+      .set({
+        release_at: sql<Date>`greatest(release_at, ${until}::timestamptz)`,
+        release_warnings: sql<number>`least(release_warnings, 1)`,
+      })
+      .where('release_at', 'is not', null)
+      .execute(),
+  );
+}
+
+/** Sets or clears when each number goes. Answers what is due now; null while the organization is suspended. */
+async function plan(s: Services, tx: OrgTransaction): Promise<{ warnings: Warning[]; release: NumberRow[] } | null> {
+  const now = s.now();
+  const found = await numbersOf(s, tx);
+  if (found === null) {
+    await postpone(tx, now);
+    return null;
+  }
+  const { rows, extra, keepDays } = found;
+  return core(tx, async (db) => {
     const kept = rows.filter((row) => row.release_at !== null && !extra.includes(row)).map((row) => row.id);
     if (kept.length > 0) {
       await db
@@ -72,7 +106,7 @@ async function plan(s: Services, tx: OrgTransaction): Promise<{ warnings: Warnin
     const release: NumberRow[] = [];
     const warnings = new Map<string, Warning>();
     for (const row of extra) {
-      if (row.release_warnings === 2 && row.release_at !== null && row.release_at <= now) {
+      if (isDue(row, now)) {
         release.push(row);
         continue;
       }
@@ -117,14 +151,19 @@ export async function lookAtNumbers(s: Services, orgId: OrgId, logger: Logger): 
   const due = await withOrg(s.db, orgId, (tx) => plan(s, tx));
   if (due === null) return 'suspended';
   for (const warning of due.warnings) await warn(s, orgId, warning, logger);
-  for (const row of due.release) {
-    await releaseNumber(s, orgId, row.id);
-    logger.info('released a phone number beyond the plan', { org_id: orgId, number: row.id });
+  let released = 0;
+  for (const { id } of due.release) {
+    // The emails and the numbers before it took their time: a plan bought meanwhile saves this one.
+    const isBeyond = await withOrg(s.db, orgId, async (tx) => {
+      const found = await numbersOf(s, tx);
+      return found?.extra.some((row) => row.id === id && isDue(row, s.now())) === true;
+    });
+    if (!isBeyond) continue;
+    await releaseNumber(s, orgId, id);
+    released += 1;
+    logger.info('released a phone number beyond the plan', { org_id: orgId, number: id });
   }
-  return {
-    warned: due.warnings.reduce((sum, { numbers }) => sum + numbers.length, 0),
-    released: due.release.length,
-  };
+  return { warned: due.warnings.reduce((sum, { numbers }) => sum + numbers.length, 0), released };
 }
 
 async function warn(s: Services, orgId: OrgId, warning: Warning, logger: Logger): Promise<void> {

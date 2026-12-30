@@ -1,6 +1,7 @@
 // How the module's routes show an account, its credits and its months (api-kit catalog, v1/billing.ts and
 // ops/billing.ts). Amounts leave as numbers of credits; inside, they are whole thousandths.
 
+import { etagOf } from '@devresponse/voice-api-kit';
 import {
   type BillingPeriod,
   CREDIT_EVENTS,
@@ -86,6 +87,7 @@ export function accountView<S, T>(
   return {
     state: account.state,
     suspended: effect.suspended,
+    time_zone: snapshot.timeZone,
     plan: planRef(terms),
     currency: account.currency,
     month_start: account.cycleStart.toISOString(),
@@ -200,9 +202,10 @@ export function plansView(
  */
 export function opsAccountView(
   orgId: string,
-  snapshot: Omit<LimitsSnapshot, 'timeZone' | 'now'>,
+  snapshot: Omit<LimitsSnapshot, 'now'>,
   balance: CreditBalance,
   catalog: Catalog,
+  hasSubscription: boolean,
 ) {
   const { account, effect, month, terms } = snapshot;
   const { currency, priceId } = account;
@@ -211,8 +214,10 @@ export function opsAccountView(
   return {
     org_id: orgId,
     org_name: snapshot.orgName,
+    time_zone: snapshot.timeZone,
     state: account.state,
     suspended: effect.suspended,
+    has_subscription: hasSubscription,
     plan_key: terms.key,
     plan_name: terms.name,
     plan_version: terms.version,
@@ -238,4 +243,12 @@ export function opsAccountView(
     paid_until: effect.paidUntil?.toISOString() ?? null,
     allowances: account.managed === null ? null : storedAllowances(account.managed),
   };
+}
+
+/** Its ETag. A change of the managed plan is refused when the terms changed, not when a call used credits. */
+export function opsAccountTag(view: ReturnType<typeof opsAccountView>): string {
+  const { state, has_subscription, plan_key, plan_version, price_key, price_version } = view;
+  const { call_limit_seconds, trial_ends_at, paid_until, allowances } = view;
+  const plan = { state, has_subscription, plan_key, plan_version, price_key, price_version };
+  return etagOf(view, { ...plan, call_limit_seconds, trial_ends_at, paid_until, allowances });
 }
