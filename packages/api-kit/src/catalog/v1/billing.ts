@@ -543,9 +543,11 @@ export const LedgerLineSchema = z
           description: 'In the unit of its kind. Below 0 on a correction that counts fewer.',
         }),
         source: z.object({ module: z.string(), id: z.string() }).meta({
-          description: 'What it was: a call (`calls`), a text (`sms`), a chat message (`chat`) or a mail (`email`).',
+          description:
+            'What it was: a call (`calls`), a text (`sms`), a chat message (`chat`), a mail (`email`) or work of another product (`billing`).',
         }),
         free: FreeReasonSchema.nullable(),
+        note: z.string().nullable().meta({ description: "What another product's work was for; null otherwise." }),
         uncharged_credits: z.number().meta({ description: 'What it cost past the last credit. Nobody pays it.' }),
       })
       .nullable()

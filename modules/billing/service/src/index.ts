@@ -10,6 +10,7 @@ export * from './context.ts';
 export * from './enrolments.ts';
 export * from './factories.ts';
 export * from './months.ts';
+export * from './product-holds.ts';
 export * from './service.ts';
 export type * from './tables.ts';
 export * from './trials.ts';

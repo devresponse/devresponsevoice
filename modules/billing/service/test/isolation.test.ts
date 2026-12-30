@@ -8,6 +8,7 @@ import { catalog } from '../src/catalog/catalog.ts';
 import { EnrolmentService } from '../src/enrolments.ts';
 import { giveCredits } from '../src/gifts.ts';
 import { sendPlan } from '../src/plan-roles.ts';
+import { ProductHoldService } from '../src/product-holds.ts';
 import { addCodes, createCampaign } from '../src/promos/campaigns.ts';
 import { countAttempt, holdCode } from '../src/promos/codes.ts';
 import { accountSeed, clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
@@ -29,6 +30,7 @@ const TABLES = [
   'billing.alerts',
   'billing.plan_pushes',
   'billing.enrolments',
+  'billing.product_holds',
   'billing.trials',
   'billing.notices',
   'billing.provider_customers',
@@ -56,6 +58,18 @@ beforeEach(async () => {
 describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
   it("moves only its own organization's counters, calls and alerts, and can't see another's rows", async () => {
     const a = (work: Parameters<typeof database.driver.inTransaction>[1]) => database.driver.inTransaction(ORG_A, work);
+    await new EnrolmentService({ db: database.db, limits: h.limits }).enrol(ORG_A, {
+      productOrgId: 'org_directory',
+      business: 'biz_iso',
+      version: 1,
+      claimFinalAt: null,
+    });
+    await new ProductHoldService({ db: database.db, limits: h.limits }).hold(ORG_A, {
+      productOrgId: 'org_directory',
+      milli: 1_000,
+      purpose: 'Page text',
+      seconds: 900,
+    });
     await a((tx) =>
       h.limits.reserveOutbound(tx, {
         callId: 'call_iso_1',
@@ -93,12 +107,6 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
     await a((tx) => giveCredits(h.limits, tx, { credits: 10, reason: 'Sorry', endsAt: null, by: 'usr_operator' }));
 
     await sendPlan({ db: database.db, planRoles: h.planRoles, catalog, now: h.clock.now }, ORG_A);
-    await new EnrolmentService({ db: database.db, limits: h.limits }).enrol(ORG_A, {
-      productOrgId: 'org_directory',
-      business: 'biz_iso',
-      version: 1,
-      claimFinalAt: null,
-    });
     await withOrg(database.db, ORG_A, (tx) =>
       inModule(tx, 'billing', (trx) =>
         trx

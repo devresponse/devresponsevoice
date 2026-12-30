@@ -26,7 +26,7 @@ Error line with `alert: org_sync`, one per organization per run (every 5 minutes
 AlloPages' server opens a business's account with `PUT /v1/orgs/{id}/enrolment`. What each refusal means:
 
 - 403 `insufficient_scope`: the product's OAuth client lacks `voice.enrolments.manage`. Give the client that scope in the kit.
-- 403 "Only another DevResponse product's own organization enrols a business": the token's organization isn't in `VOICE_PRODUCT_ORG_IDS`. Add the product's kit organization ID to it on the edge and the runner, and restart both.
+- 403 "Only another DevResponse product's own organization may do this": the token's organization isn't in `VOICE_PRODUCT_ORG_IDS`. Add the product's kit organization ID to it on the edge and the runner, and restart both.
 - 409: that organization already stands for another business, or for another product's. Look at `billing.enrolments` for it, and settle with the product which business it is. Nothing here changes it by itself.
 - 502 or 503: the kit didn't answer for the organization. The product sends it again.
 

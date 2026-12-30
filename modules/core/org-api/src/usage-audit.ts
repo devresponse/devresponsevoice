@@ -23,7 +23,8 @@ export type UsageKind =
   | 'instant_answers'
   | 'emails'
   | 'emails_received'
-  | 'amd';
+  | 'amd'
+  | 'product_work';
 
 /**
  * `billing.usage.kind` as the API names it: `sms_segments` is the API's `sms`, as the usage table
@@ -44,6 +45,7 @@ export const API_KINDS = [
   'emails',
   'emails_received',
   'amd',
+  'product_work',
 ];
 
 /**

@@ -157,6 +157,7 @@ export interface BillingTables {
   'billing.credit_gifts': WithNumbers<Generated_['billing.credit_gifts'], 'milli'>;
   'billing.plan_pushes': WithNumbers<Generated_['billing.plan_pushes'], 'version'>;
   'billing.enrolments': WithNumbers<Generated_['billing.enrolments'], 'version'>;
+  'billing.product_holds': WithNumbers<Generated_['billing.product_holds'], 'milli', 'settled_milli' | 'charged_milli'>;
   'billing.trials': WithNumbers<Generated_['billing.trials'], 'credits_milli'>;
   'billing.notices': Omit<Generated_['billing.notices'], 'data'> & { data: Json<Record<string, unknown>> };
   'billing.orders': WithNumbers<Generated_['billing.orders'], 'amount_minor'>;

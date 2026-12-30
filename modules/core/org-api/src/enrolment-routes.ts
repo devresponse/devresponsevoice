@@ -23,9 +23,9 @@ export function useProductOrgs(services: ServicesOf, orgIds: readonly string[]):
 }
 
 /** The product whose server calls, or `not_allowed`. */
-function callingProduct(s: ServicesOf, orgId: OrgId): OrgId {
+export function callingProduct(s: ServicesOf, orgId: OrgId): OrgId {
   if (productOrgAllowed(orgId, products.get(s) ?? env.read().VOICE_PRODUCT_ORG_IDS)) return orgId;
-  throw new DomainError('not_allowed', "Only another DevResponse product's own organization enrols a business.");
+  throw new DomainError('not_allowed', "Only another DevResponse product's own organization may do this.");
 }
 
 function enrolmentJson({ trial, ...enrolment }: Enrolment) {

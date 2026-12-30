@@ -13,7 +13,10 @@ import { scoped } from './tables.ts';
 /** Everything is sold in Canadian dollars, and the costs are given in them. */
 const CURRENCY = 'CAD';
 
-/** What a unit of each kind of use costs: a use on the customer's own account costs us nothing. */
+/**
+ * What a unit of each kind of use costs: a use on the customer's own account costs us nothing, and what
+ * another product paid for its own work isn't known here.
+ */
 const COST_OF: Readonly<Record<string, { name: UnitCostName; per: number }>> = {
   voice_in_seconds: { name: 'voice_in_minute', per: 60 },
   voice_out_seconds: { name: 'voice_out_minute', per: 60 },

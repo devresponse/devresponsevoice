@@ -2049,6 +2049,17 @@ The answer has the tier, its limits (AlloPages counts `directory_posts`) and the
 
 The suite has four optional features: `renewals`, `disputes`, `failures` and `signed-time` (Authorize.net signs no time).
 
+### Q287. How does another product charge its own AI work?
+
+**Design.** docs/design/billing-design.md, section 10: `POST /v1/billing/holds`, `/holds/{id}/settle` and `/release`, "A trusted product charges credits for its own AI work", for "a platform client".
+
+**Reading.** The same server and the same permission as the enrolment (Q285): `voice.enrolments.manage`, in an organization of `VOICE_PRODUCT_ORG_IDS`, and only for an organization that product enrolled. The body names the business's organization. The permission's text in the kit speaks of opening accounts only: it is told to one server of ours, and a change of the text would be a new version of the token spec.
+
+- **Hold, then settle or release** (`ProductHolds`, `src/domains/product-holds.ts`), as our own calls and texts do, so a business never ends below zero and two products can't spend the same credit. All that is asked for is held, or nothing: half a page text is no use.
+- **The product says what the work costs**, in credits and to the thousandth, because only it knows its work. Voice has no price list for it. One hold takes `PRODUCT_HOLDS.MAX_CREDITS` at most, so a mistake over there can't empty an account at once.
+- **It says what the credits were for** in words the business reads in its credit history (`note`), and nothing about the business's customers.
+- **Nobody said how it ended:** the credits come back at `expires_at`. The product may still settle after that, and then gets what is there. Work that was done is paid for where it can be, and the balance stays at zero or above.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

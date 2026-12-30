@@ -29,6 +29,7 @@
 | `src/org-trunks.ts`, `src/jobs.ts` | The keeper of the organizations' trunks (7.5 "Trunks"; apps/server QUESTIONS.md Q11), job `orgs.keep_trunks` every minute: each organization trunk's origination worked out as `chooseTrunk` does (`orgOrigination`: `credentialFor` per voice.inbound engine, read with `{ probe: false }`, so the operator's project while the organization's key is refused or its account's breaker isn't closed) and, only where it differs from the row's, sent to the carrier in the account that holds the trunk (`ensureTrunk`, origination only) and written to the row (QUESTIONS.md Q34). |
 | `src/routes.ts` | This package's router. |
 | `src/enrolment-routes.ts` | `PUT` and `GET /v1/orgs/{id}/enrolment` (docs/design/billing-design.md, section 10): another DevResponse product's server opens the account of a business it verified. Turns the organization on, as an operator does, then calls billing's `Enrolments`. Only for the organizations in `VOICE_PRODUCT_ORG_IDS`. |
+| `src/product-hold-routes.ts` | `POST /v1/billing/holds`, `/holds/{id}/settle` and `/release`: the same server charges its own AI work to such a business (contracts Q287). Billing's `productHolds` service holds and charges the credits |
 | `src/env.ts` | `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET`, `KIT_PLANS_CLIENT_ID`, `KIT_PLANS_CLIENT_SECRET` and `VOICE_PRODUCT_ORG_IDS`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
 

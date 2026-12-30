@@ -12,11 +12,13 @@ import { registerNumberRoutes } from './number-routes.ts';
 import { registerOpsOrgRoutes } from './ops-org-routes.ts';
 import { registerOpsRoutes } from './ops-routes.ts';
 import { registerOrgRoutes } from './org-routes.ts';
+import { registerProductHoldRoutes } from './product-hold-routes.ts';
 
 export const routes = createRouter();
 registerContactRoutes(routes);
 registerOrgRoutes(routes);
 registerEnrolmentRoutes(routes);
+registerProductHoldRoutes(routes);
 registerOpsOrgRoutes(routes);
 registerAgentRoutes(routes);
 registerNumberRoutes(routes);

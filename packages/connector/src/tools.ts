@@ -651,6 +651,9 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   putEnrolment: "another DevResponse product's own server opens a business's account once it has verified it",
   getEnrolment: 'the product that opened the account reads it',
   deleteEnrolment: 'the product that opened the account says that the business is gone',
+  createProductHold: "another DevResponse product's own server charges its AI work to a business it verified",
+  settleProductHold: 'the product that held the credits says what its work took',
+  releaseProductHold: 'the product that held the credits gives them back',
 };
 
 /** Operations besides every DELETE that show a preview and run only when confirmed. */

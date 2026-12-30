@@ -265,3 +265,11 @@ What the design and the contracts left open while building the limits and then t
 - **Revenue** is before sales tax, less what was paid back or lost to a dispute. A payment for a period is spread over its days. The difference paid for an upgrade counts on the day it was paid.
 - **What credits were given** as gifts, trials and by codes is no revenue, and what was used of them is a cost. That is the point of the page.
 - **On the customer's own accounts** a call, a text or a phone number costs us nothing.
+
+### Q33. Where does another product's work show?
+
+**Design.** Section 10 names the three calls (contracts Q287). Nothing says how such a use is shown.
+
+**Reading.** It is a use like any other: a row of `billing.usage` of the kind `product_work`, one per piece of work, whose source is the hold (`billing`, `phold_…`). So the credit history, the month's credits, both alerts, automatic top-ups and the nightly balances need nothing new. `billing.product_holds` keeps which product it was and what for, and is deleted with the organization, while the use is kept for seven years.
+
+No tier is needed for it: what a business may do in AlloPages is AlloPages' to say, and a business on Free has credits as well. In the margins it brings no cost, because Voice doesn't know what the other product paid.

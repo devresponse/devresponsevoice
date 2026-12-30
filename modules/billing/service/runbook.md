@@ -22,6 +22,19 @@ AlloPages opens a verified business's account with `PUT /v1/orgs/{id}/enrolment`
 
 `conflict` says that another product, or another business of the same one, has the organization, or that the business left it for good (`ended_at`): `billing.enrolments` shows which. When a claim is lost, the product calls `DELETE` on the same path: a paid plan ends within minutes and its unused time is paid back.
 
+## A product can't charge its own AI work
+
+AlloPages holds credits with `POST /v1/billing/holds` before its own AI work and settles them after it. What each refusal means:
+
+| Answer | Why |
+| --- | --- |
+| 403 | The same three things as for the enrolment above, or the organization is suspended |
+| 404 | The product didn't enrol that organization, its business left it, or the hold is another product's |
+| 409 on `/holds` | Fewer credits are left than it asked for. It says how many |
+| 409 on `/settle` or `/release` | The hold ended the other way already |
+
+A hold that nobody ended gives its credits back at `expires_at`, 15 minutes after it was made unless the product asked for longer.
+
 ## A business says it can't start its trial
 
 `GET /v1/billing/account` with `DR-Act-As` says why in `trial.status`. `waiting`: its claim on AlloPages is final at `held_until`. `used`: the business had its one trial, perhaps in an organization that lost the claim (`billing.trials`, by `business_ref`). Give it one more with `POST /v1/ops/billing/accounts/{org}/trial` and `{ "reason", "days"?, "credits"? }`; that also waits for the claim, and doesn't use up the business's own.

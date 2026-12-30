@@ -169,6 +169,9 @@ const USES = {
   instant_answer: { usage: 'instant_answers', counter: 'instantAnswers', event: null },
 } as const satisfies Record<MeteredUseKind, { usage: string; counter: keyof MonthUse; event: CreditEvent | null }>;
 
+/** The kind of use another product charges for its own AI work, one piece at a time. */
+export const PRODUCT_WORK = 'product_work';
+
 export type FreeReason =
   | 'own_account'
   | 'rejected'
@@ -540,6 +543,27 @@ export class BillingLimitsService implements BillingLimits {
 
   async releaseUse(tx: OrgTransaction, use: Pick<MeteredUse, 'kind' | 'source'>): Promise<void> {
     await scoped(tx, (db) => releaseHold(db, tx.orgId, useKey(use)));
+  }
+
+  /**
+   * Charges credits another product used for its own AI work (product-holds.ts) and answers how much the
+   * lots gave. The caller has the lock, and gives the hold back first.
+   */
+  async chargeProductWork(tx: OrgTransaction, work: { id: string; milli: number }): Promise<CountedUse> {
+    return scoped(tx, async (db) => {
+      const loaded = await this.#load(db, tx, true);
+      const cost = await this.#charge(db, tx.orgId, loaded, {
+        kind: PRODUCT_WORK,
+        quantity: 1,
+        source: { module: 'billing', id: work.id },
+        vendor: 'product',
+        paidBy: 'deployment',
+        priceMilli: work.milli,
+        freeReason: null,
+      });
+      await this.#addToMonth(db, tx, loaded, cost, {});
+      return cost;
+    });
   }
 
   // Months and managed terms ----------------------------------------------------------------------------
