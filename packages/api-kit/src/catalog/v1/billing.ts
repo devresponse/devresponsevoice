@@ -4,6 +4,7 @@
 // call is billed by the second.
 
 import {
+  BILLING_TOP_UPS,
   BillingAccountStateSchema,
   BillingPeriodSchema,
   CreditEventSchema,
@@ -192,6 +193,26 @@ export const BillingSubscriptionSchema = z
   })
   .meta({ id: 'BillingSubscription' });
 
+export const BillingAutoTopUpSchema = z
+  .object({
+    enabled: z.boolean(),
+    pack: z.string().meta({ description: 'The `id` of the pack it buys.' }),
+    pack_credits: Credits,
+    pack_amount: Money.meta({ description: 'What each one costs, before sales tax.' }),
+    below_credits: Credits.meta({ description: 'It buys when fewer credits than this are left.' }),
+    month_max: Money.meta({ description: 'The most it charges in one month of the account, before sales tax.' }),
+    month_spent: Money.meta({ description: 'What it charged this month.' }),
+    stopped: z.enum(['card', 'pack', 'plan']).nullable().meta({
+      description:
+        'Why it is off though nobody switched it off. `card`: refused three times in a row. `pack`: not sold any more. `plan`: the plan it was switched on with has ended.',
+    }),
+  })
+  .meta({
+    id: 'BillingAutoTopUp',
+    description:
+      'Automatic top-up: the card of the plan is charged for a pack when the credits run low. It rests while the plan is canceled or a payment is late or disputed.',
+  });
+
 export const BillingAccountSchema = z
   .object({
     state: BillingAccountStateSchema,
@@ -223,6 +244,7 @@ export const BillingAccountSchema = z
     subscription: BillingSubscriptionSchema.nullable().meta({
       description: 'What the organization pays for its tier; null on Free, on a trial and on an agreed tier.',
     }),
+    auto_top_up: BillingAutoTopUpSchema.nullable().meta({ description: 'Null until somebody has set it up.' }),
   })
   .meta({ id: 'BillingAccount' });
 
@@ -365,6 +387,26 @@ export const PromoRedeemSchema = z.object({ code: PromoCode }).meta({ id: 'Promo
 export const PromoRedeemedSchema = z
   .object({ account: BillingAccountSchema, given: PromoOfferSchema })
   .meta({ id: 'PromoRedeemed' });
+
+export const AutoTopUpPutSchema = z
+  .object({
+    enabled: z.boolean(),
+    pack: text(100).optional().meta({ description: 'The `id` of a pack, as `/v1/billing/plans` lists it.' }),
+    below_credits: z
+      .number()
+      .int()
+      .min(BILLING_TOP_UPS.LEAST_BELOW_CREDITS)
+      .optional()
+      .meta({ description: 'Buy when fewer credits than this are left. At most what the pack holds.' }),
+    month_max_minor: z
+      .number()
+      .int()
+      .positive()
+      .max(BILLING_TOP_UPS.MOST_MONTH_MINOR)
+      .optional()
+      .meta({ description: 'The most to charge in one month, in cents, before sales tax. At least one pack.' }),
+  })
+  .meta({ id: 'AutoTopUpPut', description: 'Switching it on needs all of them; switching it off only `enabled`.' });
 
 export const ChangePlanSchema = z
   .object({ price: text(100).meta({ description: "The `id` of a tier's price, as `/v1/billing/plans` lists it." }) })
@@ -567,6 +609,21 @@ export const redeemPromoCode = defineRoute(
   },
 );
 
+export const putAutoTopUp = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'put',
+    path: '/v1/billing/auto-top-up',
+    operationId: 'putAutoTopUp',
+    tags: ['Billing'],
+    summary: 'Buy packs of credits automatically when few are left, or stop that',
+    description:
+      "Off until somebody who may buy for the organization switches it on: that is their agreement to charge the plan's card without them. It needs a paid plan.",
+    request: { body: { content: { 'application/json': { schema: AutoTopUpPutSchema } }, required: true } },
+    responses: { 200: jsonResponse(BillingAccountSchema, 'The account, with how it works now.') },
+  },
+);
+
 export const previewPlanChange = defineRoute(
   { group: 'billing.checkout' },
   {
@@ -694,6 +751,7 @@ export const BILLING_ROUTES = [
   startTrial,
   checkPromoCode,
   redeemPromoCode,
+  putAutoTopUp,
   previewPlanChange,
   changePlan,
   cancelPlan,

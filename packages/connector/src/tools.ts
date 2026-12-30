@@ -602,6 +602,7 @@ export const UI_ONLY: Readonly<Record<string, { what: string; page: string }>> =
   startTrial: { what: "starting the business's one free trial", page: '/app/voice/billing' },
   checkPromoCode: { what: 'what a promo code gives', page: '/app/voice/billing' },
   redeemPromoCode: { what: 'using a promo code', page: '/app/voice/billing' },
+  putAutoTopUp: { what: 'automatic top-up', page: '/app/voice/billing' },
 };
 
 /** Fields that hold a secret, on operations a tool runs: never offered, and refused when sent. */

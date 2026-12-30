@@ -1,10 +1,11 @@
 // One-time emails to an organization's billing managers (docs/design/billing-design.md, sections 7 and
-// 9): a trial or a tier at no charge about to end, a payment that didn't go through. Each is a
+// 9): a trial or a tier at no charge about to end, a payment that didn't go through, an automatic top-up
+// that stopped. Each is a
 // `billing.notices` row, written once in the transaction of what it is about; `billing.email_notices`
 // finds the ones not sent and `billing.email_notice` sends one. The month's two alerts about credits are
 // alerts.ts's, which sends its emails the same way.
 
-import type { Mail, OrgId } from '@devresponse/voice-contracts';
+import { BILLING_PAYMENTS, type Mail, type OrgId } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
@@ -24,6 +25,10 @@ export interface NoticeData {
   payment_moved_to_free: { plan: string };
   free_plan_ending: { plan: string; ends_on: string };
   free_plan_last_day: { plan: string; ends_on: string };
+  top_up_off_card: Record<string, never>;
+  top_up_off_pack: Record<string, never>;
+  top_up_month_max: { month_max: string };
+  top_up_new_buyer: { month_max: string };
 }
 export type NoticeKind = keyof NoticeData;
 
@@ -71,6 +76,8 @@ export async function pendingNotices(
 const KEEP_IT = 'To keep these features, choose a plan under Plan and billing in DevResponse Voice.';
 const AFTERWARDS =
   'After that your organization moves to the Free plan. Your settings, calls and messages stay, and what the Free plan has keeps working.';
+
+const WITHOUT_CREDITS = 'Without credits, calls go to your safety net, and texts and AI replies wait for more credits.';
 
 const PAY_IT =
   'To pay, open Plan and billing in DevResponse Voice: the invoice has a link, and you can change the card there.';
@@ -126,6 +133,42 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
       '\n\n',
     ),
     tag: 'billing.free_plan_ending',
+  }),
+  top_up_off_card: () => ({
+    subject: 'Automatic top-up is off: your card was refused',
+    text: [
+      'Your card was refused three times in a row for a pack of AI credits, so automatic top-up is off. Nothing was charged.',
+      WITHOUT_CREDITS,
+      'To switch it on again, change the card and then automatic top-up under Plan and billing in DevResponse Voice. You can also buy a pack there yourself.',
+    ].join('\n\n'),
+    tag: 'billing.top_up',
+  }),
+  top_up_off_pack: () => ({
+    subject: "Automatic top-up is off: your pack isn't sold any more",
+    text: [
+      "The pack of AI credits that your automatic top-up buys isn't sold any more, so automatic top-up is off. Nothing was charged.",
+      WITHOUT_CREDITS,
+      'To switch it on again, choose another pack under Plan and billing in DevResponse Voice.',
+    ].join('\n\n'),
+    tag: 'billing.top_up',
+  }),
+  top_up_month_max: ({ month_max }) => ({
+    subject: "This month's automatic top-ups are used up",
+    text: [
+      `Your AI credits are low, and one more automatic top-up would cost more than the ${month_max} a month you allowed. No more are bought until your next month starts.`,
+      WITHOUT_CREDITS,
+      'You can buy a pack yourself, or allow more a month, under Plan and billing in DevResponse Voice.',
+    ].join('\n\n'),
+    tag: 'billing.top_up',
+  }),
+  top_up_new_buyer: () => ({
+    subject: "This month's automatic top-ups are used up",
+    text: [
+      `Your AI credits are low. In the first ${BILLING_PAYMENTS.NEW_BUYER_DAYS} days an organization can buy packs for up to $${BILLING_PAYMENTS.NEW_BUYER_PACKS_MINOR / 100}, and one more automatic top-up would pass that. No more are bought until your next month starts.`,
+      WITHOUT_CREDITS,
+      'If you need more now, move to a higher plan under Plan and billing in DevResponse Voice, or ask us.',
+    ].join('\n\n'),
+    tag: 'billing.top_up',
   }),
 };
 

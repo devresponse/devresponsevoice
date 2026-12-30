@@ -20,8 +20,10 @@
 // - `billing.payments`: every minute, sends one `billing.payment` per message, order or subscription to
 //   look at; `billing.payment` reads the provider's record and settles it (payments/messages.ts).
 // - `billing.plans_due`: every 10 minutes, sends one `billing.plan_due` per organization whose payment
-//   is late, or whose canceled plan or plan at no charge ran out or is about to; `billing.plan_due` reminds, moves the account to Free, or
-//   ends the subscription (payments/subscriptions.ts).
+//   is late, or whose canceled plan or plan at no charge ran out or is about to; `billing.plan_due`
+//   reminds, moves the account to Free, or ends the subscription (payments/subscriptions.ts).
+// - `billing.top_ups`: every minute, sends one `billing.top_up` per organization whose credits are below
+//   the number its automatic top-up has; `billing.top_up` charges the card (payments/top-ups.ts).
 // - `billing.payments_stuck`: every hour, pages an operator about payments that wait for them, or for a
 //   provider that hasn't answered in an hour.
 // - `billing.email_notices`: every minute, sends one `billing.email_notice` per one-time email not sent
@@ -40,6 +42,7 @@ import { emailNotice, pendingNotices } from './notices.ts';
 import { paymentDeps } from './payments/deps.ts';
 import { lookAtWork, PaymentWorkSchema, paymentsDue, paymentsStuck, workKey } from './payments/messages.ts';
 import { lookAtPlan, plansDue } from './payments/subscriptions.ts';
+import { topUp, topUpsDue } from './payments/top-ups.ts';
 import { plansToSend, sendPlan } from './plan-roles.ts';
 import { forgetAttempts } from './promos/codes.ts';
 import { scoped } from './tables.ts';
@@ -287,6 +290,31 @@ export const plansDueJob = defineJob({
   },
 });
 
+export const topUpJob = defineJob({
+  name: 'billing.top_up',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'exclusive',
+  // The order it writes blocks another charge, and `billing.payments` finds out what became of it.
+  retry: { limit: 0 },
+  timeoutSeconds: 120,
+  async run(job) {
+    const outcome = await topUp(paymentDeps(jobServices(job), job.logger), job.data.orgId);
+    if (outcome !== 'nothing' && outcome !== 'rests') job.logger.info('automatic top-up', { outcome });
+  },
+});
+
+export const topUpsJob = defineJob({
+  name: 'billing.top_ups',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const due = await topUpsDue(job.db, jobServices(job).now());
+    for (const orgId of due) await job.send(topUpJob, { orgId }, { singletonKey: orgId });
+  },
+});
+
 export const paymentsStuckJob = defineJob({
   name: 'billing.payments_stuck',
   data: z.strictObject({}),
@@ -343,6 +371,8 @@ export const jobs = [
   planDueJob,
   plansDueJob,
   promoAttemptsJob,
+  topUpJob,
+  topUpsJob,
   rollCycleJob,
   rollCyclesJob,
   sendPlanJob,

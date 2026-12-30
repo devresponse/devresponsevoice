@@ -480,6 +480,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
       '/v1/billing/cancel',
       '/v1/billing/trial',
       '/v1/billing/promo-codes',
+      '/v1/billing/auto-top-up',
     ],
     read: BILLING_READ,
     write: BILLING_MANAGE,

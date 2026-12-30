@@ -156,6 +156,7 @@ export interface BillingTables {
   };
   'billing.refunds': WithNumbers<Generated_['billing.refunds'], 'amount_minor', 'total_minor'>;
   'billing.disputes': WithNumbers<Generated_['billing.disputes'], 'total_minor'>;
+  'billing.auto_top_ups': WithNumbers<Generated_['billing.auto_top_ups'], 'below_milli' | 'month_max_minor'>;
   'billing.promo_campaigns': WithNumbers<
     Generated_['billing.promo_campaigns'],
     never,

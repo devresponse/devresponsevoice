@@ -89,6 +89,10 @@ Both end at the provider a subscription that the payment started and nothing her
 
 Whoever used a code keeps what it gave. To end that too, end the plan (below) or put the discount's customer on another tier with them.
 
+## A customer says automatic top-up didn't buy
+
+`GET /v1/billing/account` with `DR-Act-As` has `auto_top_up`. `stopped` says why it is off: `card` (refused three times; they change the card and switch it on again), `pack` (not sold any more) or `plan` (they have another plan since). If it is on, look at `month_spent` against `month_max`, at the CA$100 of packs a new buyer may have in the first 30 days, and at the plan: it rests while that is canceled or late, or a payment is disputed. `billing.orders` of the kind `top_up` has each try, and `next_try_at` in `billing.auto_top_ups` when the next one may be.
+
 ## A customer says their promo code doesn't work
 
 The answer never says why, because it would help somebody who guesses. Look at the campaign: not started, ended, stopped, or `used` plus `held` at `max_uses`; the code: switched off, used up, or another organization's. `This code doesn't go with what you chose` is about the tier or the period: a discount for a number of monthly payments goes with no yearly plan, and none goes with a pack. After 10 tries in an hour everything is refused for up to an hour.

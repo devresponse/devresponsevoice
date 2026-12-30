@@ -177,3 +177,17 @@ What the design and the contracts left open while building the limits and then t
 - **Bonus credits** of one code are at most what one operator may give alone (5,000). More is a gift, with a second operator.
 - **New subscribers** are organizations that never had a paid plan, whatever a trial or a free tier gave them.
 - **Until a claim is final** no code can be used, as for the trial and buying.
+
+### Q27. What the design leaves open about automatic top-up
+
+**Design.** Section 4: "The owner picks the pack, the balance that triggers it and the most to spend in a month. After three declined payments in a row it turns itself off and emails the owner." Section 8: "One charge at a time per business". Section 10: switched on by a person on the website, never by Claude.
+
+**Reading.**
+
+- **The balance** is every credit that can be used now, held ones included: a hold for a call that has just started isn't a use yet. Credits frozen by a dispute don't count.
+- **The number** is 10 credits at least, and at most what the pack holds, so one purchase always gets back above it and never leads to the next at once.
+- **The month** is the account's, which starts with the paid month. Its most is before sales tax, one pack at least and CA$1,000 at most. A pack that was refunded still counts. When one more would pass it, an email says so, once a month, and nothing more is bought until the next month or until the owner allows more.
+- **A new buyer's limit** of CA$100 for packs in the first 30 days counts packs of both kinds. A stolen card must not buy more by switching this on.
+- **A refused card** is tried again after 6 hours, so three refusals take half a day: time for a bank's passing trouble, and soon enough to tell the owner. The refused charge is given up at once. Nobody is there to pay it by hand, and two could be paid otherwise.
+- **A paid plan of its own.** The agreement is to charge the card of this plan. After it ended, another plan needs a new yes, so nobody who comes back a year later is charged by surprise. A canceled plan buys nothing more on its last days.
+- **A pack with a new price** is a new version, so the old one isn't sold any more: it goes off with an email, and the owner agrees to the new price.

@@ -55,6 +55,7 @@ import {
   subscriptionAt,
   subscriptionById,
 } from './subscriptions.ts';
+import { topUpPaid, topUpRefused } from './top-ups.ts';
 
 const DAY_MS = 86_400_000;
 
@@ -356,6 +357,7 @@ async function carryOut(
         sourceKey: `order:${order.id}`,
         now,
       });
+      if (order.kind === 'top_up') await topUpPaid(db, orgId);
     });
     return null;
   }
@@ -434,7 +436,10 @@ async function settleUnpaidOrder(
           next_look_at: null,
         });
       } else if (charge.status === 'failed' && row.status === 'open') {
-        const expiresAt = new Date(now.getTime() + BILLING_PAYMENTS.UPGRADE_OPEN_MS);
+        // An upgrade can be paid by hand for a day. Nobody waits for a top-up: it is given up at once.
+        const isTopUp = row.kind === 'top_up';
+        if (isTopUp) await topUpRefused(db, order.org_id, now);
+        const expiresAt = isTopUp ? now : new Date(now.getTime() + BILLING_PAYMENTS.UPGRADE_OPEN_MS);
         await changeOrder(db, row, {
           status: 'failed',
           reason: charge.failure ?? 'card',

@@ -45,6 +45,23 @@ export interface BillingAlertsTable {
   created_at: Generated<Date>;
 }
 
+export interface BillingAutoTopUpsTable {
+  org_id: string;
+  enabled: boolean;
+  subscription_id: string;
+  pack_id: string;
+  below_milli: string;
+  month_max_minor: string;
+  currency: string;
+  refused: Generated<number>;
+  next_try_at: Date | null;
+  stopped: string | null;
+  changed_by: string;
+  changed_at: Date;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
 export interface BillingCatalogRunsTable {
   id: string;
   kind: string;
@@ -565,6 +582,7 @@ export interface BillingUsageTable {
 export interface BillingTables {
   'billing.accounts': BillingAccountsTable;
   'billing.alerts': BillingAlertsTable;
+  'billing.auto_top_ups': BillingAutoTopUpsTable;
   'billing.catalog_runs': BillingCatalogRunsTable;
   'billing.consumed_events': BillingConsumedEventsTable;
   'billing.consumed_versions': BillingConsumedVersionsTable;
