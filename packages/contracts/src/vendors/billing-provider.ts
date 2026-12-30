@@ -91,7 +91,10 @@ export interface CheckoutRequest {
   expiresAt: Date;
 }
 
-/** A page of the provider's. With `fields`, it is opened by posting them as a form. */
+/**
+ * A page of the provider's. With `fields`, it is opened by posting them as a form; such a page may work for
+ * minutes only, so it is asked for again each time somebody goes there.
+ */
 export interface ProviderPage {
   url: string;
   fields: Readonly<Record<string, string>> | null;
@@ -208,7 +211,7 @@ export interface SubscriptionRecord {
 export interface RefundRecord {
   kind: 'refund';
   id: string;
-  /** Ours; null for one made at the provider by hand. */
+  /** Ours; null for one made at the provider by hand, and where the provider keeps no note on it. */
   refundId: string | null;
   paymentId: string | null;
   status: 'waiting' | 'paid' | 'failed';
@@ -281,7 +284,7 @@ export interface BillingProvider {
   readonly mode: BillingProviderMode | null;
   /** Whether it works out and adds the sales tax. When false, the caller gives the tax of each charge. */
   readonly salesTax: boolean;
-  /** Null when the provider can't renew subscriptions: `billing.renewals` charges each period instead. */
+  /** Null when the provider can't renew subscriptions: our own jobs `charge` each period instead. */
   readonly renewals: ProviderRenewals | null;
 
   /**
@@ -312,7 +315,11 @@ export interface BillingProvider {
   /** Gives up a charge that isn't paid, so nobody can pay it any more: `void`. A paid one stays paid. */
   giveUp(chargeId: string): Promise<ChargeRecord>;
 
-  refund(request: RefundRequest): Promise<RefundRecord>;
+  /**
+   * Pays back a charge, or part of it. Null when the provider can't yet, such as part of a payment the bank
+   * hasn't had: nothing was asked, and the same request later is.
+   */
+  refund(request: RefundRequest): Promise<RefundRecord | null>;
 
   /** A page of the provider's where the customer changes the card and finds receipts, and nothing else. */
   customerPage(input: { customerId: string; returnUrl: string }): Promise<ProviderPage>;

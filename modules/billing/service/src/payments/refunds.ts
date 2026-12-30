@@ -272,13 +272,31 @@ export async function lookAtRefund(deps: PaymentDeps, orgId: OrgId, id: string):
       tax: provider.salesTax ? null : { amountMinor: tax, currency },
       reason: row.reason,
     });
-    await settleRefund(deps, provider, record);
+    // It can't give part of a payment back before the bank has it, a day or a weekend later.
+    if (record === null) await waitForBank(deps, row, amountMinor + tax, now);
+    else await settleRefund(deps, provider, record);
   } catch (error) {
     // It says no and will again: the payment is unknown there, or more went back than we know of.
     if (!isVendorError(error) || (error.kind !== 'invalid_request' && error.kind !== 'not_found')) throw error;
     await giveUp(deps, row, error.message);
   }
   return true;
+}
+
+/** Writes down what will go back, which also says that the provider answered, and asks again in some hours. */
+async function waitForBank(deps: PaymentDeps, refund: RefundRow, totalMinor: number, now: Date): Promise<void> {
+  await withOrg(deps.db, refund.org_id, (tx) =>
+    scoped(tx, (db) =>
+      db
+        .updateTable('billing.refunds')
+        .set({ total_minor: totalMinor, next_look_at: new Date(now.getTime() + 3 * HOUR_MS) })
+        .where('org_id', '=', refund.org_id)
+        .where('id', '=', refund.id)
+        .where('status', '=', 'waiting')
+        .where('provider_refund_id', 'is', null)
+        .execute(),
+    ),
+  );
 }
 
 /** A refund the provider refuses: the credits it held back are free again, and an operator hears of it. */
@@ -349,9 +367,22 @@ export async function settleRefund(
         .where('org_id', '=', orgId)
         .where('id', '=', found.invoice_id)
         .executeTakeFirstOrThrow();
-      const known = (await refundsOf(db, invoice)).find(
-        (one) => one.provider_refund_id === record.id || (record.refundId !== null && one.id === record.refundId),
-      );
+      const paid = Number(invoice.amount_minor) + Number(invoice.tax_minor);
+      const refunds = await refundsOf(db, invoice);
+      const known =
+        refunds.find(
+          (one) => one.provider_refund_id === record.id || (record.refundId !== null && one.id === record.refundId),
+        ) ??
+        // A payment taken back before it settled can't name our refund. All of a payment goes back once, so
+        // it is the one that waits for all of it.
+        (record.refundId === null && record.total.amountMinor === paid
+          ? refunds.find(
+              (one) =>
+                one.status === 'waiting' &&
+                one.provider_refund_id === null &&
+                one.amount_minor === invoice.amount_minor,
+            )
+          : undefined);
       const row = known ?? (await copyOfHandMade(db, invoice, record));
       // An older read says nothing new. A paid one can still fail, when the bank sends it back.
       if (known !== undefined && row.status !== 'waiting' && record.status === 'waiting') return;
@@ -369,7 +400,6 @@ export async function settleRefund(
       const total = (await refundsOf(db, invoice))
         .filter((one) => one.status !== 'failed')
         .reduce((sum, one) => sum + Number(one.total_minor ?? 0), 0);
-      const paid = Number(invoice.amount_minor) + Number(invoice.tax_minor);
       await db
         .updateTable('billing.invoices')
         .set({ refunded_minor: Math.min(total, paid) })

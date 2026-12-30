@@ -320,6 +320,10 @@ ${voiceLines('llm-fallback', false)}
 # up there. The two keys go in the secrets file. Empty, nothing can be bought.
 ${voiceLines('payments', false)}
 
+# Optional: Authorize.net as a second payment provider: test (the default) for a sandbox account, and the
+# one currency the account takes (CAD by default). Its three keys go in the secrets file.
+${voiceLines('payments-second', false)}
+
 # Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma
 # separated. Their servers may open a Voice account for a business they verified.
 ${voiceLines('products', false)}
@@ -351,6 +355,10 @@ ${voiceLines('llm-fallback', true)}
 
 # Optional: payments: Stripe's secret key, a test one (sk_test_...), and its webhook endpoint's secret.
 ${voiceLines('payments', true)}
+
+# Optional: the second payment provider: the API login ID, the transaction key and the signature key of an
+# Authorize.net sandbox account.
+${voiceLines('payments-second', true)}
 
 # Made by \`up\` on its first run, and kept here so a later run sets the same values. Leave them.
 `;
@@ -1833,6 +1841,7 @@ export class Deployment {
         ...(v.OBSERVABILITY_DIGEST_EMAILS ? [`the digest to ${v.OBSERVABILITY_DIGEST_EMAILS}`] : []),
       ].join('; '),
       payments: `on, ${v.STRIPE_SECRET_KEY?.includes('_live_') ? 'WITH REAL MONEY' : 'in test mode'}`,
+      'payments-second': `on, ${v.AUTHORIZENET_MODE === 'live' ? 'WITH REAL MONEY' : 'in test mode'}`,
       products: `for the organizations ${v.VOICE_PRODUCT_ORG_IDS}`,
     };
     const off: Record<VoicePart, string> = {
@@ -1843,6 +1852,7 @@ export class Deployment {
       'llm-fallback': 'off (ANTHROPIC_API_KEY)',
       alerts: 'off (OBSERVABILITY_PAGE_EMAILS, OBSERVABILITY_DIGEST_EMAILS)',
       payments: 'off, so nothing can be bought (STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET)',
+      'payments-second': 'off (AUTHORIZENET_*)',
       products: 'off (VOICE_PRODUCT_ORG_IDS)',
     };
     for (const part of Object.keys(VOICE_PARTS) as VoicePart[]) {

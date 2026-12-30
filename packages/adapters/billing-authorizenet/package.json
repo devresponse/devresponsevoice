@@ -1,0 +1,19 @@
+{
+  "name": "@devresponse/voice-adapter-billing-authorizenet",
+  "version": "0.0.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Authorize.net, the second payment provider, over its JSON API (W4-BILL, docs/design/billing-design.md).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@devresponse/voice-contracts": "workspace:*",
+    "@devresponse/voice-core": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@devresponse/voice-testing": "workspace:*"
+  }
+}

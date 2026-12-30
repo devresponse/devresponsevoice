@@ -1,7 +1,9 @@
 // A BillingProvider in memory (docs/design/billing-design.md, section 6): checkout pages, charges to a
 // saved card, subscriptions that renew by themselves, refunds, disputes and signed webhooks. As `stripe`
-// it renews and adds sales tax; as `authorizenet` it does neither, so our own jobs must. Deterministic:
-// IDs come from counters and times from the clock option; nothing is sent anywhere.
+// it renews and adds sales tax. As `authorizenet` it does neither, so our own jobs must; its pages are
+// opened with a form, a refused charge can't be paid by hand, and part of a payment goes back only once
+// the bank has it (`settle`). Deterministic: IDs come from counters and times from the clock option;
+// nothing is sent anywhere.
 //
 // Its webhooks use a fake signature: the header FAKE_BILLING_SIGNATURE_HEADER holds `t=<t>,v1=<mac>`,
 // where <t> is when the provider signed, in whole seconds since the Unix epoch, and <mac> the lowercase
@@ -108,6 +110,8 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   readonly #subscriptions = new Map<string, Subscription>();
   readonly #refunds = new Map<string, RefundRecord>();
   readonly #disputes = new Map<string, DisputeRecord>();
+  /** The payments the bank has. */
+  readonly #settled = new Set<string>();
   #messages: ProviderMessage[] = [];
   #failures: VendorFailureKind[] = [];
   #card: CardAnswer = 'paid';
@@ -210,7 +214,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     return this.#try(charge, customer.card ? this.#card : 'card');
   }
 
-  async refund(request: RefundRequest): Promise<RefundRecord> {
+  async refund(request: RefundRequest): Promise<RefundRecord | null> {
     this.#start();
     const earlier = this.#refunds.get(`re_${request.refundId}`);
     if (earlier !== undefined) return { ...earlier };
@@ -226,6 +230,8 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     if (before + back > charge.amount.amountMinor + charge.tax.amountMinor) {
       throw this.#error('invalid_request', 'more than the charge has left');
     }
+    const whole = back === charge.amount.amountMinor + charge.tax.amountMinor;
+    if (this.id === 'authorizenet' && !whole && !this.#settled.has(charge.id)) return null;
     const record: RefundRecord = {
       kind: 'refund',
       id: `re_${request.refundId}`,
@@ -368,6 +374,11 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     if (checkout.status !== 'open') throw new Error('the page is closed');
     checkout.status = 'expired';
     this.#tell('checkout', checkoutId);
+  }
+
+  /** The bank gets the payments made until now. */
+  settle(): void {
+    for (const charge of this.#charges.values()) this.#settled.add(charge.id);
   }
 
   /** The customer pays a refused charge by hand, at its `payUrl`. */
@@ -535,7 +546,7 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
       paymentId: charge.paymentId ?? `pay_${charge.id}`,
       failure: paid ? null : answer,
       retryAt: paid || !renewal ? null : new Date(this.#now().getTime() + 3 * 86_400_000),
-      payUrl: paid ? null : `${PAGES}/charge/${charge.id}`,
+      payUrl: paid || this.id === 'authorizenet' ? null : `${PAGES}/charge/${charge.id}`,
       number: charge.number ?? `FAKE-${charge.id}`,
       receiptUrl: `${PAGES}/receipt/${charge.id}`,
       paidAt: paid ? this.#now() : null,

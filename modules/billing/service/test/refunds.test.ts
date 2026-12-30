@@ -2,7 +2,7 @@
 // section 5): refunds an operator makes or somebody made at the provider, disputes at the bank, a
 // suspended or deleted organization, a business that lost its claim, and a plan an operator ends.
 
-import type { RefundRecord } from '@devresponse/voice-contracts';
+import { type RefundRecord, VendorError } from '@devresponse/voice-contracts';
 import { inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
 import { beforeAll, beforeEach, describe, expect, it } from '@devresponse/voice-testing';
@@ -172,6 +172,46 @@ describe('a refund by an operator', () => {
     await shop.deliver();
     expect(await refunds()).toMatchObject([{ status: 'paid', total_minor: '2260', next_look_at: null }]);
     expect(await invoiceOf('pack')).toMatchObject({ refunded: cents(2_260) });
+  });
+
+  it('waits, and pages nobody, while the bank does not have the payment yet', async () => {
+    await shop.bought(STARTER);
+    const { provider } = shop;
+    const pays = provider.refund.bind(provider);
+    provider.refund = async () => null;
+    const answer = await refund(await invoiceOf('plan'), { amount_minor: 1_000 });
+    expect(answer.body).toMatchObject({ status: 'waiting', total: cents(1_130) });
+    shop.h.clock.advance(2 * 60 * 60_000);
+    await shop.run(paymentsStuckJob);
+    expect(alerts()).toEqual([]);
+    provider.refund = pays;
+    await shop.sweep();
+    expect((await refunds())[0]?.status).toBe('waiting');
+    shop.h.clock.advance(60 * 60_000);
+    await shop.sweep();
+    expect(await refunds()).toMatchObject([{ status: 'paid', total_minor: '1130' }]);
+    expect(await invoiceOf('plan')).toMatchObject({ refunded: cents(1_130) });
+  });
+
+  it('of all of a payment is the same one when the news of it does not name ours', async () => {
+    await shop.bought(STARTER);
+    const plan = await invoiceOf('plan');
+    // The payment was taken back, and the answer that said so was lost.
+    const { provider } = shop;
+    const pays = provider.refund.bind(provider);
+    provider.refund = async (request) => {
+      await pays(request);
+      throw new VendorError({ kind: 'timeout', adapter: provider.id, message: 'no answer' });
+    };
+    expect((await refund(plan, { amount_minor: 3_700 })).body).toMatchObject({ status: 'waiting', total: null });
+    const read = provider.read.bind(provider);
+    provider.read = async (ref) => {
+      const record = await read(ref);
+      return record?.kind === 'refund' ? { ...record, refundId: null } : record;
+    };
+    await shop.deliver();
+    expect(await refunds()).toMatchObject([{ kind: 'amount', status: 'paid', total_minor: '4181' }]);
+    expect(await invoiceOf('plan')).toMatchObject({ refunded: cents(4_181), refundable: cents(0) });
   });
 
   it('gives the credits free again when the provider refuses', async () => {

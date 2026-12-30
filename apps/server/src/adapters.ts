@@ -8,6 +8,7 @@
 // The binding of each dependency (`ops.vendor_bindings`, seeded by the ops migrations in db/migrations)
 // names which of these is live.
 
+import { createAuthorizeNetBilling } from '@devresponse/voice-adapter-billing-authorizenet';
 import { createStripeBilling } from '@devresponse/voice-adapter-billing-stripe';
 import { twilioCarrierFactory } from '@devresponse/voice-adapter-carrier-twilio';
 import { createPostmarkMailer } from '@devresponse/voice-adapter-email-postmark';
@@ -58,6 +59,7 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
   const r2 = createR2Store();
   const s3 = createS3Store();
   const stripe = createStripeBilling();
+  const authorizenet = createAuthorizeNetBilling();
   const local = createLocalDocumentExtractor(parserClientSettingsFromEnv());
   return {
     'voice.inbound': { 'gpt-live': engine },
@@ -71,6 +73,6 @@ export function codedAdapters(options: CodedAdaptersOptions): AdapterFactories {
     'search.index': { postgres: () => postgres },
     storage: { r2: () => r2, s3: () => s3 },
     'document.extraction': { local: () => local },
-    payments: { stripe: () => stripe },
+    payments: { stripe: () => stripe, authorizenet: () => authorizenet },
   };
 }

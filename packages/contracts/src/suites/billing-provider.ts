@@ -65,6 +65,8 @@ export interface BillingProviderDriver {
   expire(checkoutId: string): Awaitable<void>;
   /** The customer pays a refused charge by hand, at its `payUrl`. */
   payCharge(chargeId: string): Awaitable<void>;
+  /** The bank gets the day's payments, before which a provider may pay back only a whole one. */
+  settle?(): Awaitable<void>;
   /** The provider's own catalog; empty for a provider that has none. */
   sells(): Awaitable<readonly ProviderCatalogEntry[]>;
   customer(customerId: string): Awaitable<{ name: string; email: string } | null>;
@@ -609,16 +611,35 @@ export function billingProviderContract(name: string, options: BillingProviderCo
 
     describe('money that goes back', () => {
       test('part of a charge is refunded with its tax, once per refund', async (instance) => {
-        const { subject } = instance;
+        const { subject, driver } = instance;
         const { charge } = await bought(instance, { lines: [once(PACK)] });
         const tax = subject.salesTax ? null : cad(130);
         const ask = { refundId: 'refund_1', chargeId: charge.id, amount: cad(1_000), tax, reason: 'Unused credits' };
-        const refund = await subject.refund(ask);
+        let refund = await subject.refund(ask);
+        if (refund === null) {
+          // Not yet: nothing was asked, so the same request does it once the bank has the payment.
+          await driverMethod(driver, 'settle')();
+          refund = present(await subject.refund(ask));
+        }
         expect(refund).toMatchObject({ kind: 'refund', refundId: 'refund_1', paymentId: charge.paymentId });
         expect(['waiting', 'paid']).toContain(refund.status);
         expect(refund.total).toEqual(cad(1_000 + (tax?.amountMinor ?? Math.round(charge.tax.amountMinor / 2))));
-        expect((await subject.refund(ask)).id).toBe(refund.id);
+        expect((await subject.refund(ask))?.id).toBe(refund.id);
         expect(await subject.read({ kind: 'refund', id: refund.id })).toEqual(refund);
+        expect((await chargeRecord(subject, charge.id)).status).toBe('paid');
+      });
+
+      test('all of a charge goes back at any time, once per refund', async (instance) => {
+        const { subject } = instance;
+        const { charge } = await bought(instance, { lines: [once(PACK)] });
+        const tax = subject.salesTax ? null : charge.tax;
+        const ask = { refundId: 'refund_4', chargeId: charge.id, amount: charge.amount, tax, reason: 'Paid twice' };
+        const refund = present(await subject.refund(ask));
+        expect(refund).toMatchObject({ refundId: 'refund_4', paymentId: charge.paymentId });
+        expect(refund.total).toEqual(cad(charge.amount.amountMinor + charge.tax.amountMinor));
+        expect((await subject.refund(ask))?.id).toBe(refund.id);
+        const read = await subject.read({ kind: 'refund', id: refund.id });
+        expect(read).toEqual({ ...refund, refundId: read?.kind === 'refund' ? read.refundId : null });
         expect((await chargeRecord(subject, charge.id)).status).toBe('paid');
       });
 
@@ -690,7 +711,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
             tax: null,
             reason: 'Goodwill',
           });
-          expect(await kindsTold(instance, refund.id)).toEqual(['refund']);
+          expect(await kindsTold(instance, present(refund).id)).toEqual(['refund']);
           if (options.skip?.includes('disputes')) return;
           const dispute = await driverMethod(driver, 'dispute')(charge.paymentId ?? '');
           expect(await kindsTold(instance, dispute)).toEqual(['dispute']);
@@ -915,8 +936,8 @@ const sorted = (entries: readonly ProviderCatalogEntry[]): ProviderCatalogEntry[
 /** An ID in the shape providers use for this kind, of nothing. */
 const unknownId = (kind: ProviderRecordKind): string => `${kind}_nothing_has_this_id`;
 
-function present<T>(value: T | undefined): T {
-  if (value === undefined) throw new Error('the provider sent no webhook');
+function present<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error('the provider gave nothing');
   return value;
 }
 
