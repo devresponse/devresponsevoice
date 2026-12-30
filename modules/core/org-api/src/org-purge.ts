@@ -70,6 +70,8 @@ export const KEPT_TABLES: readonly string[] = [
   'billing.subscriptions',
   'billing.orders',
   'billing.invoices',
+  'billing.refunds',
+  'billing.disputes',
   'core.deletions',
 ];
 

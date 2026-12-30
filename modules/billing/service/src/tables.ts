@@ -153,6 +153,8 @@ export interface BillingTables {
   > & {
     refunded_minor: DefaultBigInt;
   };
+  'billing.refunds': WithNumbers<Generated_['billing.refunds'], 'amount_minor', 'total_minor'>;
+  'billing.disputes': WithNumbers<Generated_['billing.disputes'], 'total_minor'>;
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */

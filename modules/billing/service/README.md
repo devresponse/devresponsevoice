@@ -7,6 +7,7 @@
 | `catalog.json` | Tiers, prices, packs and what each event costs in credits. Reviewed like code: a changed price or term is a new version |
 | `src/catalog/catalog.ts` | The catalog in memory, and `planTerms` for a version a newer release sold |
 | `src/catalog/apply.ts` | Copies the catalog into the database; refuses to change a version already written |
+| `src/catalog/providers.ts` | The same at each payment provider whose keys are set, and whether the providers answer |
 | `src/credits/ledger.ts` | Lots, entries and holds: grant, hold, use, give back, close |
 | `src/service.ts` | `BillingLimitsService`: what an account may do, the balance and the month, holds for calls, texts and replies, the charge once each is final, the monthly credits, and a managed account's terms |
 | `src/account.ts` | An account and its month as read from the database, and the terms they come to |
@@ -22,8 +23,12 @@
 | `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
 | `src/payments/changes.ts` | Another tier or period, and canceling |
 | `src/payments/invoices.ts` | Our copy of each charge, and the organization's list of them |
+| `src/payments/paid-credits.ts` | Which credits a payment brought, and freezing them |
+| `src/payments/refunds.ts` | Money that goes back: how much, once, and what it takes with it |
+| `src/payments/disputes.ts` | A payment its cardholder disputes at the bank |
+| `src/payments/operator.ts` | Every organization's orders and invoices for an operator, an order in review, and ending a plan |
 | `src/payments/messages.ts` | The provider's signed messages, and the job that asks when none came |
-| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, changes and invoices; `/v1/ops/billing/…`: the catalog, accounts, managed plans, trials and gifts; `/hooks/billing/{provider}` |
+| `src/routes.ts` | `/v1/billing/…`: plans, account, credits, entitlements, months, history, the checkout, changes and invoices; `/v1/ops/billing/…`: the catalog and the providers, accounts, managed plans, trials, gifts, orders, invoices and refunds; `/hooks/billing/{provider}` |
 | `src/views.ts` | How the routes show an account, its credits and its months: thousandths leave as numbers of credits |
 | `src/history.ts` | The credits' history (uses, and credits that came or went) and the months, page by page |
 | `src/accounts.ts` | Every account, for the operator's list, in a few queries whatever the page's size |
@@ -39,6 +44,7 @@
 | `db/migrations/20261230150000_billing_plan_pushes.sql` | `billing.plan_pushes`: the last tier sent to AUTH for each organization |
 | `db/migrations/20261230160000_billing_enrolments.sql` | `billing.enrolments`, `billing.trials` and `billing.notices` |
 | `db/migrations/20261230180000_billing_payments.sql` | `billing.provider_customers`, `billing.subscriptions`, `billing.orders`, `billing.invoices` and `billing.provider_messages` |
+| `db/migrations/20261230190000_billing_refunds.sql` | `billing.refunds` and `billing.disputes`, what an operator did about an order, and when a business left its organization |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)
@@ -126,6 +132,9 @@ A payment provider is one more vendor behind an interface (contracts Q286, `Bill
 - **A renewal that fails.** The tier stays for 7 days, with outbound paused, and emails go out at once and on days 3 and 6. Then the organization is on Free. Paying the invoice in the next 23 days brings the tier back; after 30 days the subscription ends.
 - **Canceled.** The tier runs until the paid period ends. Packs stay.
 - **What an operator hears.** A payment that doesn't fit its order gives nothing and waits in `review` (runbook.md).
+- **Refunds.** A refund is a row before the provider hears of it, and names itself there, so it is paid once however often it is asked. A pack's credits freeze when its refund starts and go when it is paid. One made at the provider by hand is copied when its message comes.
+- **Disputes.** While the bank decides, the unused credits of the payment are frozen, and so are those of each month a disputed yearly payment covers. Won, they are free again. Lost, they go, and the plan ends if the payment was for its current period.
+- **Ended from outside.** `billing.plans_due` pauses the renewals of a suspended organization and resumes them, and ends the plan of one that was deleted, or whose business lost its claim (`DELETE /v1/orgs/{id}/enrolment`), which gets the unused time back.
 
 ## The API
 

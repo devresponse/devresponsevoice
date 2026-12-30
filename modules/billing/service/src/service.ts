@@ -100,6 +100,7 @@ import {
   withdrawCredits,
 } from './credits/ledger.ts';
 import { localDate, nextCycle } from './months.ts';
+import { freezeLots, monthIsDisputed } from './payments/paid-credits.ts';
 import { type BillingTransaction, scoped } from './tables.ts';
 
 const RESERVED_SECONDS = OUTBOUND_DIALING.RESERVED_SECONDS;
@@ -763,6 +764,8 @@ export class BillingLimitsService implements BillingLimits {
       sourceKey: monthSource(cycleStart),
       now,
     });
+    // A year paid at once whose payment is disputed: each new month waits for the bank too.
+    if (lot !== null && (await monthIsDisputed(db, orgId, cycleStart))) await freezeLots(db, [lot.id], orgId, now);
     await openMonth(db, orgId, { start: cycleStart, end: cycleEnd, currency });
     await db
       .updateTable('billing.periods')

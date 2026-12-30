@@ -15,6 +15,7 @@ import {
 } from '@devresponse/voice-contracts';
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, type Selectable, sql } from 'kysely';
+import { isSuspended } from '../account.ts';
 import { type PriceTerms, planTerms } from '../catalog/catalog.ts';
 import { addMonths, localDate } from '../months.ts';
 import { addNotice } from '../notices.ts';
@@ -22,15 +23,24 @@ import type { BillingLimitsService, LimitsChange, LimitsSnapshot } from '../serv
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { subscriptionLines } from './items.ts';
+import { payBackSoon, refundUnusedTime } from './refunds.ts';
 
 const DAY_MS = 86_400_000;
-/** How far a provider's idea of a period may be from ours: the length of a month, on another day. */
-export const PERIOD_SLACK_MS = 4 * DAY_MS;
 /** The most accounts one run of `billing.plans_due` sends; the rest wait for the next run. */
 export const PLANS_DUE_PER_RUN = 1_000;
 
 export type SubscriptionRow = Selectable<BillingDatabase['billing.subscriptions']>;
-export type EndReason = 'canceled' | 'unpaid' | 'provider' | 'replaced' | 'claim_lost' | 'deleted';
+export type EndReason =
+  | 'canceled'
+  | 'unpaid'
+  | 'provider'
+  | 'replaced'
+  | 'claim_lost'
+  | 'deleted'
+  | 'disputed'
+  | 'operator';
+/** These end what is paid for too: the tier and the unused credits of its month go at once. */
+const AT_ONCE: ReadonlySet<EndReason> = new Set(['claim_lost', 'deleted', 'disputed', 'operator']);
 
 /** The organization's subscription that hasn't ended. */
 export function liveSubscription(db: BillingTransaction, orgId: OrgId): Promise<SubscriptionRow | undefined> {
@@ -179,16 +189,18 @@ export async function goOnPaid(
 /**
  * Brings the month's credits up to what the account's terms give now, and says that they changed.
  * `before` may have been read after the tier ran out by itself, so the tier the account named counts as
- * the one before.
+ * the one before. A tier that ran out leaves its last month's credits until they end by themselves; with
+ * `fit` they go too.
  */
 export async function settleMonth(
   limits: BillingLimitsService,
   tx: OrgTransaction,
   before: LimitsSnapshot,
   change: LimitsChange,
+  fit = change !== 'plan_ended' && change !== 'plan_canceled',
 ): Promise<LimitsSnapshot> {
   await limits.rollCycle(tx);
-  if (change !== 'plan_ended' && change !== 'plan_canceled') await limits.fitMonth(tx);
+  if (fit) await limits.fitMonth(tx);
   const { plan } = before.account;
   const terms =
     plan === null ? before.terms : await scoped(tx, (db) => planTerms(db, limits.catalog, plan.key, plan.version));
@@ -204,15 +216,20 @@ const ON_FREE: AccountChange = {
   past_due_since: null,
 };
 
+/** What else happens in the transaction that ends a subscription: the refunds of its unused time. */
+export type AlongWithEnd = (tx: OrgTransaction, row: SubscriptionRow, now: Date) => Promise<void>;
+
 /**
  * Ends the subscription in our books, once the provider has ended it. What is paid for stays until its
- * end; an account with a late payment, or whose paid time is over, is on Free from now.
+ * end, unless the reason ends that too; an account with a late payment, or whose paid time is over, is on
+ * Free from now.
  */
 export async function finishSubscription(
   { limits }: Pick<PaymentDeps, 'limits'>,
   tx: OrgTransaction,
   id: string,
   reason: EndReason,
+  along?: AlongWithEnd,
 ): Promise<boolean> {
   const before = await limits.snapshot(tx, { lock: true });
   const { account, now } = before;
@@ -227,25 +244,34 @@ export async function finishSubscription(
       next_extra_numbers: null,
       next_look_at: null,
     });
+    await along?.(tx, row, now);
     if (account.state !== 'active' && account.state !== 'canceled' && account.state !== 'past_due') return true;
-    const runsOn = account.state !== 'past_due' && account.paidThrough !== null && account.paidThrough > now;
+    const runsOn =
+      !AT_ONCE.has(reason) && account.state !== 'past_due' && account.paidThrough !== null && account.paidThrough > now;
     await changeAccount(db, tx.orgId, runsOn ? { state: 'canceled' } : ON_FREE);
     return true;
   });
   if (!ended) return false;
   const { state } = (await limits.snapshot(tx, { lock: true })).account;
-  if (state !== account.state) await settleMonth(limits, tx, before, state === 'free' ? 'plan_ended' : 'plan_canceled');
+  if (state !== account.state) {
+    await settleMonth(limits, tx, before, state === 'free' ? 'plan_ended' : 'plan_canceled', AT_ONCE.has(reason));
+  }
   return true;
 }
 
 /** Ends it at the provider now, giving up what it owes, and then in our books. */
-export async function endSubscription(deps: PaymentDeps, row: SubscriptionRow, reason: EndReason): Promise<void> {
+export async function endSubscription(
+  deps: PaymentDeps,
+  row: SubscriptionRow,
+  reason: EndReason,
+  along?: AlongWithEnd,
+): Promise<void> {
   if (row.provider_subscription_id !== null) {
     const provider = holdingProvider(deps.adapters, row);
     if (provider?.renewals == null) throw new Error(`no provider here can end the subscription ${row.id}`);
     await provider.renewals.end(row.provider_subscription_id);
   }
-  await withOrg(deps.db, row.org_id, (tx) => finishSubscription(deps, tx, row.id, reason));
+  await withOrg(deps.db, row.org_id, (tx) => finishSubscription(deps, tx, row.id, reason, along));
 }
 
 // What renews ---------------------------------------------------------------------------------------------
@@ -293,14 +319,21 @@ export async function sendTermsSoon(deps: PaymentDeps, orgId: OrgId, id: string)
 
 // What time alone does ------------------------------------------------------------------------------------
 
-/** The organizations whose payment is late, whose canceled plan ran out, or that never paid (as the platform). */
+/**
+ * The organizations whose payment is late, whose canceled plan ran out, or that never paid; and those with
+ * a plan that were suspended or are back, that were deleted, or that lost their business (as the platform).
+ */
 export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLANS_DUE_PER_RUN): Promise<OrgId[]> {
   const rows = await withPlatform(db, (tx) =>
     scoped(tx, (trx) =>
       trx
         .selectFrom('billing.accounts as a')
+        .innerJoin('core.orgs as o', 'o.id', 'a.org_id')
         .leftJoin('billing.subscriptions as s', (join) =>
-          join.onRef('s.org_id', '=', 'a.org_id').on('s.status', '=', 'late'),
+          join.onRef('s.org_id', '=', 'a.org_id').on('s.status', '<>', 'ended'),
+        )
+        .leftJoin('billing.enrolments as e', (join) =>
+          join.onRef('e.org_id', '=', 'a.org_id').on('e.ended_at', 'is not', null),
         )
         .select('a.org_id')
         .where((eb) =>
@@ -308,6 +341,14 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
             eb('a.state', '=', 'past_due'),
             eb.and([eb('a.state', '=', 'canceled'), eb('a.paid_through', '<=', now)]),
             eb('s.late_since', '<=', new Date(now.getTime() - BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS)),
+            eb.and([
+              eb('s.id', 'is not', null),
+              eb.or([
+                eb('o.kit_status', '=', 'deleted'),
+                eb('e.org_id', 'is not', null),
+                sql<boolean>`(s.paused_at is not null) <> (${IS_SUSPENDED} and not s.cancel_at_end)`,
+              ]),
+            ]),
           ]),
         )
         .orderBy('a.org_id')
@@ -318,22 +359,60 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
   return rows.map((row) => row.org_id);
 }
 
-/** Sends the reminder that is due, moves the account to Free, or ends a subscription nobody pays. */
-export async function lookAtPlan(
-  deps: PaymentDeps,
-  orgId: OrgId,
-): Promise<'ended' | 'moved_to_free' | 'reminded' | 'nothing'> {
-  const { row, account, now } = await withOrg(deps.db, orgId, async (tx) => {
+/** `isSuspended` (account.ts) in SQL, for an organization that isn't deleted. */
+const IS_SUSPENDED = sql<boolean>`(o.operator_suspended_at is not null or o.kit_status = 'suspended')`;
+
+export type PlanLook = 'ended' | 'paused' | 'resumed' | 'moved_to_free' | 'reminded' | 'nothing';
+
+/**
+ * Sends the reminder that is due, moves the account to Free, pauses the renewals of a suspended
+ * organization, or ends a subscription nobody pays or nobody has any more.
+ */
+export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanLook> {
+  const { row, org, lost, account, now } = await withOrg(deps.db, orgId, async (tx) => {
     const { account, now } = await deps.limits.snapshot(tx);
-    return { row: await scoped(tx, (db) => liveSubscription(db, orgId)), account, now };
+    return scoped(tx, async (db) => ({
+      account,
+      now,
+      row: await liveSubscription(db, orgId),
+      org: await db
+        .selectFrom('core.orgs')
+        .select(['operator_suspended_at', 'kit_status'])
+        .where('id', '=', orgId)
+        .executeTakeFirstOrThrow(),
+      lost: await db
+        .selectFrom('billing.enrolments')
+        .select('org_id')
+        .where('org_id', '=', orgId)
+        .where('ended_at', 'is not', null)
+        .executeTakeFirst(),
+    }));
   });
-  const unpaid =
-    row?.late_since != null && row.late_since.getTime() + BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS <= now.getTime();
-  const ranOut = account.state === 'canceled' && account.paidThrough !== null && account.paidThrough <= now;
-  if (row !== undefined && (unpaid || ranOut)) {
-    // Also when the provider was told to end it by itself: one that never heard so would charge again.
-    await endSubscription(deps, row, unpaid ? 'unpaid' : 'canceled');
-    return 'ended';
+  if (row !== undefined) {
+    if (org.kit_status === 'deleted') {
+      await endSubscription(deps, row, 'deleted');
+      return 'ended';
+    }
+    if (lost !== undefined) {
+      await endPlan(deps, row, { reason: 'claim_lost', refund: 'The business left this organization', by: null });
+      return 'ended';
+    }
+    const unpaid =
+      row.late_since !== null && row.late_since.getTime() + BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS <= now.getTime();
+    const ranOut = account.state === 'canceled' && account.paidThrough !== null && account.paidThrough <= now;
+    if (unpaid || ranOut) {
+      // Also when the provider was told to end it by itself: one that never heard so would charge again.
+      await endSubscription(deps, row, unpaid ? 'unpaid' : 'canceled');
+      return 'ended';
+    }
+    const pause = isSuspended(org) && !row.cancel_at_end;
+    if (pause !== (row.paused_at !== null)) {
+      await withOrg(deps.db, orgId, (tx) =>
+        scoped(tx, (db) => changeSubscription(db, row, { paused_at: pause ? now : null, ...NEW_TERMS })),
+      );
+      await sendTermsSoon(deps, orgId, row.id);
+      return pause ? 'paused' : 'resumed';
+    }
   }
   return withOrg(deps.db, orgId, async (tx) => {
     const before = await deps.limits.snapshot(tx, { lock: true });
@@ -365,4 +444,18 @@ export async function lookAtPlan(
     );
     return isNew ? 'reminded' : 'nothing';
   });
+}
+
+/** Ends the plan now, whatever is paid for, and with `refund` pays the unused time back, with that reason. */
+export async function endPlan(
+  deps: PaymentDeps,
+  row: SubscriptionRow,
+  how: { reason: EndReason; refund: string | null; by: string | null },
+): Promise<void> {
+  const refunds: string[] = [];
+  await endSubscription(deps, row, how.reason, async (tx, ended, now) => {
+    if (how.refund === null) return;
+    refunds.push(...(await refundUnusedTime(tx, ended, { reason: how.refund, by: how.by, now })));
+  });
+  for (const id of refunds) await payBackSoon(deps, row.org_id, id);
 }

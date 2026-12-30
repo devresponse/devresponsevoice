@@ -11,7 +11,7 @@ import {
   type OrgTransaction,
 } from '@devresponse/voice-contracts';
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
-import type { Kysely } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 import type { BillingLimitsService } from './service.ts';
 import { scoped } from './tables.ts';
 import { trialState } from './trials.ts';
@@ -61,6 +61,9 @@ export class EnrolmentService implements Enrolments {
         if (held.business_ref !== input.business) {
           throw new DomainError('conflict', 'This organization is enrolled for another business.');
         }
+        if (held.ended_at !== null) {
+          throw new DomainError('conflict', 'The business left this organization for good.');
+        }
         const newer = input.version > Number(held.version);
         if (!newer && held.trial_used === (held.trial_used || trialUsed)) return;
         await db
@@ -91,6 +94,23 @@ export class EnrolmentService implements Enrolments {
     );
     // Nothing is opened for an organization the product didn't enrol.
     return known === undefined ? null : withOrg(this.#db, orgId, (tx) => this.#show(tx, productOrgId));
+  }
+
+  /** `billing.plans_due` ends a paid plan within minutes: a provider is never asked while a product waits. */
+  async end(orgId: OrgId, productOrgId: OrgId): Promise<void> {
+    const now = this.#limits.now();
+    const known = await withOrg(this.#db, orgId, (tx) =>
+      scoped(tx, (db) =>
+        db
+          .updateTable('billing.enrolments')
+          .set({ ended_at: sql<Date>`coalesce(ended_at, ${now}::timestamptz)` })
+          .where('org_id', '=', orgId)
+          .where('product_org_id', '=', productOrgId)
+          .returning('org_id')
+          .executeTakeFirst(),
+      ),
+    );
+    if (known === undefined) throw new DomainError('not_found', 'You enrolled no organization with that ID.');
   }
 
   /** Whether the business had its trial in another organization, read across them as the platform. */

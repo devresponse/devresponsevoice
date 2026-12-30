@@ -448,7 +448,7 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     name: 'list_customers',
     title: 'List customers',
     description:
-      'Lists the organizations that use Voice, or reads one, its chat allowance, the billing accounts with their AI credits, or the gifts of credits, such as those that wait for a second operator (listCreditGifts, status: waiting).',
+      'Lists the organizations that use Voice, or reads one, its chat allowance, the billing accounts with their AI credits, the gifts of credits, such as those that wait for a second operator (listCreditGifts, status: waiting), the purchases, such as those that wait for an operator (listOpsBillingOrders, status: review), or the invoices with their refunds and disputes.',
     kind: 'read',
     actions: [
       'listOpsOrgs',
@@ -457,6 +457,8 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
       'listOpsBillingAccounts',
       'getOpsBillingAccount',
       'listCreditGifts',
+      'listOpsBillingOrders',
+      'listOpsInvoices',
     ],
     defaults: [{ action: 'listOpsOrgs' }],
   },
@@ -511,6 +513,14 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
       'Suspends an organization, which stops its calls, resumes it, or ends its managed plan. Suspending and ending ask for confirmation.',
     kind: 'delete',
     actions: ['suspendOpsOrg', 'resumeOpsOrg', 'deleteManagedAccount'],
+  },
+  {
+    name: 'settle_payment',
+    title: 'Refund a payment or end a paid plan',
+    description:
+      "Pays an invoice back in whole or in part, settles a payment that didn't fit its order, or ends a customer's paid plan now. Look the payment up first with list_customers. Each asks for confirmation, and money that went back doesn't come again.",
+    kind: 'delete',
+    actions: ['refundOpsInvoice', 'resolveOpsBillingOrder', 'endOpsPlan'],
   },
   {
     name: 'switch_vendor',
@@ -604,6 +614,7 @@ export const NOT_FOR_TOOLS: Readonly<Record<string, string>> = {
   getCodeMessage: 'the system that asked for the code follows it',
   putEnrolment: "another DevResponse product's own server opens a business's account once it has verified it",
   getEnrolment: 'the product that opened the account reads it',
+  deleteEnrolment: 'the product that opened the account says that the business is gone',
 };
 
 /** Operations besides every DELETE that show a preview and run only when confirmed. */
@@ -616,6 +627,9 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'startOpsTrial',
   'addCredits',
   'approveCreditGift',
+  'refundOpsInvoice',
+  'resolveOpsBillingOrder',
+  'endOpsPlan',
   'suspendOpsOrg',
   'failoverVendor',
   'switchBackVendor',

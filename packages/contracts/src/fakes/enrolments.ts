@@ -9,6 +9,8 @@ export class FakeEnrolments implements Enrolments {
   /** Every enrolment asked for, in order. */
   readonly asked: Array<{ orgId: OrgId; input: EnrolmentInput }> = [];
   readonly #held = new Map<OrgId, EnrolmentInput>();
+  /** The organizations whose business left them. */
+  readonly ended = new Set<OrgId>();
   readonly #now: () => Date;
 
   constructor(options: { now?: () => Date } = {}) {
@@ -21,6 +23,7 @@ export class FakeEnrolments implements Enrolments {
     if (held !== undefined && (held.productOrgId !== input.productOrgId || held.business !== input.business)) {
       throw new DomainError('conflict', 'This organization is enrolled for something else already.');
     }
+    if (this.ended.has(orgId)) throw new DomainError('conflict', 'The business left this organization for good.');
     if (held === undefined || input.version > held.version) this.#held.set(orgId, { ...input });
     return this.#show(orgId, this.#held.get(orgId) ?? input);
   }
@@ -28,6 +31,13 @@ export class FakeEnrolments implements Enrolments {
   async read(orgId: OrgId, productOrgId: OrgId): Promise<Enrolment | null> {
     const held = this.#held.get(orgId);
     return held === undefined || held.productOrgId !== productOrgId ? null : this.#show(orgId, held);
+  }
+
+  async end(orgId: OrgId, productOrgId: OrgId): Promise<void> {
+    if (this.#held.get(orgId)?.productOrgId !== productOrgId) {
+      throw new DomainError('not_found', 'You enrolled no organization with that ID.');
+    }
+    this.ended.add(orgId);
   }
 
   #show(orgId: OrgId, held: EnrolmentInput): Enrolment {

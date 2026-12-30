@@ -2,7 +2,7 @@
 // checkout, the provider's messages in every order, renewals, late payments, changes of tier and
 // canceling, through the API and the jobs, with the contracts' fake provider behind them.
 
-import { VendorError, type VoicePermission } from '@devresponse/voice-contracts';
+import { VendorError } from '@devresponse/voice-contracts';
 import { FAKE_BILLING_SIGNATURE_HEADER } from '@devresponse/voice-contracts/fakes';
 import { inModule, withPlatform } from '@devresponse/voice-db';
 import { useTestDatabase } from '@devresponse/voice-db/testing';
@@ -18,22 +18,20 @@ import {
   HOUR_MS,
   type Json,
   NOW,
+  OPERATOR,
+  ORG,
+  OTHER,
   OUR_SITE,
+  PACK,
+  PRO,
+  PRO_YEAR,
   Shop,
+  STARTER,
+  STARTER_YEAR,
   UI,
 } from './payments-helpers.ts';
 
 const database = useTestDatabase();
-const ORG = 'org_pay_a';
-const OTHER = 'org_pay_b';
-const OPERATOR = 'org_devresponse';
-
-const STARTER = 'starter-month-cad@1';
-const PRO = 'pro-month-cad@1';
-const STARTER_YEAR = 'starter-year-cad@1';
-const PRO_YEAR = 'pro-year-cad@1';
-const PACK = 'pack-1000-cad@1';
-
 let shop: Shop;
 
 beforeAll(async () => {
@@ -52,16 +50,7 @@ beforeEach(async () => {
 
 function openShop(create?: CreateProvider): void {
   shop = new Shop(database, create);
-  shop.person('owner', ORG);
-  shop.person('reader', ORG, ['voice.billing.read']);
-  shop.person('other', OTHER);
-  const operates: VoicePermission[] = ['voice.ops.read', 'voice.ops.manage', 'voice.billing.manage'];
-  shop.person('operator', OPERATOR, operates);
-  shop.h.people.setPeople(ORG, 'billing_managers', [
-    { userId: 'somebody', email: 'first@example.com', name: null },
-    { userId: 'owner', email: 'owner@example.com', name: 'Olive Owner' },
-  ]);
-  shop.h.people.setPeople(OTHER, 'billing_managers', [{ userId: 'other', email: 'other@example.com', name: null }]);
+  shop.staff();
 }
 
 const at = (ms: number): string => new Date(Date.parse(NOW) + ms).toISOString();
@@ -75,44 +64,12 @@ const order = async (id: unknown): Promise<Json> => (await shop.call('GET', `/v1
 const invoices = async (): Promise<Json[]> =>
   (await shop.call('GET', '/v1/billing/invoices', 'owner')).body.items as Json[];
 const detail = (answer: Answer) => [answer.status, answer.body.detail];
-/** What a member sees of the plan: the state, the tier, and the credits left of each kind. */
-const seen = async () => {
-  const { state, plan, credits } = await account();
-  const kinds = (credits as { by_kind: Array<{ kind: string; left: number }> }).by_kind;
-  return [state, (plan as Json).key, ...kinds.map(({ kind, left }) => `${kind} ${left}`)];
-};
-const checkoutId = async (id: unknown): Promise<string> =>
-  shop.read(ORG, async (db) => {
-    const row = await db
-      .selectFrom('billing.orders')
-      .select('checkout_id')
-      .where('id', '=', String(id))
-      .executeTakeFirstOrThrow();
-    return row.checkout_id ?? '';
-  });
-const subscription = () =>
-  shop.read(ORG, (db) =>
-    db.selectFrom('billing.subscriptions').selectAll().orderBy('created_at', 'desc').limit(1).executeTakeFirstOrThrow(),
-  );
-/** The subscription at the provider. */
-const atProvider = async () => {
-  const record = await shop.provider.read({
-    kind: 'subscription',
-    id: (await subscription()).provider_subscription_id ?? '',
-  });
-  if (record?.kind !== 'subscription') throw new Error('the provider has no such subscription');
-  return record;
-};
-
-/** Buys the item and pays for it on the page, and the provider's messages arrive. */
-async function bought(item: string): Promise<Json> {
-  const answer = await buy(item);
-  expect(answer.status).toBe(200);
-  const { id } = orderOf(answer);
-  await shop.driver.pay(await checkoutId(id));
-  await shop.deliver();
-  return orderOf(answer);
-}
+const seen = () => shop.seen();
+const checkoutId = (id: unknown) => shop.checkoutId(id);
+const subscription = () => shop.subscription();
+const atProvider = () => shop.atProvider();
+const bought = (item: string) => shop.bought(item);
+const renews = () => shop.renews();
 
 /** Leaves five of the month's credits: they last a day past its end, for a renewal to come. */
 const spend = () =>
@@ -124,16 +81,6 @@ const spend = () =>
       .where('remaining', '>', '0')
       .execute(),
   );
-
-/** The paid month ends and the provider renews. Answers the renewal's charge. */
-async function renews(): Promise<string> {
-  const row = await subscription();
-  shop.h.clock.set(new Date(row.period_end.getTime() + 1_000));
-  const charge = await shop.driver.renew(row.provider_subscription_id ?? '');
-  await shop.sweep();
-  await shop.deliver();
-  return charge ?? '';
-}
 
 describe('buying a tier', () => {
   it('answers the page to pay on, and changes nothing until the provider says it is paid', async () => {

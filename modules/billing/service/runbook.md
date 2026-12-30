@@ -4,9 +4,13 @@
 
 A release changed a tier, price, pack or credit rate that the database already holds, and someone may have bought it. Nothing was changed, and the terms already written still apply in the database. Put the written terms back in `modules/billing/service/catalog.json`, add the change as a new version with `on_sale: true`, set the old one to `on_sale: false`, and release again. `billing.catalog_runs` lists what each run found.
 
+## Compare the catalog with the payment provider's
+
+`POST /v1/ops/billing/catalog/plan` says what applying the catalog would change in our tables and at each provider whose keys are set, `apply` does it, and `verify` fails when anything differs. A provider learns of an item when it is first sold, so a new item missing there is harmless. `differs` isn't: the provider holds the item at another amount and refuses to sell it. Somebody changed it on the provider's page: put it back there, or sell a new version. `GET /v1/ops/billing/provider` says which provider sells now and whether each answers.
+
 ## Put an organization on a managed plan, or end it
 
-`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). A trial ends with it, though its credits stay until they would have ended. An organization with a paid subscription answers 409: end it first. `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
+`PUT /v1/ops/billing/accounts/{org}/managed` with `{ "allowances": { "voice_minutes", "text_segments", "transfers", "phone_numbers", "ai_credits"? }, "call_limit_seconds"? }` (needs `voice.ops.manage` and `voice.billing.manage`). The month's credits are `ai_credits`, or what the minutes, texts and transfers cost when it is left out. The month and what it counted stay: the credits still unused change to match at once. A first PUT turns outbound on (`all`); turn it off with `PATCH /v1/ops/orgs/{id}` (`outbound_allowed: false`). A trial ends with it, though its credits stay until they would have ended. An organization with a paid subscription answers 409: end it first ("Pay money back" below). `DELETE` on the same path ends the plan: Free limits and outbound off at once, calls in progress untouched.
 
 ## Trust another product to enrol its businesses
 
@@ -16,7 +20,7 @@ AlloPages opens a verified business's account with `PUT /v1/orgs/{id}/enrolment`
 2. That organization's kit ID in `VOICE_PRODUCT_ORG_IDS` (separated by commas) on the edge.
 3. Voice turned on for that organization, on a managed plan if it also sends codes.
 
-`conflict` says that another product, or another business of the same one, has the organization: `billing.enrolments` shows which.
+`conflict` says that another product, or another business of the same one, has the organization, or that the business left it for good (`ended_at`): `billing.enrolments` shows which. When a claim is lost, the product calls `DELETE` on the same path: a paid plan ends within minutes and its unused time is paid back.
 
 ## A business says it can't start its trial
 
@@ -68,11 +72,34 @@ Money came in and nothing was given, because it doesn't fit. The log line and `b
 | `no_subscription` | The provider has the payment and no subscription for it |
 | `paid_after_end` | A renewal was paid by hand after its subscription had ended. `subscription_id` names it; there is no order |
 
-Decide with the customer. Pay the money back at the provider, or give what they bought as a gift or a managed plan, and end at the provider any subscription that nothing here holds, so it doesn't renew.
+`GET /v1/ops/billing/orders?status=review` lists them, except `paid_after_end`. Decide with the customer, then `POST /v1/ops/billing/orders/{id}/resolve` with `{ "decision", "reason" }`:
+
+- `refund` pays all of it back.
+- `close` keeps the money. Give what they bought another way first: credits as a gift, a tier as a managed plan.
+
+Both end at the provider a subscription that the payment started and nothing here holds, so it never renews. A renewal paid after its end (`paid_after_end`) is refunded by its invoice (below).
+
+## Pay money back
+
+`GET /v1/ops/billing/invoices?org_id=…` has every payment with what is left of it (`refundable`) and what the rules give back of a pack (`refund_offer`: its unused credits' share of the price, for 90 days). `POST /v1/ops/billing/invoices/{id}/refund` with `{ "reason" }` pays the offer back, and with `amount_minor` (cents, before sales tax) that amount instead. The tax goes back in proportion. The customer reads the reason on the credit note.
+
+- Any refund of a pack takes its unused credits, whatever the amount.
+- A refund of a plan's payment leaves the tier. To end it too, use `POST /v1/ops/billing/accounts/{org}/end-plan` with `{ "refund", "reason" }`: the tier and its credits go at once, packs stay, and `refund: true` pays the unused time back.
+- `waiting` means that the provider hasn't answered or the bank is still paying. The job asks again by itself.
+- A refund made at the provider's own page is copied here within a minute, and also takes a pack's credits. Prefer the calls above: they are in the audit log.
+
+`a refund failed` in the log: the provider refused it (`why`), or the bank sent the money back later. Its credits are free again. Look the payment up at the provider; pay the customer another way if their card is closed.
+
+## `a payment is disputed`
+
+The cardholder asked their bank for the money back. The credits it paid for are frozen while the bank decides, and nothing can be refunded meanwhile. Answer the bank on the provider's own page before its deadline, with the receipt and the use of the credits (`GET /v1/billing/ledger` with `DR-Act-As`). `GET /v1/ops/billing/invoices?dispute=open` lists the open ones.
+
+- `won`: the credits are free again.
+- `lost`: they are gone, with the plan if the payment was for its current period. Free's credits come with the next month. Suspend the organization if it looks like fraud (`POST /v1/ops/orgs/{id}/suspend`).
 
 ## `payments wait for an operator or for a provider`
 
-Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `review`: the payments above.
+Hourly, while anything waits longer than an hour. `messages`: the provider's messages nobody could look into (`billing.provider_messages` with `status = 'new'`), usually because the provider doesn't answer. `terms`: subscriptions whose provider doesn't have the last change, so a renewal could charge the old price; `terms_sent` is below `terms_version`. `refunds`: refunds the provider hasn't taken (`billing.refunds` with `status = 'waiting'` and no `provider_refund_id`). `review`: the payments above.
 
 `this server has no keys for a payment provider's work` means that something was sold with another provider, or with keys of the other mode, test or live. Set that provider's keys again: what it sold stays with it.
 

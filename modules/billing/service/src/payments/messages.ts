@@ -13,6 +13,7 @@ import { scoped } from '../tables.ts';
 import { lookAtUpgrade } from './changes.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
 import { changeOrder, isOnPage, type OrderRow, selectOrder } from './orders.ts';
+import { lookAtRefund } from './refunds.ts';
 import { lookAt } from './settle.ts';
 import { changeSubscription, sendTerms, subscriptionById } from './subscriptions.ts';
 
@@ -31,6 +32,7 @@ export const PaymentWorkSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('message'), id: z.string().min(1) }),
   z.strictObject({ kind: z.literal('order'), id: z.string().min(1), orgId: z.string().min(1) }),
   z.strictObject({ kind: z.literal('subscription'), id: z.string().min(1), orgId: z.string().min(1) }),
+  z.strictObject({ kind: z.literal('refund'), id: z.string().min(1), orgId: z.string().min(1) }),
 ]);
 export type PaymentWork = z.infer<typeof PaymentWorkSchema>;
 
@@ -209,6 +211,18 @@ async function lookAtSubscription(deps: PaymentDeps, orgId: OrgId, id: string): 
   }
 }
 
+// Refunds -------------------------------------------------------------------------------------------------
+
+async function lookAtWaitingRefund(deps: PaymentDeps, orgId: OrgId, id: string): Promise<LookOutcome> {
+  try {
+    if (await lookAtRefund(deps, orgId, id)) return 'done';
+    deps.logger.warn("this server has no keys for a payment provider's work", { refund_id: id });
+    return 'no_answer';
+  } catch (error) {
+    return noAnswer(deps, error, { refund_id: id });
+  }
+}
+
 export function lookAtWork(deps: PaymentDeps, work: PaymentWork): Promise<LookOutcome> {
   switch (work.kind) {
     case 'message':
@@ -217,6 +231,8 @@ export function lookAtWork(deps: PaymentDeps, work: PaymentWork): Promise<LookOu
       return lookAtOrder(deps, work.orgId, work.id);
     case 'subscription':
       return lookAtSubscription(deps, work.orgId, work.id);
+    case 'refund':
+      return lookAtWaitingRefund(deps, work.orgId, work.id);
   }
 }
 
@@ -253,10 +269,18 @@ export async function paymentsDue(
         .orderBy(sql`next_look_at nulls last`)
         .limit(limit)
         .execute();
+      const refunds = await trx
+        .selectFrom('billing.refunds')
+        .select(['id', 'org_id'])
+        .where('next_look_at', '<=', at)
+        .orderBy('next_look_at')
+        .limit(limit)
+        .execute();
       return [
         ...messages.map(({ id }): PaymentWork => ({ kind: 'message', id })),
         ...orders.map(({ id, org_id }): PaymentWork => ({ kind: 'order', id, orgId: org_id })),
         ...subscriptions.map(({ id, org_id }): PaymentWork => ({ kind: 'subscription', id, orgId: org_id })),
+        ...refunds.map(({ id, org_id }): PaymentWork => ({ kind: 'refund', id, orgId: org_id })),
       ];
     }),
   );
@@ -266,7 +290,7 @@ export async function paymentsDue(
 export async function paymentsStuck(
   db: Kysely<VoiceDatabase>,
   now: Date,
-): Promise<{ messages: number; terms: number; review: number }> {
+): Promise<{ messages: number; terms: number; refunds: number; review: number }> {
   const before = new Date(now.getTime() - PAYMENTS_OVERDUE_MS);
   return withPlatform(db, (tx) =>
     scoped(tx, async (trx) => {
@@ -287,6 +311,14 @@ export async function paymentsStuck(
             .where('status', '<>', 'ended')
             .where('terms_sent', '<', (eb) => eb.ref('terms_version'))
             .where('updated_at', '<', before),
+        ),
+        refunds: await count(
+          trx
+            .selectFrom('billing.refunds')
+            .select((eb) => eb.fn.countAll<string>().as('count'))
+            .where('status', '=', 'waiting')
+            .where('provider_refund_id', 'is', null)
+            .where('created_at', '<', before),
         ),
         review: await count(
           trx

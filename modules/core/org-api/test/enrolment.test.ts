@@ -142,6 +142,27 @@ describe('GET /v1/orgs/{id}/enrolment', () => {
   });
 });
 
+describe('DELETE /v1/orgs/{id}/enrolment', () => {
+  it('says that the business is gone, once, and for good', async () => {
+    expect((await api.call('DELETE', PATH, 'product')).status).toBe(404);
+    await api.call('PUT', PATH, 'product', BODY);
+    expect((await api.call('DELETE', PATH, 'product')).status).toBe(204);
+    expect((await api.call('DELETE', PATH, 'product')).status).toBe(204);
+    expect([...enrolments.ended]).toEqual([SHOP]);
+    expect((await api.call('PUT', PATH, 'product', { ...BODY, version: 2 })).status).toBe(409);
+  });
+
+  it('is only for the product that enrolled it', async () => {
+    await api.call('PUT', PATH, 'product', BODY);
+    for (const token of ['productStaff', 'stranger', 'shop', 'operator']) {
+      expect([token, (await api.call('DELETE', PATH, token)).status]).toEqual([token, 403]);
+    }
+    useProductOrgs(api.services, [PRODUCT, 'org_enrol_stranger']);
+    expect((await api.call('DELETE', PATH, 'stranger')).status).toBe(404);
+    expect(enrolments.ended.size).toBe(0);
+  });
+});
+
 describe('VOICE_PRODUCT_ORG_IDS', () => {
   it('is a list separated by commas, empty when unset', () => {
     expect(env.read({ VOICE_PRODUCT_ORG_IDS: ' org_a, org_b,,' }).VOICE_PRODUCT_ORG_IDS).toEqual(['org_a', 'org_b']);

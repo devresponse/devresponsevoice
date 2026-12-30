@@ -48,3 +48,6 @@ export function localDate(instant: Date, timeZone: string): string {
   const part = (type: string): string => parts.find((p) => p.type === type)?.value ?? '';
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
+
+/** How far a provider's idea of a period may be from ours: the length of a month, on another day. */
+export const PERIOD_SLACK_MS = 4 * 86_400_000;

@@ -18,6 +18,10 @@
 //
 // /v1/ops/billing/accounts/{org}/credits: gifts of credits (gifts.ts).
 //
+// /v1/ops/billing/orders, /v1/ops/billing/invoices and /v1/ops/billing/accounts/{org}/end-plan: what an
+// operator does about payments (payments/operator.ts and refunds.ts). /v1/ops/billing/catalog/* and
+// /v1/ops/billing/provider: the catalog at the providers, and whether they answer (catalog/providers.ts).
+//
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
 
 import {
@@ -33,9 +37,11 @@ import {
   services,
 } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction, type ProviderMessage } from '@devresponse/voice-contracts';
-import { withOrg, withPlatform } from '@devresponse/voice-db';
+import { withOrg } from '@devresponse/voice-db';
 import { checkCallLimit, monthBrought, storedAllowances } from './account.ts';
 import { accountsPage } from './accounts.ts';
+import { type CatalogRun, lastCatalogRun } from './catalog/apply.ts';
+import { providersNow, runCatalogEverywhere } from './catalog/providers.ts';
 import { limitsOf } from './context.ts';
 import { decideGift, giftsPage, giveCredits } from './gifts.ts';
 import { type LedgerPosition, ledgerPage, monthsPage } from './history.ts';
@@ -45,7 +51,9 @@ import { portal } from './payments/customers.ts';
 import { isOpen, paymentDeps, paymentsOpen, returnPage, returnPagesOf } from './payments/deps.ts';
 import { invoicesPage } from './payments/invoices.ts';
 import { storeMessages, workKey } from './payments/messages.ts';
+import { endPlanOf, opsInvoicesPage, ordersPage, type PagePosition, resolveOrder } from './payments/operator.ts';
 import { checkout, orderView, selectOrder } from './payments/orders.ts';
+import { refundInvoice, refundView } from './payments/refunds.ts';
 import { liveSubscription } from './payments/subscriptions.ts';
 import { changeView, subscriptionView } from './payments/views.ts';
 import type { BillingLimitsService, LimitsSnapshot } from './service.ts';
@@ -140,12 +148,10 @@ routes.openapi(billing.openBillingPortal, async (c) => {
 
 routes.openapi(billing.listInvoices, async (c) => {
   const query = c.req.valid('query');
-  const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
-  if (cursor !== undefined && !PG_TIME.test(String(cursor.at))) throw badCursor();
   const page = await withOrg(services(c).db, c.get('orgId'), (tx) =>
     invoicesPage(tx, {
       limit: query.limit,
-      after: cursor === undefined ? undefined : { at: String(cursor.at), id: String(cursor.id) },
+      after: placeOf(query.cursor),
     }),
   );
   return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor(page.next) }, 200);
@@ -229,6 +235,14 @@ const badCursor = (): DomainError =>
 /** A time as Postgres writes one, which is what a cursor of ours holds. */
 const PG_TIME = /^\d{4,6}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2}){0,2}$/;
 
+/** Where a list goes on that is ordered by a time and an ID. */
+function placeOf(cursor: string | undefined): PagePosition | undefined {
+  if (cursor === undefined) return undefined;
+  const { at, id } = decodeCursor(cursor);
+  if (typeof at !== 'string' || !PG_TIME.test(at) || typeof id !== 'string') throw badCursor();
+  return { at, id };
+}
+
 function ledgerPosition(cursor: Record<string, string | number>): LedgerPosition {
   const { at, side, id } = cursor;
   if (typeof at !== 'string' || !PG_TIME.test(at)) throw badCursor();
@@ -241,24 +255,92 @@ function ledgerPosition(cursor: Record<string, string | number>): LedgerPosition
 
 routes.openapi(opsBilling.getOpsCatalog, async (c) => {
   const { catalog } = limitsOf(services(c));
-  const run = await withPlatform(services(c).db, (tx) =>
-    scoped(tx, (db) =>
-      db.selectFrom('billing.catalog_runs').selectAll().orderBy('started_at', 'desc').limit(1).executeTakeFirst(),
-    ),
+  const last = await lastCatalogRun(services(c).db);
+  return c.json(
+    { catalog: catalog.file, file_hash: catalog.hash, last_run: last === null ? null : runView(last) },
+    200,
   );
-  const last =
-    run === undefined
-      ? null
-      : {
-          id: run.id,
-          kind: run.kind as 'plan' | 'apply' | 'verify',
-          file_hash: run.file_hash,
-          status: run.status as 'running' | 'done' | 'failed',
-          result: run.result as Record<string, unknown> | null,
-          started_at: run.started_at.toISOString(),
-          ended_at: run.ended_at?.toISOString() ?? null,
-        };
-  return c.json({ catalog: catalog.file, file_hash: catalog.hash, last_run: last }, 200);
+});
+
+const runView = (run: CatalogRun) => ({
+  id: run.id,
+  kind: run.kind,
+  file_hash: run.fileHash,
+  status: run.status,
+  result: run.result,
+  started_at: run.startedAt.toISOString(),
+  ended_at: run.endedAt?.toISOString() ?? null,
+});
+
+/** A run of the catalog at our own tables and at every provider whose keys are set. */
+function catalogRun(c: Parameters<typeof services>[0], kind: CatalogRun['kind'], by: string): Promise<CatalogRun> {
+  const { db, adapters, now } = services(c);
+  const { catalog } = limitsOf(services(c));
+  return runCatalogEverywhere({ db, adapters, catalog, now: now() }, { kind, by });
+}
+
+routes.openapi(opsBilling.planCatalog, async (c) =>
+  c.json(runView(await catalogRun(c, 'plan', c.get('caller').userId)), 202),
+);
+routes.openapi(opsBilling.applyCatalog, async (c) =>
+  c.json(runView(await catalogRun(c, 'apply', c.get('caller').userId)), 202),
+);
+routes.openapi(opsBilling.verifyCatalog, async (c) =>
+  c.json(runView(await catalogRun(c, 'verify', c.get('caller').userId)), 202),
+);
+
+routes.openapi(opsBilling.getBillingProvider, async (c) => c.json(await providersNow(services(c).adapters), 200));
+
+routes.openapi(opsBilling.listOpsBillingOrders, async (c) => {
+  const query = c.req.valid('query');
+  const page = await ordersPage(services(c).db, {
+    limit: query.limit,
+    after: placeOf(query.cursor),
+    status: query.status,
+    orgId: query.org_id,
+  });
+  return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor(page.next) }, 200);
+});
+
+routes.openapi(opsBilling.resolveOpsBillingOrder, async (c) => {
+  const body = c.req.valid('json');
+  const order = await resolveOrder(paymentDeps(services(c)), {
+    orderId: c.req.valid('param').id,
+    decision: body.decision,
+    reason: body.reason,
+    by: c.get('caller').userId,
+  });
+  return c.json(order, 200);
+});
+
+routes.openapi(opsBilling.listOpsInvoices, async (c) => {
+  const query = c.req.valid('query');
+  const page = await opsInvoicesPage(services(c).db, services(c).now(), {
+    limit: query.limit,
+    after: placeOf(query.cursor),
+    orgId: query.org_id,
+    dispute: query.dispute,
+  });
+  return c.json({ items: page.items, next_cursor: page.next === null ? null : encodeCursor(page.next) }, 200);
+});
+
+routes.openapi(opsBilling.refundOpsInvoice, async (c) => {
+  const body = c.req.valid('json');
+  const refund = await refundInvoice(paymentDeps(services(c)), {
+    invoiceId: c.req.valid('param').id,
+    amountMinor: body.amount_minor ?? null,
+    reason: body.reason,
+    by: c.get('caller').userId,
+  });
+  return c.json(refundView(refund), 201);
+});
+
+routes.openapi(opsBilling.endOpsPlan, async (c) => {
+  const { org } = c.req.valid('param');
+  const body = c.req.valid('json');
+  await endPlanOf(paymentDeps(services(c)), org, { ...body, by: c.get('caller').userId });
+  const limits = limitsOf(services(c));
+  return c.json(await withOrg(services(c).db, org, (tx) => opsAccount(limits, tx)), 200);
 });
 
 routes.openapi(opsBilling.listOpsBillingAccounts, async (c) => {
@@ -305,11 +387,9 @@ routes.openapi(opsBilling.addCredits, async (c) => {
 
 routes.openapi(opsBilling.listCreditGifts, async (c) => {
   const query = c.req.valid('query');
-  const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
-  if (cursor !== undefined && !PG_TIME.test(String(cursor.at))) throw badCursor();
   const page = await giftsPage(services(c).db, {
     limit: query.limit,
-    after: cursor === undefined ? undefined : { at: String(cursor.at), id: String(cursor.id) },
+    after: placeOf(query.cursor),
     status: query.status,
     orgId: query.org_id,
   });

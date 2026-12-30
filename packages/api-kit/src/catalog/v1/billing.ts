@@ -336,6 +336,10 @@ export const InvoiceSchema = z
     status: z.enum(['open', 'paid', 'void']).meta({
       description: '`open`: not paid yet, also when a card was refused. `void`: given up; nothing is owed.',
     }),
+    dispute: z.enum(['open', 'won', 'lost']).nullable().meta({
+      description:
+        '`open`: the cardholder disputes the payment at the bank, and its unused credits are frozen. `won`: it stays paid. `lost`: the bank took it back. Null when nobody did.',
+    }),
     pay_url: z.url().nullable().meta({ description: "The provider's page to pay an open one by hand." }),
     url: z.url().nullable().meta({ description: "The provider's page for the receipt." }),
     issued_at: Timestamp,
