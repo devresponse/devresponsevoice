@@ -35,7 +35,7 @@ type Awaitable<T> = T | Promise<T>;
 /**
  * The suite's optional features (SkipOption). Each needs something an implementation may be unable to
  * give, such as a sandbox run.
- * - `renewals`: the driver's `renew`, `tryCharge` and `giveUp`. A provider with no `renewals` lists it.
+ * - `renewals`: the driver's `renew`, `tryCharge` and `stopTrying`. A provider with no `renewals` lists it.
  * - `disputes`: the driver's `dispute` and `decide`.
  * - `failures`: the driver's `failNext`.
  * - `signed-time`: the provider signs the time of a webhook, so an old one is refused.
@@ -80,7 +80,7 @@ export interface BillingProviderDriver {
   /** Feature `renewals`: the provider tries a charge by itself. */
   tryCharge?(chargeId: string): Awaitable<void>;
   /** Feature `renewals`: the provider stops trying a charge and ends its subscription. */
-  giveUp?(chargeId: string): Awaitable<void>;
+  stopTrying?(chargeId: string): Awaitable<void>;
   /** Feature `disputes`: the cardholder disputes a payment. Answers the dispute's ID. */
   dispute?(paymentId: string): Awaitable<string>;
   /** Feature `disputes`: the bank decides it. */
@@ -260,6 +260,20 @@ export function billingProviderContract(name: string, options: BillingProviderCo
         expect(await checkoutRecord(subject, page.checkoutId)).toMatchObject({ status: 'expired', chargeId: null });
       });
 
+      test('a closed page takes no payment, and a paid one stays paid', async (instance) => {
+        const { subject, driver } = instance;
+        const { page } = await opened(instance, { lines: [once(PACK)] });
+        await subject.closeCheckout(page.checkoutId);
+        await subject.closeCheckout(page.checkoutId);
+        const { checkout } = await bought(instance, { lines: [once(PACK)] });
+        await subject.closeCheckout(checkout.id);
+        expect((await checkoutRecord(subject, checkout.id)).status).toBe('paid');
+        const after = await checkoutRecord(subject, page.checkoutId);
+        // A provider that can't close one leaves it to expire.
+        if (after.status === 'open') await driver.expire(page.checkoutId);
+        expect(await checkoutRecord(subject, page.checkoutId)).toMatchObject({ status: 'expired', chargeId: null });
+      });
+
       test('a discount comes off the amount, in percent or as money', async (instance) => {
         const percent = await bought(instance, {
           lines: [once(PACK)],
@@ -316,6 +330,17 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           expect([after.status, after.failure, after.payUrl]).toEqual(['paid', null, null]);
         });
       }
+
+      test('a refused charge can be given up, and a paid one stays paid', async (instance) => {
+        const { subject, driver } = instance;
+        const { charge, request } = await bought(instance, { lines: [once(PACK)], keepCard: true });
+        await driver.cards('card');
+        const refused = await subject.charge(chargeOf(subject, request.customerId, cad(5_000)));
+        const given = await subject.giveUp(refused.id);
+        expect([given.id, given.status, given.payUrl, given.retryAt]).toEqual([refused.id, 'void', null, null]);
+        expect((await subject.giveUp(refused.id)).status).toBe('void');
+        expect((await subject.giveUp(charge.id)).status).toBe('paid');
+      });
 
       test('without one, a charge is refused as the card’s fault', async ({ subject }) => {
         const charge = await subject.charge(chargeOf(subject, await customerOf(subject), cad(5_000)));
@@ -474,7 +499,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           const chargeId = (await driverMethod(driver, 'renew')(subscription.id)) ?? '';
           await driver.cards('card');
           await driverMethod(driver, 'tryCharge')(chargeId);
-          await driverMethod(driver, 'giveUp')(chargeId);
+          await driverMethod(driver, 'stopTrying')(chargeId);
           expect((await chargeRecord(subject, chargeId)).status).toBe('void');
           expect((await subscriptionRecord(subject, subscription.id)).status).toBe('ended');
         },
@@ -493,6 +518,21 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           await renewalsOf(subject).end(subscription.id);
           const terms = { lines: [once(STARTER)], cancel: false, paused: false };
           expect(await failureOf(renewalsOf(subject).set(subscription.id, terms))).toBe('invalid_request');
+        },
+        'renewals',
+      );
+
+      test(
+        'one that ends owes nothing any more',
+        async (instance) => {
+          const { subject, driver } = instance;
+          const { charge, subscription } = await subscribed(instance);
+          const chargeId = (await driverMethod(driver, 'renew')(subscription.id)) ?? '';
+          await driver.cards('card');
+          await renewalsOf(subject).collect(chargeId);
+          await renewalsOf(subject).end(subscription.id);
+          expect(await chargeRecord(subject, chargeId)).toMatchObject({ status: 'void', payUrl: null });
+          expect((await chargeRecord(subject, charge.id)).status).toBe('paid');
         },
         'renewals',
       );

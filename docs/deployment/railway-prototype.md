@@ -95,6 +95,8 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `POSTMARK_FROM`, `POSTMARK_MESSAGE_STREAM` | Optional, with Postmark's token in the secrets file: a second fallback, its sender and stream (default `outbound`) |
 | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | Optional: where Voice's pages and its daily digest go, comma separated. Empty: neither is sent |
 | `ANTHROPIC_TEXT_MODEL` | Optional: the model of the LLM jobs' fallback (default `claude-haiku-5-5`), with `ANTHROPIC_API_KEY` in the secrets file |
+| `STRIPE_TAX` | Optional, with Stripe's two keys in the secrets file: `on` once Stripe Tax is set up there. Empty: no sales tax is added ([Payments and other products](#payments-and-other-products)) |
+| `VOICE_PRODUCT_ORG_IDS` | Optional: the kit IDs of the organizations of other DevResponse products, such as AlloPages, comma separated. Empty: no product can open a Voice account |
 
 ### 3. The secrets
 
@@ -110,6 +112,7 @@ Every value reaches Railway through the deploy command alone: settings through t
 | `SES_ACCESS_KEY_ID`, `SES_SECRET_ACCESS_KEY` | The access key of an IAM user allowed only `ses:SendEmail`, `ses:GetAccount` and `ses:GetEmailIdentity` |
 | `POSTMARK_SERVER_TOKEN` | The Server API token of the Postmark server that sends |
 | `ANTHROPIC_API_KEY` | An Anthropic API key, for the LLM jobs' fallback |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Stripe's secret key, a test one (`sk_test_…`), and the `whsec_…` secret of its webhook endpoint. Empty: nothing can be bought |
 
 Below them, `up` writes what it makes and what the kit gives it, so a later run, `reset` included, sets the same values. Leave these lines as they are:
 
@@ -274,6 +277,19 @@ Voice sends its own emails, apart from the kit's: an organization's staff hear a
 
 Resend's `onboarding@resend.dev` works as the sender for a first test, but Resend delivers it only to the address of your own Resend account. An SES account still in SES's sandbox sends only to addresses verified in it, which is enough for a prototype: verify the addresses you test with. Pages and the digest go by Voice's email, so they need Resend's settings. Without them, Voice's emails fail and are tried again, and the rest of Voice works.
 
+## Payments and other products
+
+Without payments, organizations use the Free tier, trials, gifted credits and the plans an operator manages, and nobody can buy anything. To let them, in Stripe's **test mode**, which moves no money:
+
+1. **The keys.** In a Stripe account's test mode, copy the secret key (`sk_test_…`) into `STRIPE_SECRET_KEY`.
+2. **The webhook.** Add an endpoint with the URL `https://<edge domain>/hooks/billing/stripe` and the events listed in [packages/adapters/billing-stripe/runbook.md](../../packages/adapters/billing-stripe/runbook.md), and copy its `whsec_…` secret into `STRIPE_WEBHOOK_SECRET`.
+3. **Sales tax**, only if you want to see it: set up Stripe Tax in test mode, then `STRIPE_TAX=on`.
+4. **`doctor`, then `up`.** Pay with Stripe's test card `4242 4242 4242 4242`.
+
+A live key (`sk_live_…`) charges real cards: never give one to a prototype.
+
+Another DevResponse product, such as AlloPages, may open a Voice account for a business it verified once `VOICE_PRODUCT_ORG_IDS` has the kit ID of the product's own organization, and its client in the kit holds `voice.enrolments.manage` (modules/core/org-api runbook).
+
 ## Changing a setting
 
 Edit the two files and run `up` again. Once the steps are done, every run compares four groups of settings with what it last set (the state file keeps a fingerprint of each, never the values), and for a group that changed it sets the new values, deletes from Railway an optional one you emptied, and deploys again only the services that read the group:
@@ -282,7 +298,7 @@ Edit the two files and run `up` again. Once the steps are done, every run compar
 | --- | --- |
 | The vendor keys, and the trunk's name that comes with them | `edge`, `runner` |
 | The kit's email | `kit` |
-| Voice's storage, email, alerts and fallbacks | `edge`, `runner` |
+| Voice's storage, email, alerts, fallbacks, payments and products | `edge`, `runner` |
 | The Voice UI's storage origin, from `R2_ACCOUNT_ID` | `voice-ui` |
 
 A change of `AUTH_HOST` or `UI_HOST` moves the kit and the UI ([The Voice UI](#the-voice-ui)). `PROJECT_NAME`, `RAILWAY_WORKSPACE` and `ADMIN_EMAIL` are used when the project and the admin are made: leave them, or `reset` to use new ones.
@@ -389,6 +405,9 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `OBSERVABILITY_PAGE_EMAILS`, `OBSERVABILITY_DIGEST_EMAILS` | The settings file | Where pages and the digest go |
 | `ANTHROPIC_TEXT_MODEL` | The settings file | The LLM jobs' fallback |
 | `ANTHROPIC_API_KEY` | The secrets file | Anthropic's key |
+| `STRIPE_TAX` | The settings file | Whether Stripe adds the sales tax |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | The secrets file | Stripe's key and its webhook's secret |
+| `VOICE_PRODUCT_ORG_IDS` | The settings file | The products that may open a Voice account |
 
 Every other variable Voice reads ([infra/runbook.md](../../infra/runbook.md), "The app services' variables": the later vendors, storage's fallback, KMS, the probe calls, the OTLP export and the tuning settings) is declared on both, with no value: Voice uses its defaults, the parts they turn on stay off, and an apply never removes one set by hand. The image sets `VOICE_VERSION`.
 

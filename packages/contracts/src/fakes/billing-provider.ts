@@ -188,6 +188,19 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     return { checkoutId: id, ...this.#page(`checkout/${id}`) };
   }
 
+  async closeCheckout(checkoutId: string): Promise<void> {
+    this.#start();
+    const checkout = this.#found(this.#checkouts.get(checkoutId), 'checkout');
+    if (checkout.status === 'open') this.expire(checkoutId);
+  }
+
+  async giveUp(chargeId: string): Promise<ChargeRecord> {
+    this.#start();
+    const charge = this.#found(this.#charges.get(chargeId), 'charge');
+    if (charge.status !== 'paid' && charge.status !== 'void') this.#void(charge);
+    return { ...charge };
+  }
+
   async charge(request: ChargeRequest): Promise<ChargeRecord> {
     this.#start();
     const customer = this.#customer(request.customerId);
@@ -400,10 +413,9 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
   }
 
   /** The provider stops trying a charge and ends its subscription. */
-  giveUp(chargeId: string): void {
+  stopTrying(chargeId: string): void {
     const charge = this.#found(this.#charges.get(chargeId), 'charge');
-    Object.assign(charge, { status: 'void', retryAt: null, payUrl: null });
-    this.#tell('charge', chargeId);
+    this.#void(charge);
     if (charge.subscriptionId !== null) this.#end(charge.subscriptionId);
   }
 
@@ -550,10 +562,19 @@ export class FakeBillingProvider implements BillingProvider, BillingProviderDriv
     return subscriptionRecord(subscription);
   }
 
+  #void(charge: ChargeRecord): void {
+    Object.assign(charge, { status: 'void', retryAt: null, payUrl: null });
+    this.#tell('charge', charge.id);
+  }
+
   #end(id: string): void {
     this.#start();
     const subscription = this.#found(this.#subscriptions.get(id), 'subscription');
     if (subscription.status === 'ended') return;
+    for (const charge of this.#charges.values()) {
+      const owed = charge.subscriptionId === id && (charge.status === 'waiting' || charge.status === 'failed');
+      if (owed) this.#void(charge);
+    }
     Object.assign(subscription, { status: 'ended', endedAt: this.#now() });
     this.#tell('subscription', id);
   }

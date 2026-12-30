@@ -190,6 +190,8 @@ export const VOICE_PARTS = {
   'email-fallback': "Voice's fallback email (Postmark)",
   'llm-fallback': "the LLM jobs' fallback (Anthropic)",
   alerts: "Voice's pages and daily digest",
+  payments: 'payments (Stripe)',
+  products: 'accounts opened by other DevResponse products',
 } as const;
 export type VoicePart = keyof typeof VOICE_PARTS;
 
@@ -235,6 +237,10 @@ export const VOICE_SETTINGS: readonly VoiceSetting[] = [
   { name: 'ANTHROPIC_API_KEY', part: 'llm-fallback', secret: true, needed: true },
   { name: 'OBSERVABILITY_PAGE_EMAILS', part: 'alerts', secret: false, needed: false },
   { name: 'OBSERVABILITY_DIGEST_EMAILS', part: 'alerts', secret: false, needed: false },
+  { name: 'STRIPE_TAX', part: 'payments', secret: false, needed: false },
+  { name: 'STRIPE_SECRET_KEY', part: 'payments', secret: true, needed: true },
+  { name: 'STRIPE_WEBHOOK_SECRET', part: 'payments', secret: true, needed: true },
+  { name: 'VOICE_PRODUCT_ORG_IDS', part: 'products', secret: false, needed: false },
 ];
 
 /**

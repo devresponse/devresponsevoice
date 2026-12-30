@@ -78,6 +78,7 @@ When callers are affected, whatever the cause:
 | [carrier-twilio](../../packages/adapters/carrier-twilio/runbook.md) | W1-TW | Twilio |
 | [engine-gptlive](../../packages/adapters/engine-gptlive/runbook.md) | W1-OA | OpenAI's live voice engine |
 | [email-postmark](../../packages/adapters/email-postmark/runbook.md), [email-resend](../../packages/adapters/email-resend/runbook.md), [email-ses](../../packages/adapters/email-ses/runbook.md) | W1-SUPA | Email |
+| [billing-stripe](../../packages/adapters/billing-stripe/runbook.md) | W4-BILL | Payments, Stripe |
 | [llm-anthropic](../../packages/adapters/llm-anthropic/runbook.md), [llm-openai](../../packages/adapters/llm-openai/runbook.md) | W1-SUPA | LLM jobs |
 | [kms-aws](../../packages/adapters/kms-aws/runbook.md) | W1-CRED | AWS KMS |
 | [embed-openai](../../packages/adapters/embed-openai/runbook.md), [embed-cohere](../../packages/adapters/embed-cohere/runbook.md), [embed-voyage](../../packages/adapters/embed-voyage/runbook.md), [embed-http](../../packages/adapters/embed-http/runbook.md) | W1-SUPB | Embeddings |
