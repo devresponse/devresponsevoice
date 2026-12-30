@@ -12,7 +12,8 @@ import type { Logger } from '@devresponse/voice-core';
 import { type VoiceDatabase, withPlatform } from '@devresponse/voice-db';
 import type { Kysely } from 'kysely';
 import { core } from './db.ts';
-import { KitLookupError, type KitPlatformClient } from './kit-client.ts';
+import type { KitPlatformClient } from './kit-client.ts';
+import { KitLookupError } from './kit-http.ts';
 
 /** The operator's alert, watched by W1-OPS's rules. Never change its wording without theirs. */
 export const ORG_SYNC_ALERT = 'organization sync has had no good read from the kit for 30 minutes';

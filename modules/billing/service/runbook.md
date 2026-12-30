@@ -14,6 +14,16 @@ The organization's tier lacks the feature or the room, which the answer names (`
 
 One of our own organizations can meet this too. An organization that sends one-time codes for a product (`POST /v1/code-messages`), or that has no subscription because it is ours, needs a managed plan: PUT it on one when the environment is set up.
 
+## `plan not taken by AUTH`
+
+`billing.send_plan` couldn't tell AUTH (the kit) which tier an organization is on, and tries again after 5 minutes, or after an hour for an organization AUTH doesn't have. Nobody is refused or allowed anything in Voice because of it: Voice decides by the account. In AUTH, a new tier's permissions come late, and one that ran out still ends by itself. `reason` says why:
+
+- `http_401`, `http_403` or `token_refused`: the client `KIT_PLANS_CLIENT_ID` was revoked, its secret rotated, or it holds another scope than `platform.plans.write`. Register it again (kit `docs/configuration.md`, "Letting Voice's billing say which plan an organization is on") and set both variables.
+- `timeout`, `unreachable`, `http_5…`: AUTH is down or slow. Nothing to do.
+- `unknown_organization`: AUTH has no organization with that ID. Check it there.
+
+`billing.plan_pushes` has the last tier sent for each organization, when AUTH took it (`accepted_at`), the tries that failed and `last_error`. `plan taken by AUTH, which has no permission for some features` means AUTH is an older release than Voice: update it, and the tier is sent again within a day.
+
 ## `no billing managers to tell about the AI credits`
 
 The kit lists nobody with `voice.billing.manage` for the organization. The alert (its `kind`) is still on the organization's event stream and webhooks. Tell its contact by hand and ask them to name a billing manager in the kit.

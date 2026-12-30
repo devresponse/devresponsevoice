@@ -4,7 +4,9 @@
 
 | Path | What |
 | --- | --- |
-| `src/kit-client.ts` | The kit's platform client (6.4): `client_credentials` at `/api/v1/auth/token` with no `resource`, then `GET /api/v1/organizations/{id}` and `GET /api/v1/users/{id}` as bearer, answers checked with the contracts' schemas. Failures are `KitLookupError`; a 404 is `{ found: false }`. |
+| `src/kit-http.ts` | Requests to the kit as one of Voice's clients: `client_credentials` at `/api/v1/auth/token` with no `resource`, then a bearer token renewed before it expires. Failures are `KitLookupError`. |
+| `src/kit-client.ts` | The kit's platform client (6.4): `GET /api/v1/organizations/{id}` and `GET /api/v1/users/{id}` as bearer, answers checked with the contracts' schemas; a 404 is `{ found: false }`. |
+| `src/plan-roles.ts` | `createPlanRoles`, the contracts' `PlanRoles` (Q284): `PUT /api/v1/organizations/{id}/plan` as the client that may write plans. Billing's job calls it. |
 | `src/people.ts` | `KitPeopleDirectory`, the contracts' `PeopleDirectory` (Q243): answers from memory for less than `KIT_SYNC.PEOPLE_CACHE_TTL_MS`, never from an older read. |
 | `src/db.ts` | `core(tx, work)` and `corePlatform(tx, work)`: every statement of this package on core's tables runs as the core module (`inModule`). |
 | `src/contacts.ts` | `PgContactService`, the contracts' `ContactService` (Q24), and the methods `/v1/contacts` uses, on `core.contacts` and `core.contact_identities` (the API's `phone` and `email` are the primary phone and email identities). Publishes `core.contact.created.v1`, `.updated.v1` (identities changed), `.merged.v1` (`merge`, no route yet, QUESTIONS.md Q36) and `.deleted.v1`, payload `{ contact_id, identities: [{ kind, value_norm }], merged_into_id? }`, in the change's transaction. |
@@ -25,7 +27,7 @@
 | `src/org-purge.ts`, `src/jobs.ts` | The organization purge (7.7; briefs Q14): nightly sweep `orgs.purge_sweep` at 03:47 UTC and `orgs.purge` per organization: numbers in the operator's account released, index spaces dropped through `knowledgePurge` (its answer is the record's `search_index` stores), objects under `orgs/{org}/` in every store, rows module by module (core last) in every table the catalog lists in that module's schema but `core.orgs`, `billing.usage` and `core.deletions`, as that module's platform role, counted as `<schema>_<table>`, a verified `core.deletions` record logged through `deletionLog` (QUESTIONS.md Q31 to Q33). |
 | `src/org-trunks.ts`, `src/jobs.ts` | The keeper of the organizations' trunks (7.5 "Trunks"; apps/server QUESTIONS.md Q11), job `orgs.keep_trunks` every minute: each organization trunk's origination worked out as `chooseTrunk` does (`orgOrigination`: `credentialFor` per voice.inbound engine, read with `{ probe: false }`, so the operator's project while the organization's key is refused or its account's breaker isn't closed) and, only where it differs from the row's, sent to the carrier in the account that holds the trunk (`ensureTrunk`, origination only) and written to the row (QUESTIONS.md Q34). |
 | `src/routes.ts` | This package's router. |
-| `src/env.ts` | `KIT_PLATFORM_CLIENT_ID` and `KIT_PLATFORM_CLIENT_SECRET`, optional, edge and runner. |
+| `src/env.ts` | `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET`, `KIT_PLANS_CLIENT_ID` and `KIT_PLANS_CLIENT_SECRET`, optional, edge and runner. |
 | `QUESTIONS.md` | What the design left open, and the reading taken. |
 
 ## Other modules' tables
@@ -50,11 +52,12 @@ No statement here touches two modules' schemas. Where a feature needs another mo
 
 ```ts
 import { apiKitEnv } from '@devresponse/voice-api-kit'; // KIT_URL
-import { createAuditLog, createContactService, createHeartbeat, createPeopleDirectory, kitPlatformClientFromEnv, orgApiEnv, useKitClient } from '@devresponse/voice-org-api';
+import { createAuditLog, createContactService, createHeartbeat, createPeopleDirectory, kitPlatformClientFromEnv, orgApiEnv, planRolesFromEnv, useKitClient } from '@devresponse/voice-org-api';
 
 const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL);
 services.domains.people = createPeopleDirectory({ kit, now: services.now });   // one per process: it holds the cache
 services.domains.contacts = createContactService({ now: services.now });
+services.domains.planRoles = planRolesFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL, { now: services.now });
 useKitClient(services, kit);   // the organization sync and PUT /v1/ops/orgs/{id} read with the same client
 const heartbeat = createHeartbeat({ db: services.db, copy: { role, runtime, version }, now: services.now, logger });
 await heartbeat.start();       // edge and runner; await heartbeat.stop() on shutdown
@@ -71,6 +74,8 @@ Both roles need the people lookup (W1-CRED's, W1-LIM's and W1-APPT's jobs email 
 | --- | --- | --- |
 | `KIT_PLATFORM_CLIENT_ID` | unset, edge and runner | The kit's platform OAuth client, holding only `platform.voice.lookup` (6.4; kit `docs/configuration.md`, "Connecting Voice, step by step", step 5). |
 | `KIT_PLATFORM_CLIENT_SECRET` | unset, edge and runner | Its secret, shown once by the kit. In the hosting platform's secret store only. |
+| `KIT_PLANS_CLIENT_ID` | unset, edge and runner | The kit's OAuth client that says which tier an organization is on, holding only `platform.plans.write` (kit `docs/configuration.md`, "Letting Voice's billing say which plan an organization is on"). Unset, AUTH is told nothing and Voice enforces the tiers all the same. |
+| `KIT_PLANS_CLIENT_SECRET` | unset, edge and runner | Its secret. In the hosting platform's secret store only. |
 
 The kit's origin is the API kit's `KIT_URL`.
 

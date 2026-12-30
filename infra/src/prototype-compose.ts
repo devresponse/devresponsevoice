@@ -179,6 +179,7 @@ export function connectedValues(
   kept: Record<string, string>,
   organizationId: string,
   client: NonNullable<KitConnection['client']>,
+  plansClient: KitConnection['plansClient'],
 ): Record<string, string> {
   return {
     ...kept,
@@ -186,5 +187,11 @@ export function connectedValues(
     'edge.VOICE_OPERATOR_ORG_ID': organizationId,
     'edge.KIT_PLATFORM_CLIENT_ID': client.clientId,
     'edge.KIT_PLATFORM_CLIENT_SECRET': client.clientSecret,
+    ...(plansClient === null
+      ? {}
+      : {
+          'edge.KIT_PLANS_CLIENT_ID': plansClient.clientId,
+          'edge.KIT_PLANS_CLIENT_SECRET': plansClient.clientSecret,
+        }),
   };
 }

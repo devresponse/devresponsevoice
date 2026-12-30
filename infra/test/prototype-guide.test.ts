@@ -148,6 +148,8 @@ describe('the guide to a new prototype (docs/deployment/railway-prototype.md)', 
       HANDOFF_SECRET.name,
       'KIT_PLATFORM_CLIENT_ID',
       'KIT_PLATFORM_CLIENT_SECRET',
+      'KIT_PLANS_CLIENT_ID',
+      'KIT_PLANS_CLIENT_SECRET',
     ];
     const named = rowNames(section(guide(), '3. The secrets'));
     expect(differences('3. The secrets', named, new Set([...given, ...kept]))).toEqual({

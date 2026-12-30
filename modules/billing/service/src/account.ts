@@ -144,6 +144,24 @@ export async function termsAt(
   return planTerms(db, catalog, account.plan.key, account.plan.version);
 }
 
+/**
+ * When the account's own tier stops by itself: a trial, a grace period or a canceled plan. Null while
+ * it runs on, on a managed account, and on Free.
+ */
+export function planEndsAt(account: LimitsAccount, now: Date): Date | null {
+  if (!onPlan(account, now)) return null;
+  switch (account.state) {
+    case 'trial':
+      return account.trialEndsAt;
+    case 'past_due':
+      return graceEnd(account);
+    case 'canceled':
+      return account.paidThrough ?? account.cycleEnd;
+    default:
+      return null;
+  }
+}
+
 /** How many the terms allow; null when they set no limit. On a managed account the operator said it. */
 export function limitOf(account: LimitsAccount, terms: PlanTerms, limit: PlanLimitName): number | null {
   if (terms.limits !== null) return terms.limits[limit];

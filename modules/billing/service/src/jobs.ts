@@ -10,6 +10,9 @@
 //   cycle has ended; `limits.roll_cycle` runs BillingLimits.rollCycle for it (contracts Q236). Until
 //   W4-RATE's `billing.closeCycle` exists, this is what opens each organization's next cycle
 //   (design 20.5, 14.8; review defect 38; QUESTIONS.md Q13).
+// - `billing.send_plans`: every minute, sends one `billing.send_plan` per organization whose tier AUTH
+//   may not know; `billing.send_plan` tells it (plan-roles.ts). Neither does anything on a server
+//   without the client that may write plans.
 
 import { domain, jobServices } from '@devresponse/voice-api-kit';
 import { withOrg, withPlatform } from '@devresponse/voice-db';
@@ -18,6 +21,7 @@ import { z } from 'zod';
 import { emailAlert, pendingAlerts } from './alerts.ts';
 import { ensureCatalog } from './catalog/apply.ts';
 import { catalog } from './catalog/catalog.ts';
+import { plansToSend, sendPlan } from './plan-roles.ts';
 import { scoped } from './tables.ts';
 
 export const emailAlertJob = defineJob({
@@ -123,4 +127,55 @@ export const applyCatalogJob = defineJob({
   },
 });
 
-export const jobs = [applyCatalogJob, emailAlertJob, emailAlertsJob, rollCycleJob, rollCyclesJob];
+// The tier as a role in AUTH (contracts Q284) -------------------------------------------------------
+
+export const sendPlanJob = defineJob({
+  name: 'billing.send_plan',
+  data: z.strictObject({ orgId: z.string().min(1) }),
+  policy: 'exclusive',
+  // AUTH not answering doesn't fail the job: `billing.send_plans` sends the organization again.
+  retry: { limit: 3, delaySeconds: 30, backoff: true, maxDelaySeconds: 300 },
+  timeoutSeconds: 60,
+  async run(job) {
+    const services = jobServices(job);
+    const { orgId } = job.data;
+    const answer = await sendPlan(
+      { db: job.db, planRoles: domain(services, 'planRoles'), catalog, now: services.now },
+      orgId,
+    );
+    if (answer.outcome === 'nothing') return;
+    const log = { outcome: answer.outcome, plan: answer.plan, version: answer.version };
+    if (answer.outcome === 'failed') job.logger.warn('plan not taken by AUTH', { ...log, reason: answer.reason });
+    else if (answer.unknownFeatures.length > 0) {
+      job.logger.warn('plan taken by AUTH, which has no permission for some features', {
+        ...log,
+        features: answer.unknownFeatures,
+      });
+    } else job.logger.info('plan taken by AUTH', log);
+  },
+});
+
+export const sendPlansJob = defineJob({
+  name: 'billing.send_plans',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 120,
+  schedules: [{ cron: '* * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    const services = jobServices(job);
+    if (!domain(services, 'planRoles').configured) return;
+    const due = await plansToSend(job.db, catalog, services.now());
+    for (const orgId of due) await job.send(sendPlanJob, { orgId }, { singletonKey: orgId });
+    if (due.length > 0) job.logger.info('plans sent for AUTH', { count: due.length });
+  },
+});
+
+export const jobs = [
+  applyCatalogJob,
+  emailAlertJob,
+  emailAlertsJob,
+  rollCycleJob,
+  rollCyclesJob,
+  sendPlanJob,
+  sendPlansJob,
+];

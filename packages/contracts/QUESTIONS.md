@@ -2000,6 +2000,14 @@ The prober learns what the agent did from Voice's own records of the call (the `
 
 **Reading.** `Entitlements` (`src/domains/entitlements.ts`), which `BillingLimits` extends, so there is one service and one account to read. `requireFeature` and `requireRoom` throw `PlanRequiredError`, a `DomainError` with the code `not_allowed`, so a tool on a call reads it as before; the API answers it as `plan_required` with the feature or the limit and the lowest tier on sale that has it. `requireRoom` takes the total there would be, not the number to add, so the caller counts under its own lock. `holdUse` refuses with the reason `plan_required` for a text or an email the tier lacks (`USE_FEATURES`), which costs its senders no second question. A managed account has every feature, and no limit but its phone numbers.
 
+### Q284. How does AUTH learn which tier an organization is on?
+
+**Design.** docs/design/billing-design.md, section 3: "Buying a tier gives the organization a plan role in AUTH"; section 13: sent "on change, then every 5 minutes until accepted".
+
+**Reading.** `PlanRoles` (`src/domains/plan-roles.ts`): billing decides what to send, and the organization API, which holds the clients that speak to the kit, sends it with `PUT /api/v1/organizations/{id}/plan`. The client is one of its own that holds only `platform.plans.write`, so the client that reads people can't change a plan. `version` grows with every change. The kit answers with the version it holds, so after a restore of either database the two agree again. Voice never reads the tier back from AUTH: its own answer decides, and a server without the client sends nothing.
+
+A managed account whose operator switched outbound off is sent as a tier of its own (`enterprise-no-outbound`), because organizations on one version of a tier share one role in AUTH.
+
 ## Open items
 
 Decisions still to take, with the entries they touch and who takes them.

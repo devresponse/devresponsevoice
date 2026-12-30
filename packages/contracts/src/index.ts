@@ -23,6 +23,7 @@ export * from './domains/knowledge.ts';
 export * from './domains/knowledge-purge.ts';
 export * from './domains/messages.ts';
 export * from './domains/people.ts';
+export * from './domains/plan-roles.ts';
 export * from './domains/rules.ts';
 export * from './domains/sms.ts';
 export * from './domains/tasks.ts';

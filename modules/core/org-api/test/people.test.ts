@@ -6,7 +6,8 @@ import { KIT_SYNC, PeopleLookupError } from '@devresponse/voice-contracts';
 import type { PeopleDirectoryDriver } from '@devresponse/voice-contracts/suites';
 import { peopleDirectoryContract } from '@devresponse/voice-contracts/suites';
 import { describe, expect, it } from '@devresponse/voice-testing';
-import { createKitPlatformClient, KitLookupError } from '../src/kit-client.ts';
+import { createKitPlatformClient } from '../src/kit-client.ts';
+import { KitLookupError } from '../src/kit-http.ts';
 import { createPeopleDirectory } from '../src/people.ts';
 import { CLIENT_ID, CLIENT_SECRET, FakeKit, KIT_URL, ManualClock } from './helpers.ts';
 

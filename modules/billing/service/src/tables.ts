@@ -141,6 +141,7 @@ export interface BillingTables {
   'billing.credit_entries': WithNumbers<Generated_['billing.credit_entries'], 'amount', 'usage_id'>;
   'billing.credit_holds': WithNumbers<Generated_['billing.credit_holds'], 'milli'>;
   'billing.credit_gifts': WithNumbers<Generated_['billing.credit_gifts'], 'milli'>;
+  'billing.plan_pushes': WithNumbers<Generated_['billing.plan_pushes'], 'version'>;
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */

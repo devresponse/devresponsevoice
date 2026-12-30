@@ -28,7 +28,7 @@ import { type CoreOrgsTable, withOrg, withPlatform } from '@devresponse/voice-db
 import type { Selectable } from 'kysely';
 import { core } from './db.ts';
 import { kitClientFor } from './kit.ts';
-import { KitLookupError } from './kit-client.ts';
+import { KitLookupError } from './kit-http.ts';
 import { writeCallSettings } from './org-settings.ts';
 
 type OrgRow = Selectable<CoreOrgsTable>;

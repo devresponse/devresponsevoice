@@ -28,6 +28,7 @@ import type {
   KnowledgePurge,
   OrgTransaction,
   PeopleDirectory,
+  PlanRoles,
   SmsService,
   TerminationSecrets,
   ToolDispatcher,
@@ -71,6 +72,8 @@ export interface DomainServices extends ToolServices {
   uploads: UploadService;
   /** W1-API: whom to email in an organization (6.4 "People details"). */
   people: PeopleDirectory;
+  /** The organization API: the role an organization's tier is in AUTH, which billing sends (contracts Q284). */
+  planRoles: PlanRoles;
   /** W1-API: the organization's contacts (8 `contacts`). */
   contacts: ContactService;
   /** W1-LIM: limits and counters (14.4, 14.5). */

@@ -74,6 +74,7 @@ import {
   createPeopleDirectory,
   kitPlatformClientFromEnv,
   orgApiEnv,
+  planRolesFromEnv,
   useKitClient,
 } from '@devresponse/voice-org-api';
 import { createConsentService } from '@devresponse/voice-outbound-consent';
@@ -258,6 +259,7 @@ export function composeServices(options: ComposeOptions): ComposedServices {
   const kit = kitPlatformClientFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL, { now });
   useKitClient(services, kit);
   domains.people = createPeopleDirectory({ kit, now });
+  domains.planRoles = planRolesFromEnv(orgApiEnv.read(), apiKitEnv.read().KIT_URL, { now });
   domains.contacts = createContactService({ now });
 
   // W1-LIM, W1-KNOW, W1-APPT, W1-RUN

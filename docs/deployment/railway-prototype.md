@@ -123,6 +123,7 @@ Below them, `up` writes what it makes and what the kit gives it, so a later run,
 | `CREDENTIALS_LOCAL_KEY` | The local key that wraps the organizations' own vendor keys (no AWS KMS in a prototype) |
 | `SSO_HANDOFF_PRIVATE_KEY` | With `AUTH_HOST` and `UI_HOST`: the key the kit signs its app switcher's handoffs with |
 | `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | Voice's platform client in the kit, registered by the `connect` step |
+| `KIT_PLANS_CLIENT_ID`, `KIT_PLANS_CLIENT_SECRET` | The client Voice's billing tells the kit each organization's tier with, registered by the `connect` step |
 
 ### 4. `doctor`: check before making anything
 
@@ -140,7 +141,7 @@ Below them, `up` writes what it makes and what the kit gives it, so a later run,
 | `secrets` | Makes the missing secrets, writes them to the secrets file, and sets each secret, operator key and Voice setting on the service that holds it with `railway variable set --stdin` |
 | `domains` | A Railway domain for `kit` (port 3000) and for `edge` (port 8080) |
 | `deploy` | Gives the services their images in waves, with one more apply per wave, and waits for each wave to deploy well before the next: `postgres` and `parser`, then `kit-migrate` (the kit's migrations and seed; its pre-deploy command waits until Postgres accepts connections), then `kit` (its health check needs the migrations) |
-| `connect` | Waits until the kit answers on its Railway domain, then connects Voice to it: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`), and sets the client's ID and secret on `edge` and `VOICE_OPERATOR_ORG_ID` on `kit` and `edge`, without a deploy |
+| `connect` | Waits until the kit answers on its Railway domain, then connects Voice to it: signs in as the admin, reads the operator organization, registers Voice's platform client (`platform.voice.lookup`) and the one its billing sends tiers with (`platform.plans.write`), and sets the client's ID and secret on `edge` and `VOICE_OPERATOR_ORG_ID` on `kit` and `edge`, without a deploy |
 | `voice` | Gives `edge` and `runner` their image, so they start with all of that, and deploys `kit` again, which reads `VOICE_OPERATOR_ORG_ID` only when it starts. Then `kit-cron` gets its image |
 | `ready` | Waits, up to 20 minutes, until the kit answers `/api/health/ready` and the edge answers `/healthz` on their Railway domains |
 | `ui` | Only with `AUTH_HOST` and `UI_HOST`: adds the two hosts to Railway, gives `voice-ui` its source, so Railway builds and deploys it (the first build takes several minutes; the step waits up to 30), and registers the UI in the kit's app catalog ([The Voice UI](#the-voice-ui)) |
@@ -374,6 +375,7 @@ Both get the same names. The edge holds each secret and each value `up` sets, an
 | `VOICE_UI_ORIGIN` | `https://<UI_HOST>`, only with hosts | The one browser origin the API allows |
 | `OBSERVABILITY_SWITCHES_OFF` | `wal_archive,backups` | Nothing archives, so those dead man's switches stay quiet |
 | `VOICE_OPERATOR_ORG_ID`, `KIT_PLATFORM_CLIENT_ID`, `KIT_PLATFORM_CLIENT_SECRET` | Set by the `connect` step | The operator organization, and the client Voice reads the kit's organizations and people with |
+| `KIT_PLANS_CLIENT_ID`, `KIT_PLANS_CLIENT_SECRET` | Set by the `connect` step | The client Voice's billing tells the kit each organization's tier with. Unset with a kit that doesn't know tiers yet |
 | `OPENAI_API_KEY`, `OPENAI_PROJECT_ID`, `OPENAI_WEBHOOK_SECRET`, `TWILIO_ACCOUNT_SID`, `TWILIO_API_KEY_SID`, `TWILIO_API_KEY_SECRET`, `TWILIO_AUTH_TOKEN` | The secrets file, or placeholders | The operator's vendor keys ([Calls](#calls)) |
 | `VOICE_PLATFORM_TRUNK_NAME` | `voice-<PROJECT_NAME>`, only with every vendor key | The operator's trunk at the carrier |
 | `R2_ACCOUNT_ID`, `R2_BUCKET`, `R2_DELETION_LOG_BUCKET` | The settings file | Voice's storage |

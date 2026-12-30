@@ -1539,7 +1539,7 @@ export class Deployment {
   }
 
   /**
-   * Registers Voice's platform client in the kit and gives Voice the kit's operator organization, set
+   * Registers Voice's clients in the kit and gives Voice the kit's operator organization, set
    * without a deploy: `up` deploys the edge and the runner after it, and the kit again.
    */
   async connectKit(): Promise<void> {
@@ -1568,6 +1568,22 @@ export class Deployment {
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_ID', clientId);
     this.setVariable('edge', 'KIT_PLATFORM_CLIENT_SECRET', clientSecret);
     this.tools.log(`  operator organization ${result.organizationId}; platform client ${clientId}`);
+    if (result.plansClient) {
+      this.keepSecret('KIT_PLANS_CLIENT_ID', result.plansClient.clientId);
+      this.keepSecret('KIT_PLANS_CLIENT_SECRET', result.plansClient.clientSecret);
+    }
+    const plansId = this.secrets.KIT_PLANS_CLIENT_ID;
+    const plansSecret = this.secrets.KIT_PLANS_CLIENT_SECRET;
+    if (plansId && plansSecret) {
+      this.setVariable('edge', 'KIT_PLANS_CLIENT_ID', plansId);
+      this.setVariable('edge', 'KIT_PLANS_CLIENT_SECRET', plansSecret);
+      this.tools.log(`  client for plans ${plansId}`);
+    } else {
+      // Not needed to run: Voice enforces each organization's tier itself.
+      this.tools.log(
+        "  no client for plans, so the kit isn't told which tier an organization is on. If the kit has one already, revoke it there (Administrator, OAuth clients) and run connect again.",
+      );
+    }
   }
 
   /** `connect` on its own, after a kit was reset or the client revoked: then the three deploy again. */
@@ -1901,7 +1917,12 @@ export class Deployment {
       this.tools.log(`Deleting Railway project ${this.state.projectId} ("${this.projectName()}")`);
       this.railway(['delete', '--project', this.state.projectId, '--yes', '--json']);
     }
-    this.forgetSecrets(['KIT_PLATFORM_CLIENT_ID', 'KIT_PLATFORM_CLIENT_SECRET']);
+    this.forgetSecrets([
+      'KIT_PLATFORM_CLIENT_ID',
+      'KIT_PLATFORM_CLIENT_SECRET',
+      'KIT_PLANS_CLIENT_ID',
+      'KIT_PLANS_CLIENT_SECRET',
+    ]);
     this.state = emptyState();
     this.saveState();
     this.tools.log('Deploying it again from scratch.\n');
@@ -1945,11 +1966,21 @@ export async function published(fetcher: typeof fetch, tag: string): Promise<boo
   }
 }
 
+export interface KitClient {
+  clientId: string;
+  clientSecret: string;
+}
+
 export interface KitConnection {
   organizationId: string;
   appUserId: string;
   /** The new platform client, or null when the kit holds one already (it allows one active client). */
-  client: { clientId: string; clientSecret: string } | null;
+  client: KitClient | null;
+  /**
+   * The new client that says which tier an organization is on (contracts Q284), or null when the kit
+   * holds one already or is too old to know what it is for.
+   */
+  plansClient: KitClient | null;
   /** The session cookie, for a caller that goes on to ask for a token. */
   cookie: string;
 }
@@ -2003,7 +2034,8 @@ export async function kitSignIn(
 
 /**
  * Signs in to the kit as the seeded super admin, reads its organization, and registers Voice's
- * platform client (kit docs/configuration.md, "Connecting Voice, step by step", steps 1 and 5). The
+ * platform client (kit docs/configuration.md, "Connecting Voice, step by step", steps 1 and 5) and the
+ * client billing sends plans with. The
  * kit is reached at `base` (its Railway domain, which needs no DNS) and told its own `origin`.
  */
 export async function kitConnect(
@@ -2018,27 +2050,32 @@ export async function kitConnect(
   if (!meResponse.ok) throw new Error(`The kit's /api/v1/me answered ${meResponse.status}.`);
   const me = (await meResponse.json()) as { organizationId?: string; appUserId?: string };
   if (!me.organizationId || !me.appUserId) throw new Error("The kit's /api/v1/me names no organization or user.");
-  const register = await fetcher(`${base}/api/v1/admin/oauth-clients`, {
-    method: 'POST',
-    headers: { cookie, origin, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      name: 'DevResponse Voice',
-      scopes: ['platform.voice.lookup'],
-      serviceAppUserId: me.appUserId,
-    }),
-  });
-  let client: KitConnection['client'] = null;
-  if (register.status === 201) {
-    const body = (await register.json()) as { clientId?: string; clientSecret?: string };
+  const register = async (name: string, scope: string): Promise<{ client: KitClient | null; refused?: string }> => {
+    const response = await fetcher(`${base}/api/v1/admin/oauth-clients`, {
+      method: 'POST',
+      headers: { cookie, origin, 'content-type': 'application/json' },
+      body: JSON.stringify({ name, scopes: [scope], serviceAppUserId: me.appUserId }),
+    });
+    if (response.status === 409) return { client: null };
+    if (response.status !== 201) {
+      return { client: null, refused: `HTTP ${response.status} ${(await response.text()).slice(0, 300)}` };
+    }
+    const body = (await response.json()) as { clientId?: string; clientSecret?: string };
     if (!body.clientId || !body.clientSecret)
-      throw new Error('The kit made the platform client but sent no id or secret.');
-    client = { clientId: body.clientId, clientSecret: body.clientSecret };
-  } else if (register.status !== 409) {
-    throw new Error(
-      `The kit refused the platform client: HTTP ${register.status} ${(await register.text()).slice(0, 300)}`,
-    );
-  }
-  return { organizationId: me.organizationId, appUserId: me.appUserId, client, cookie };
+      throw new Error(`The kit made the client "${name}" but sent no id or secret.`);
+    return { client: { clientId: body.clientId, clientSecret: body.clientSecret } };
+  };
+  const platform = await register('DevResponse Voice', 'platform.voice.lookup');
+  if (platform.refused !== undefined) throw new Error(`The kit refused the platform client: ${platform.refused}`);
+  // A kit from before plans were roles refuses the scope, which stops nothing.
+  const plans = await register('DevResponse Voice billing', 'platform.plans.write');
+  return {
+    organizationId: me.organizationId,
+    appUserId: me.appUserId,
+    client: platform.client,
+    plansClient: plans.client,
+    cookie,
+  };
 }
 
 /** The `error` code of the kit's answer to an administrator route, if it names one. */
