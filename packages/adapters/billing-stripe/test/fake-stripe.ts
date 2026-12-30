@@ -237,7 +237,9 @@ export class FakeStripe implements BillingProviderDriver {
         for (const one of at) walk(one, [name, ...rest]);
         return;
       }
-      if (typeof at[name] === 'string') at[name] = structuredClone(this.#objects.get(at[name]) ?? at[name]);
+      const objectOf = (id: Json[string]) =>
+        typeof id === 'string' ? structuredClone(this.#objects.get(id) ?? id) : id;
+      at[name] = Array.isArray(at[name]) ? at[name].map(objectOf) : objectOf(at[name]);
       walk(at[name], rest);
     };
     for (const path of paths) walk(body, path.split('.'));
@@ -499,6 +501,12 @@ export class FakeStripe implements BillingProviderDriver {
     }
     if (params.pause_collection !== undefined) subscription.pause_collection = params.pause_collection || null;
     if (params.items !== undefined) this.#changeItems(subscription, params);
+    if (params.discounts === '') subscription.discounts = [];
+    else if (params.discounts !== undefined) {
+      // Some moment into the paid period, also when nothing has moved the clock since it began.
+      const start = Math.max(this.#seconds(), subscription.items.data[0].current_period_start + 1);
+      this.#putDiscount(subscription, this.#get(params.discounts[0].coupon, 'coupon'), start);
+    }
     this.#tell('customer.subscription.updated', subscription);
     return subscription;
   }
@@ -569,14 +577,7 @@ export class FakeStripe implements BillingProviderDriver {
       },
     });
     subscription.latest_invoice = invoice.id;
-    let coupon: Json | null = null;
-    if (of.amount === undefined && subscription.coupon !== null) {
-      const { duration, duration_in_months } = subscription.coupon;
-      const times =
-        duration === 'forever' ? Number.POSITIVE_INFINITY : duration === 'once' ? 1 : Number(duration_in_months);
-      if (subscription.discounted < times) coupon = subscription.coupon;
-      subscription.discounted += 1;
-    }
+    const coupon = of.amount === undefined ? this.#discountAt(subscription, of.start) : null;
     const lines = subscription.items.data.map((item: Json) => ({
       amount: of.amount ?? item.price.unit_amount * item.quantity,
       parent: { type: 'subscription_item_details' },
@@ -586,6 +587,26 @@ export class FakeStripe implements BillingProviderDriver {
     this.#tell('invoice.created', invoice);
     if (of.amount === 0) this.#finalize(invoice, true);
     return invoice;
+  }
+
+  /** Puts a discount on the subscription in place of the ones it has. Its months count from `start`. */
+  #putDiscount(subscription: Json, coupon: Json, start: number): void {
+    const months = coupon.duration === 'repeating' ? Number(coupon.duration_in_months) : null;
+    let end: number | null = months === null ? null : start;
+    for (let month = 0; end !== null && month < (months ?? 0); month += 1) end = later(start, end, 'month');
+    const discount = this.#add('di', 'discount', { start, end, source: { type: 'coupon', coupon: coupon.id } });
+    subscription.discounts = [discount.id];
+  }
+
+  /** What comes off a payment made at `at`; a discount that is over leaves the subscription. */
+  #discountAt(subscription: Json, at: number): Json | null {
+    const [id] = subscription.discounts;
+    if (id === undefined) return null;
+    const { end, source } = this.#get(id, 'discount');
+    const coupon = this.#get(source.coupon, 'coupon');
+    const over = end !== null && at >= end;
+    if (over || coupon.duration === 'once') subscription.discounts = [];
+    return over ? null : coupon;
   }
 
   #newRefund(params: Json): Json {
@@ -681,12 +702,12 @@ export class FakeStripe implements BillingProviderDriver {
         },
         metadata: asked.subscription_data.metadata,
         pause_collection: null,
-        coupon,
-        discounted: 0,
+        discounts: [],
         taxed,
         anchor: start,
       });
       session.subscription = subscription.id;
+      if (coupon !== null) this.#putDiscount(subscription, coupon, start);
       this.#tell('customer.subscription.created', subscription);
       invoice = this.#subscriptionInvoice(subscription, 'subscription_create', { start, end });
     } else {

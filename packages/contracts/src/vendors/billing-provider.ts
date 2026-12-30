@@ -52,12 +52,14 @@ export interface SoldLine {
   quantity: number;
 }
 
-/** What a promo code takes off, at a checkout that starts a subscription or sells a pack. */
+/** What a promo code takes off the payments of a subscription, or off a pack. */
 export interface SaleDiscount {
-  /** What the receipt calls it, such as the code. */
+  /** Ours. A subscription that has the discount with this ID keeps it as it is. */
+  id: string;
+  /** What the receipt calls it. */
   name: string;
   off: { percent: number } | { amount: Money };
-  /** For how many of a subscription's monthly payments, the first included; null for every payment. */
+  /** For how many of a subscription's monthly payments, the next one included; null for every payment. */
   payments: number | null;
 }
 
@@ -248,6 +250,12 @@ export interface RenewalTerms {
   cancel: boolean;
   /** Charge nothing until this is false again. */
   paused: boolean;
+  /**
+   * What comes off the next payments; null for nothing, also when a discount was on it until now. A
+   * provider may count months where this counts payments, so the terms are set again after each renewal
+   * that has a discount.
+   */
+  discount: SaleDiscount | null;
 }
 
 /** Subscriptions the provider renews by itself. */

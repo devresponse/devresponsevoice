@@ -204,7 +204,7 @@ export class StripeBilling implements BillingProvider {
     const recurring = request.lines.some(({ item }) => item.interval !== null);
     const lines: Params[] = [];
     for (const { item, quantity } of request.lines) lines.push({ price: await this.#priceOf(item), quantity });
-    const coupon = request.discount === null ? null : await this.#coupon(orderId, request.discount);
+    const coupon = request.discount === null ? null : await this.#coupon(request.discount);
     const session = await this.#stripe.post<StripeSession>(
       '/v1/checkout/sessions',
       {
@@ -238,18 +238,17 @@ export class StripeBilling implements BillingProvider {
     return { checkoutId: session.id, url: session.url, fields: null };
   }
 
-  /** A coupon for this one order, so Stripe never has a code of ours that anybody could type. */
-  async #coupon(orderId: string, discount: SaleDiscount): Promise<string> {
-    const id = `voice_${orderId}`;
+  /** A coupon for this discount alone, so Stripe never has a code of ours that anybody could type. */
+  async #coupon(discount: SaleDiscount): Promise<string> {
     const { off, payments } = discount;
+    const id = `${couponPrefix(discount)}${payments ?? 'all'}`;
     try {
       await this.#stripe.post(
         '/v1/coupons',
         {
           id,
           name: discount.name.slice(0, 40),
-          max_redemptions: 1,
-          metadata: { [META.order]: orderId },
+          metadata: { [META.discount]: discount.id },
           ...('percent' in off
             ? { percent_off: off.percent }
             : { amount_off: off.amount.amountMinor, currency: off.amount.currency.toLowerCase() }),
@@ -259,7 +258,7 @@ export class StripeBilling implements BillingProvider {
               ? { duration: 'once' }
               : { duration: 'repeating', duration_in_months: payments }),
         },
-        `coupon:${orderId}`,
+        `coupon:${id}`,
       );
     } catch (error) {
       if (!(error instanceof StripeError) || error.refusal.code !== 'resource_already_exists') throw error;
@@ -423,8 +422,8 @@ export class StripeBilling implements BillingProvider {
 
   // Subscriptions ---------------------------------------------------------------------------------------------
 
-  #subscription(id: string): Promise<StripeSubscription> {
-    return this.#stripe.get<StripeSubscription>(`/v1/subscriptions/${encodeURIComponent(id)}`);
+  #subscription(id: string, params: Params = {}): Promise<StripeSubscription> {
+    return this.#stripe.get<StripeSubscription>(`/v1/subscriptions/${encodeURIComponent(id)}`, params);
   }
 
   /**
@@ -435,7 +434,7 @@ export class StripeBilling implements BillingProvider {
   async #setRenewal(id: string, terms: RenewalTerms): Promise<SubscriptionRecord> {
     const interval = terms.lines.find(({ item }) => item.interval !== null)?.item.interval;
     if (interval == null) throw this.#error('invalid_request', 'a subscription renews something');
-    const before = await this.#subscription(id);
+    const before = await this.#subscription(id, { expand: ['discounts'] });
     if (hasEnded(before)) throw this.#error('invalid_request', 'the subscription has ended');
     await this.#adoptCard(before);
 
@@ -465,6 +464,10 @@ export class StripeBilling implements BillingProvider {
     if ((before.pause_collection !== null) !== terms.paused) {
       update.pause_collection = terms.paused ? { behavior: 'void' } : '';
     }
+    const { discount } = terms;
+    if (discount === null) {
+      if ((before.discounts ?? []).length > 0) update.discounts = '';
+    } else if (!holdsDiscount(before, discount)) update.discounts = [{ coupon: await this.#coupon(discount) }];
     if (Object.keys(update).length === 0) return subscriptionRecord(before);
     return subscriptionRecord(
       await this.#stripe.post<StripeSubscription>(`/v1/subscriptions/${encodeURIComponent(id)}`, update),
@@ -597,6 +600,30 @@ function sameTerms(price: StripePrice, item: SoldItem): boolean {
     interval === item.interval &&
     (price.recurring?.interval_count ?? 1) === 1
   );
+}
+
+const couponPrefix = (discount: Pick<SaleDiscount, 'id'>): string => `voice_${discount.id}_`;
+
+/**
+ * Whether the subscription has the discount for as many renewals as it should. Stripe counts months from
+ * the day it was put on, so one that went on through a pause may end too early.
+ */
+function holdsDiscount(subscription: StripeSubscription, discount: SaleDiscount): boolean {
+  const renewsAt = Math.max(...subscription.items.data.map((item) => item.current_period_end));
+  return (subscription.discounts ?? []).some((held) => {
+    if (typeof held === 'string' || !idOf(held.source.coupon)?.startsWith(couponPrefix(discount))) return false;
+    if (held.end === null || discount.payments === null) return true;
+    return monthsAfter(renewsAt, discount.payments - 1) < held.end;
+  });
+}
+
+/** Whole months later, on the same day or the month's last, in UTC. */
+function monthsAfter(seconds: number, months: number): number {
+  const at = new Date(seconds * 1_000);
+  const month = at.getUTCMonth() + months;
+  const lastDay = new Date(Date.UTC(at.getUTCFullYear(), month + 1, 0)).getUTCDate();
+  at.setUTCFullYear(at.getUTCFullYear(), month, Math.min(at.getUTCDate(), lastDay));
+  return at.getTime() / 1_000;
 }
 
 /** Takes the first match out of the list. */

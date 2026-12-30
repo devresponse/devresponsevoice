@@ -22,6 +22,7 @@ import { milliOf } from './catalog/catalog.ts';
 import { closeEndedLots, grantCredits } from './credits/ledger.ts';
 import { localDate } from './months.ts';
 import { addNotice } from './notices.ts';
+import { useCode } from './promos/codes.ts';
 import type { BillingLimitsService, LimitsSnapshot } from './service.ts';
 import { type BillingTransaction, scoped } from './tables.ts';
 
@@ -88,6 +89,8 @@ export interface TrialStart {
   by: string;
   /** Set by an operator: one more trial than the business's own, with its reason. */
   given?: { reason: string; days?: number | undefined; credits?: number | undefined };
+  /** The promo code that makes the business's own trial longer, held for it. */
+  promo?: { redemptionId: string; days: number };
 }
 
 /** Starts the organization's trial and answers `read` of it, in the same transaction. */
@@ -110,6 +113,10 @@ export async function startTrial<T>(
     if (heldUntil !== null) throw new DomainError('conflict', REFUSALS.waiting);
     const started = await scoped(tx, (trx) => writeTrial(trx, limits, orgId, start, now));
     if (!started) return { taken: true as const };
+    const { promo } = start;
+    if (promo !== undefined) {
+      await scoped(tx, (trx) => useCode(trx, orgId, promo.redemptionId, { now, orderId: null }));
+    }
     await limits.announce(tx, before, 'trial_started');
     return { taken: false as const, answer: await read(tx) };
   });
@@ -138,7 +145,7 @@ async function writeTrial(
     .where('org_id', '=', orgId)
     .executeTakeFirst();
   const id = newPrefixedId('trial', now.getTime());
-  const endsAt = new Date(now.getTime() + (start.given?.days ?? trial.days) * DAY_MS);
+  const endsAt = new Date(now.getTime() + (start.given?.days ?? start.promo?.days ?? trial.days) * DAY_MS);
   const milli = milliOf(start.given?.credits ?? trial.credits);
   // An earlier trial whose end no job has come by yet.
   await db

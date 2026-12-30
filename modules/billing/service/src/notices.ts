@@ -1,7 +1,8 @@
 // One-time emails to an organization's billing managers (docs/design/billing-design.md, sections 7 and
-// 9): a trial about to end, a payment that didn't go through. Each is a `billing.notices` row, written once in the transaction of what it
-// is about; `billing.email_notices` finds the ones not sent and `billing.email_notice` sends one. The
-// month's two alerts about credits are alerts.ts's, which sends its emails the same way.
+// 9): a trial or a tier at no charge about to end, a payment that didn't go through. Each is a
+// `billing.notices` row, written once in the transaction of what it is about; `billing.email_notices`
+// finds the ones not sent and `billing.email_notice` sends one. The month's two alerts about credits are
+// alerts.ts's, which sends its emails the same way.
 
 import type { Mail, OrgId } from '@devresponse/voice-contracts';
 import { newPrefixedId } from '@devresponse/voice-core';
@@ -21,6 +22,8 @@ export interface NoticeData {
   payment_failed: { plan: string; until: string };
   payment_late: { plan: string; until: string };
   payment_moved_to_free: { plan: string };
+  free_plan_ending: { plan: string; ends_on: string };
+  free_plan_last_day: { plan: string; ends_on: string };
 }
 export type NoticeKind = keyof NoticeData;
 
@@ -111,6 +114,18 @@ const MAILS: { [K in NoticeKind]: (data: NoticeData[K]) => NoticeMail } = {
       `Pay it and the ${plan} plan comes back with this month's credits. ${PAY_IT}`,
     ].join('\n\n'),
     tag: 'billing.payment_late',
+  }),
+  free_plan_ending: ({ plan, ends_on }) => ({
+    subject: `Your free ${plan} plan ends in three days`,
+    text: [`The ${plan} plan you have at no charge ends on ${ends_on}.`, AFTERWARDS, KEEP_IT].join('\n\n'),
+    tag: 'billing.free_plan_ending',
+  }),
+  free_plan_last_day: ({ plan, ends_on }) => ({
+    subject: `Last day of your free ${plan} plan`,
+    text: [`The ${plan} plan you have at no charge ends within a day, on ${ends_on}.`, AFTERWARDS, KEEP_IT].join(
+      '\n\n',
+    ),
+    tag: 'billing.free_plan_ending',
   }),
 };
 

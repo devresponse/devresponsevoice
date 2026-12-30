@@ -15,10 +15,12 @@
 //   without the client that may write plans.
 // - `billing.trials`: every hour, sends one `billing.trial` per organization whose trial ended or ends
 //   within three days; `billing.trial` sends the reminder or moves the account to Free (trials.ts).
+// - `billing.promo_attempts`: every hour, deletes the tries of promo codes nothing counts any more
+//   (promos/codes.ts).
 // - `billing.payments`: every minute, sends one `billing.payment` per message, order or subscription to
 //   look at; `billing.payment` reads the provider's record and settles it (payments/messages.ts).
 // - `billing.plans_due`: every 10 minutes, sends one `billing.plan_due` per organization whose payment
-//   is late or whose canceled plan ran out; `billing.plan_due` reminds, moves the account to Free, or
+//   is late, or whose canceled plan or plan at no charge ran out or is about to; `billing.plan_due` reminds, moves the account to Free, or
 //   ends the subscription (payments/subscriptions.ts).
 // - `billing.payments_stuck`: every hour, pages an operator about payments that wait for them, or for a
 //   provider that hasn't answered in an hour.
@@ -39,6 +41,7 @@ import { paymentDeps } from './payments/deps.ts';
 import { lookAtWork, PaymentWorkSchema, paymentsDue, paymentsStuck, workKey } from './payments/messages.ts';
 import { lookAtPlan, plansDue } from './payments/subscriptions.ts';
 import { plansToSend, sendPlan } from './plan-roles.ts';
+import { forgetAttempts } from './promos/codes.ts';
 import { scoped } from './tables.ts';
 import { lookAtTrial, trialsToLookAt } from './trials.ts';
 
@@ -220,6 +223,17 @@ export const trialsJob = defineJob({
   },
 });
 
+export const promoAttemptsJob = defineJob({
+  name: 'billing.promo_attempts',
+  data: z.strictObject({}),
+  policy: 'exclusive',
+  timeoutSeconds: 60,
+  schedules: [{ cron: '40 * * * *', tz: 'UTC', data: {} }],
+  async run(job) {
+    await forgetAttempts(job.db, jobServices(job).now());
+  },
+});
+
 // Payments ------------------------------------------------------------------------------------------
 
 export const paymentJob = defineJob({
@@ -328,6 +342,7 @@ export const jobs = [
   paymentsStuckJob,
   planDueJob,
   plansDueJob,
+  promoAttemptsJob,
   rollCycleJob,
   rollCyclesJob,
   sendPlanJob,

@@ -490,6 +490,23 @@ const OPERATOR_TOOLS: readonly ToolDefinition[] = [
     defaults: [{ action: 'getOpsUsage' }],
   },
   {
+    name: 'list_promo_codes',
+    title: 'List promo campaigns and codes',
+    description:
+      'Lists the promo campaigns with what they give and how often they were used, the codes of one, or the organizations that used them.',
+    kind: 'read',
+    actions: ['listPromoCampaigns', 'listPromoCodes', 'listPromoRedemptions'],
+    defaults: [{ action: 'listPromoCampaigns' }],
+  },
+  {
+    name: 'save_promo_code',
+    title: 'Make or stop promo codes',
+    description:
+      'Starts a promo campaign, stops one or changes its end and its number of uses, adds codes to it, or switches a code off. A new campaign gives nothing before it has a code. Starting one, adding codes and switching one off ask for confirmation.',
+    kind: 'delete',
+    actions: ['createPromoCampaign', 'patchPromoCampaign', 'createPromoCodes', 'disablePromoCode'],
+  },
+  {
     name: 'save_customer',
     title: 'Set up or change a customer',
     description:
@@ -583,6 +600,8 @@ export const UI_ONLY: Readonly<Record<string, { what: string; page: string }>> =
   getBillingOrder: { what: 'what became of a purchase', page: '/app/voice/billing' },
   cancelPlan: { what: 'cancelling the plan', page: '/app/voice/billing' },
   startTrial: { what: "starting the business's one free trial", page: '/app/voice/billing' },
+  checkPromoCode: { what: 'what a promo code gives', page: '/app/voice/billing' },
+  redeemPromoCode: { what: 'using a promo code', page: '/app/voice/billing' },
 };
 
 /** Fields that hold a secret, on operations a tool runs: never offered, and refused when sent. */
@@ -627,6 +646,8 @@ export const CONFIRMED_OPERATIONS: ReadonlySet<string> = new Set([
   'startOpsTrial',
   'addCredits',
   'approveCreditGift',
+  'createPromoCampaign',
+  'createPromoCodes',
   'refundOpsInvoice',
   'resolveOpsBillingOrder',
   'endOpsPlan',

@@ -147,6 +147,12 @@ export const MonthUsageSchema = z
   })
   .meta({ id: 'BillingMonthUsage' });
 
+const discountFields = {
+  name: z.string().meta({ description: 'What the receipt calls it.' }),
+  percent_off: z.number().int().nullable(),
+  amount_off: Money.nullable().meta({ description: 'Off each payment; null for a discount in percent.' }),
+};
+
 export const BillingSubscriptionSchema = z
   .object({
     price: BillingPriceSchema.meta({ description: 'What the plan is paid by.' }),
@@ -164,6 +170,18 @@ export const BillingSubscriptionSchema = z
       .object({ price: BillingPriceSchema, plan: PlanRefSchema, starts_at: Timestamp })
       .nullable()
       .meta({ description: 'Another tier or period that starts with the next payment. It can be undone until then.' }),
+    discount: z
+      .object({
+        ...discountFields,
+        payments_left: z.number().int().positive().nullable().meta({
+          description: 'How many more payments it comes off; null for all of them.',
+        }),
+      })
+      .nullable()
+      .meta({
+        description:
+          "The promo code's discount, which `next_amount` has off already. It ends when a plan starts that the code doesn't go with.",
+      }),
     late: z
       .object({
         since: Timestamp,
@@ -198,6 +216,10 @@ export const BillingAccountSchema = z
       description: 'A payment failed: the tier is kept until then, and outbound calls pause at once.',
     }),
     paid_until: Timestamp.nullable().meta({ description: 'Canceled: the tier is kept until then.' }),
+    free_until: Timestamp.nullable().meta({
+      description:
+        'Set while a promo code gives the tier at no charge, which ends then by itself. The state is `canceled`.',
+    }),
     subscription: BillingSubscriptionSchema.nullable().meta({
       description: 'What the organization pays for its tier; null on Free, on a trial and on an agreed tier.',
     }),
@@ -257,7 +279,9 @@ export const CheckoutSchema = z
     item: text(100).meta({
       description: "What to buy: the `id` of a tier's price or of a pack, as `/v1/billing/plans` lists it.",
     }),
-    promo_code: text(40).optional(),
+    promo_code: text(40).optional().meta({
+      description: 'A code that takes money off a plan. It is held for this purchase while the page is open.',
+    }),
     return_url: z.url().optional().meta({
       description: "Where the provider's page sends the person back to. The billing screen when left out.",
     }),
@@ -289,6 +313,58 @@ export const CheckoutResultSchema = z
     }),
   })
   .meta({ id: 'CheckoutResult' });
+
+// Promo codes ---------------------------------------------------------------------------------------
+
+export const PromoKindSchema = z.enum(['discount', 'credits', 'trial', 'plan']).meta({
+  id: 'PromoKind',
+  description:
+    '`discount`: money off a plan, at the checkout. `credits`: bonus credits. `trial`: a longer free trial. `plan`: a plan at no charge for some months.',
+});
+
+/** What a code gives; the fields that aren't of its kind are null. */
+export const promoTermsFields = {
+  kind: PromoKindSchema,
+  ...discountFields,
+  payments: z.number().int().positive().nullable().meta({
+    description: 'A discount: off how many monthly payments, the first included; null for every payment.',
+  }),
+  plans: z.array(z.string()).nullable().meta({ description: 'A discount: the plans it goes with; null for all.' }),
+  periods: z.array(BillingPeriodSchema).nullable().meta({ description: 'A discount: the periods; null for both.' }),
+  credits: Credits.nullable(),
+  days: z.number().int().positive().nullable().meta({
+    description: 'How long bonus credits last, or how long the trial is.',
+  }),
+  plan: z.string().nullable().meta({ description: 'The `key` of the plan at no charge.' }),
+  months: z.number().int().positive().nullable().meta({ description: 'For how long that plan is at no charge.' }),
+};
+
+export const PromoOfferSchema = z
+  .object({
+    ...promoTermsFields,
+    ends_at: Timestamp.nullable().meta({ description: 'The last moment to use the code; null for no end.' }),
+    first_payment: Money.nullable().meta({
+      description: 'What the first payment of `item` is with the discount, before sales tax; null without one.',
+    }),
+  })
+  .meta({ id: 'PromoOffer', description: 'What a promo code gives this organization.' });
+
+const PromoCode = text(40).meta({ description: 'As it was typed: spaces, hyphens and small letters are fine.' });
+
+export const PromoCheckSchema = z
+  .object({
+    code: PromoCode,
+    item: text(100)
+      .optional()
+      .meta({ description: "What the person is about to buy: the `id` of a plan's price, for `first_payment`." }),
+  })
+  .meta({ id: 'PromoCheck' });
+
+export const PromoRedeemSchema = z.object({ code: PromoCode }).meta({ id: 'PromoRedeem' });
+
+export const PromoRedeemedSchema = z
+  .object({ account: BillingAccountSchema, given: PromoOfferSchema })
+  .meta({ id: 'PromoRedeemed' });
 
 export const ChangePlanSchema = z
   .object({ price: text(100).meta({ description: "The `id` of a tier's price, as `/v1/billing/plans` lists it." }) })
@@ -460,6 +536,37 @@ export const getBillingOrder = defineRoute(
   },
 );
 
+const PROMO_LIMITS =
+  'A wrong, ended or used-up code answers `invalid_input`, always the same. 10 codes an hour can be tried for an organization, and 20 by one person.';
+
+export const checkPromoCode = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'post',
+    path: '/v1/billing/promo-codes/check',
+    operationId: 'checkPromoCode',
+    tags: ['Billing'],
+    summary: 'What a promo code gives, without using it',
+    description: PROMO_LIMITS,
+    request: { body: { content: { 'application/json': { schema: PromoCheckSchema } }, required: true } },
+    responses: { 200: jsonResponse(PromoOfferSchema, 'What it gives.') },
+  },
+);
+
+export const redeemPromoCode = defineRoute(
+  { group: 'billing.checkout' },
+  {
+    method: 'post',
+    path: '/v1/billing/promo-codes/redeem',
+    operationId: 'redeemPromoCode',
+    tags: ['Billing'],
+    summary: 'Use a promo code for bonus credits, a longer trial or a plan at no charge',
+    description: `A discount goes in the checkout's \`promo_code\` instead. ${PROMO_LIMITS}`,
+    request: { body: { content: { 'application/json': { schema: PromoRedeemSchema } }, required: true } },
+    responses: { 200: jsonResponse(PromoRedeemedSchema, 'The account, with what the code gave.') },
+  },
+);
+
 export const previewPlanChange = defineRoute(
   { group: 'billing.checkout' },
   {
@@ -585,6 +692,8 @@ export const BILLING_ROUTES = [
   checkout,
   getBillingOrder,
   startTrial,
+  checkPromoCode,
+  redeemPromoCode,
   previewPlanChange,
   changePlan,
   cancelPlan,

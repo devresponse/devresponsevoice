@@ -3,12 +3,12 @@
 import type { OrgTransaction } from '@devresponse/voice-contracts';
 import type { Catalog, PriceTerms } from '../catalog/catalog.ts';
 import { planTerms, priceTerms } from '../catalog/catalog.ts';
+import { discountView } from '../promos/views.ts';
 import { type BillingTransaction, scoped } from '../tables.ts';
 import { planRef, priceView } from '../views.ts';
 import type { PlanChange } from './changes.ts';
 import { openInvoice } from './invoices.ts';
-import { linesAmount, subscriptionLines } from './items.ts';
-import { liveSubscription, nextTerms } from './subscriptions.ts';
+import { chargeOf, discountOn, liveSubscription, nextTerms } from './subscriptions.ts';
 
 async function tierOf(db: BillingTransaction, catalog: Catalog, price: PriceTerms) {
   if (price.plan === null) throw new Error(`${price.id} buys no tier`);
@@ -23,7 +23,8 @@ export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
     const price = await priceTerms(db, catalog, row.price_id);
     const goesOn = !row.cancel_at_end;
     const late = row.status === 'late';
-    const amount = goesOn ? linesAmount(await subscriptionLines(db, catalog, nextTerms(row))) : null;
+    const amount = goesOn ? (await chargeOf(db, catalog, row, nextTerms(row))).amount : null;
+    const promo = await discountOn(db, row);
     const next = row.next_price_id === null ? null : await priceTerms(db, catalog, row.next_price_id);
     const end = row.period_end.toISOString();
     return {
@@ -32,6 +33,7 @@ export function subscriptionView(tx: OrgTransaction, catalog: Catalog) {
       renews_at: goesOn && !late ? end : null,
       ends_at: goesOn ? null : end,
       next_amount: amount === null ? null : { amount_minor: amount.amountMinor, currency: amount.currency },
+      discount: promo === null ? null : { ...discountView(promo), payments_left: row.discount_payments },
       next: next === null ? null : { price: priceView(next), plan: await tierOf(db, catalog, next), starts_at: end },
       late:
         !late || row.late_since === null

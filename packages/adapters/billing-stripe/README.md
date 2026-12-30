@@ -19,7 +19,7 @@
 
 - **A charge is a Stripe invoice**, whichever way it came: the payment on a page, a renewal, or a charge of ours. Each has a number, its tax, and a page to pay or print it. The payment behind it (`pi_…`) is what refunds and disputes name.
 - **An item is a Stripe price** whose lookup key is the item's ID (`starter-month-cad@1`). It is made the first time it is sold, or by `syncCatalog`. A price with another amount is reported and never sold.
-- **`checkout`** is a Stripe Checkout page for cards only. A monthly or yearly item starts a subscription; a pack is paid once. A discount is a coupon made for that one order: Stripe never holds a code of ours. `closeCheckout` expires the page.
+- **`checkout`** is a Stripe Checkout page for cards only. A monthly or yearly item starts a subscription; a pack is paid once. A discount is a coupon of its own, made for that one redemption: Stripe never holds a code of ours (QUESTIONS.md Q11). `closeCheckout` expires the page.
 - **`charge`** writes an invoice for our order, and pays it with the customer's card with nobody present. Our order's ID is on the invoice, so a repeated call finds it: also a day later, when Stripe has forgotten the idempotency key, and after a crash at any step. A refused card leaves the invoice open, with a page where the customer pays it.
 - **`renewals`**: Stripe renews subscriptions by itself. `set` writes what the next renewal charges, never with a proration (QUESTIONS.md Q4). `collect` pays an announced renewal now instead of an hour later.
 - **One card per customer.** A page saves the card on the subscription; the first `set` moves it to the customer, where Stripe's portal changes it (QUESTIONS.md Q3).

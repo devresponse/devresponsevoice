@@ -16,6 +16,8 @@ import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db
 import type { Kysely, Selectable } from 'kysely';
 import { ensureCatalog } from '../catalog/apply.ts';
 import type { PackTerms, PriceTerms } from '../catalog/catalog.ts';
+import { countAttempt, holdCode, holdForOrder, selectRedemption } from '../promos/codes.ts';
+import { covers, lessDiscount, type PromoTerms, type RedemptionRow, saleDiscount } from '../promos/terms.ts';
 import type { LimitsSnapshot } from '../service.ts';
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
 import { trialState } from '../trials.ts';
@@ -89,6 +91,7 @@ export async function insertOrder(
     subscriptionId?: string;
     fromPriceId?: string;
     thenPriceId?: string | null;
+    promoRedemptionId?: string | null;
   },
 ): Promise<OrderRow> {
   return db
@@ -103,6 +106,7 @@ export async function insertOrder(
       subscription_id: order.subscriptionId ?? null,
       from_price_id: order.fromPriceId ?? null,
       then_price_id: order.thenPriceId ?? null,
+      promo_redemption_id: order.promoRedemptionId ?? null,
       status: 'open',
       requested_by: order.by,
       provider: order.provider.id,
@@ -222,12 +226,24 @@ export interface CheckoutInput {
   returnUrl: string;
   /** The kit user who buys. */
   by: string;
+  /** What the person typed for a discount. */
+  promoCode?: string | undefined;
 }
 
 type Step =
   | { do: 'open'; order: OrderRow }
   | { do: 'close'; order: OrderRow }
   | { do: 'end'; subscription: SubscriptionRow };
+
+/** Why a code gives nothing with this purchase. */
+function refusePromo(terms: PromoTerms, price: PriceTerms | undefined): void {
+  if (terms.kind !== 'discount') {
+    throw new DomainError('invalid_input', 'This code takes nothing off a purchase. Use it by itself.');
+  }
+  if (price === undefined || !covers(terms, price)) {
+    throw new DomainError('invalid_input', "This code doesn't go with what you chose.");
+  }
+}
 
 /**
  * The page where the person pays for the item. One page per organization is open at a time: another
@@ -241,9 +257,19 @@ export async function checkout(
   const provider = sellingProvider(deps.adapters);
   await ensureCatalog(deps.db, deps.limits.catalog, deps.now());
   const limited = await atCheckoutLimit(deps.db, orgId, input.by, deps.now());
+  let promo: RedemptionRow | null = null;
+  if (input.promoCode !== undefined) {
+    await countAttempt(deps.db, orgId, input.by, deps.now());
+    promo = await holdCode(deps.db, orgId, {
+      code: input.promoCode,
+      by: input.by,
+      now: deps.now(),
+      refuse: (terms) => refusePromo(terms, deps.limits.catalog.price(input.item)),
+    });
+  }
   // Each round closes one page or ends one subscription; more than a few means somebody else is buying too.
   for (let round = 0; round < 5; round += 1) {
-    const step = await withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited }));
+    const step = await withOrg(deps.db, orgId, (tx) => nextStep(deps, tx, provider, { ...input, limited, promo }));
     if (step.do === 'open') return askProvider(deps.logger, () => openPage(deps, provider, step.order));
     if (step.do === 'end') await askProvider(deps.logger, () => endSubscription(deps, step.subscription, 'replaced'));
     else await askProvider(deps.logger, () => closePage(deps, step.order));
@@ -255,11 +281,12 @@ async function nextStep(
   deps: PaymentDeps,
   tx: OrgTransaction,
   provider: OpenProvider,
-  input: CheckoutInput & { limited: boolean },
+  input: CheckoutInput & { limited: boolean; promo: RedemptionRow | null },
 ): Promise<Step> {
   const snapshot = await deps.limits.snapshot(tx, { lock: true });
   const { account, now } = snapshot;
   const { orgId } = tx;
+  const { promo } = input;
   const item = itemOnSale(deps.limits, input.item, account.currency);
   return scoped(tx, async (db) => {
     const subscription = await liveSubscription(db, orgId);
@@ -282,6 +309,7 @@ async function nextStep(
         order.provider === provider.id &&
         order.mode === provider.mode &&
         order.return_url === input.returnUrl &&
+        order.promo_redemption_id === (promo?.id ?? null) &&
         (order.expires_at?.getTime() ?? 0) > now.getTime() + REUSE_MARGIN_MS,
     );
     if (same === undefined && input.limited) {
@@ -292,7 +320,10 @@ async function nextStep(
     }
     const other = open.find((order) => order !== same);
     if (other !== undefined) return { do: 'close', order: other };
-    if (same !== undefined) return { do: 'open', order: same };
+    if (same !== undefined) {
+      if (promo !== null) await holdForOrder(db, promo.id, same);
+      return { do: 'open', order: same };
+    }
     const lines =
       item.kind === 'pack'
         ? [{ item: soldPack(item.pack), quantity: 1 }]
@@ -301,13 +332,15 @@ async function nextStep(
       orgId,
       kind: item.kind,
       itemId: input.item,
-      amount: linesAmount(lines),
+      amount: lessDiscount(linesAmount(lines), promo === null ? null : saleDiscount(promo, promo.id, promo.payments)),
       by: input.by,
       provider,
       now,
       returnUrl: input.returnUrl,
       expiresAt: new Date(now.getTime() + BILLING_PAYMENTS.PAGE_OPEN_MS),
+      promoRedemptionId: promo?.id ?? null,
     });
+    if (promo !== null) await holdForOrder(db, promo.id, order);
     return { do: 'open', order };
   });
 }
@@ -321,14 +354,19 @@ async function openPage(
   if (order.page_url !== null) return { order, url: order.page_url };
   if (order.return_url === null || order.expires_at === null) throw new Error(`the order ${order.id} has no page`);
   const customerId = await savedCustomer(deps, provider, order.org_id, order.requested_by);
-  const lines = await withOrg(deps.db, order.org_id, (tx) =>
+  const { lines, discount } = await withOrg(deps.db, order.org_id, (tx) =>
     scoped(tx, async (db) => {
       if (order.kind === 'plan') {
-        return subscriptionLines(db, deps.limits.catalog, { priceId: order.item_id, extraNumbers: 0 });
+        const id = order.promo_redemption_id;
+        const promo = id === null ? null : await selectRedemption(db, order.org_id, id);
+        return {
+          lines: await subscriptionLines(db, deps.limits.catalog, { priceId: order.item_id, extraNumbers: 0 }),
+          discount: promo === null ? null : saleDiscount(promo, promo.id, promo.payments),
+        };
       }
       const pack = deps.limits.catalog.packs.find((one) => one.id === order.item_id);
       if (pack === undefined) throw new Error(`the catalog has no pack ${order.item_id}`);
-      return [{ item: soldPack(pack), quantity: 1 }];
+      return { lines: [{ item: soldPack(pack), quantity: 1 }], discount: null };
     }),
   );
   const page = await provider.checkout({
@@ -336,7 +374,7 @@ async function openPage(
     orgId: order.org_id,
     customerId,
     lines,
-    discount: null,
+    discount,
     tax: null,
     keepCard: false,
     returnUrl: withQuery(order.return_url, { order: order.id }),

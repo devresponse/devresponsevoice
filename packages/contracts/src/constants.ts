@@ -523,6 +523,25 @@ export const BILLING_PAYMENTS = {
 } as const;
 
 /**
+ * Promo codes (docs/design/billing-design.md, section 4). A checkout holds its code while its page is
+ * open, which is under the 24 hours the design gives it.
+ */
+export const BILLING_PROMOS = {
+  /** How long a code is held before its order exists. */
+  HELD_MS: 600_000,
+  /** "At most 10 attempts an hour per organization and 20 per person". */
+  ATTEMPTS_PER_HOUR: 10,
+  ATTEMPTS_PER_PERSON_PER_HOUR: 20,
+  ATTEMPTS_KEPT_MS: 86_400_000,
+  /** A discount leaves at least this much of each payment, in cents, or nothing at all: a card takes no less. */
+  LEAST_PAYMENT_MINOR: 100,
+  /** The most codes one request makes. */
+  CODES_PER_REQUEST: 100,
+  MOST_FREE_MONTHS: 12,
+  MOST_TRIAL_DAYS: 60,
+} as const;
+
+/**
  * 14.9: "Checkout limited to 10 an hour per organization, and the portal to 20"; 20 checkouts per person
  * (docs/design/billing-design.md, section 7).
  */

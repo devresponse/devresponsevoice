@@ -16,16 +16,22 @@ import {
 import { type VoiceDatabase, withOrg, withPlatform } from '@devresponse/voice-db';
 import { type Kysely, type Selectable, sql } from 'kysely';
 import { isSuspended } from '../account.ts';
-import { type PriceTerms, planTerms } from '../catalog/catalog.ts';
+import { type Catalog, type PriceTerms, planTerms, priceTerms } from '../catalog/catalog.ts';
 import { addMonths, localDate } from '../months.ts';
 import { addNotice } from '../notices.ts';
+import { selectRedemption } from '../promos/codes.ts';
+import { covers, lessDiscount, type RedemptionRow, saleDiscount } from '../promos/terms.ts';
 import type { BillingLimitsService, LimitsChange, LimitsSnapshot } from '../service.ts';
 import { type BillingDatabase, type BillingTransaction, type ChangeOf, scoped } from '../tables.ts';
 import { holdingProvider, type OpenProvider, type PaymentDeps } from './deps.ts';
-import { subscriptionLines } from './items.ts';
+import { linesAmount, subscriptionLines } from './items.ts';
 import { payBackSoon, refundUnusedTime } from './refunds.ts';
 
 const DAY_MS = 86_400_000;
+/** When the first reminder goes before a tier at no charge ends, and the second. */
+const FREE_REMINDER_MS = 3 * DAY_MS;
+const FREE_LAST_DAY_MS = DAY_MS;
+const remindBefore = (now: Date): Date => new Date(now.getTime() + FREE_REMINDER_MS);
 /** The most accounts one run of `billing.plans_due` sends; the rest wait for the next run. */
 export const PLANS_DUE_PER_RUN = 1_000;
 
@@ -114,6 +120,7 @@ type AccountChange = Partial<{
   paid_through: Date | null;
   past_due_since: Date | null;
   trial_ends_at: Date | null;
+  free_until: Date | null;
 }>;
 
 export async function changeAccount(db: BillingTransaction, orgId: OrgId, set: AccountChange): Promise<void> {
@@ -140,13 +147,47 @@ const onPrice = (price: PriceTerms) => {
  * there. When Free has started another month since, because the news came late, that month goes on as the
  * paid one, with the difference in credits.
  */
-export async function startPaidMonth(
+export function startPaidMonth(
   db: BillingTransaction,
   before: LimitsSnapshot,
   orgId: OrgId,
   bought: { price: PriceTerms; period: { start: Date; end: Date } },
 ): Promise<void> {
-  const { start, end } = bought.period;
+  return startMonth(db, before, orgId, bought.period, {
+    state: 'active',
+    ...onPrice(bought.price),
+    paid_through: bought.period.end,
+    free_until: null,
+  });
+}
+
+/**
+ * A tier at no charge, which a promo code gives (docs/design/billing-design.md, section 4): the same as
+ * a canceled plan that is paid through its last day, so it ends by itself.
+ */
+export function startFreeMonths(
+  db: BillingTransaction,
+  before: LimitsSnapshot,
+  orgId: OrgId,
+  given: { plan: { key: string; version: number }; period: { start: Date; end: Date } },
+): Promise<void> {
+  return startMonth(db, before, orgId, given.period, {
+    state: 'canceled',
+    plan_key: given.plan.key,
+    plan_version: given.plan.version,
+    price_id: null,
+    paid_through: given.period.end,
+    free_until: given.period.end,
+  });
+}
+
+async function startMonth(
+  db: BillingTransaction,
+  before: LimitsSnapshot,
+  orgId: OrgId,
+  { start }: { start: Date },
+  terms: AccountChange,
+): Promise<void> {
   const { cycleStart } = before.account;
   const monthEnd = addMonths(start, 1);
   const goesOn = start <= cycleStart;
@@ -158,12 +199,10 @@ export async function startPaidMonth(
     .execute();
   await endTrials(db, orgId, before.now);
   await changeAccount(db, orgId, {
-    state: 'active',
-    ...onPrice(bought.price),
+    ...terms,
     ...(goesOn ? {} : { cycle_start: start }),
     cycle_end: monthEnd,
     cycle_anchor: start,
-    paid_through: end,
     past_due_since: null,
     trial_ends_at: null,
   });
@@ -214,6 +253,7 @@ const ON_FREE: AccountChange = {
   price_id: null,
   paid_through: null,
   past_due_since: null,
+  free_until: null,
 };
 
 /** What else happens in the transaction that ends a subscription: the refunds of its unused time. */
@@ -282,23 +322,58 @@ export const nextTerms = (row: SubscriptionRow) => ({
   extraNumbers: row.next_extra_numbers ?? row.extra_numbers,
 });
 
+/** The promo code's discount on the subscription; null without one, and once it is over. */
+export async function discountOn(
+  db: BillingTransaction,
+  row: Pick<SubscriptionRow, 'org_id' | 'promo_redemption_id'>,
+): Promise<RedemptionRow | null> {
+  const id = row.promo_redemption_id;
+  return id === null ? null : selectRedemption(db, row.org_id, id);
+}
+
+/** What one payment by these terms charges: what is sold, and the discount that goes with this price. */
+export async function chargeOf(
+  db: BillingTransaction,
+  catalog: Catalog,
+  row: SubscriptionRow,
+  terms: { priceId: string; extraNumbers: number },
+) {
+  const lines = await subscriptionLines(db, catalog, terms);
+  const promo = await discountOn(db, row);
+  const goesWith = promo !== null && covers(promo, await priceTerms(db, catalog, terms.priceId));
+  const discount = goesWith ? saleDiscount(promo, promo.id, row.discount_payments) : null;
+  return { lines, discount, amount: lessDiscount(linesAmount(lines), discount) };
+}
+
+/** What is left of the discount after a payment with it; none without it, or on a price it doesn't go with. */
+export function discountAfter(
+  promoId: string | null,
+  payments: number | null,
+): { promo_redemption_id: string | null; discount_payments: number | null } {
+  if (promoId === null || (payments !== null && payments <= 1)) {
+    return { promo_redemption_id: null, discount_payments: null };
+  }
+  return { promo_redemption_id: promoId, discount_payments: payments === null ? null : payments - 1 };
+}
+
 /** Tells the provider what renews, when it has an older version. Answers whether it had to. */
 export async function sendTerms(deps: PaymentDeps, orgId: OrgId, id: string): Promise<boolean> {
   const found = await withOrg(deps.db, orgId, (tx) =>
     scoped(tx, async (db) => {
       const row = await subscriptionById(db, orgId, id);
       if (row === undefined || row.status === 'ended' || row.terms_sent >= row.terms_version) return null;
-      return { row, lines: await subscriptionLines(db, deps.limits.catalog, nextTerms(row)) };
+      return { row, ...(await chargeOf(db, deps.limits.catalog, row, nextTerms(row))) };
     }),
   );
   if (found === null || found.row.provider_subscription_id === null) return false;
-  const { row, lines } = found;
+  const { row, lines, discount } = found;
   const provider = holdingProvider(deps.adapters, row);
   if (provider?.renewals == null) throw new Error(`no provider here renews the subscription ${row.id}`);
   await provider.renewals.set(found.row.provider_subscription_id, {
     lines,
     cancel: row.cancel_at_end,
     paused: row.paused_at !== null,
+    discount,
   });
   // Changed again meanwhile, perhaps by a copy that has told the provider already: it may now hold these
   // older terms, so they are sent once more.
@@ -340,6 +415,7 @@ export async function plansDue(db: Kysely<VoiceDatabase>, now: Date, limit = PLA
           eb.or([
             eb('a.state', '=', 'past_due'),
             eb.and([eb('a.state', '=', 'canceled'), eb('a.paid_through', '<=', now)]),
+            eb.and([eb('a.state', '=', 'canceled'), eb('a.free_until', '<=', remindBefore(now))]),
             eb('s.late_since', '<=', new Date(now.getTime() - BILLING_PAYMENTS.LATE_ENDS_DAYS * DAY_MS)),
             eb.and([
               eb('s.id', 'is not', null),
@@ -421,6 +497,15 @@ export async function lookAtPlan(deps: PaymentDeps, orgId: OrgId): Promise<PlanL
       await scoped(tx, (db) => changeAccount(db, orgId, ON_FREE));
       await settleMonth(deps.limits, tx, before, 'plan_ended');
       return 'moved_to_free';
+    }
+    if (account.freeUntil !== null) {
+      const left = account.freeUntil.getTime() - now.getTime();
+      const kind = left <= FREE_LAST_DAY_MS ? 'free_plan_last_day' : 'free_plan_ending';
+      if (left > FREE_REMINDER_MS) return 'nothing';
+      const data = { plan: terms.name, ends_on: localDate(account.freeUntil, timeZone) };
+      const key = `free:${account.freeUntil.toISOString()}:${kind}`;
+      const isNew = await scoped(tx, (db) => addNotice(db, { orgId, kind, key, data, now }));
+      return isNew ? 'reminded' : 'nothing';
     }
     if (account.state !== 'past_due' || account.pastDueSince === null || account.plan === null) return 'nothing';
     const since = account.pastDueSince;

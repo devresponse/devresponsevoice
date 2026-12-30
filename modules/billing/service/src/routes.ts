@@ -23,6 +23,8 @@
 // /v1/ops/billing/provider: the catalog at the providers, and whether they answer (catalog/providers.ts).
 //
 // /v1/billing/trial and /v1/ops/billing/accounts/{org}/trial: the free trial (trials.ts).
+//
+// /v1/billing/promo-codes and /v1/ops/billing/promo-campaigns: promo codes (promos/).
 
 import {
   ApiProblem,
@@ -34,6 +36,7 @@ import {
   encodeCursor,
   etagOf,
   opsBilling,
+  opsPromos,
   services,
 } from '@devresponse/voice-api-kit';
 import { DomainError, type OrgTransaction, type ProviderMessage } from '@devresponse/voice-contracts';
@@ -56,6 +59,17 @@ import { checkout, orderView, selectOrder } from './payments/orders.ts';
 import { refundInvoice, refundView } from './payments/refunds.ts';
 import { liveSubscription } from './payments/subscriptions.ts';
 import { changeView, subscriptionView } from './payments/views.ts';
+import {
+  addCodes,
+  campaignsPage,
+  changeCampaign,
+  codesPage,
+  createCampaign,
+  disableCode,
+  redemptionsPage,
+} from './promos/campaigns.ts';
+import { checkCode, redeemCode } from './promos/redeem.ts';
+import { offerView } from './promos/views.ts';
 import type { BillingLimitsService, LimitsSnapshot } from './service.ts';
 import { scoped } from './tables.ts';
 import { startTrial, trialState } from './trials.ts';
@@ -103,11 +117,11 @@ async function ownAccount(limits: BillingLimitsService, tx: OrgTransaction) {
 
 routes.openapi(billing.checkout, async (c) => {
   const body = c.req.valid('json');
-  if (body.promo_code !== undefined) throw new DomainError('invalid_input', "This code can't be used.");
   const { order, url } = await checkout(paymentDeps(services(c)), c.get('orgId'), {
     item: body.item,
     returnUrl: returnPage(returnPagesOf(services(c)), body.return_url),
     by: c.get('caller').userId,
+    promoCode: body.promo_code,
   });
   return c.json({ order: orderView(order), url }, 200);
 });
@@ -118,6 +132,23 @@ routes.openapi(billing.getBillingOrder, async (c) => {
   const row = await withOrg(services(c).db, orgId, (tx) => scoped(tx, (db) => selectOrder(db, orgId, id)));
   if (row === undefined) throw new DomainError('not_found', 'This organization has no order with this id.');
   return c.json(orderView(row), 200);
+});
+
+routes.openapi(billing.checkPromoCode, async (c) => {
+  const body = c.req.valid('json');
+  const { db } = services(c);
+  const limits = limitsOf(services(c));
+  const ask = { code: body.code, item: body.item, by: c.get('caller').userId };
+  const { campaign, firstPayment } = await checkCode({ db, limits }, c.get('orgId'), ask);
+  return c.json(offerView(campaign, campaign.ends_at, firstPayment), 200);
+});
+
+routes.openapi(billing.redeemPromoCode, async (c) => {
+  const { db } = services(c);
+  const limits = limitsOf(services(c));
+  const use = { code: c.req.valid('json').code, by: c.get('caller').userId };
+  const { redemption, answer } = await redeemCode({ db, limits }, c.get('orgId'), use, (tx) => ownAccount(limits, tx));
+  return c.json({ account: answer, given: offerView(redemption, null, null) }, 200);
 });
 
 routes.openapi(billing.previewPlanChange, async (c) => {
@@ -410,6 +441,94 @@ routes.openapi(opsBilling.declineCreditGift, async (c) => {
   return c.json(await withOrg(services(c).db, org, (tx) => decideGift(limits, tx, decision)), 200);
 });
 
+// Promo codes, the operator's side --------------------------------------------------------------------
+
+const campaignDeps = (c: Parameters<typeof services>[0]) => {
+  const { db, now } = services(c);
+  return { db, now: now(), catalog: limitsOf(services(c)).catalog };
+};
+const dateOf = (time: string | undefined): Date | undefined => (time === undefined ? undefined : new Date(time));
+const nextOf = (page: { next: PagePosition | null }): string | null =>
+  page.next === null ? null : encodeCursor({ ...page.next });
+
+routes.openapi(opsPromos.listPromoCampaigns, async (c) => {
+  const query = c.req.valid('query');
+  const { db, now } = services(c);
+  const page = await campaignsPage(db, now(), { limit: query.limit, after: placeOf(query.cursor) });
+  return c.json({ items: page.items, next_cursor: nextOf(page) }, 200);
+});
+
+routes.openapi(opsPromos.createPromoCampaign, async (c) => {
+  const body = c.req.valid('json');
+  const campaign = await createCampaign(campaignDeps(c), {
+    name: body.name,
+    kind: body.kind,
+    percentOff: body.percent_off,
+    amountOff:
+      body.amount_off === undefined
+        ? undefined
+        : { amountMinor: body.amount_off.amount_minor, currency: body.amount_off.currency },
+    payments: body.payments,
+    plans: body.plans,
+    periods: body.periods,
+    credits: body.credits,
+    days: body.days,
+    plan: body.plan,
+    months: body.months,
+    newOnly: body.new_subscribers_only,
+    maxUses: body.max_uses,
+    usesPerOrg: body.uses_per_org,
+    startsAt: dateOf(body.starts_at),
+    endsAt: dateOf(body.ends_at),
+    by: c.get('caller').userId,
+  });
+  return c.json(campaign, 201);
+});
+
+routes.openapi(opsPromos.patchPromoCampaign, async (c) => {
+  const body = c.req.valid('json');
+  const campaign = await changeCampaign(campaignDeps(c), c.req.valid('param').id, {
+    endsAt: body.ends_at === null ? null : dateOf(body.ends_at),
+    maxUses: body.max_uses,
+    stopped: body.stopped,
+  });
+  return c.json(campaign, 200);
+});
+
+routes.openapi(opsPromos.listPromoCodes, async (c) => {
+  const query = c.req.valid('query');
+  const { db, now } = services(c);
+  const place = { limit: query.limit, after: placeOf(query.cursor) };
+  const page = await codesPage(db, now(), c.req.valid('param').id, place);
+  return c.json({ items: page.items, next_cursor: nextOf(page) }, 200);
+});
+
+routes.openapi(opsPromos.createPromoCodes, async (c) => {
+  const body = c.req.valid('json');
+  const items = await addCodes(campaignDeps(c), c.req.valid('param').id, {
+    code: body.code,
+    count: body.count,
+    orgId: body.org_id,
+    maxUses: body.max_uses,
+    by: c.get('caller').userId,
+  });
+  return c.json({ items }, 201);
+});
+
+routes.openapi(opsPromos.disablePromoCode, async (c) => {
+  const { id, code } = c.req.valid('param');
+  await disableCode(campaignDeps(c), id, code);
+  return c.body(null, 204);
+});
+
+routes.openapi(opsPromos.listPromoRedemptions, async (c) => {
+  const query = c.req.valid('query');
+  const { db, now } = services(c);
+  const place = { limit: query.limit, after: placeOf(query.cursor) };
+  const page = await redemptionsPage(db, now(), c.req.valid('param').id, place);
+  return c.json({ items: page.items, next_cursor: nextOf(page) }, 200);
+});
+
 /** The account as the operator's routes show it. */
 async function opsAccount(limits: BillingLimitsService, tx: OrgTransaction, options: { lock?: boolean } = {}) {
   const { snapshot, balance } = await limits.statement(tx, options);
@@ -444,7 +563,8 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
     const before = await lockedForChange(c, limits, tx);
     const { account } = before;
     const paid = await scoped(tx, (db) => liveSubscription(db, org));
-    if (paid !== undefined || !['free', 'managed', 'trial'].includes(account.state)) {
+    const isFree = ['free', 'managed', 'trial'].includes(account.state) || account.freeUntil !== null;
+    if (paid !== undefined || !isFree) {
       throw new DomainError(
         'conflict',
         'This organization has a paid subscription. End it first, then put the organization on a managed plan.',
@@ -468,6 +588,8 @@ routes.openapi(opsBilling.putManagedAccount, async (c) => {
           plan_key: null,
           plan_version: null,
           trial_ends_at: null,
+          paid_through: null,
+          free_until: null,
           managed_allowances: JSON.stringify(allowances),
           // Left out, the 30-minute default applies (14.3 "Call limit"; ManagedAccountPutSchema).
           call_limit_seconds: body.call_limit_seconds ?? null,

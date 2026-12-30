@@ -8,6 +8,8 @@ import { catalog } from '../src/catalog/catalog.ts';
 import { EnrolmentService } from '../src/enrolments.ts';
 import { giveCredits } from '../src/gifts.ts';
 import { sendPlan } from '../src/plan-roles.ts';
+import { addCodes, createCampaign } from '../src/promos/campaigns.ts';
+import { countAttempt, holdCode } from '../src/promos/codes.ts';
 import { accountSeed, clearLimits, type Harness, harness, seedAccount } from './helpers.ts';
 
 const database = useTestDatabase();
@@ -35,6 +37,8 @@ const TABLES = [
   'billing.invoices',
   'billing.refunds',
   'billing.disputes',
+  'billing.promo_redemptions',
+  'billing.promo_attempts',
 ] as const;
 
 let h: Harness;
@@ -113,6 +117,11 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
           .values({ org_id: ORG_A, ...at, customer_id: 'cus_iso' })
           .execute();
         const price_id = 'pro-month-cad@1';
+        const trial = { plan_key: 'pro', plan_version: 1, credits_milli: '0', started_by: 'usr_a' };
+        await trx
+          .insertInto('billing.trials')
+          .values({ id: 'trial_iso', org_id: ORG_A, ...trial, started_at: now, ends_at: later, ended_at: now })
+          .execute();
         await trx
           .insertInto('billing.subscriptions')
           .values({
@@ -149,6 +158,19 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
       }),
     );
 
+    const promos = { db: database.db, now: h.clock.now(), catalog };
+    const campaign = await createCampaign(promos, {
+      name: 'Launch',
+      kind: 'discount',
+      percentOff: 50,
+      newOnly: false,
+      usesPerOrg: 1,
+      by: 'usr_operator',
+    });
+    await addCodes(promos, campaign.id, { code: 'ISOLATION', count: 1, by: 'usr_operator' });
+    await countAttempt(database.db, ORG_A, 'usr_a', promos.now);
+    await holdCode(database.db, ORG_A, { code: 'ISOLATION', by: 'usr_a', now: promos.now, refuse: () => {} });
+
     // A used all its credits and raised its alerts; B is untouched.
     const counters = await database.driver.inTransaction(ORG_B, (tx) => h.limits.counters(tx));
     expect(counters).toMatchObject({
@@ -169,6 +191,10 @@ describe('BillingLimitsService: tenant isolation (AGENTS.md; 12)', () => {
 
     // As B, none of A's rows are visible, in any of the module's tables.
     for (const table of TABLES) {
+      const own = await database.driver.inTransaction(ORG_A, (tx) =>
+        inModule(tx, 'billing', (trx) => trx.selectFrom(table).select('org_id').execute()),
+      );
+      expect({ table, any: own.length > 0 }).toEqual({ table, any: true });
       const seen = await database.driver.inTransaction(ORG_B, (tx) =>
         inModule(tx, 'billing', (trx) => trx.selectFrom(table).select('org_id').where('org_id', '=', ORG_A).execute()),
       );

@@ -79,6 +79,7 @@ export const AUDIT_MODULES: Readonly<Record<RouteGroup, ModuleName>> = {
   'ops.events': 'webhooks',
   'ops.billing.catalog': 'billing',
   'ops.billing.accounts': 'billing',
+  'ops.billing.promos': 'billing',
   'ops.billing.margins': 'billing',
   'ops.billing.provider': 'billing',
 };

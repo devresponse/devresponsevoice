@@ -24,6 +24,7 @@ import {
   type ProviderRecord,
   type ProviderRecordKind,
   type ProviderRenewals,
+  type SaleDiscount,
   type SoldItem,
   type SubscriptionRecord,
 } from '../vendors/billing-provider.ts';
@@ -123,6 +124,8 @@ const NUMBER = item('extra-number-month-cad@1', 'Extra phone number', 'month', 3
 const PACK = item('pack-1000-cad@1', '1,000 AI credits', null, 2_000);
 
 const once = (sold: SoldItem) => ({ item: sold, quantity: 1 });
+/** Terms that go on as they were. */
+const KEEP = { cancel: false, paused: false, discount: null };
 
 /** Registers the contract's tests under `name`. */
 export function billingProviderContract(name: string, options: BillingProviderContractOptions): void {
@@ -277,12 +280,12 @@ export function billingProviderContract(name: string, options: BillingProviderCo
       test('a discount comes off the amount, in percent or as money', async (instance) => {
         const percent = await bought(instance, {
           lines: [once(PACK)],
-          discount: { name: 'TEN', off: { percent: 10 }, payments: 1 },
+          discount: { id: 'promo_ten', name: 'TEN', off: { percent: 10 }, payments: 1 },
         });
         expect(percent.charge.amount).toEqual(cad(1_800));
         const money = await bought(instance, {
           lines: [once(PACK)],
-          discount: { name: 'FIVE', off: { amount: cad(500) }, payments: 1 },
+          discount: { id: 'promo_five', name: 'FIVE', off: { amount: cad(500) }, payments: 1 },
         });
         expect(money.charge.amount).toEqual(cad(1_500));
       });
@@ -409,11 +412,11 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           const { subject, driver } = instance;
           const { subscription } = await subscribed(instance);
           const lines = [once(PRO), { item: NUMBER, quantity: 2 }];
-          const set = await renewalsOf(subject).set(subscription.id, { lines, cancel: false, paused: false });
+          const set = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines });
           expect(set.period).toEqual(subscription.period);
           expect(byItem(set)).toEqual({ [PRO.id]: 1, [NUMBER.id]: 2 });
           expect(await charges(subject)).toHaveLength(1);
-          const again = await renewalsOf(subject).set(subscription.id, { lines, cancel: false, paused: false });
+          const again = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines });
           expect(byItem(again)).toEqual(byItem(set));
           const renewed = await chargeRecord(subject, await driverMethod(driver, 'renew')(subscription.id));
           expect(renewed.amount).toEqual(cad(9_300));
@@ -426,7 +429,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
         async (instance) => {
           const { subject, driver } = instance;
           const { subscription } = await subscribed(instance);
-          const terms = { lines: [once(PRO_YEAR)], cancel: false, paused: false };
+          const terms = { ...KEEP, lines: [once(PRO_YEAR)] };
           const set = await renewalsOf(subject).set(subscription.id, terms);
           expect(set.period.end).toEqual(subscription.period.end);
           expect(set.status).toBe('active');
@@ -445,11 +448,11 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           const { subject, driver } = instance;
           const { subscription } = await subscribed(instance);
           const lines = [once(STARTER)];
-          const set = await renewalsOf(subject).set(subscription.id, { lines, cancel: true, paused: false });
+          const set = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines, cancel: true });
           expect([set.status, set.cancels, set.endedAt]).toEqual(['active', true, null]);
-          const back = await renewalsOf(subject).set(subscription.id, { lines, cancel: false, paused: false });
+          const back = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines });
           expect(back.cancels).toBe(false);
-          await renewalsOf(subject).set(subscription.id, { lines, cancel: true, paused: false });
+          await renewalsOf(subject).set(subscription.id, { ...KEEP, lines, cancel: true });
           expect(await driverMethod(driver, 'renew')(subscription.id)).toBeNull();
           const ended = await subscriptionRecord(subject, subscription.id);
           expect(ended.status).toBe('ended');
@@ -464,11 +467,11 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           const { subject, driver } = instance;
           const { subscription } = await subscribed(instance);
           const lines = [once(STARTER)];
-          const set = await renewalsOf(subject).set(subscription.id, { lines, cancel: false, paused: true });
+          const set = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines, paused: true });
           expect(set.paused).toBe(true);
           const charge = await driverMethod(driver, 'renew')(subscription.id);
           if (charge !== null) expect((await chargeRecord(subject, charge)).status).toBe('void');
-          const on = await renewalsOf(subject).set(subscription.id, { lines, cancel: false, paused: false });
+          const on = await renewalsOf(subject).set(subscription.id, { ...KEEP, lines });
           expect(on.paused).toBe(false);
         },
         'renewals',
@@ -518,7 +521,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
           expect(ended.status).toBe('ended');
           expect(ended.endedAt).not.toBeNull();
           await renewalsOf(subject).end(subscription.id);
-          const terms = { lines: [once(STARTER)], cancel: false, paused: false };
+          const terms = { ...KEEP, lines: [once(STARTER)] };
           expect(await failureOf(renewalsOf(subject).set(subscription.id, terms))).toBe('invalid_request');
         },
         'renewals',
@@ -543,7 +546,7 @@ export function billingProviderContract(name: string, options: BillingProviderCo
         'a discount for some payments comes off those, and no later one',
         async (instance) => {
           const { driver, subject } = instance;
-          const discount = { name: 'HALF', off: { percent: 50 }, payments: 2 };
+          const discount = { id: 'promo_half', name: 'HALF', off: { percent: 50 }, payments: 2 };
           const { charge, subscription } = await subscribed(instance, { discount });
           expect(charge.amount).toEqual(cad(1_850));
           const amounts: Money[] = [];
@@ -557,12 +560,38 @@ export function billingProviderContract(name: string, options: BillingProviderCo
       );
 
       test(
+        'new terms keep the discount they name, take it off without one, and put it back for what is left of it',
+        async (instance) => {
+          const { driver, subject } = instance;
+          const lines = [once(STARTER)];
+          const half = { id: 'promo_kept', name: 'HALF', off: { percent: 50 } };
+          const { subscription } = await subscribed(instance, { discount: { ...half, payments: 4 } });
+          const renewed = async (): Promise<Money> => {
+            const id = (await driverMethod(driver, 'renew')(subscription.id)) ?? '';
+            return (await renewalsOf(subject).collect(id)).amount;
+          };
+          const set = (discount: SaleDiscount | null) =>
+            renewalsOf(subject).set(subscription.id, { ...KEEP, lines, discount });
+          await set({ ...half, payments: 3 });
+          expect(await renewed()).toEqual(cad(1_850));
+          await set(null);
+          expect(await renewed()).toEqual(STARTER.amount);
+          await set({ ...half, payments: 2 });
+          await set({ ...half, payments: 2 });
+          expect(await renewed()).toEqual(cad(1_850));
+          await set({ ...half, payments: 1 });
+          expect([await renewed(), await renewed()]).toEqual([cad(1_850), STARTER.amount]);
+        },
+        'renewals',
+      );
+
+      test(
         'a first payment of nothing starts the subscription all the same, with a card on file',
         async (instance) => {
           const { driver, subject } = instance;
           const { page, request } = await opened(instance, {
             lines: [once(STARTER)],
-            discount: { name: 'FREE', off: { percent: 100 }, payments: 1 },
+            discount: { id: 'promo_free', name: 'FREE', off: { percent: 100 }, payments: 1 },
           });
           await driver.pay(page.checkoutId);
           const checkout = await checkoutRecord(subject, page.checkoutId);

@@ -50,6 +50,7 @@ export interface BillingAccountsTable {
   trial_ends_at: ColumnType<Date | null, Date | null | undefined, Date | null>;
   paid_through: ColumnType<Date | null, Date | null | undefined, Date | null>;
   credited_cycle: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  free_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
 }
 
 export interface BillingPeriodsTable {
@@ -155,6 +156,16 @@ export interface BillingTables {
   };
   'billing.refunds': WithNumbers<Generated_['billing.refunds'], 'amount_minor', 'total_minor'>;
   'billing.disputes': WithNumbers<Generated_['billing.disputes'], 'total_minor'>;
+  'billing.promo_campaigns': WithNumbers<
+    Generated_['billing.promo_campaigns'],
+    never,
+    'amount_off_minor' | 'credits_milli'
+  >;
+  'billing.promo_redemptions': WithNumbers<
+    Generated_['billing.promo_redemptions'],
+    never,
+    'amount_off_minor' | 'credits_milli'
+  >;
 }
 
 /** Every table, with this package's own typed as above (core.orgs as generated). */

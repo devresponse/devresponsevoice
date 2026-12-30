@@ -775,6 +775,28 @@ describe("the operator's connector", () => {
   );
 
   it(
+    'starts and stops a promo campaign, and lists who used its codes',
+    async () => {
+      const terms = { name: 'Launch', kind: 'discount', percent_off: 50, payments: 3 };
+      const preview = await ask(client, 'save_promo_code', {
+        steps: [{ action: 'createPromoCampaign', ...terms }],
+        idempotency_key: 'promo-0001',
+      });
+      expect(preview).toMatchObject({ needs_confirmation: true });
+      const { id } = (await run('save_promo_code', 'createPromoCampaign', terms)).data;
+      const made = await run('save_promo_code', 'createPromoCodes', { id, code: 'connector-50' });
+      expect(made.data.items).toMatchObject([{ code: 'CONNECTOR50' }]);
+      expect((await run('list_promo_codes', 'listPromoCampaigns')).data.items).toMatchObject([{ id, codes: 1 }]);
+      const codes = await run('list_promo_codes', 'listPromoCodes', { id });
+      await run('save_promo_code', 'disablePromoCode', { id, code: codes.data.items[0].id });
+      expect((await run('list_promo_codes', 'listPromoRedemptions', { id })).data.items).toEqual([]);
+      const stopped = await run('save_promo_code', 'patchPromoCampaign', { id, stopped: true });
+      expect(stopped.data.stopped_at).not.toBe(null);
+    },
+    LONG,
+  );
+
+  it(
     'runs checks, jobs and vendor switches, and says why one is refused',
     async () => {
       await run('run_check', 'resyncSearchIndex', { id: ORG });
