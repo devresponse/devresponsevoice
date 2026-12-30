@@ -655,6 +655,26 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/billing/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start the free trial: no card, once per business
+         * @description Refused with `conflict` while the business's claim isn't final, when the business had its trial, and on a paid or agreed tier: `trial.status` of the account says which.
+         */
+        post: operations["startTrial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/call-tasks": {
         parameters: {
             query?: never;
@@ -2194,6 +2214,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/v1/ops/billing/accounts/{org}/trial": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Give an organization on Free a trial, with a reason */
+        post: operations["startOpsTrial"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/ops/billing/catalog": {
         parameters: {
             query?: never;
@@ -2888,6 +2925,27 @@ export type paths = {
         patch: operations["patchOrg"];
         trace?: never;
     };
+    "/v1/orgs/{id}/enrolment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tier, limits and trial of an organization the product enrolled */
+        get: operations["getEnrolment"];
+        /**
+         * Say that an organization stands for a business the product verified, and open its account
+         * @description The organization is in AUTH already and active there. Its account opens on Free. `conflict` when the organization is enrolled for another business or by another product.
+         */
+        put: operations["putEnrolment"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/services": {
         parameters: {
             query?: never;
@@ -3367,6 +3425,11 @@ export type components = {
              * @description A payment failed: the tier is kept until then, and outbound calls pause at once.
              */
             grace_ends_at: string | null;
+            /**
+             * Format: date-time
+             * @description The business's claim is final then. Until that time the organization sets everything up on Free: the trial, buying, phone numbers and outbound calls wait. Null when nothing waits.
+             */
+            held_until: string | null;
             /** @description Null on an agreed tier. */
             limits: {
                 agents: number;
@@ -3400,6 +3463,7 @@ export type components = {
             state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
             /** @description The organization is suspended: nothing may use credits. */
             suspended: boolean;
+            trial: components["schemas"]["TrialOffer"];
             /** Format: date-time */
             trial_ends_at: string | null;
             usage: components["schemas"]["BillingMonthUsage"];
@@ -5069,6 +5133,51 @@ export type components = {
             /** @description Pass as `cursor` for the next page; null on the last page. */
             next_cursor: string | null;
         };
+        /** @description A business another product verified, and the account it has in Voice. */
+        Enrolment: {
+            business: string;
+            /** Format: date-time */
+            claim_final_at: string | null;
+            /** @description Null on an agreed tier: no limit. */
+            limits: {
+                agents: number;
+                /** @description Messages posted on AlloPages each month. AlloPages counts them. */
+                directory_posts: number;
+                knowledge_mb: number;
+                /** @description Phone numbers the price includes. */
+                phone_numbers: number;
+            } | null;
+            org_id: string;
+            /** @description The tier whose terms apply now. */
+            plan: {
+                key: string;
+                name: string;
+                version: number;
+            };
+            /** @enum {string} */
+            state: "free" | "trial" | "managed" | "active" | "past_due" | "canceled";
+            trial: components["schemas"]["TrialOffer"];
+            /** @description The newest version Voice has. */
+            version: number;
+        };
+        EnrolmentPut: {
+            /** @description The business as the product knows it, for good: it has one free trial, whoever holds its claim. */
+            business: string;
+            /**
+             * Format: date-time
+             * @description When the claim is final; null once it is. Until then the trial and buying wait.
+             */
+            claim_final_at: string | null;
+            /** @description Used when the organization is new to Voice; its own setting afterwards. */
+            locale: string;
+            /**
+             * @description Used when the organization is new to Voice; its own setting afterwards.
+             * @example America/Toronto
+             */
+            timezone: string;
+            /** @description Grows with every change. An older one, or the same again, changes nothing. */
+            version: number;
+        };
         /** @description What the organization may use now. The features are texts, email, contacts, webhooks, outbound, campaigns, own_keys, one_time_codes; the list may grow. A person needs their own permission besides. */
         Entitlements: {
             call_limit_seconds: number;
@@ -5615,7 +5724,7 @@ export type components = {
             /** @description The organization this request works on: the token's own, or the one DR-Act-As names. */
             org_id: string;
             /** @description The voice.* permissions in the token. */
-            permissions: ("voice.calls.read" | "voice.calls.manage" | "voice.agents.manage" | "voice.knowledge.manage" | "voice.outbound.manage" | "voice.credentials.manage" | "voice.billing.read" | "voice.billing.manage" | "voice.ops.read" | "voice.ops.manage")[];
+            permissions: ("voice.calls.read" | "voice.calls.manage" | "voice.agents.manage" | "voice.knowledge.manage" | "voice.outbound.manage" | "voice.credentials.manage" | "voice.billing.read" | "voice.billing.manage" | "voice.enrolments.manage" | "voice.ops.read" | "voice.ops.manage")[];
             token: {
                 /** Format: date-time */
                 expires_at: string;
@@ -5905,6 +6014,14 @@ export type components = {
                 voice_minutes: number;
             };
             outbound_allowed?: boolean;
+        };
+        /** @description One more trial for an organization on Free, whose business had its own. */
+        OpsTrialPost: {
+            /** @description The usual trial's credits when left out. */
+            credits?: number;
+            /** @description The usual trial's days when left out. */
+            days?: number;
+            reason: string;
         };
         OpsUsage: {
             lines: {
@@ -6225,6 +6342,24 @@ export type components = {
             name: string;
             phone: string;
         };
+        /** @description The free trial, once per business. `/v1/billing/plans` says what it gives. */
+        TrialOffer: {
+            /**
+             * Format: date-time
+             * @description When a waiting trial may start.
+             */
+            available_from: string | null;
+            /**
+             * Format: date-time
+             * @description When the running trial ends.
+             */
+            ends_at: string | null;
+            /**
+             * @description `waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one.
+             * @enum {string}
+             */
+            status: "waiting" | "available" | "running" | "used" | "unavailable";
+        };
         TwilioCredentialPut: {
             account_sid: string;
             auth_token: string;
@@ -6316,7 +6451,7 @@ export type components = {
             created_at: string;
             enabled: boolean;
             /** @description The events sent; empty sends every webhook event. */
-            events: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
+            events: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.trial_ending" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
             id: string;
             /** @description The signing secret is shown whole only when the endpoint is created. */
             secret_last4: string;
@@ -6327,7 +6462,7 @@ export type components = {
         };
         WebhookCreate: {
             enabled?: boolean;
-            events?: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
+            events?: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.trial_ending" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
             /**
              * Format: uri
              * @description An https URL.
@@ -6339,7 +6474,7 @@ export type components = {
             created_at: string;
             enabled: boolean;
             /** @description The events sent; empty sends every webhook event. */
-            events: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
+            events: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.trial_ending" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
             id: string;
             /** @description The Standard Webhooks signing secret. Shown once. */
             secret: string;
@@ -6356,7 +6491,7 @@ export type components = {
             created_at: string;
             event_id: string;
             /** @enum {string} */
-            event_type: "call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress";
+            event_type: "call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.trial_ending" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress";
             id: string;
             last_status_code: number | null;
             /** Format: date-time */
@@ -6376,7 +6511,7 @@ export type components = {
         };
         WebhookPatch: {
             enabled?: boolean;
-            events?: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
+            events?: ("call.started" | "call.updated" | "call.turn" | "call.ended" | "call.transfer_failed" | "call_task.updated" | "call_task.skipped" | "call_task.completed" | "message.created" | "appointment.created" | "appointment.changed" | "appointment.cancelled" | "appointment.change_requested" | "campaign.progress" | "campaign.completed" | "consent.changed" | "credential.invalid" | "knowledge_document.created" | "knowledge_document.progress" | "knowledge_document.ready" | "knowledge_document.failed" | "knowledge_document.updated" | "knowledge_document.deleted" | "billing.plan_changed" | "billing.allowance_80" | "billing.allowance_exhausted" | "billing.cap_reached" | "billing.trial_ending" | "billing.past_due" | "billing.invoice_paid" | "vendor.failover" | "vendor.switched_back" | "job.dead" | "search_index.progress")[];
             /**
              * Format: uri
              * @description An https URL.
@@ -9497,6 +9632,83 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BillingPortal"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    startTrial: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The account, on its trial. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BillingAccount"];
                 };
             };
             /** @description No token, or an invalid or expired one. */
@@ -18763,6 +18975,89 @@ export interface operations {
             };
         };
     };
+    startOpsTrial: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsTrialPost"];
+            };
+        };
+        responses: {
+            /** @description The account, on its trial. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsBillingAccount"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     getOpsCatalog: {
         parameters: {
             query?: never;
@@ -21951,6 +22246,144 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Org"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getEnrolment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The enrolment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrolment"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    putEnrolment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EnrolmentPut"];
+            };
+        };
+        responses: {
+            /** @description The enrolment, and the account it opened. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Enrolment"];
                 };
             };
             /** @description No token, or an invalid or expired one. */

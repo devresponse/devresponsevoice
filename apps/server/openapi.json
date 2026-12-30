@@ -64,6 +64,7 @@
                 "voice.credentials.manage",
                 "voice.billing.read",
                 "voice.billing.manage",
+                "voice.enrolments.manage",
                 "voice.ops.read",
                 "voice.ops.manage"
               ]
@@ -1496,6 +1497,17 @@
             ],
             "format": "date-time"
           },
+          "trial": {
+            "$ref": "#/components/schemas/TrialOffer"
+          },
+          "held_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The business's claim is final then. Until that time the organization sets everything up on Free: the trial, buying, phone numbers and outbound calls wait. Null when nothing waits."
+          },
           "grace_ends_at": {
             "type": [
               "string",
@@ -1527,6 +1539,8 @@
           "limits",
           "call_limit_seconds",
           "trial_ends_at",
+          "trial",
+          "held_until",
           "grace_ends_at",
           "paid_until"
         ]
@@ -1673,6 +1687,44 @@
           "emails_sent",
           "emails_received"
         ]
+      },
+      "TrialOffer": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "available",
+              "running",
+              "used",
+              "unavailable"
+            ],
+            "description": "`waiting`: the business's claim isn't final yet. `available`: it may start. `running`: until `ends_at`. `used`: the business had its one trial. `unavailable`: the organization has a paid tier or an agreed one."
+          },
+          "available_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a waiting trial may start."
+          },
+          "ends_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the running trial ends."
+          }
+        },
+        "required": [
+          "status",
+          "available_from",
+          "ends_at"
+        ],
+        "description": "The free trial, once per business. `/v1/billing/plans` says what it gives."
       },
       "BillingCredits": {
         "type": "object",
@@ -2903,6 +2955,32 @@
           "paid_until",
           "allowances"
         ]
+      },
+      "OpsTrialPost": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "description": "The usual trial's days when left out."
+          },
+          "credits": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 5000,
+            "description": "The usual trial's credits when left out."
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "description": "One more trial for an organization on Free, whose business had its own."
       },
       "CreditGift": {
         "type": "object",
@@ -6347,6 +6425,151 @@
             }
           }
         }
+      },
+      "Enrolment": {
+        "type": "object",
+        "properties": {
+          "org_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "business": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "The newest version Voice has."
+          },
+          "claim_final_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "free",
+              "trial",
+              "managed",
+              "active",
+              "past_due",
+              "canceled"
+            ]
+          },
+          "plan": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": 0
+              }
+            },
+            "required": [
+              "key",
+              "name",
+              "version"
+            ],
+            "description": "The tier whose terms apply now."
+          },
+          "limits": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "agents": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "knowledge_mb": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "phone_numbers": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Phone numbers the price includes."
+              },
+              "directory_posts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Messages posted on AlloPages each month. AlloPages counts them."
+              }
+            },
+            "required": [
+              "agents",
+              "knowledge_mb",
+              "phone_numbers",
+              "directory_posts"
+            ],
+            "description": "Null on an agreed tier: no limit."
+          },
+          "trial": {
+            "$ref": "#/components/schemas/TrialOffer"
+          }
+        },
+        "required": [
+          "org_id",
+          "business",
+          "version",
+          "claim_final_at",
+          "state",
+          "plan",
+          "limits",
+          "trial"
+        ],
+        "description": "A business another product verified, and the account it has in Voice."
+      },
+      "EnrolmentPut": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "integer",
+            "exclusiveMinimum": 0,
+            "description": "Grows with every change. An older one, or the same again, changes nothing."
+          },
+          "business": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The business as the product knows it, for good: it has one free trial, whoever holds its claim."
+          },
+          "claim_final_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the claim is final; null once it is. Until then the trial and buying wait."
+          },
+          "timezone": {
+            "type": "string",
+            "example": "America/Toronto",
+            "description": "Used when the organization is new to Voice; its own setting afterwards."
+          },
+          "locale": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\\d{3}))?$",
+            "description": "Used when the organization is new to Voice; its own setting afterwards."
+          }
+        },
+        "required": [
+          "version",
+          "business",
+          "claim_final_at",
+          "timezone",
+          "locale"
+        ]
       },
       "OpsOrgPage": {
         "type": "object",
@@ -11476,6 +11699,7 @@
                 "billing.allowance_80",
                 "billing.allowance_exhausted",
                 "billing.cap_reached",
+                "billing.trial_ending",
                 "billing.past_due",
                 "billing.invoice_paid",
                 "vendor.failover",
@@ -11556,6 +11780,7 @@
                 "billing.allowance_80",
                 "billing.allowance_exhausted",
                 "billing.cap_reached",
+                "billing.trial_ending",
                 "billing.past_due",
                 "billing.invoice_paid",
                 "vendor.failover",
@@ -11638,6 +11863,7 @@
                 "billing.allowance_80",
                 "billing.allowance_exhausted",
                 "billing.cap_reached",
+                "billing.trial_ending",
                 "billing.past_due",
                 "billing.invoice_paid",
                 "vendor.failover",
@@ -11697,6 +11923,7 @@
                 "billing.allowance_80",
                 "billing.allowance_exhausted",
                 "billing.cap_reached",
+                "billing.trial_ending",
                 "billing.past_due",
                 "billing.invoice_paid",
                 "vendor.failover",
@@ -11775,6 +12002,7 @@
               "billing.allowance_80",
               "billing.allowance_exhausted",
               "billing.cap_reached",
+              "billing.trial_ending",
               "billing.past_due",
               "billing.invoice_paid",
               "vendor.failover",
@@ -15788,6 +16016,119 @@
         }
       }
     },
+    "/v1/billing/trial": {
+      "post": {
+        "operationId": "startTrial",
+        "tags": [
+          "Billing"
+        ],
+        "summary": "Start the free trial: no card, once per business",
+        "description": "Refused with `conflict` while the business's claim isn't final, when the business had its trial, and on a paid or agreed tier: `trial.status` of the account says which.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "billing.checkout",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "read_only",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account, on its trial.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BillingAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/billing/credits": {
       "get": {
         "operationId": "getBillingCredits",
@@ -16553,6 +16894,139 @@
           },
           "403": {
             "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/billing/accounts/{org}/trial": {
+      "post": {
+        "operationId": "startOpsTrial",
+        "tags": [
+          "Operator billing"
+        ],
+        "summary": "Give an organization on Free a trial, with a reason",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "ops.billing.accounts",
+          "rule": {
+            "kind": "all",
+            "permissions": [
+              "voice.ops.manage",
+              "voice.billing.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "org",
+            "in": "path"
+          },
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255,
+              "pattern": "^[\\x21-\\x7E]+$",
+              "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer."
+            },
+            "required": true,
+            "description": "Unique per request, such as a UUID. A retry with the same key and body gets the first answer.",
+            "name": "idempotency-key",
+            "in": "header"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpsTrialPost"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account, on its trial.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpsBillingAccount"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A request with this Idempotency-Key is still running.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -25424,6 +25898,213 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Org"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orgs/{id}/enrolment": {
+      "put": {
+        "operationId": "putEnrolment",
+        "tags": [
+          "Enrolments"
+        ],
+        "summary": "Say that an organization stands for a business the product verified, and open its account",
+        "description": "The organization is in AUTH already and active there. Its account opens on Free. `conflict` when the organization is enrolled for another business or by another product.",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "enrolments",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.enrolments.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EnrolmentPut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The enrolment, and the account it opened.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrolment"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No token, or an invalid or expired one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The token lacks the permissions this request needs.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The request failed validation, or a header is missing or malformed; see errors.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this token source; see Retry-After.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Any other error, as problem+json.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getEnrolment",
+        "tags": [
+          "Enrolments"
+        ],
+        "summary": "The tier, limits and trial of an organization the product enrolled",
+        "security": [
+          {
+            "kitToken": []
+          }
+        ],
+        "x-voice-scope": {
+          "group": "enrolments",
+          "rule": {
+            "kind": "any",
+            "permissions": [
+              "voice.enrolments.manage"
+            ]
+          },
+          "act_as": "refused",
+          "act_as_rule": null
+        },
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "required": true,
+            "name": "id",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The enrolment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Enrolment"
                 }
               }
             }
