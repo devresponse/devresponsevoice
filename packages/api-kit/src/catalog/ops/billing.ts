@@ -458,7 +458,7 @@ export const refundOpsInvoice = defineRoute(
 export const MarginsSchema = z
   .object({
     cycle: z.iso.date(),
-    orgs: z.array(z.object({ org_id: Id, revenue: Money, cost: Money, margin: Money })),
+    orgs: z.array(z.object({ org_id: Id, org_name: z.string(), revenue: Money, cost: Money, margin: Money })),
   })
   .meta({ id: 'Margins' });
 
