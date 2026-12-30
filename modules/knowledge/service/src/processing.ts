@@ -10,6 +10,9 @@
 // - A failure is a DocFailure with its 7.7 code. A final one fails the document at once; a retryable
 //   one is recorded as the last error and thrown, so the job retries it, and on the job's last attempt
 //   it fails the document, which `…/reprocess` may then queue again.
+// - A failing embedder doesn't hold a document back: its chunks are saved by keyword only, it becomes
+//   ready with a warning, and the organization's re-embed adds the vectors once the embedder answers
+//   (QUESTIONS.md Q43). Only while an external index is the active one is it a retryable failure.
 // - The parser's kills are counted on the row (`parse_kills`): at PARSER_LIMITS.KILLS_BEFORE_FAILURE
 //   the document fails as `parse_limit_exceeded` and is never tried again (document-extractor.ts).
 
@@ -72,12 +75,20 @@ const MESSAGES: Record<DocErrorCode, string> = {
   no_extractable_text: 'No text could be found in the file.',
   content_too_large: 'The file holds more text than one document may. Split it into smaller files.',
   malware_detected: 'The file was refused by the malware check.',
-  ocr_failed: 'Reading the scanned pages failed. It will be tried again.',
-  embedding_unavailable: 'The search service could not process the text. It will be tried again.',
-  search_index_sync_failed: 'The document could not be added to search. It will be tried again.',
-  processing_timeout: 'Reading the file took too long. It will be tried again.',
-  internal_error: 'Something went wrong while processing the file. It will be tried again.',
+  ocr_failed: 'Reading the scanned pages failed.',
+  embedding_unavailable: 'The search service could not process the text.',
+  search_index_sync_failed: 'The document could not be added to search.',
+  processing_timeout: 'Reading the file took too long.',
+  internal_error: 'Something went wrong while processing the file.',
 };
+
+/** What a retryable failure's message adds: while the job retries it, and once its retries are used up. */
+const RETRYING = ' It will be tried again.';
+const RETRIES_USED_UP = ' Try again, or upload the file again.';
+
+/** On a document whose chunks lack some vectors (QUESTIONS.md Q43). The re-embed takes it off. */
+export const KEYWORD_ONLY_WARNING =
+  'The agent finds this document by its words only for now. Search by meaning is added once the search service answers.';
 
 /** A processing failure with its 7.7 code and the stage it happened in. */
 export class DocFailure extends Error {
@@ -280,14 +291,19 @@ function filePrefix(row: DocRow): string {
   return row.file_prefix;
 }
 
-/** Embeds the chunks in batches, all with one embedder, reporting progress (7.6 "What we send"). */
-async function embed(
-  s: Services,
-  ref: DocumentRef,
-  chunks: readonly Chunk[],
-  attempt: Attempt,
-): Promise<{ fingerprint: string; vectors: number[][] }> {
-  const vectors: number[][] = [];
+/** The chunks' vectors, in their order, null where the embedder failed (QUESTIONS.md Q43). */
+interface Embedded {
+  fingerprint: string;
+  vectors: Array<number[] | null>;
+}
+
+/**
+ * Embeds the chunks in batches, all with one embedder, reporting progress (7.6 "What we send"). When the
+ * embedder fails, the chunks left go without a vector, unless the document has to be confirmed in an
+ * external index, which takes a chunk only with its vector.
+ */
+async function embed(s: Services, ref: DocumentRef, chunks: readonly Chunk[], attempt: Attempt): Promise<Embedded> {
+  const vectors: Embedded['vectors'] = [];
   let fingerprint: string | null = null;
   for (let at = 0; at < chunks.length; at += EMBED_BATCH) {
     checkSignal(attempt.signal, 'embedding');
@@ -303,7 +319,18 @@ async function embed(
         { orgId: ref.orgId },
       );
     } catch (error) {
-      throw new DocFailure('embedding_unavailable', 'embedding', { cause: error });
+      checkSignal(attempt.signal, 'embedding');
+      if (await withKnowledge(s.db, ref.orgId, (tx) => waitsForExternalIndex(s, tx))) {
+        throw new DocFailure('embedding_unavailable', 'embedding', { cause: error });
+      }
+      attempt.logger.warn('document saved by keyword only', {
+        document: ref.documentId,
+        cause: error instanceof VendorError ? error.kind : undefined,
+      });
+      return {
+        fingerprint: fingerprint ?? s.adapters.adapterFor('embeddings').fingerprint,
+        vectors: chunks.map((_, i) => vectors[i] ?? null),
+      };
     }
     if (fingerprint !== null && batch.fingerprint !== fingerprint) {
       // The embeddings switched mid-document: vectors of two models can't share a generation.
@@ -329,8 +356,9 @@ const INSERT_BATCH = 500;
  * Saves the chunks and their vectors and makes the document ready, in one transaction that re-checks
  * it is still processing (7.7 "Processing writes re-check the document's status"). The chunks replace
  * any an earlier run saved. Each live generation gets every chunk: with its vector when the
- * generation holds this embedder's vectors, by keyword only otherwise (7.6 "Generations"), and then
- * the organization's re-embed is queued, which fills the generation of the active embedder.
+ * generation holds this embedder's vectors, by keyword only otherwise (7.6 "Generations") or when the
+ * embedder failed (Q43), and then the organization's re-embed is queued, which fills the generation of
+ * the active embedder.
  *
  * External indexes get the change through the outbox, in the same transaction: the removal of the
  * chunks an earlier run saved, then an upsert of each new chunk in every external space of a
@@ -343,7 +371,7 @@ async function save(
   ref: DocumentRef,
   file: ExtractionFile,
   chunks: readonly Chunk[],
-  embedded: { fingerprint: string; vectors: number[][] },
+  embedded: Embedded,
   queueFill: Attempt['queueFill'],
 ): Promise<'ready' | 'indexing' | null> {
   return withKnowledge(s.db, ref.orgId, async (tx) => {
@@ -375,31 +403,39 @@ async function save(
         )
         .execute();
       for (const generation of generations) {
-        const withVectors = generation.fingerprint === embedded.fingerprint;
+        const holds = generation.fingerprint === embedded.fingerprint;
         await db
           .insertInto('knowledge.vectors')
           .values(
-            slice.map((_, i) => ({
-              org_id: ref.orgId,
-              chunk_id: ids[at + i] as string,
-              generation: generation.generation,
-              fingerprint: generation.fingerprint,
-              embedding: withVectors ? vectorText(embedded.vectors[at + i] as number[]) : null,
-            })),
+            slice.map((_, i) => {
+              const vector = holds ? (embedded.vectors[at + i] ?? null) : null;
+              return {
+                org_id: ref.orgId,
+                chunk_id: ids[at + i] as string,
+                generation: generation.generation,
+                fingerprint: generation.fingerprint,
+                embedding: vector === null ? null : vectorText(vector),
+              };
+            }),
           )
           .execute();
       }
     }
-    if (generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) await queueFill(tx);
+    const withVector = ids.filter((_, i) => embedded.vectors[i] !== null);
+    const keywordOnly = withVector.length < ids.length;
+    if (keywordOnly || generations.some((generation) => generation.fingerprint !== embedded.fingerprint)) {
+      await queueFill(tx);
+    }
     const queued = await queueUpserts(
       s.jobs.send,
       tx,
-      ids.map((chunkId) => ({ chunkId, docKey: ref.documentId })),
+      withVector.map((chunkId) => ({ chunkId, docKey: ref.documentId })),
       generations
         .filter((generation) => generation.fingerprint === embedded.fingerprint)
         .map((generation) => generation.generation),
     );
-    const counted = { error: null, warnings: file.warnings, chunk_count: chunks.length };
+    const warnings = keywordOnly ? [...file.warnings, KEYWORD_ONLY_WARNING] : file.warnings;
+    const counted = { error: null, warnings, chunk_count: chunks.length };
     if (await waitsForExternalIndex(s, tx)) {
       await updateDocument(tx, ref.documentId, { ...counted, stage: 'indexing', progress: 100 });
       // The sync confirms it; the upserts queued it already unless no space holds its vectors (a re-embed).
@@ -551,8 +587,9 @@ async function handled(
       });
     }
     const stage = failure.stage;
-    const docError = { code: failure.code, message: failure.message, retryable: failure.retryable, stage };
     const final = !failure.retryable || attempt.last;
+    const next = failure.retryable ? (final ? RETRIES_USED_UP : RETRYING) : '';
+    const docError = { code: failure.code, message: `${failure.message}${next}`, retryable: failure.retryable, stage };
     const settled = await withKnowledge(s.db, ref.orgId, async (tx) => {
       const row = await claim(tx, ref.documentId, ['processing', 'queued']);
       if (row === null) return false;
