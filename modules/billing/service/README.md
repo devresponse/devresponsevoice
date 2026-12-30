@@ -22,6 +22,7 @@
 | `src/payments/settle.ts` | What a provider's record changes here: a paid order, a renewal, a refused card |
 | `src/payments/subscriptions.ts` | The paid month, what renews, the end of a subscription, and what time alone does to it |
 | `src/payments/changes.ts` | Another tier or period, and canceling |
+| `src/payments/extra-numbers.ts` | Phone numbers bought beside the ones a tier includes |
 | `src/payments/renewals.ts` | Our own renewals, at a provider that only charges cards: the next period, one try at a time, and when a refused card is tried again |
 | `src/payments/moves.ts` | Leaving a payment provider: asking its subscribers for their card at the new one, and moving each plan over |
 | `src/payments/tax.ts` | The sales tax we add ourselves, at a provider that adds none |
@@ -57,6 +58,7 @@
 | `db/migrations/20261230210000_billing_top_ups.sql` | `billing.auto_top_ups` |
 | `db/migrations/20261230220000_billing_own_renewals.sql` | Renewals as orders of ours, and where the customer pays sales tax |
 | `db/migrations/20261230230000_billing_moves.sql` | `billing.provider_exits`, and what a plan leaves behind at the provider it left |
+| `db/migrations/20261231000000_billing_extra_numbers.sql` | How many phone numbers were bought beside the tier, and at what price |
 | `QUESTIONS.md` | What the design left open, and the reading taken |
 
 ## Wiring (apps/server)

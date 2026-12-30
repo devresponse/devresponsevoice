@@ -504,3 +504,18 @@ describe('sales tax of our own', () => {
     expect(shop.logs.some((line) => String(line.msg ?? line.message).includes('has no sales tax'))).toBe(true);
   });
 });
+
+describe('extra phone numbers where we renew the plan', () => {
+  it('are charged with each of our renewals, and leave it when fewer are wanted', async () => {
+    const want = (quantity: number) => shop.call('PUT', '/v1/billing/extra-numbers', 'owner', { quantity });
+    await shop.bought(STARTER);
+    expect((await want(2)).body.order).toMatchObject({ status: 'paid', amount: { amount_minor: 600 } });
+    await due();
+    expect((await invoices())[0]).toMatchObject({ kind: 'renewal', status: 'paid', amount: { amount_minor: 4_300 } });
+    await want(1);
+    await due();
+    expect((await invoices())[0]).toMatchObject({ kind: 'renewal', status: 'paid', amount: { amount_minor: 4_000 } });
+    expect((await account()).subscription).toMatchObject({ extra_numbers: 1, next_extra_numbers: null });
+    expect(((await account()).limits as Json).phone_numbers).toBe(2);
+  });
+});

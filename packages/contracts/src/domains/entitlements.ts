@@ -69,14 +69,22 @@ export function featureRequired(feature: PlanFeature, current: string, plan: Pla
   });
 }
 
-/** The refusal of one more of something the tier `current` allows `allowed` of. */
+/**
+ * The refusal of one more of something the tier `current` allows `allowed` of. `sold`: the organization
+ * can buy more of it beside its tier.
+ */
 export function roomRequired(
   limit: PlanLimitName,
   allowed: number,
   current: string,
   plan: PlanOffer | null,
+  sold = false,
 ): PlanRequiredError {
-  const next = plan === null ? 'Delete one first, or ask DevResponse for more.' : `The ${plan.name} plan allows more.`;
+  const next = sold
+    ? 'Add one under Plan and billing first.'
+    : plan === null
+      ? 'Delete one first, or ask DevResponse for more.'
+      : `The ${plan.name} plan allows more.`;
   return new PlanRequiredError(`The ${current} plan allows ${LIMIT_UNITS[limit](allowed)}. ${next}`, {
     feature: null,
     limit,

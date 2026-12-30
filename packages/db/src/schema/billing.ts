@@ -33,6 +33,7 @@ export interface BillingAccountsTable {
   credited_cycle: Date | null;
   free_until: Date | null;
   tax_region: string | null;
+  extra_numbers: Generated<number>;
 }
 
 export interface BillingAlertsTable {
@@ -545,6 +546,7 @@ export interface BillingSubscriptionsTable {
   updated_at: Generated<Date>;
   promo_redemption_id: string | null;
   discount_payments: number | null;
+  extra_price_id: string | null;
 }
 
 export interface BillingTextCountsTable {

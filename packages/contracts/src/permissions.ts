@@ -477,6 +477,7 @@ export const ROUTE_SCOPES: Readonly<Record<RouteGroup, RouteGroupScope>> = {
       '/v1/billing/checkout',
       '/v1/billing/orders/{id}',
       '/v1/billing/change-plan',
+      '/v1/billing/extra-numbers',
       '/v1/billing/cancel',
       '/v1/billing/trial',
       '/v1/billing/promo-codes',

@@ -650,13 +650,10 @@ export class BillingLimitsService implements BillingLimits {
   async requireRoom(tx: OrgTransaction, limit: PlanLimitName, wanted: number): Promise<void> {
     const allowed = await this.limitOf(tx, limit);
     if (allowed === null || wanted <= allowed) return;
-    const { terms } = await this.#tier(tx);
-    throw roomRequired(
-      limit,
-      allowed,
-      terms.name,
-      terms.agreed ? null : offerOf(this.#catalog.lowestWithRoom(limit, wanted)),
-    );
+    const { account, terms } = await this.#tier(tx);
+    const sold = limit === 'phone_numbers' && account !== null && sellsNumbers(this.#catalog, account);
+    const offer = sold || terms.agreed ? null : offerOf(this.#catalog.lowestWithRoom(limit, wanted));
+    throw roomRequired(limit, allowed, terms.name, offer, sold);
   }
 
   /** The account and the terms that apply now, read only: an organization with no account yet is on Free. */
@@ -1101,6 +1098,10 @@ async function usageRows(db: BillingTransaction, orgId: OrgId, use: Pick<Metered
     cycleStart: row.cycle_start,
   }));
 }
+
+/** Whether the account may buy phone numbers beside its tier now. */
+const sellsNumbers = (catalog: Catalog, account: LimitsAccount): boolean =>
+  account.state === 'active' && account.priceId !== null && catalog.extraNumber(account.currency) !== undefined;
 
 const offerOf = (terms: PlanTerms | undefined): PlanOffer | null =>
   terms === undefined ? null : { key: terms.key, name: terms.name };

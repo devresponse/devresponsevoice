@@ -46,7 +46,7 @@ export type PlanChange =
   | { when: 'renewal'; price: PriceTerms };
 
 /** The months of a paid period that are left, the current one included. */
-function monthsLeft(row: Pick<SubscriptionRow, 'period_start' | 'period_end'>, now: Date): number {
+export function monthsLeft(row: Pick<SubscriptionRow, 'period_start' | 'period_end'>, now: Date): number {
   let begun = 1;
   while (addMonths(row.period_start, begun) <= now) begun += 1;
   let all = begun;
@@ -94,7 +94,11 @@ export async function planChange(
 }
 
 /** The subscription a person may change now, or why not. */
-async function changeable(db: BillingTransaction, orgId: OrgId, snapshot: LimitsSnapshot): Promise<SubscriptionRow> {
+export async function changeable(
+  db: BillingTransaction,
+  orgId: OrgId,
+  snapshot: LimitsSnapshot,
+): Promise<SubscriptionRow> {
   if (snapshot.effect.suspended) throw new DomainError('not_allowed', 'This organization is suspended.');
   const row = await liveSubscription(db, orgId);
   if (row === undefined) {
@@ -127,7 +131,13 @@ export async function previewChange(deps: PaymentDeps, orgId: OrgId, wanted: str
 
 // Changing ---------------------------------------------------------------------------------------------
 
-type Changed = { order: OrderRow; provider: OpenProvider; description: string } | { subscriptionId: string };
+type Changed = { order: OrderRow; provider: OpenProvider } | { subscriptionId: string };
+
+/** An order that charged the card on file, and where to pay it by hand when the card was refused. */
+export interface Paid {
+  order: OrderRow;
+  url: string | null;
+}
 
 /** Moves the organization to the price. Answers the upgrade's order, and where to pay when the card was refused. */
 export async function changePlan(
@@ -136,7 +146,7 @@ export async function changePlan(
   input: { price: string; by: string },
 ): Promise<{ order: OrderRow | null; url: string | null }> {
   await ensureCatalog(deps.db, deps.limits.catalog, deps.now());
-  await dropUpgrades(deps, orgId);
+  await dropChanges(deps, orgId);
   const changed = await withOrg(deps.db, orgId, async (tx): Promise<Changed> => {
     const before = await deps.limits.snapshot(tx, { lock: true });
     const { row, change } = await scoped(tx, async (db) => {
@@ -146,7 +156,7 @@ export async function changePlan(
     if (change.when === 'now' && change.amount.amountMinor > 0) {
       const provider = reachableProvider(deps.adapters, row);
       return scoped(tx, async (db) => {
-        const waiting = await openUpgrades(db, orgId);
+        const waiting = await openChanges(db, orgId);
         if (waiting.length > 0) throw new DomainError('conflict', 'Somebody else is changing this plan now.');
         const order = await insertOrder(db, {
           orgId,
@@ -160,7 +170,7 @@ export async function changePlan(
           fromPriceId: change.from.id,
           thenPriceId: change.next?.id ?? null,
         });
-        return { order, provider, description: await orderDescription(db, deps, order) };
+        return { order, provider };
       });
     }
     await scoped(tx, async (db) => {
@@ -186,9 +196,15 @@ export async function changePlan(
     await sendTermsSoon(deps, orgId, changed.subscriptionId);
     return { order: null, url: null };
   }
-  const { order, provider, description } = changed;
+  return chargeChange(deps, changed.provider, changed.order, input.by);
+}
+
+/** Charges the card on file for a change of the plan that starts now. */
+export function chargeChange(deps: PaymentDeps, provider: OpenProvider, order: OrderRow, by: string): Promise<Paid> {
+  const orgId = order.org_id;
   return askProvider(deps.logger, async () => {
-    const customerId = await savedCustomer(deps, provider, orgId, input.by);
+    const customerId = await savedCustomer(deps, provider, orgId, by);
+    const description = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => orderDescription(db, deps, order)));
     const amount = { amountMinor: Number(order.amount_minor), currency: order.currency };
     const charge = await provider.charge({
       orderId: order.id,
@@ -204,19 +220,20 @@ export async function changePlan(
   });
 }
 
-function openUpgrades(db: BillingTransaction, orgId: OrgId): Promise<OrderRow[]> {
+/** The orders for an upgrade or for extra numbers that aren't paid yet. */
+export function openChanges(db: BillingTransaction, orgId: OrgId): Promise<OrderRow[]> {
   return db
     .selectFrom('billing.orders')
     .selectAll()
     .where('org_id', '=', orgId)
-    .where('kind', '=', 'upgrade')
+    .where('kind', 'in', ['upgrade', 'extra_number'])
     .where('status', 'in', ['open', 'failed'])
     .execute();
 }
 
-/** Settles or gives up earlier upgrades that weren't paid, so only the newest choice can be. */
-async function dropUpgrades(deps: PaymentDeps, orgId: OrgId): Promise<void> {
-  const waiting = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => openUpgrades(db, orgId)));
+/** Settles or gives up earlier changes that weren't paid, so only the newest choice can be. */
+export async function dropChanges(deps: PaymentDeps, orgId: OrgId): Promise<void> {
+  const waiting = await withOrg(deps.db, orgId, (tx) => scoped(tx, (db) => openChanges(db, orgId)));
   for (const order of waiting) {
     await askProvider(deps.logger, async () => {
       if ((await lookAtCardOrder(deps, reachableProvider(deps.adapters, order), order, { drop: true })) === 'waits') {
@@ -227,8 +244,8 @@ async function dropUpgrades(deps: PaymentDeps, orgId: OrgId): Promise<void> {
 }
 
 /**
- * Finds what became of an order that charges the card on file: an upgrade, an automatic top-up, or a
- * renewal of ours. With `drop`, or once its time is over, an unpaid one is given up. `waits`: the provider
+ * Finds what became of an order that charges the card on file: an upgrade, extra numbers, an automatic
+ * top-up, or a renewal of ours. With `drop`, or once its time is over, an unpaid one is given up. `waits`: the provider
  * may still be busy with it.
  */
 export async function lookAtCardOrder(
@@ -285,7 +302,7 @@ export async function cancelPlan(deps: PaymentDeps, orgId: OrgId): Promise<void>
     await askProvider(deps.logger, () => endSubscription(deps, row, 'canceled'));
     return;
   }
-  await dropUpgrades(deps, orgId);
+  await dropChanges(deps, orgId);
   const id = await withOrg(deps.db, orgId, (tx) => cancelAtEnd(deps, tx));
   if (id !== null) await sendTermsSoon(deps, orgId, id);
 }

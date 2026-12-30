@@ -68,6 +68,8 @@ export function unusedOffer(
   return Math.min(left, share);
 }
 
+/** What is bought in the middle of a paid period, for the rest of it. */
+const PART_PERIOD = ['upgrade', 'extra_number'];
 const isPack = (invoice: Pick<InvoiceRow, 'kind'>): boolean => invoice.kind === 'pack' || invoice.kind === 'top_up';
 
 /** Writes the refund down. The caller holds the account's lock. */
@@ -190,7 +192,7 @@ export async function refundUnusedTime(
       .where((eb) =>
         eb.or([
           eb.and([eb('kind', 'in', ['plan', 'renewal']), eb('period_end', '>', now)]),
-          eb.and([eb('kind', '=', 'upgrade'), eb('paid_at', '>=', row.period_start)]),
+          eb.and([eb('kind', 'in', PART_PERIOD), eb('paid_at', '>=', row.period_start)]),
         ]),
       )
       .orderBy('issued_at')
@@ -198,7 +200,7 @@ export async function refundUnusedTime(
     const ids: string[] = [];
     for (const invoice of invoices) {
       if (((await disputeOf(db, invoice))?.status ?? 'won') !== 'won') continue;
-      const start = (invoice.kind === 'upgrade' ? invoice.paid_at : invoice.period_start) ?? row.period_start;
+      const start = (PART_PERIOD.includes(invoice.kind) ? invoice.paid_at : invoice.period_start) ?? row.period_start;
       const end = invoice.period_end ?? row.period_end;
       const share = (end.getTime() - now.getTime()) / (end.getTime() - start.getTime());
       const amountMinor = Math.min(

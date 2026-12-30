@@ -509,6 +509,8 @@ export const BILLING_PAYMENTS = {
   PAGE_OPEN_MS: 82_800_000,
   /** How long an upgrade whose card was refused can still be paid by hand. */
   UPGRADE_OPEN_MS: 86_400_000,
+  /** The most phone numbers a plan can have beside the ones it includes, without asking us. */
+  EXTRA_NUMBERS_MAX: 20,
   /** "A new buyer can spend at most CA$100 on packs in the first 30 days", in cents. */
   NEW_BUYER_DAYS: 30,
   NEW_BUYER_PACKS_MINOR: 10_000,

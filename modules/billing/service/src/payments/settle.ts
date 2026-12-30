@@ -309,7 +309,7 @@ async function conflictOf(
     if (account.state === 'managed') return 'managed';
     if ((await liveSubscription(db, order.org_id)) !== undefined) return 'second_subscription';
   }
-  if (order.kind === 'upgrade') {
+  if (order.kind === 'upgrade' || order.kind === 'extra_number') {
     const row = await liveSubscription(db, order.org_id);
     if (row === undefined || row.id !== order.subscription_id) return 'subscription_ended';
     if (row.price_id !== order.from_price_id) return 'changed_meanwhile';
@@ -345,13 +345,14 @@ async function copyOrderCharge(
 export async function orderDescription(
   db: BillingTransaction,
   { limits }: Pick<PaymentDeps, 'limits'>,
-  order: Pick<OrderRow, 'kind' | 'item_id' | 'from_price_id'>,
+  order: Pick<OrderRow, 'kind' | 'item_id' | 'quantity' | 'from_price_id'>,
 ): Promise<string> {
   const { catalog } = limits;
   if (order.kind === 'pack' || order.kind === 'top_up') {
     const pack = catalog.packs.find((one) => one.id === order.item_id);
     return pack === undefined ? 'AI credits' : packName(pack);
   }
+  if (order.kind === 'extra_number') return `${order.quantity} extra phone number${order.quantity === 1 ? '' : 's'}`;
   const price = await priceTerms(db, catalog, order.item_id);
   if (order.kind === 'upgrade' && order.from_price_id !== null) {
     const from = await priceTerms(db, catalog, order.from_price_id);
@@ -443,10 +444,31 @@ async function carryOut(
         cancel_at_end: false,
         ...NEW_TERMS,
       });
-      await goOnPaid(db, before, orgId, { price, until: row.period_end, canceled: false });
+      await goOnPaid(db, before, orgId, {
+        price,
+        extraNumbers: row.extra_numbers,
+        until: row.period_end,
+        canceled: false,
+      });
       return row.id;
     });
     await settleMonth(limits, tx, before, 'plan_changed');
+    return { subscriptionId: id, period: null };
+  }
+  if (order.kind === 'extra_number') {
+    const id = await scoped(tx, async (db) => {
+      const row = await liveSubscription(db, orgId);
+      if (row === undefined) throw new Error('unreachable: checked under the same lock');
+      const extraNumbers = row.extra_numbers + order.quantity;
+      await changeSubscription(db, row, {
+        extra_numbers: extraNumbers,
+        next_extra_numbers: null,
+        extra_price_id: row.extra_price_id ?? order.item_id,
+        ...NEW_TERMS,
+      });
+      await changeAccount(db, orgId, { extra_numbers: extraNumbers });
+      return row.id;
+    });
     return { subscriptionId: id, period: null };
   }
   if (order.kind === 'move') {
@@ -685,7 +707,7 @@ async function renewalPaid(
   const { catalog } = deps.limits;
   await scoped(tx, async (db) => {
     const wanted = nextTerms(row);
-    const same = { priceId: row.price_id, extraNumbers: row.extra_numbers };
+    const same = { priceId: row.price_id, extraNumbers: row.extra_numbers, extraPriceId: row.extra_price_id };
     const paid = charge.amount.amountMinor;
     const next = await chargeOf(db, catalog, row, wanted);
     const usual = await chargeOf(db, catalog, row, same);
@@ -710,6 +732,7 @@ async function renewalPaid(
       ...(row.promo_redemption_id === null ? {} : NEW_TERMS),
       price_id: now.priceId,
       extra_numbers: now.extraNumbers,
+      ...(now.extraNumbers === 0 ? { extra_price_id: null } : {}),
       ...(older ? {} : { next_price_id: null, next_extra_numbers: null }),
       period_start: period.start,
       period_end: period.end,
@@ -718,7 +741,12 @@ async function renewalPaid(
     });
     if (before.account.state === 'managed') return;
     const price = await priceTerms(db, catalog, now.priceId);
-    await goOnPaid(db, before, row.org_id, { price, until: period.end, canceled: row.cancel_at_end });
+    await goOnPaid(db, before, row.org_id, {
+      price,
+      extraNumbers: now.extraNumbers,
+      until: period.end,
+      canceled: row.cancel_at_end,
+    });
   });
   if (before.account.state !== 'managed') await settleMonth(deps.limits, tx, before, 'plan_renewed');
   return { outcome: 'done', next: 'send_terms' };
