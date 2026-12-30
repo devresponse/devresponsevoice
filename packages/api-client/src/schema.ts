@@ -265,7 +265,7 @@ export type paths = {
         put?: never;
         /**
          * Twilio webhook
-         * @description Texts, call status and answering machine detection (10.1), signed with the account's auth token.
+         * @description Texts, call status, answering machine detection (10.1) and the key pressed on a code call, signed with the account's auth token.
          */
         post: operations["twilioHook"];
         delete?: never;
@@ -1068,6 +1068,47 @@ export type paths = {
         head?: never;
         /** Change one of closures */
         patch: operations["patchClosure"];
+        trace?: never;
+    };
+    "/v1/code-messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Code messages, the longest unchanged first
+         * @description To follow what becomes of messages, ask again with `updated_since` a minute before the newest `updated_at` you have seen. Messages are kept 30 days.
+         */
+        get: operations["listCodeMessages"];
+        put?: never;
+        /**
+         * Send a one-time code by text or phone call
+         * @description Answers before it is sent; read it again for what became of it. Answers 422 with the reason when the number may not be reached: `not_nanp`, `restricted_number`, `do_not_call` or `opted_out`. Answers 429 past 5 messages to one number or 500 in all within 24 hours.
+         */
+        post: operations["createCodeMessage"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/code-messages/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One code message */
+        get: operations["getCodeMessage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/v1/consents": {
@@ -4033,6 +4074,61 @@ export type components = {
             /** Format: date */
             starts_on?: string;
         };
+        /** @description The words and the code are never shown. */
+        CodeMessage: {
+            /** @enum {string} */
+            channel: "text" | "call";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            id: string;
+            /**
+             * @description Why it failed; null otherwise.
+             * @enum {string|null}
+             */
+            reason: "expired" | "no_sender" | "carrier_unavailable" | "allowance" | "opted_out" | "carrier_error" | "undelivered" | "busy" | "no_answer" | "call_failed" | "not_heard" | "refused" | "unknown_outcome" | null;
+            /** @description Your own ID for this message. A second request with it answers the first one's message. */
+            reference: string;
+            /** Format: date-time */
+            replied_at: string | null;
+            /**
+             * @description `no`: the person said it is not them. `stop`: they opted out of texts from this number.
+             * @enum {string|null}
+             */
+            reply: "no" | "stop" | null;
+            /**
+             * @description `sent`: the carrier took it. `delivered`: the text arrived, or the person pressed 1 and heard the code.
+             * @enum {string}
+             */
+            status: "queued" | "sending" | "sent" | "delivered" | "failed";
+            to: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        CodeMessageCreate: {
+            /** @enum {string} */
+            channel: "text" | "call";
+            /** @description The code, 4 to 8 digits. */
+            code: string;
+            /** @description Seconds the code works, 600 when absent. It is not sent or said after that. */
+            expires_in?: number;
+            /**
+             * @description What a call speaks; `en` when absent.
+             * @enum {string}
+             */
+            language?: "en" | "fr";
+            /** @description Your own ID for this message. A second request with it answers the first one's message. */
+            reference: string;
+            /** @description For a text: the whole text, with the code in it. For a call: who calls and why, without the code. Voice then asks the person to press 1 to hear the code, or 9 if it is not for them, so a voicemail never gets it. */
+            text: string;
+            to: string;
+        };
+        CodeMessagePage: {
+            items: components["schemas"]["CodeMessage"][];
+            /** @description Pass as `cursor` for the next page; null on the last page. */
+            next_cursor: string | null;
+        };
         /** @description One consent record. Records are never changed; a withdrawal is a new record. */
         Consent: {
             /** Format: date-time */
@@ -6741,7 +6837,7 @@ export interface operations {
             header?: never;
             path: {
                 /** @description What the webhook reports. */
-                kind: "sms" | "call-status" | "amd";
+                kind: "sms" | "call-status" | "amd" | "code-key";
                 /** @description Names the credential whose secret checks the webhook's signature (10.1). */
                 routeToken: string;
             };
@@ -11779,6 +11875,231 @@ export interface operations {
             };
             /** @description If-Match names a version that is no longer current. */
             412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    listCodeMessages: {
+        parameters: {
+            query?: {
+                /** @description The `next_cursor` of the page before; leave out for the first page. */
+                cursor?: string;
+                /** @description At most this many items (1 to 200). */
+                limit?: number;
+                updated_since?: string;
+            };
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of messages. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeMessagePage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    createCodeMessage: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Unique per request, such as a UUID. A retry with the same key and body gets the first answer. */
+                "idempotency-key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CodeMessageCreate"];
+            };
+        };
+        responses: {
+            /** @description The message, queued, or as it is now for a known reference. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeMessage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description A request with this Idempotency-Key is still running. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The request failed validation, or a header is missing or malformed; see errors. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests from this token source; see Retry-After. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Any other error, as problem+json. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getCodeMessage: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Operators only: the kit ID of the organization to act as. Every use is audited. */
+                "dr-act-as"?: string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The message. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeMessage"];
+                };
+            };
+            /** @description No token, or an invalid or expired one. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The token lacks the permissions this request needs. */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
